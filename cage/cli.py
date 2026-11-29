@@ -504,6 +504,25 @@ def cmd_container_ref(args):
     print(ref)
     return 0
 
+
+def cmd_container_oci(args):
+    from container.oci_transport import export_image, import_image, verify_archive
+
+    options = {"expected_config": args.config, "architecture": args.architecture}
+    try:
+        archive = Path(args.archive)
+        if args.container_command == "export-oci":
+            result = export_image("podman", args.image, archive, **options)
+        elif args.container_command == "import-oci":
+            result = import_image("podman", archive, expected_sha256=args.archive_sha256, **options)
+        else:
+            result = verify_archive(archive, expected_sha256=args.archive_sha256, **options)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        detail = getattr(error, "stderr", None)
+        raise RunError(f"OCI runtime transport: {detail.strip()[-2000:] if detail else error}") from error
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
 # ---- downloadable runner commands ----
 
 def cmd_runners_list(args):
@@ -942,6 +961,21 @@ def build_parser():
     cp.add_argument("provider", help="Provider name")
     cp.add_argument("version", help="Version tag")
     cp.set_defaults(func=cmd_container_ref)
+
+    for operation, help_text in (
+        ("export-oci", "Export a local Podman runtime without changing its config identity"),
+        ("verify-oci", "Verify a single-platform OCI runtime archive offline"),
+        ("import-oci", "Load a verified anonymous runtime archive into the selected Podman store"),
+    ):
+        cp = csub.add_parser(operation, help=help_text)
+        if operation == "export-oci":
+            cp.add_argument("image")
+        cp.add_argument("archive")
+        cp.add_argument("--config", required=True, help="Pinned runtime config digest, including sha256:")
+        cp.add_argument("--architecture", required=True, choices=["amd64", "arm64"])
+        if operation != "export-oci":
+            cp.add_argument("--archive-sha256", required=operation == "import-oci")
+        cp.set_defaults(func=cmd_container_oci)
 
     # downloadable runners
     p = sub.add_parser("runners", help="Manage downloadable Wine runner archives")
