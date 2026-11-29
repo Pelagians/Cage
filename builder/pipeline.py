@@ -161,8 +161,9 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
 
     chocolatey = next((m for m in manifest.modules if m.type == "chocolatey"), None)
     foundation_steps = chocolatey.foundation_steps() if chocolatey is not None else []
-    seed_steps = [step for step in foundation_steps if step.kind in {"metadata", PREFIX_SEED_KIND}]
-    readiness_steps = [step for step in foundation_steps if step.kind not in {"metadata", PREFIX_SEED_KIND}]
+    seed_kinds = {"metadata", "prefix-environment", PREFIX_SEED_KIND}
+    seed_steps = [step for step in foundation_steps if step.kind in seed_kinds]
+    readiness_steps = [step for step in foundation_steps if step.kind not in seed_kinds]
     for i, step in enumerate(seed_steps, 1):
         append(f"foundation-{i}", "prefix-seed", step)
 
