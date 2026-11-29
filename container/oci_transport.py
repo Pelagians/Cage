@@ -159,7 +159,7 @@ def export_image(engine: str, image: str, destination: Path, *, expected_config:
 
 
 def import_image(engine: str, source: Path, *, expected_config: str, architecture: str, expected_sha256: str) -> dict:
-    """Load a verified anonymous OCI archive into the explicitly selected store."""
+    """Load a verified config-addressed OCI archive into the selected store."""
     if not _SHA256.fullmatch("sha256:" + expected_sha256):
         raise ValueError("OCI import requires the expected archive SHA256")
     with tempfile.TemporaryDirectory(prefix="cage-oci-") as scratch:
@@ -172,8 +172,8 @@ def import_image(engine: str, source: Path, *, expected_config: str, architectur
                 shutil.copyfileobj(stream, destination, length=1024 * 1024)
         result = verify_archive(archive, expected_config=expected_config, architecture=architecture,
                                 expected_sha256=expected_sha256)
-        if result["referenceAnnotation"] is not None:
-            raise ValueError("OCI runtime import requires an anonymous archive exported by config ID")
+        if result["referenceAnnotation"] not in {None, expected_config}:
+            raise ValueError("OCI runtime import requires an archive exported by config ID, without mutable tags")
         subprocess.run([engine, "load", "--input", str(archive)], check=True, capture_output=True, text=True, timeout=400)
         record = _inspect_image(engine, expected_config, expected_config, architecture)
     expected_layers = [layer["diffId"] for layer in result["layers"]]

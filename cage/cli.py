@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cage CLI — package and run application recipes for Wine/Proton-family runtimes."""
 from __future__ import annotations
-import argparse, json, sys
+import argparse, json, subprocess, sys
 from pathlib import Path
 
 from artifact.bundle import create_bundle, update_bundle_execution_metadata
@@ -965,7 +965,7 @@ def build_parser():
     for operation, help_text in (
         ("export-oci", "Export a local Podman runtime without changing its config identity"),
         ("verify-oci", "Verify a single-platform OCI runtime archive offline"),
-        ("import-oci", "Load a verified anonymous runtime archive into the selected Podman store"),
+        ("import-oci", "Load a verified config-addressed runtime archive into the selected Podman store"),
     ):
         cp = csub.add_parser(operation, help=help_text)
         if operation == "export-oci":
