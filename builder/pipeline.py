@@ -12,6 +12,7 @@ from core.build_step import BuildStep
 from core.modules.base import ModuleError
 from core.modules.paths import validate_linux_outputs
 from core.windows_paths import split_path
+from core.wine_prefix import WINE_PREFIX_PROVIDERS
 
 
 PREFIX_SEED_KIND = "prefix-seed"
@@ -60,6 +61,12 @@ def _export_lines(manifest: Manifest, *, bundle_mount: str) -> list[str]:
         'test "$CAGE_PREFIX_FILE_COUNT" -gt 1 || { echo "[cage] ERROR: materialized prefix contains only a placeholder/baseline" >&2; exit 71; }',
         'test "$CAGE_PREFIX_BYTE_SIZE" -gt 0 || { echo "[cage] ERROR: materialized prefix is empty" >&2; exit 71; }',
     ]
+    if manifest.runtime.provider in WINE_PREFIX_PROVIDERS:
+        lines[1:1] = [
+            'echo "[cage] Waiting for build-owned Wine server to finish persisting the registry"',
+            'timeout --kill-after=5s 60s wineserver -w',
+            f'python3 {bundle_mount}/build/wine_prefix.py "$WINEPREFIX" --arch "${{WINEARCH:-}}"',
+        ]
     if requires_chocolatey:
         lines.extend([
             'echo "[cage] Verifying manifest-declared Chocolatey executable"',
@@ -303,7 +310,7 @@ def generate_build_script(
              'trap \'rc=$?; rm -rf "${CAGE_PREFIX_PARTIAL:-/opt/cage/prefix.partial}" "${CAGE_PREFIX_METADATA_PARTIAL:-/opt/cage/metadata/prefix-materialization.partial.json}"; if [ "$rc" -ne 0 ]; then printf "%s %s\\n" "$CAGE_OPERATION_ID" "$rc" > /opt/cage/logs/failed-operation; fi\' EXIT',
              'echo "[cage] Starting build"']
     for operation in build_plan(manifest):
-        if settle_prefix and operation["phase"] == "export":
+        if settle_prefix and operation["phase"] == "export" and manifest.runtime.provider not in WINE_PREFIX_PROVIDERS:
             lines.extend(['wineserver -k', 'timeout 60s wineserver -w'])
         lines.extend([
             "",

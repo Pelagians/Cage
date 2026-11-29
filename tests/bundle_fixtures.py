@@ -19,7 +19,10 @@ def materialize_runnable_prefix(
     prefix = bundle / "prefix"
     shutil.rmtree(prefix, ignore_errors=True)
     (prefix / "drive_c/windows").mkdir(parents=True)
-    (prefix / "drive_c/windows/system.reg").write_text("wine-registry\n", encoding="utf-8")
+    manifest = json.loads((bundle / "manifest.cage.json").read_text(encoding="utf-8"))
+    architecture = (manifest.get("compatibility") or {}).get("arch", "win64")
+    for hive in ("system.reg", "user.reg", "userdef.reg"):
+        (prefix / hive).write_text(f"WINE REGISTRY Version 2\n\n#arch={architecture}\n", encoding="utf-8")
 
     executable = prefix_target(prefix, entrypoint)
     executable.parent.mkdir(parents=True, exist_ok=True)

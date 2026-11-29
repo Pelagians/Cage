@@ -18,6 +18,7 @@ from artifact.graph import DESKTOP_SCHEMA_VERSION
 
 from core.chocolatey.assets.runtime_artifact import profile_identity
 from core.windows_paths import audit_drive, prefix_target
+from core.wine_prefix import WINE_PREFIX_PROVIDERS, registry_architecture
 
 GRAPH_SCHEMA_VERSION = "cage.execution-graph/v0"
 MANIFEST_SCHEMA_VERSIONS = {"cage.app/v0", "cage.dev/v0", "cage.app/v1"}
@@ -210,6 +211,20 @@ def verify_prefix_materialization(
         },
     }]
     if materialization_ok:
+        if (manifest_payload.get("runtime") or {}).get("provider") in WINE_PREFIX_PROVIDERS:
+            expected_arch = (manifest_payload.get("compatibility") or {}).get("arch")
+            architecture = None
+            registry_error = None
+            try:
+                architecture = registry_architecture(prefix, expected_arch)
+            except ValueError as exc:
+                registry_error = str(exc)
+            checks.append({
+                "id": "wine-prefix-registry",
+                "ok": registry_error is None,
+                "message": registry_error or "materialized Wine registry matches expected prefix architecture",
+                "details": {"architecture": architecture, "expectedArchitecture": expected_arch},
+            })
         try:
             collisions = audit_drive(prefix / "drive_c").collisions
             collision_error = ""
