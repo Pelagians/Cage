@@ -24,6 +24,7 @@ from typing import Any
 from artifact.inspection import verify_bundle
 from container.manager import normalize_engine
 from core.compatibility import compatibility_environment
+from core.windows_paths import validate_component
 from runtime.runner_cache import DEFAULT_CACHE_DIR, diagnose_runner
 from runtime.task_status import STATUS_MOUNT, read_regular, read_status, wrap_script
 
@@ -90,7 +91,6 @@ def build_run_plan(
     file_associations = list(graph.get("fileAssociations") or [])
     selected_entrypoint, launch = _select_launch(launch, suite_entrypoints, entrypoint)
     selected_engine = normalize_engine(engine) if engine else _find_engine()
-    file_arguments = _file_arguments(files or [], engine=selected_engine, writable=writable_files)
     graphics_contract = dict(graph.get("graphics") or {})
     compatibility_policy = dict((graph.get("compatibility") or {}).get("requestedPolicy") or {})
     compatibility_env = compatibility_environment(compatibility_policy)
@@ -113,6 +113,9 @@ def build_run_plan(
             f"(sessionContract={session_contract or 'missing'}); publish and pin one producer-owned "
             "image with sessionContract=cage.selkies-wayland/v1"
         )
+    mapped_inputs = not state_dir and session_contract == "cage.selkies-wayland/v1" and runtime.get("launcher") == "wine"
+    file_arguments = _file_arguments(files or [], engine=selected_engine, writable=writable_files,
+                                     mapped_drive=mapped_inputs)
 
     graph_network = runtime.get("network", "none")
     selected_network = network if network is not None else graph_network
@@ -165,6 +168,7 @@ def build_run_plan(
         compatibility_env,
         runner_enabled=bool(runner_cache and runner_cache.get("status") == "present"),
         receipt=receipt_plan,
+        input_mapping=mapped_inputs and bool(file_arguments),
     )
     if session_contract == "cage.native-wine/v1" and verification.get("runnable"):
         from runtime.arm64ec import native_launch_script
@@ -633,6 +637,7 @@ def _launch_script(
     *,
     runner_enabled: bool = False,
     receipt: dict[str, str] | None = None,
+    input_mapping: bool = False,
 ) -> str:
     lines = [
         "set -euo pipefail",
@@ -647,6 +652,16 @@ def _launch_script(
         "cp -a \"$CAGE_PREFIX_SOURCE\" \"$WINEPREFIX\"",
         "/usr/local/libexec/cage-select-wine-graphics",
     ]
+    if input_mapping:
+        lines.extend([
+            'test -d "$WINEPREFIX/dosdevices" && test ! -L "$WINEPREFIX/dosdevices"',
+            'for drive in i: I: i:: I::; do',
+            '  if [[ -e "$WINEPREFIX/dosdevices/$drive" || -L "$WINEPREFIX/dosdevices/$drive" ]]; then',
+            '    echo "[cage] input drive I: is already occupied" >&2; exit 78',
+            "  fi",
+            "done",
+            'ln -s -- /mnt/cage-inputs "$WINEPREFIX/dosdevices/i:"',
+        ])
 
     working_dir = launch.get("workingDirectory")
     if working_dir:
@@ -734,7 +749,9 @@ def _select_launch(
     raise RunError(f"unknown suite entrypoint: {requested}{suffix}")
 
 
-def _file_arguments(files: list[Path | str], *, engine: str, writable: bool = False) -> list[dict[str, str]]:
+def _file_arguments(
+    files: list[Path | str], *, engine: str, writable: bool = False, mapped_drive: bool = False,
+) -> list[dict[str, str]]:
     arguments: list[dict[str, str]] = []
     for index, raw in enumerate(files):
         host = Path(raw).expanduser().resolve()
@@ -742,14 +759,22 @@ def _file_arguments(files: list[Path | str], *, engine: str, writable: bool = Fa
             raise RunError(f"input file does not exist: {host}")
         if not host.is_file():
             raise RunError(f"input path must be a file: {host}")
+        try:
+            validate_component(host.name)
+        except ValueError as error:
+            raise RunError(str(error)) from error
+        if ":" in str(host):
+            raise RunError("container input paths cannot contain ':'")
         container_dir = f"{FILE_INPUT_MOUNT_ROOT}/{index}"
         container_path = f"{container_dir}/{host.name}"
-        wine_path = "Z:" + container_path.replace("/", "\\")
+        wine_path = (f"I:\\{index}\\{host.name}" if mapped_drive
+                     else "Z:" + container_path.replace("/", "\\"))
         arguments.append({
             "hostPath": str(host),
             "containerPath": container_path,
             "winePath": wine_path,
-            "mount": _volume_mount(host.parent, container_dir, engine=engine, read_only=not writable),
+            "mount": (_volume_mount(host.parent, container_dir, engine=engine) if writable else
+                      _volume_mount(host, container_path, engine=engine, read_only=True)),
         })
     return arguments
 
