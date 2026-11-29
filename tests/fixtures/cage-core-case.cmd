@@ -1,0 +1,9 @@
+@echo off
+if not exist "C:\case proof\MiXeD NaMe.txt" exit /b 41
+if exist "C:\CageReceipts\token.txt" exit /b 42
+if not exist "%~2" exit /b 43
+if exist "I:\0\not-granted.txt" exit /b 44
+if exist "Z:\etc\passwd" exit /b 45
+>"C:\CageReceipts\token.txt" echo CAGE_CASE_OK
+echo CAGE_CORE_TASK_COMPLETE
+exit /b %1

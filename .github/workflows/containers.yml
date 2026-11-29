@@ -198,6 +198,7 @@ jobs:
         run: |
           python3 -m pip install -e .
           CONTAINER_ENGINE=docker tests/smoke-ordered-runtime.sh "$IMAGE"
+          CONTAINER_ENGINE=docker bash tests/smoke-core-runtime.sh "$IMAGE"
 
       - name: Smoke Wine with rootless Podman
         if: matrix.provider == 'wine' && matrix.version == '11.0'
@@ -213,6 +214,7 @@ jobs:
           docker save "$podman_tag" | podman load
           CONTAINER_ENGINE=podman tests/smoke-shell-runtime.sh "$podman_tag"
           CONTAINER_ENGINE=podman tests/smoke-ordered-runtime.sh "$podman_tag"
+          CONTAINER_ENGINE=podman bash tests/smoke-core-runtime.sh "$podman_tag"
 
       - name: Promote qualified digest to release tags
         if: github.event_name == 'push'
