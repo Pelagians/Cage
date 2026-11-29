@@ -72,7 +72,7 @@ def test_bundle_rejects_an_ambiguous_windows_directory(tmp_path):
     from tests.bundle_fixtures import materialize_runnable_prefix
 
     manifest = Manifest.from_dict({"schemaVersion": "cage.app/v0", "name": "proof", "version": "1",
-                                   "runtime": {"provider": "wine"},
+                                   "runtime": {"provider": "wine", "version": "11.0"},
                                    "launch": {"entrypoint": "C:/Windows/notepad.exe"}})
     bundle = create_bundle(manifest, tmp_path, dry_run=True)
     materialize_runnable_prefix(bundle, entrypoint=manifest.launch.entrypoint)

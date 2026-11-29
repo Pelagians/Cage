@@ -88,7 +88,7 @@ class CanonicalPrefixScriptTests(unittest.TestCase):
     def test_launch_values_are_shell_quoted_in_generated_script(self):
         data = dict(APP)
         data["launch"] = {
-            "entrypoint": "C:/Program Files/App/$(touch /tmp/cage-injected).exe",
+            "entrypoint": "C:/Program Files/App/$(touch cage-injected).exe",
             "args": ["$(touch /tmp/cage-args-injected)"],
         }
 
@@ -96,7 +96,7 @@ class CanonicalPrefixScriptTests(unittest.TestCase):
 
         self.assertNotIn('echo "C:/Program Files/App/$(touch', script)
         self.assertNotIn('echo "  Args: $(touch', script)
-        self.assertIn("'C:/Program Files/App/$(touch /tmp/cage-injected).exe'", script)
+        self.assertIn("'C:/Program Files/App/$(touch cage-injected).exe'", script)
         self.assertIn("'$(touch /tmp/cage-args-injected)'", script)
 
 

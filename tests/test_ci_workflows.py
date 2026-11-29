@@ -22,7 +22,8 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("core/**", workflow)
         self.assertIn("tests/**", workflow)
         self.assertIn("pyproject.toml", workflow)
-        self.assertIn("python-version: '3.13'", workflow)
+        self.assertIn("python: ['3.11', '3.12', '3.13']", workflow)
+        self.assertIn("python-version: ${{ matrix.python }}", workflow)
         self.assertIn("python -m pip install -e '.[dev]'", workflow)
         self.assertIn("python -m pytest tests/ -q", workflow)
 
