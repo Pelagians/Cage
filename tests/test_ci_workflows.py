@@ -24,7 +24,9 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("pyproject.toml", workflow)
         self.assertIn("python: ['3.11', '3.12', '3.13']", workflow)
         self.assertIn("python-version: ${{ matrix.python }}", workflow)
-        self.assertIn("python -m pip install -e '.[dev]'", workflow)
+        self.assertIn('python -m pip wheel --no-deps', workflow)
+        self.assertIn('cage --help', workflow)
+        self.assertIn('python -I -m cage --help', workflow)
         self.assertIn("python -m pytest tests/ -q", workflow)
 
 
