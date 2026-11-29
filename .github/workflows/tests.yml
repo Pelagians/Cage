@@ -7,6 +7,8 @@ on:
       - 'artifact/**'
       - 'builder/**'
       - 'cage/**'
+      - 'cmd/**'
+      - 'compat/**'
       - 'container/**'
       - 'runtime/**'
       - 'docs/**'
@@ -20,6 +22,8 @@ on:
       - 'artifact/**'
       - 'builder/**'
       - 'cage/**'
+      - 'cmd/**'
+      - 'compat/**'
       - 'container/**'
       - 'runtime/**'
       - 'docs/**'
@@ -36,18 +40,30 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12', '3.13']
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
+          python-version: ${{ matrix.python }}
 
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install -e '.[dev]'
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/cage-wheel" .
+          python -m pip install "$RUNNER_TEMP"/cage-wheel/cage-*.whl pytest cryptography
+
+      - name: Exercise installed Cage outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          cage --help
+          python -I -m cage --help
+          python -I -c 'from importlib.resources import files; assert files("runtime").joinpath("catalog.json").is_file(); assert files("core.chocolatey.assets").joinpath("smoke-lifecycle.sh").is_file()'
 
       - name: Run tests
         shell: bash
@@ -59,7 +75,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pytest-${{ github.sha }}
+          name: pytest-${{ github.sha }}-python${{ matrix.python }}
           if-no-files-found: error
           retention-days: 14
           path: /tmp/cage-pytest.log

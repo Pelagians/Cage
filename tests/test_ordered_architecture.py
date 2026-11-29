@@ -441,6 +441,21 @@ class ArtifactAndSourceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unsafe Linux layer member"):
                 linux_state_identity(bundle, base)
 
+    def test_planned_linux_outputs_need_no_archive_and_cannot_execute(self):
+        from runtime.launcher import RunError, execute_run_plan
+
+        recipe = manifest([{"type": "script", "run": "mkdir -p /etc/vendor", "outputs": ["/etc/vendor"]}])
+        with tempfile.TemporaryDirectory() as temp:
+            bundle = create_bundle(recipe, Path(temp), dry_run=True)
+            plan = build_run_plan(bundle, engine="docker", allow_non_runnable=True)
+            self.assertEqual(plan["runtime"]["pendingLinuxOutputs"], ["/etc/vendor"])
+            self.assertIsNone(plan["runtime"]["derivedRuntimeImage"])
+            with patch("runtime.launcher.subprocess.run") as run:
+                with self.assertRaisesRegex(RunError, "non-runnable"):
+                    execute_run_plan(plan)
+                run.assert_not_called()
+            self.assertFalse((bundle / "linux-state.tar").exists())
+
     def test_safe_extraction_zip_tar_and_traversal(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

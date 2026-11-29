@@ -128,8 +128,10 @@ def build_run_plan(
         if entrypoint is not None or (suite_entrypoints or file_associations) and not default_alias:
             raise RunError("ARM64EC initial runtime supports the default entrypoint only")
 
-    from artifact.linux_state import linux_state_identity
-    derived_identity = linux_state_identity(bundle, base_image)
+    from artifact.linux_state import declared_outputs, linux_state_identity
+    planned = not verification.get("runnable") and (verification.get("status") or {}).get("state") == "planned"
+    pending_linux_outputs = declared_outputs(bundle) if planned else []
+    derived_identity = None if planned else linux_state_identity(bundle, base_image)
     derived_image = (derived_identity + ("-selkies" if (graphics or str((graph.get("graphics") or {}).get("defaultMode") or "headless")) == "selkies" else "-headless")) if derived_identity else None
     image = derived_image or base_image
     launch_command = _launch_command(runtime, launch, [item["winePath"] for item in file_arguments])
@@ -218,6 +220,7 @@ def build_run_plan(
         "verification": {
             "schemaVersion": verification.get("schemaVersion"),
             "valid": True,
+            "runnable": bool(verification.get("runnable")),
             "warnings": verification.get("warnings", []),
         },
         "application": graph.get("application", {}),
@@ -242,6 +245,7 @@ def build_run_plan(
             **({"executionTarget": runtime['executionTarget']} if runtime.get('executionTarget') else {}),
             "derivedRuntimeImage": derived_image,
             "linuxStateIdentity": derived_identity,
+            **({"pendingLinuxOutputs": pending_linux_outputs} if pending_linux_outputs else {}),
             "requiresExactRuntime": bool(
                 (graph.get("compatibility") or {}).get("requiresExactRuntime")
             ),
@@ -279,6 +283,8 @@ def build_run_plan(
 
 def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dict[str, Any]:
     """Execute a run plan and return a machine-readable process result."""
+    if plan.get("verification", {}).get("runnable") is False:
+        raise RunError("a plan for a non-runnable bundle cannot be executed")
     argv = plan.get("container", {}).get("argv")
     if not isinstance(argv, list) or not all(isinstance(item, str) for item in argv):
         raise RunError("run plan container.argv must be a list of strings")
