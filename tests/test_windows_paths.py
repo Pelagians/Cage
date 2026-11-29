@@ -3,6 +3,9 @@ import json
 import pytest
 
 from cage.cli import main
+from artifact.bundle import create_bundle
+from artifact.inspection import verify_bundle
+from core.manifest import Manifest
 from core.windows_paths import (
     WindowsPathError, audit_drive, component_key, copy_into_drive, prefix_target, resolve_drive, split_path,
 )
@@ -63,3 +66,19 @@ def test_merge_refuses_conflicts_before_copying(tmp_path):
     with pytest.raises(WindowsPathError, match="file/directory collision"):
         copy_into_drive(drive, ("app",), source, merge=True)
     assert sorted(entry.name for entry in (drive / "App").iterdir()) == ["B-DIR"]
+
+
+def test_bundle_rejects_an_ambiguous_windows_directory(tmp_path):
+    from tests.bundle_fixtures import materialize_runnable_prefix
+
+    manifest = Manifest.from_dict({"schemaVersion": "cage.app/v0", "name": "proof", "version": "1",
+                                   "runtime": {"provider": "wine"},
+                                   "launch": {"entrypoint": "C:/Windows/notepad.exe"}})
+    bundle = create_bundle(manifest, tmp_path, dry_run=True)
+    materialize_runnable_prefix(bundle, entrypoint=manifest.launch.entrypoint)
+    assert verify_bundle(bundle)["runnable"]
+    (bundle / "prefix/drive_c/Windows").mkdir()
+    result = verify_bundle(bundle)
+    assert not result["runnable"]
+    collision = next(check for check in result["runnabilityChecks"] if check["id"] == "windows-path-collisions")
+    assert collision["details"]["collisions"] == [["Windows", "windows"]]

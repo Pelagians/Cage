@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 
 from artifact.bundle import update_bundle_execution_metadata
+from core.windows_paths import prefix_target
 
 
 def materialize_runnable_prefix(
@@ -20,10 +21,7 @@ def materialize_runnable_prefix(
     (prefix / "drive_c/windows").mkdir(parents=True)
     (prefix / "drive_c/windows/system.reg").write_text("wine-registry\n", encoding="utf-8")
 
-    normalized = entrypoint.replace("\\", "/")
-    if len(normalized) < 3 or normalized[1:3] != ":/" or normalized[0].lower() != "c":
-        raise ValueError(f"test entrypoint must be an absolute C: path: {entrypoint}")
-    executable = prefix / "drive_c" / normalized[3:]
+    executable = prefix_target(prefix, entrypoint)
     executable.parent.mkdir(parents=True, exist_ok=True)
     executable.write_bytes(b"MZ-test-executable")
 
