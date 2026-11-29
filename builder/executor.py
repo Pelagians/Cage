@@ -6,9 +6,11 @@ and applications.
 """
 from __future__ import annotations
 import base64
+import codecs
 import hashlib
 import json
-import os, queue, re, shutil, subprocess, sys, tempfile, threading, time
+import os, re, shutil, subprocess, sys, tempfile, time
+import selectors
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -39,53 +41,46 @@ def _run_container_command(cmd: list[str], *, timeout: int) -> _CommandResult:
     The CLI's stdout is reserved for machine-readable JSON. Progress therefore
     streams to stderr and is also returned so the caller can persist build.log.
     """
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
-    if proc.stdout is None:
-        raise RuntimeError("container process did not expose stdout")
-
-    lines: list[str] = []
-    output_queue: queue.Queue[str | None] = queue.Queue()
-
-    def _reader() -> None:
-        try:
-            for line in proc.stdout:
-                output_queue.put(line)
-        finally:
-            output_queue.put(None)
-
-    reader = threading.Thread(target=_reader, daemon=True)
-    reader.start()
-
     deadline = time.monotonic() + timeout
-    stream_done = False
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            proc.kill()
-            output = "".join(lines)
-            raise subprocess.TimeoutExpired(cmd, timeout, output=output)
-
+    chunks = []
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    drain_deadline = None
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc, \
+            selectors.DefaultSelector() as ready:
+        ready.register(proc.stdout, selectors.EVENT_READ)
         try:
-            item = output_queue.get(timeout=min(0.2, remaining))
-        except queue.Empty:
-            item = "__CAGE_NO_OUTPUT__"
-
-        if item is None:
-            stream_done = True
-        elif item != "__CAGE_NO_OUTPUT__":
-            lines.append(item)
-            print(item, end="", file=sys.stderr, flush=True)
-
-        if stream_done and proc.poll() is not None:
-            break
-
-    return _CommandResult(proc.returncode or 0, "".join(lines), "")
+            while True:
+                now = time.monotonic()
+                if proc.poll() is not None:
+                    if not ready.get_map():
+                        break
+                    if drain_deadline is None:
+                        drain_deadline = min(now + 1, deadline)
+                    if now >= drain_deadline:
+                        chunks.append("\n[cage] output pipe remained open after the engine exited; capture ended\n")
+                        break
+                remaining = (drain_deadline or deadline) - now
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(cmd, timeout, output="".join(chunks))
+                if not ready.get_map():
+                    try:
+                        proc.wait(timeout=remaining)
+                    except subprocess.TimeoutExpired as error:
+                        raise subprocess.TimeoutExpired(cmd, timeout, output="".join(chunks)) from error
+                    break
+                for key, _ in ready.select(min(0.1, remaining)):
+                    data = os.read(key.fd, 65536)
+                    if not data:
+                        ready.unregister(key.fd)
+                        continue
+                    text = decoder.decode(data)
+                    chunks.append(text)
+                    print(text, end="", file=sys.stderr, flush=True)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    chunks.append(decoder.decode(b"", final=True))
+    return _CommandResult(proc.returncode, "".join(chunks), "")
 
 
 
