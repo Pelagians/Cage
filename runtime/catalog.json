@@ -1,6 +1,39 @@
 {
   "schemaVersion": "cage.runtime-catalog/v0",
   "defaultRegistry": "ghcr.io/pelagians",
+  "releaseSources": {
+    "wine-development": {
+      "repository": "https://gitlab.winehq.org/wine/wine.git",
+      "tags": "wine-(\\d+\\.[1-9]\\d*(?:\\.\\d+)?)",
+      "platform": "linux/amd64",
+      "backend": "wine",
+      "excludeProviderVersions": "wine"
+    },
+    "soda": {
+      "repository": "https://github.com/bottlesdevs/wine.git",
+      "tags": "soda-(\\d+\\.\\d+(?:-\\d+)?)",
+      "platform": "linux/amd64",
+      "backend": "wine"
+    },
+    "soda-experimental": {
+      "repository": "https://github.com/bottlesdevs/wine.git",
+      "tags": "soda-(\\d+\\.\\d+-\\d+)-experimental",
+      "platform": "linux/amd64",
+      "backend": "wine"
+    },
+    "caffe": {
+      "repository": "https://github.com/bottlesdevs/wine.git",
+      "tags": "caffe-(\\d+\\.\\d+(?:-\\d+)?)",
+      "platform": "linux/amd64",
+      "backend": "wine"
+    },
+    "mcsoda": {
+      "repository": "https://github.com/bottlesdevs/wine.git",
+      "tags": "mcsoda-(\\d+\\.\\d+-\\d+)",
+      "platform": "darwin/amd64",
+      "backend": "wine"
+    }
+  },
   "providers": {
     "wine": {
       "displayName": "Wine Stable",

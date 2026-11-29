@@ -523,6 +523,18 @@ def cmd_container_oci(args):
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 
+
+def cmd_runners_discover(args):
+    from runtime.release_discovery import discover
+
+    try:
+        result = discover(family=args.family, previous=Path(args.previous) if args.previous else None,
+                          limit=args.limit)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        raise RunError(f"runtime release discovery failed: {error}") from error
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
 # ---- downloadable runner commands ----
 
 def cmd_runners_list(args):
@@ -983,6 +995,12 @@ def build_parser():
 
     rp = rsub.add_parser("list", help="List built-in downloadable runner aliases")
     rp.set_defaults(func=cmd_runners_list)
+
+    rp = rsub.add_parser("discover", help="Report upstream source candidates without installing or promoting them")
+    rp.add_argument("--family", help="Limit discovery to one monitored runtime family")
+    rp.add_argument("--previous", help="Previous discovery JSON used to detect changed upstream tag identities")
+    rp.add_argument("--limit", type=int, default=3, help="Maximum returned candidates per family")
+    rp.set_defaults(func=cmd_runners_discover)
 
     rp = rsub.add_parser("ensure", help="Download/extract a runner into the local cache")
     rp.add_argument("runner", help="Runner alias such as pol-8.2, or custom id when --url is supplied")

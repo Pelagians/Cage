@@ -9,6 +9,7 @@ on:
       - 'tests/*shell*'
       - 'runtime/catalog.json'
       - 'runtime/catalog.py'
+      - 'runtime/release_discovery.py'
       - 'runtime/providers.py'
       - 'container/manager.py'
       - '.github/workflows/containers.yml'
@@ -18,9 +19,12 @@ on:
       - 'tests/*shell*'
       - 'runtime/catalog.json'
       - 'runtime/catalog.py'
+      - 'runtime/release_discovery.py'
       - 'runtime/providers.py'
       - 'container/manager.py'
       - '.github/workflows/containers.yml'
+  schedule:
+    - cron: '47 5 * * *'
   workflow_dispatch:
     inputs:
       candidate_provider:
@@ -36,13 +40,48 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 env:
   REGISTRY: ghcr.io/pelagians
 
 jobs:
+  discover:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: cage-runtime-release-discovery
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Discover and compare upstream runtime source identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          previous=$(gh run list --workflow containers.yml --event schedule --branch "$GITHUB_REF_NAME" \
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          args=()
+          if [[ -n "$previous" ]]; then
+            gh run download "$previous" --name runtime-discovery --dir "$RUNNER_TEMP/cage-previous"
+            args+=(--previous "$RUNNER_TEMP/cage-previous/runtime-discovery.json")
+          fi
+          python3 -m pip install .
+          env -u GH_TOKEN cage runners discover "${args[@]}" > "$RUNNER_TEMP/runtime-discovery.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-discovery
+          path: ${{ runner.temp }}/runtime-discovery.json
+          if-no-files-found: error
+          retention-days: 30
+
   catalog:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.catalog.outputs.matrix }}
@@ -78,6 +117,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: catalog
     if: needs.catalog.outputs.any == 'true'
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.catalog.outputs.matrix) }}
