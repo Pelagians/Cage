@@ -375,6 +375,10 @@ def cmd_run(args):
         state_dir=args.state_dir,
         writable_files=args.writable_files,
         state_action=args.state_action,
+        bounded=args.bounded,
+        receipt=args.receipt,
+        receipt_sha256=args.receipt_sha256,
+        receipt_output=args.receipt_output,
     )
     if args.dry_run:
         print(json.dumps(plan, indent=2, sort_keys=True))
@@ -830,6 +834,11 @@ def build_parser():
     p.add_argument("--name", help="Optional container name")
     p.add_argument("--timeout", type=int, default=None,
                    help="Optional max seconds for the run process")
+    p.add_argument("--bounded", action="store_true",
+                   help="End the universal Selkies session when its task exits and require task status")
+    p.add_argument("--receipt", help="Capture a fresh file below C:/CageReceipts/ at task exit")
+    p.add_argument("--receipt-sha256", help="Expected SHA256 of the output's exact bytes")
+    p.add_argument("--receipt-output", help="New directory for captured output, outside the application bundle")
     p.add_argument("--runner-cache-dir",
                    help="Runner cache directory for runtime.runner archives")
     p.set_defaults(func=cmd_run)
