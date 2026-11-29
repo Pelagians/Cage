@@ -155,24 +155,10 @@ class ChocolateyModule(ModuleBase):
             steps.append(BuildStep(
                 commands=[seed_script],
                 description="Require released CFW prepared prefix",
-                    kind="prefix-environment",
+                kind="prefix-seed",
                 metadata={**common_metadata, "status": "unreleased"},
             ))
         else:
-            steps.append(BuildStep(
-                commands=[
-                    'DISPLAY="$(python3 - <<\'CAGE_BUILD_SESSION_PY\'\n'
-                    + load_asset("build-session.py") + "\nCAGE_BUILD_SESSION_PY\n)\"",
-                    "export DISPLAY",
-                    'cage_windows_unsets="$(python3 - <<\'CAGE_WINDOWS_ENV_PY\'\n'
-                    + load_asset("windows-environment.py") + "\nCAGE_WINDOWS_ENV_PY\n)\"",
-                    'eval "$cage_windows_unsets"',
-                    "unset cage_windows_unsets",
-                ],
-                description="Prepare the Windows task environment for CFW",
-                kind="prefix-seed",
-                metadata={**common_metadata, "operation": "windows-environment"},
-            ))
             profile_json = json.dumps(runtime, sort_keys=True, separators=(",", ":")).encode("utf-8")
             values.update({
                 "CFW_RUNTIME_PROFILE_BASE64": base64.b64encode(profile_json).decode("ascii"),

@@ -152,6 +152,19 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
             'export PATH="$CAGE_RUNNER_BIN:$PATH"',
             'export WINE="$CAGE_RUNNER_BIN/wine"',
         ])
+    chocolatey = next((m for m in manifest.modules if m.type == "chocolatey"), None)
+    if chocolatey is not None and chocolatey._runtime_artifact() is not None:
+        from core.chocolatey import load_asset
+
+        init_commands.extend([
+            'DISPLAY="$(python3 - <<\'CAGE_BUILD_SESSION_PY\'\n'
+            + load_asset("build-session.py") + "\nCAGE_BUILD_SESSION_PY\n)\"",
+            "export DISPLAY",
+            'cage_windows_unsets="$(python3 - <<\'CAGE_WINDOWS_ENV_PY\'\n'
+            + load_asset("windows-environment.py") + "\nCAGE_WINDOWS_ENV_PY\n)\"",
+            'eval "$cage_windows_unsets"',
+            "unset cage_windows_unsets",
+        ])
     # Global DLL policy belongs to launch, not build. WINEARCH alone must
     # precede prefix creation; other compatibility settings are launch-only.
     preinit_env = ({"WINEARCH": manifest.compatibility["arch"]}
@@ -159,9 +172,8 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
     init_commands.extend(f'export {key}={_shell_quote(value)}' for key, value in preinit_env.items())
     append("prepare-build", "prepare-build", BuildStep(init_commands, "Prepare build and prefix environment", kind="lifecycle"))
 
-    chocolatey = next((m for m in manifest.modules if m.type == "chocolatey"), None)
     foundation_steps = chocolatey.foundation_steps() if chocolatey is not None else []
-    seed_kinds = {"metadata", "prefix-environment", PREFIX_SEED_KIND}
+    seed_kinds = {"metadata", PREFIX_SEED_KIND}
     seed_steps = [step for step in foundation_steps if step.kind in seed_kinds]
     readiness_steps = [step for step in foundation_steps if step.kind not in seed_kinds]
     for i, step in enumerate(seed_steps, 1):
