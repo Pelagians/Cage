@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 import re
 import shlex
 
+from core.windows_paths import WindowsPathError, build_resolve, split_path
 from .base import ModuleError
 
 _PROTECTED = ("/init", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt/cage",
@@ -37,20 +38,14 @@ def validate_linux_outputs(paths: list[str]) -> list[str]:
     return validated
 
 
-def windows_prefix_target(path: str) -> str:
-    normalized = path.replace("\\", "/")
-    if not re.fullmatch(r"[Cc]:/[^\x00]+", normalized):
-        raise ModuleError(f"expected an absolute C: prefix path: {path}")
-    parts = normalized[3:].split("/")
-    if any(part in {"", ".", ".."} for part in parts):
-        raise ModuleError(f"unsafe Windows prefix path: {path}")
-    return '"$WINEPREFIX"/drive_c/' + shlex.quote("/".join(parts))
-
-
-def build_input_path(source: str) -> str:
+def build_input_path(source: str) -> tuple[list[str], str]:
     from core.sources import container_source_path
-    if re.match(r"^[Cc]:/", source):
-        return windows_prefix_target(source)
-    if re.match(r"^[D-Yd-y]:/", source):
-        return shlex.quote(source)
-    return shlex.quote(container_source_path(source))
+    if re.match(r"^[A-Za-z]:", source):
+        try:
+            drive, _ = split_path(source)
+        except WindowsPathError as error:
+            raise ModuleError(str(error)) from error
+        if drive == "C":
+            return [build_resolve(source)], '"$cage_windows_path"'
+        raise ModuleError("Windows input for this operation must be on the prefix's C: drive")
+    return [], shlex.quote(container_source_path(source))

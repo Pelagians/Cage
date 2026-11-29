@@ -37,8 +37,10 @@ def create_bundle(manifest: Manifest, output_dir: Path, *,
         (bundle_path / rel).mkdir(parents=True, exist_ok=False)
     # The exact safe extractor used by host staging is packaged into the
     # build bundle; containers need no Python installation of the Cage tree.
-    from core import media
-    shutil.copyfile(Path(media.__file__), bundle_path / "build/media.py")
+    from core import media, windows_paths
+    for helper in (media, windows_paths):
+        source = Path(helper.__file__)
+        shutil.copyfile(source, bundle_path / "build" / source.name)
 
     runtime = resolve_manifest_runtime(manifest)
     _write_json(bundle_path / "manifest.cage.json",

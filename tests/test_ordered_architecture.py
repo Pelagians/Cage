@@ -179,7 +179,7 @@ fi
             (prefix / "dosdevices/d:").symlink_to(root)
             self.assertNotEqual(run(digest).returncode, 0)
             for source in ("D:/../setup.exe", "D:/sub/../../setup.exe"):
-                with self.assertRaisesRegex(Exception, "escapes its media root"):
+                with self.assertRaisesRegex(Exception, "unsafe Windows path component"):
                     build_plan(manifest(modules[:1] + [{"type": "install", "source": source, "installer": "exe"}]))
 
     def test_interleaved_modules_match_plan_graph_provenance_and_script(self):
@@ -235,7 +235,7 @@ fi
         self.assertIn("'two words'", step.commands[0])
         self.assertEqual((step.working_dir, step.timeout, step.environment), ("C:/App", 21, {"FOO": "bar"}))
         self.assertIn("0|42", "\n".join(step.commands))
-        self.assertIn('dosdevices/c:', "\n".join(step.to_shell_lines()))
+        self.assertIn('windows_paths.py" resolve C:/App', "\n".join(step.to_shell_lines()))
         self.assertEqual(manifest([{"type": "install", "source": "x.bin", "installer": "msi"}]).modules[0].mechanism(), "msi")
         for invalid in ({"type": "install", "source": "x.bin"}, {"type": "install", "source": "a.exe", "silentArgs": "/q"},
                         {"type": "install", "source": "a.exe", "timeout": 0},

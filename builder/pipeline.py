@@ -11,6 +11,7 @@ from core.modules import collect_build_steps
 from core.build_step import BuildStep
 from core.modules.base import ModuleError
 from core.modules.paths import validate_linux_outputs
+from core.windows_paths import split_path
 
 
 PREFIX_SEED_KIND = "prefix-seed"
@@ -41,21 +42,9 @@ def _launch_lines(manifest: Manifest) -> list[str]:
     return lines
 
 
-def _windows_prefix_relative_path(value: str) -> str:
-    """Return a safe prefix-relative path for a C: launch target."""
-    normalized = value.replace("\\", "/")
-    if len(normalized) < 3 or normalized[1:3] != ":/" or normalized[0].lower() != "c":
-        raise ValueError(f"launch entrypoint must be an absolute C: path: {value}")
-    parts = [part for part in normalized[3:].split("/") if part and part != "."]
-    if not parts or any(part == ".." for part in parts):
-        raise ValueError(f"launch entrypoint contains an unsafe path: {value}")
-    return "/".join(["drive_c", *parts])
-
-
 def _export_lines(manifest: Manifest, *, bundle_mount: str) -> list[str]:
     """Verify and recoverably promote the completed Wine prefix."""
     entrypoint = manifest.launch.entrypoint if manifest.launch else None
-    launch_relative = _windows_prefix_relative_path(entrypoint) if entrypoint else None
     requires_chocolatey = any(module.type == "chocolatey" for module in manifest.modules)
     lines = [
         'echo "[cage] Exporting bundle"',
@@ -78,11 +67,14 @@ def _export_lines(manifest: Manifest, *, bundle_mount: str) -> list[str]:
             'CAGE_CHOCOLATEY_PREFIX_RELATIVE="${CFW_CHOCOLATEY_PREFIX_PATH#"$WINEPREFIX"/}"',
             'test -f "$CAGE_PREFIX_PARTIAL/$CAGE_CHOCOLATEY_PREFIX_RELATIVE" || { echo "[cage] ERROR: manifest-declared Chocolatey executable is missing" >&2; exit 72; }',
         ])
-    if launch_relative:
+    if entrypoint:
+        drive, parts = split_path(entrypoint)
+        if drive != "C" or not parts:
+            raise ValueError(f"launch entrypoint must be an absolute C: path: {entrypoint}")
         lines.extend([
-            f'CAGE_LAUNCH_RELATIVE={_shell_quote(launch_relative)}',
             'echo "[cage] Verifying launch executable"',
-            'test -f "$CAGE_PREFIX_PARTIAL/$CAGE_LAUNCH_RELATIVE" || { echo "[cage] ERROR: declared launch executable is missing" >&2; exit 73; }',
+            f'CAGE_LAUNCH_PATH="$(WINEPREFIX="$CAGE_PREFIX_PARTIAL" python3 {bundle_mount}/build/windows_paths.py resolve {shlex.quote(entrypoint)})"',
+            'test -f "$CAGE_LAUNCH_PATH" || { echo "[cage] ERROR: declared launch executable is missing" >&2; exit 73; }',
         ])
     lines.extend([
         'export CAGE_PREFIX_FILE_COUNT CAGE_PREFIX_BYTE_SIZE CAGE_PREFIX_METADATA_PARTIAL',
@@ -212,10 +204,6 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
                     f'rm -f -- "$WINEPREFIX/dosdevices/{drive.lower()}:"',
                 ], f"Release ISO media: {module.id}", kind="media-unmount",
                     metadata={"resource": module.id, "drive": drive})]
-        if module.type == "install" and module.source and len(module.source) > 2 and module.source[1:3] == ":/" and module.source[0].upper() != "C":
-            requested = module.source[0].upper()
-            if requested not in occupied_drives:
-                raise ModuleError(f"modules[{module_index}] installer requires an active media drive {requested}:")
         if module.type == "script":
             persistent_paths.extend(module.outputs or [])
         if module.type == "dll" and module.install and module.install["target"] == "syswow64" and manifest.compatibility.get("arch") == "win32":
@@ -225,13 +213,13 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
         for step_index, step in enumerate(build_steps, 1):
             if module.type == "install" and step.metadata.get("media"):
                 source = module.source.replace("\\", "/")
-                relative = source[3:]
-                if not relative or any(part in {"", ".", ".."} for part in relative.split("/")):
-                    raise ModuleError(f"modules[{module_index}] installer escapes its media root")
+                drive, relative = split_path(source)
+                if drive not in occupied_drives:
+                    raise ModuleError(f"modules[{module_index}] installer requires an active media drive {drive}:")
                 media_root = next(root for drive, root in active_media.values()
                                   if drive == source[0].upper())
                 mounted_root = container_source_path(media_root)
-                media_file = mounted_root + "/" + relative
+                media_file = mounted_root + "/" + "/".join(relative)
                 commands = list(step.commands)
                 # A previous operation must not replace the Wine drive link
                 # between the ISO declaration and this installer.
@@ -262,7 +250,7 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
                 inputs.append(module.install["source"])
             resources = ([resource for resource, (drive, _) in active_media.items()
                           if module.type == "install" and module.source
-                          and module.source.upper().startswith(drive + ":/")])
+                          and module.source.replace("\\", "/").upper().startswith(drive + ":/")])
             if module.type == "iso" and module.action == "unmount":
                 resources = [module.id]
             append(f"module-{module_index + 1}-step-{step_index}",

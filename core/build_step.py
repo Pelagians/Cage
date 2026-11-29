@@ -6,6 +6,7 @@ import shlex
 import re
 from typing import Any
 
+from .windows_paths import build_resolve, split_path
 
 @dataclass(frozen=True)
 class BuildStep:
@@ -40,12 +41,14 @@ class BuildStep:
 
         if self.working_dir:
             normalized = self.working_dir.replace("\\", "/")
-            if re.match(r"^[A-Za-z]:/", normalized):
-                drive = normalized[0].lower()
-                suffix = normalized[3:]
-                if ".." in suffix.split("/"):
-                    raise ValueError("working directory escapes its Wine drive")
-                body.append(f'cd -- "$WINEPREFIX/dosdevices/{drive}:"/{shlex.quote(suffix)}')
+            if re.match(r"^[A-Za-z]:", normalized):
+                drive, parts = split_path(normalized)
+                if drive == "C":
+                    body.extend([build_resolve(normalized), 'cd -- "$cage_windows_path"'])
+                elif "D" <= drive <= "Y":
+                    body.append(f'cd -- "$WINEPREFIX/dosdevices/{drive.lower()}:"/{shlex.quote("/".join(parts))}')
+                else:
+                    raise ValueError("working directory must be on C: or a declared media drive (D: through Y:)")
             else:
                 body.append(f"cd {_shell_quote(self.working_dir)}")
 

@@ -550,6 +550,29 @@ def cmd_runners_diagnose(args):
 # ---- bundle commands ----
 
 
+def cmd_prefix_audit(args):
+    from core.windows_paths import audit_drive, split_path
+
+    prefix = Path(args.prefix).absolute()
+    try:
+        case_sensitive = set()
+        for directory in args.case_sensitive:
+            drive, parts = split_path(directory)
+            if drive != "C":
+                raise ValueError("case-sensitive directories must be on C:/")
+            case_sensitive.add(parts)
+        result = audit_drive(prefix / "drive_c", case_sensitive=case_sensitive)
+    except (OSError, ValueError) as error:
+        raise RunError(str(error)) from error
+    print(json.dumps({
+        "schemaVersion": "cage.prefix-audit/v1",
+        "prefix": str(prefix),
+        "caseCollisions": result.collisions,
+        "unsafePaths": result.unsafe,
+    }, indent=2))
+    return int(bool(result.collisions or result.unsafe))
+
+
 def cmd_bundle_inspect(args):
     summary = inspect_bundle(Path(args.bundle))
     print(json.dumps(summary, indent=2, sort_keys=True))
@@ -745,6 +768,14 @@ def build_parser():
                                     "with OCI image reference")
     p.add_argument("manifest")
     p.set_defaults(func=cmd_plan)
+
+    p = sub.add_parser("prefix", help="Inspect a Wine prefix's Windows filesystem")
+    psub = p.add_subparsers(dest="prefix_command", required=True)
+    p = psub.add_parser("audit", help="Report ambiguous names and unsafe paths within drive_c without changing it")
+    p.add_argument("prefix")
+    p.add_argument("--case-sensitive", action="append", default=[], metavar="C:/DIRECTORY",
+                   help="Use exact spelling for the children of this directory during the audit")
+    p.set_defaults(func=cmd_prefix_audit)
 
     # build
     p = sub.add_parser("build", help="Create an immutable execution bundle "

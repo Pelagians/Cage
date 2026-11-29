@@ -10,12 +10,14 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import stat
 from typing import Any, cast
 
 import xml.etree.ElementTree as ET
 from artifact.graph import DESKTOP_SCHEMA_VERSION
 
 from core.chocolatey.assets.runtime_artifact import profile_identity
+from core.windows_paths import audit_drive, prefix_target
 
 GRAPH_SCHEMA_VERSION = "cage.execution-graph/v0"
 MANIFEST_SCHEMA_VERSIONS = {"cage.app/v0", "cage.dev/v0", "cage.app/v1"}
@@ -117,30 +119,11 @@ def inspect_bundle(bundle_path: Path | str) -> dict[str, Any]:
     }
 
 
-def _case_insensitive_child(parent: Path, name: str) -> Path:
-    direct = parent / name
-    if direct.exists():
-        return direct
-    if not parent.is_dir():
-        return direct
-    lowered = name.casefold()
-    for child in parent.iterdir():
-        if child.name.casefold() == lowered:
-            return child
-    return direct
-
-
 def _prefix_path_for_windows_path(prefix: Path, value: str) -> Path | None:
-    normalized = value.replace("\\", "/")
-    if len(normalized) < 3 or normalized[1:3] != ":/" or normalized[0].lower() != "c":
+    try:
+        return prefix_target(prefix, value)
+    except (OSError, ValueError):
         return None
-    parts = [part for part in normalized[3:].split("/") if part and part != "."]
-    if not parts or any(part == ".." for part in parts):
-        return None
-    current = prefix / "drive_c"
-    for part in parts:
-        current = _case_insensitive_child(current, part)
-    return current
 
 
 def _has_symlink_ancestor(path: Path) -> bool:
@@ -192,9 +175,10 @@ def verify_prefix_materialization(
         except (json.JSONDecodeError, OSError) as exc:
             metadata_error = str(exc)
 
-    files = [path for path in prefix.rglob("*") if path.is_file()] if prefix.exists() else []
+    files = ([path.lstat() for path in prefix.rglob("*") if not path.is_symlink() and path.is_file()]
+             if not _has_symlink_ancestor(prefix) else [])
     actual_file_count = len(files)
-    actual_byte_size = sum(path.stat().st_size for path in files)
+    actual_byte_size = sum(file.st_size for file in files if stat.S_ISREG(file.st_mode))
     placeholder = prefix / "drive_c" / ".keep"
     recorded_count = metadata.get("fileCount")
     recorded_size = metadata.get("byteSize")
@@ -225,6 +209,20 @@ def verify_prefix_materialization(
             "placeholderPresent": placeholder.exists(),
         },
     }]
+    if materialization_ok:
+        try:
+            collisions = audit_drive(prefix / "drive_c").collisions
+            collision_error = ""
+        except (OSError, ValueError) as exc:
+            collisions = []
+            collision_error = str(exc)
+        checks.append({
+            "id": "windows-path-collisions",
+            "ok": not (collisions or collision_error),
+            "message": ("canonical C: drive has no ambiguous Windows names" if not (collisions or collision_error)
+                        else "canonical C: drive has ambiguous or unreadable Windows paths"),
+            "details": {"collisions": collisions, "error": collision_error},
+        })
 
     modules_value = manifest_payload.get("modules")
     modules = modules_value if isinstance(modules_value, list) else []

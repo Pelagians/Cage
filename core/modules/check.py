@@ -17,8 +17,8 @@ class CheckModule(ModuleBase):
 
     def build(self) -> list[BuildStep]:
         if self.file:
-            path = build_input_path(str(self.file["path"]))
-            commands = [f"test {'-e' if self.file.get('exists', True) else '! -e'} {path}"]
+            commands, path = build_input_path(str(self.file["path"]))
+            commands.append(f"test {'-e' if self.file.get('exists', True) else '! -e'} {path}")
             if self.file.get("sha256"):
                 commands.append(f"test \"$(sha256sum -- {path} | cut -d ' ' -f1)\" = {shlex.quote(str(self.file['sha256']).lower())}")
         else:
