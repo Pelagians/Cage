@@ -66,7 +66,7 @@ class UniversalCfwWorkflowTests(unittest.TestCase):
         )
         self.assertIn("validate_profile(DEFAULT_CFW_RUNTIME_ARTIFACT)", text)
         self.assertIn("sessionContract", text)
-        self.assertIn("docker build", text)
+        self.assertIn("podman build", text)
         self.assertIn("--runtime-image", text)
         self.assertIn("--runtime-image", text)
         self.assertIn("--requalify-cfw-runtime", text)

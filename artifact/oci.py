@@ -48,8 +48,11 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
     if not verification.get('runnable'):
         classification = verification.get('classification', 'non-runnable-artifact')
         state = (verification.get('status') or {}).get('state')
+        failures = [f"{check['id']}: {check['message']}"
+                    for check in verification.get('runnabilityChecks', []) if not check.get('ok')]
         raise OCIExportError(
             f'Cage bundle is not runnable: classification={classification}, state={state}'
+            + ('; ' + '; '.join(failures) if failures else '')
         )
 
     manifest = _load_json(bundle, 'manifest.cage.json')
