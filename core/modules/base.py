@@ -67,7 +67,7 @@ MODULE_FIELDS: dict[str, set[str]] = {
     "script": {"type", "defaults", "run", "file", "sha256", "shell", "workingDirectory", "environment", "timeout", "user", "outputs"},
 }
 
-FILES_MAPPING_FIELDS = {"source", "target", "sha256", "mode", "exclude"}
+FILES_MAPPING_FIELDS = {"source", "content", "target", "sha256", "mode", "exclude"}
 FILES_MAPPING_MODES = {"copy", "merge"}
 
 
@@ -118,8 +118,11 @@ def _validate_files_mappings(mappings: Any, location: str) -> None:
         if not isinstance(mapping, dict):
             raise ModuleError(f"{mapping_location} must be an object")
         _reject_unknown_module_fields(mapping, FILES_MAPPING_FIELDS, mapping_location)
-        _required_str(mapping, "source", mapping_location)
         _required_str(mapping, "target", mapping_location)
+        if "content" in mapping:
+            inline_file_bytes(mapping, mapping_location)
+        else:
+            _required_str(mapping, "source", mapping_location)
         sha = _optional_str(mapping, "sha256", mapping_location)
         if sha is not None:
             import re
@@ -129,6 +132,21 @@ def _validate_files_mappings(mappings: Any, location: str) -> None:
         mode = mapping.get("mode", "copy")
         if mode not in FILES_MAPPING_MODES:
             raise ModuleError(f"{mapping_location}.mode must be one of: " + ", ".join(sorted(FILES_MAPPING_MODES)))
+
+
+def inline_file_bytes(mapping: dict[str, Any], location: str) -> bytes:
+    content = mapping.get("content")
+    if not isinstance(content, str) or "\0" in content:
+        raise ModuleError(f"{location}.content must be text without NUL")
+    if set(mapping) & {"source", "sha256", "exclude"} or mapping.get("mode", "copy") != "copy":
+        raise ModuleError(f"{location}.content cannot be combined with source, sha256, exclude or merge")
+    try:
+        data = content.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ModuleError(f"{location}.content must be valid UTF-8 text") from error
+    if len(data) > 64 * 1024:
+        raise ModuleError(f"{location}.content exceeds 64 KiB")
+    return data
 
 
 def _validate_common_module_data(module_type: str, data: dict[str, Any], index: int) -> None:

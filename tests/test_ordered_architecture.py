@@ -143,7 +143,7 @@ fi
             root = Path(temp)
             mounted = root / "disc"
             mounted.mkdir()
-            installer = mounted / "setup.exe"
+            installer = mounted / "Setup.EXE"
             installer.write_bytes(b"installer")
             digest = hashlib.sha256(installer.read_bytes()).hexdigest()
             fake = root / "wine"
@@ -159,7 +159,10 @@ fi
                 selected = [modules[0], {**modules[1], "sha256": expected}]
                 step = next(op for op in build_plan(manifest(selected)) if op.get("moduleType") == "install")
                 self.assertEqual(step["metadata"]["mediaPath"], "/workspace/disc/setup.exe")
-                commands = "\n".join(step["commands"]).replace("/workspace/disc/setup.exe", str(installer)).replace("/workspace/disc'", str(mounted) + "'")
+                from core import windows_paths
+                commands = "\n".join(step["commands"]).replace(
+                    '"${CAGE_BUNDLE_MOUNT:-/opt/cage}/build/windows_paths.py"', str(windows_paths.__file__)
+                ).replace("/workspace/disc", str(mounted))
                 return subprocess.run(["bash", "-c", "set -eu\n" + commands],
                     env={**os.environ, "PATH": temp + ":" + os.environ["PATH"], "WINE_CALLED": str(called),
                          "WINEPREFIX": str(prefix)},

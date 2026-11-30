@@ -198,6 +198,30 @@ class FilesModuleManifestTests(unittest.TestCase):
         steps = manifest.modules[0].build()
         self.assertGreater(len(steps), 0)
 
+    def test_inline_files_use_exact_bytes_and_build_metadata(self):
+        from builder.pipeline import build_plan
+
+        content = '<config name="Résumé $(exit 99)">\n</config>\n'
+        mapping = {"target": r"C:\SETUP\config.xml", "content": content}
+        data = {"schemaVersion": "cage.app/v0", "name": "inline", "version": "1",
+                "runtime": {"provider": "wine", "version": "11.0"},
+                "modules": [{"type": "files", "mappings": [mapping]}]}
+        manifest = Manifest.from_dict(data)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            prefix = root / "prefix"
+            (prefix / "drive_c/Setup").mkdir(parents=True)
+            self.assertTrue(verify_manifest_sources(manifest, workspace=root)["valid"])
+            plan = next(step for step in build_plan(manifest) if step.get("moduleType") == "files")
+            self.assertEqual(plan["inputs"], [])
+            self.assertEqual(plan["metadata"]["generatedFiles"][0]["sha256"], hashlib.sha256(content.encode()).hexdigest())
+            subprocess.run(["bash", "-eu", "-c", "\n".join(plan["commands"])],
+                           env=_build_env(root, prefix), check=True)
+            self.assertEqual((prefix / "drive_c/Setup/config.xml").read_bytes(), content.encode())
+        for extra in ({"source": "file.xml"}, {"mode": "merge"}, {"content": "x" * (64 * 1024 + 1)}):
+            with self.assertRaises(ModuleError):
+                parse_module({"type": "files", "mappings": [mapping | extra]})
+
     def test_build_script_leaves_dll_policy_for_launch(self):
         manifest = Manifest.from_dict({
             "schemaVersion": "cage.app/v0",

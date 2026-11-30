@@ -6,7 +6,7 @@ import shlex
 import re
 from typing import Any
 
-from .windows_paths import build_resolve, split_path
+from .windows_paths import build_resolve, build_resolve_media, split_path
 
 @dataclass(frozen=True)
 class BuildStep:
@@ -42,11 +42,14 @@ class BuildStep:
         if self.working_dir:
             normalized = self.working_dir.replace("\\", "/")
             if re.match(r"^[A-Za-z]:", normalized):
-                drive, parts = split_path(normalized)
+                drive, _ = split_path(normalized)
                 if drive == "C":
                     body.extend([build_resolve(normalized), 'cd -- "$cage_windows_path"'])
                 elif "D" <= drive <= "Y":
-                    body.append(f'cd -- "$WINEPREFIX/dosdevices/{drive.lower()}:"/{shlex.quote("/".join(parts))}')
+                    media_root = self.metadata.get("workingDriveRoot")
+                    if not media_root:
+                        raise ValueError(f"working directory requires an active media drive {drive}:")
+                    body.extend([build_resolve_media(normalized, media_root), 'cd -- "$cage_windows_path"'])
                 else:
                     raise ValueError("working directory must be on C: or a declared media drive (D: through Y:)")
             else:

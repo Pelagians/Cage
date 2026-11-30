@@ -5,6 +5,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 import argparse
+import base64
 import hashlib
 import os
 import re
@@ -156,6 +157,11 @@ def build_resolve(value: str) -> str:
             + shlex.quote(value) + ')"')
 
 
+def build_resolve_media(value: str, mount: str) -> str:
+    return ('cage_windows_path="$(python3 "${CAGE_BUNDLE_MOUNT:-/opt/cage}/build/windows_paths.py" resolve-media '
+            + shlex.join([value, mount]) + ')"')
+
+
 def _copy_file(source: Path, target: Path) -> None:
     # Replace the entry, so an existing hardlink does not redirect the write.
     with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".cage-copy-", delete=False) as staged:
@@ -184,6 +190,8 @@ def copy_into_drive(
             if hashlib.file_digest(stream, "sha256").hexdigest() != sha256:
                 raise WindowsPathError("Windows copy source checksum mismatch")
     if source.is_dir():
+        if source.resolve().is_relative_to(target) or target.is_relative_to(source.resolve()):
+            raise WindowsPathError("Windows copy source and destination trees overlap")
         audit = audit_drive(source)
         if audit.collisions or audit.unsafe:
             raise WindowsPathError(f"unsafe Windows source tree: {audit}")
@@ -229,12 +237,18 @@ def _main() -> None:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="operation", required=True)
     commands.add_parser("resolve").add_argument("path")
+    media = commands.add_parser("resolve-media")
+    media.add_argument("path")
+    media.add_argument("mount", type=Path)
     copy = commands.add_parser("copy")
     copy.add_argument("source", type=Path)
     copy.add_argument("path")
     copy.add_argument("--merge", action="store_true")
     copy.add_argument("--sha256")
     copy.add_argument("--exclude", action="append", default=[])
+    write = commands.add_parser("write")
+    write.add_argument("path")
+    write.add_argument("data")
     args = parser.parse_args()
     prefix = Path(os.environ["WINEPREFIX"])
     try:
@@ -242,8 +256,32 @@ def _main() -> None:
             print(prefix_target(prefix, args.path))
             return
         drive, parts = split_path(args.path)
+        if args.operation == "resolve-media":
+            mapping = prefix / "dosdevices" / f"{drive.lower()}:"
+            if not ("D" <= drive <= "Y") or mapping.parent.is_symlink() \
+                    or os.readlink(mapping) != str(args.mount):
+                raise WindowsPathError("Wine media drive does not match the declared mount")
+            print(resolve_drive(args.mount, parts))
+            return
         if drive != "C" or not parts:
             raise WindowsPathError("expected a path below the prefix's C:/ drive")
+        if args.operation == "write":
+            data = base64.b64decode(args.data, validate=True)
+            if len(data) > 64 * 1024:
+                raise WindowsPathError("inline file exceeds 64 KiB")
+            target = prefix_target(prefix, args.path)
+            if target.is_dir():
+                raise WindowsPathError("inline file target is a directory")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".cage-write-", delete=False) as stream:
+                staged = Path(stream.name)
+                try:
+                    stream.write(data)
+                    stream.close()
+                    staged.replace(target)
+                finally:
+                    staged.unlink(missing_ok=True)
+            return
         copy_into_drive(prefix / "drive_c", parts, args.source, merge=args.merge,
                         exclusions=tuple(args.exclude), sha256=args.sha256)
     except (OSError, WindowsPathError) as error:

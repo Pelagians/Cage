@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import shlex
+from dataclasses import replace
 from core.sources import container_source_path
 from typing import Any
 
@@ -11,7 +12,7 @@ from core.modules import collect_build_steps
 from core.build_step import BuildStep
 from core.modules.base import ModuleError
 from core.modules.paths import validate_linux_outputs
-from core.windows_paths import split_path
+from core.windows_paths import build_resolve_media, split_path
 from core.wine_prefix import WINE_PREFIX_PROVIDERS
 
 
@@ -228,6 +229,14 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
         if module.type == "extract" and module.target and not module.target.startswith("/work/"):
             persistent_paths.append(module.target)
         for step_index, step in enumerate(build_steps, 1):
+            if step.working_dir and step.working_dir[1:2] == ":":
+                working_drive, _ = split_path(step.working_dir)
+                if working_drive != "C":
+                    roots = {drive: root for drive, root in active_media.values()}
+                    if working_drive not in roots:
+                        raise ModuleError(f"modules[{module_index}] working directory requires an active media drive {working_drive}:")
+                    step = replace(step, metadata={**step.metadata,
+                                   "workingDriveRoot": container_source_path(roots[working_drive])})
             if module.type == "install" and step.metadata.get("media"):
                 source = module.source.replace("\\", "/")
                 drive, relative = split_path(source)
@@ -237,21 +246,11 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
                                   if drive == source[0].upper())
                 mounted_root = container_source_path(media_root)
                 media_file = mounted_root + "/" + "/".join(relative)
-                commands = list(step.commands)
-                # A previous operation must not replace the Wine drive link
-                # between the ISO declaration and this installer.
-                commands.insert(0, f'test "$(readlink -- "$WINEPREFIX/dosdevices/{source[0].lower()}:")" = {_shell_quote(mounted_root)}')
+                commands = [build_resolve_media(source, mounted_root), 'test -f "$cage_windows_path"']
                 if module.sha256:
-                    file_arg = _shell_quote(media_file)
-                    commands[1:1] = [
-                        f'test -f {file_arg}',
-                        f'test "$(realpath -e -- {file_arg})" = {file_arg}',
-                        f'test "$(sha256sum -- {file_arg} | cut -d " " -f1)" = {_shell_quote(module.sha256.lower())}',
-                    ]
-                step = BuildStep(commands, step.description, kind=step.kind,
-                    environment=step.environment, working_dir=step.working_dir,
-                    timeout=step.timeout, unsafe=step.unsafe,
-                    metadata={**step.metadata, "mediaPath": media_file if module.sha256 else None})
+                    commands.append(f'test "$(sha256sum -- "$cage_windows_path" | cut -d " " -f1)" = {_shell_quote(module.sha256.lower())}')
+                step = replace(step, commands=[*commands, *step.commands],
+                               metadata={**step.metadata, "mediaPath": media_file if module.sha256 else None})
             if module.type == "chocolatey":
                 step = BuildStep(step.commands, step.description, kind=step.kind,
                     environment={**step.environment,
@@ -262,7 +261,7 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
             inputs = ([module.source] if getattr(module, "source", None) else [])
             inputs += ([module.file] if getattr(module, "file", None) and module.type in {"script", "registry"} else [])
             if module.type == "files":
-                inputs.extend(mapping["source"] for mapping in module.mappings or [])
+                inputs.extend(mapping["source"] for mapping in module.mappings or [] if "source" in mapping)
             if module.type == "dll" and module.install:
                 inputs.append(module.install["source"])
             resources = ([resource for resource, (drive, _) in active_media.items()
