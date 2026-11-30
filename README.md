@@ -8,6 +8,10 @@ Notepad++,” not “I am building a Wine prefix.” Wine prefixes, runtime imag
 launch scripts, bundle directories, and OCI layers are implementation details
 behind a simple recipe → build → run workflow.
 
+See [core hardening and runtime qualification](docs/core-hardening.md) for
+prefix auditing, bounded output receipts, OCI runtime transport and the four
+development milestones.
+
 ## Why Cage?
 
 Running Windows applications in containers today is ad-hoc: hand-written
