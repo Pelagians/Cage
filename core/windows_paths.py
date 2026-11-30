@@ -20,6 +20,13 @@ class WindowsPathError(ValueError):
 
 
 _DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])\Z", re.ASCII | re.IGNORECASE)
+# Round-tripping BMP pairs present in Wine 11.0's invariant NLS that were
+# missing from the Unicode databases of Python 3.11–3.13.
+_WINE11_UPPER = dict(zip(
+    "\u019b\u0264\u1c8a\ua7cd\ua7cf\ua7d3\ua7d5\ua7db",
+    "\ua7dc\ua7cb\u1c89\ua7cc\ua7ce\ua7d2\ua7d4\ua7da",
+    strict=True,
+))
 
 
 def component_key(name: str) -> str:
@@ -27,12 +34,15 @@ def component_key(name: str) -> str:
 
     Wine compares one UTF-16 unit at a time. Expansions, linguistic aliases,
     supplementary-plane casing and Unicode normalization don't participate.
-    Python's Unicode database determines which case pairs are known.
+    The supplementary case pairs keep the supported Python versions consistent.
     """
     if name.isascii():
         return name.upper()
     result = []
     for char in name:
+        if char in _WINE11_UPPER:
+            result.append(_WINE11_UPPER[char])
+            continue
         upper = char.upper()
         if len(upper) != 1:
             # Greek characters with prosgegrammeni have a simple case pair

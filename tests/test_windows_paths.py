@@ -23,6 +23,8 @@ def test_preserves_spelling_and_architecture(tmp_path):
 def test_ordinal_names_do_not_expand_or_normalize():
     assert component_key("DÉMO") == component_key("démo")
     assert component_key("ᾀ") == component_key("ᾈ")
+    assert component_key("\u0264") == component_key("\ua7cb")
+    assert component_key("\u1c8a") == component_key("\u1c89")
     for a, b in [("Straße", "STRASSE"), ("K", "K"), ("é", "e\u0301"), ("𐐀", "𐐨"), ("ς", "σ")]:
         assert component_key(a) != component_key(b)
 
