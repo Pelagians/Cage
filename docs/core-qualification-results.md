@@ -1,6 +1,7 @@
 # Core consolidation: qualification and disposition
 
-Baseline: `8afc3e6c15b58c06883e3f0d8e9298242713d0aa`. This page separates new
+Baseline: `8afc3e6c15b58c06883e3f0d8e9298242713d0aa`. Local qualification:
+2026-11-29 UTC. This page separates new
 executable results, retained historical evidence and open work.
 
 ## Public controls
@@ -11,7 +12,7 @@ executable results, retained historical evidence and open work.
 | Planned Linux output | PASS | `test_planned_linux_outputs_need_no_archive_and_cannot_execute` represents future output without reading an archive and refuses to execute the resulting plan. The actual execution and export still require verified Linux state. |
 | Wine 11.0 paths and prefix | PASS | Rootless Podman; real AMD64 and PE32 `cmd.exe` paths, verified PE headers and reported process architecture, mixed-case lookup, single Unicode/space-containing document grant, three persisted win64 hives, and reopening of the built prefix. The intentionally ungranted sibling and unrestricted `Z:\etc\passwd` were inaccessible. |
 | Return code and output | PASS | Both successful tasks return 0; AMD64 negative control returns CLI/task/container **37/37/0** despite matching fresh output bytes. The source prefix contains a stale matching output which must first be removed. See `tests/smoke-core-runtime.sh` and `tests/fixtures/cage-core-case.cmd`. |
-| CFW 1.0.7 on the pinned public Wine 11.0 producer | PARTIAL | Identical `NO_PROXY`/`no_proxy` values were injected into the container. Verified foundation adoption, Chocolatey query, mandatory real local nupkg install/uninstall, real `7zip.install` 26.6.0 installation, and Cage sealing completed. A separate headless launch of the installed 7-Zip command did not complete in 90 seconds. An advisory version query through CMD also returned 1; direct Wine query passed. |
+| CFW 1.0.7 on the pinned public Wine 11.0 producer | PASS for the bounded workload | With identical `NO_PROXY`/`no_proxy` aliases present, Cage verified and adopted the foundation, queried Chocolatey, installed and uninstalled the real local nupkg, installed `7zip.install` 26.6.0, and sealed. The installed 7-Zip then created and tested an archive through the installed Cage CLI, with CLI/task/container **0/0/0** and exact output SHA256 `05a92502315de0098c70e0d877feb84f370c16670a87e76a3fb4b9181b36f1cc`. A separate direct headless launch did not complete in 90 seconds. The advisory Chocolatey version query through CMD returned 1; direct query passed. |
 | OCI transport | PASS for the native fixture; PARTIAL for Wine | Cage exported a four-layer native control by exact config ID, verified it, imported into a genuinely empty rootless store and executed the exact config. Corrupted/missing layers, diff-ID mismatch, wrong platform/config and mutable import tag are covered by negative tests. Public Wine 11.0 also built and executed after a clean-store OCI load using the resulting config explicitly. Docker-to-OCI conversion changed its original config digest, so this is not an identity-preserving export of the original producer. The production helper rejects that substitution. |
 | Wine Mono 10.4.1 | PARTIAL | The recovered stager verified the public 39,590,692-byte archive and staged 3,374 archive entries / 236,185,939 bytes, with PE32 and AMD64 runtime files checked. Fresh unsuppressed boot and managed execution are not qualified. |
 | Build process output | PASS for native controls | An engine-like process exits 37 while its child keeps the output descriptor open. Capture retains the exit and partial output and ends after a one-second drain window. A still-running process instead reaches the configured timeout. This does not qualify all Wine descendants or persistent session cancellation cases. |
@@ -57,7 +58,7 @@ defaults; the explicit mapping comparison changes only the native fixture.
 | CFW 11.21 | `core/chocolatey/assets/runtime_artifact.py`, `runtime/providers.py` | Historical local import checked all 11 proofs and ran fresh consumer lifecycle and both Synchro wrapper views | Keep historical candidate private. Define a versioned public producer/carrier binding with CFW; do not port the experimental private trust exception |
 | i386 graphics | `container/runtimes/wine/Dockerfile` | Public 11.0 inspected here lacks `libxcomposite1:i386`; historical workaround verified loading with a separate carrier | Investigate the dependency in a candidate with readable rendered pixels, Cage/Pelagian Shell/Wine |
 | Locked Mono | `container/runtimes/wine/mono/{Dockerfile,lock.json,provision.py}` | Two historical byte-identical overlay builds. The later unsuppressed test was denied at a pre-start storage gate (5,933,883,392 allocated-byte delta) before Wine executed | Adapt opt-in stager; managed execution and Gecko remain separate gates, Cage/Wine |
-| Process and storage forensics | `builder/executor.py`, `artifact/storage.py`, `runtime/container_state.py` | Historical epoll fdinfo could exceed the observer's per-file read bound; a mapped-layer cold create can allocate gigabytes; cache observation is not an atomic reuse guard | Adopt the general output-drain correction. Retain the campaign observer, privileged quota and evidence protocols privately; no production storage law inferred |
+| Process and storage forensics | `builder/executor.py`, `artifact/storage.py`, `runtime/container_state.py` | Historical epoll fdinfo could exceed the observer's per-file read bound; a mapped-layer cold create can allocate gigabytes; cache observation is not an atomic reuse guard | Adopt the general output-drain correction. Retain the campaign observer, privileged quota and evidence protocols privately. Production storage qualification remains open |
 | Imported diagnostic foundations | `artifact/inspection.py`, `artifact/checkpoint.py`, `runtime/desktop_launch.py` | Historical diagnostic import guards and displaced-reference artifacts were explicitly local-only and non-distributable | Retain private implementation/restrictions; integrate a generic import only after a synthetic provenance and lifecycle proof |
 | Suite, desktop and graphical integration | `artifact/desktop.py`, `runtime/desktop_launch.py`, `runtime/launcher.py` | Named OCI entrypoints exist. Historical Notepad++ passes visible editor, local input/clipboard, save and local reconnect; window resizing is still incomplete. Native macOS has its own PR | Continue independently in milestone III. GUI and suite-specific private observations stay private |
 | Runtime portfolio | `runtime/catalog.json`, `runtime/release_discovery.py`, `runtime/runner_catalog.py`, `.github/workflows/containers.yml` | Manual candidate discovery and implicit partial qualification | Adopt source monitoring. Investigate separate Raven backend, Soda assets, Wine Development producer, Valve Proton justification, WineHQ macOS and remaining runners before exposure |
@@ -67,3 +68,13 @@ wheel in a clean virtual environment, run `cage --help` and `python -I -m cage`
 outside the checkout, and run `python -m pytest tests -q` from a clean source
 checkout. From a host with a locally available Wine 11.0 carrier and installed
 Cage, run `CONTAINER_ENGINE=podman bash tests/smoke-core-runtime.sh IMAGE`.
+
+To reproduce the CFW workload with access to the public package feed:
+
+```sh
+cage build tests/fixtures/cage-cfw-7zip.cage.json --engine podman --output proof-dist
+cage run proof-dist/cfw-7zip-verified-1 --engine podman --graphics headless \
+  --receipt C:/CageReceipts/verified.txt \
+  --receipt-sha256 05a92502315de0098c70e0d877feb84f370c16670a87e76a3fb4b9181b36f1cc \
+  --receipt-output ./cfw-proof-receipt
+```
