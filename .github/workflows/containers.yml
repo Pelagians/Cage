@@ -203,7 +203,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -q
-          sudo apt-get install -y podman uidmap fuse-overlayfs slirp4netns mono-mcs gcc-mingw-w64-x86-64
+          sudo apt-get install -y podman uidmap fuse-overlayfs slirp4netns mono-mcs gcc-mingw-w64-x86-64 skopeo
           python3 -m venv "$RUNNER_TEMP/cage-env"
           "$RUNNER_TEMP/cage-env/bin/pip" install .
           echo "$RUNNER_TEMP/cage-env/bin" >> "$GITHUB_PATH"
@@ -228,9 +228,16 @@ jobs:
           fi
       - name: Report per-capability status and publication eligibility
         if: always()
-        id: result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          python3 - "$RUNNER_TEMP/candidate/qualification.json" <<'PY'
+          set -euo pipefail
+          report="$RUNNER_TEMP/candidate/qualification.json"
+          if command -v skopeo >/dev/null; then
+            python3 -m runtime.release_publish compare "$report"
+          fi
+          python3 - "$report" <<'PY'
           import json
           import os
           from pathlib import Path
@@ -245,9 +252,8 @@ jobs:
               summary.write("### Runtime qualification\n\n| Capability | Status | Owner |\n|---|---|---|\n")
               for name, result in status.items():
                   summary.write(f"| {name} | {result['status']} | {result['owner']} |\n")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               eligible = all(status[name]["status"] == "PASS" for name in REQUIRED)
-              output.write(f"eligible={str(eligible).lower()}\n")
+              summary.write(f"\nEligible for plain runtime publication: {str(eligible).lower()}\n")
           PY
       - uses: actions/upload-artifact@v4
         if: always()

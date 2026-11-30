@@ -6,6 +6,10 @@ selects the newest Wine Development and Soda observations independently. No
 catalog edit is required for an observed release or for using a qualified
 release by digest. `qualify_upstream: true` runs the same pipeline manually;
 registry and release publication are available only from Cage `main`.
+The core consolidation and the automation can be reviewed separately in
+[Cage #27](https://github.com/Pelagians/Cage/pull/27) and
+[Cage #28](https://github.com/Pelagians/Cage/pull/28); the producer-owned
+changes are in [CFW #10](https://github.com/noahgiroux/CFW/pull/10).
 
 ## Inputs and build
 

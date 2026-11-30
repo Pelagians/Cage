@@ -75,6 +75,10 @@ def record(candidate: Path, stage: str, status: str, detail: str, revision: str 
     if stage == "application":
         report["capabilities"]["cfwApplication"] = outcome(status, "Cage", detail)
     if stage == "producer" and revision:
+        stages = candidate / "evidence/cfw-producer/logs/build-stages.log"
+        if (status == "FAIL" and stages.is_file() and stages.stat().st_size <= 65_536
+                and any(line.startswith("[cfw] ERROR stage=package-runtime ") for line in stages.read_text().splitlines())):
+            report["capabilities"]["cfwFoundation"] = outcome("FAIL", "CFW", "Producer failed to package the prepared prefix")
         proof_path = candidate / "evidence/cfw-producer/runtime.json"
         if proof_path.is_file() and proof_path.stat().st_size <= 1024**2:
             evidence = json.loads(proof_path.read_text())

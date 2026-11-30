@@ -13,6 +13,10 @@ from runtime.release_candidate import LOCK_SCHEMA, identity, write_json
 from runtime.release_report import CFW, REQUIRED, SCHEMA
 
 
+REPOSITORY = "ghcr.io/pelagians/cage-wine"
+CHANNELS = {"wine-development": "development", "soda": "soda"}
+
+
 def version_key(version: str) -> tuple[int, ...]:
     if not re.fullmatch(r"[0-9]+(?:[.-][0-9]+)+", version):
         raise ValueError("invalid numeric upstream version")
@@ -26,7 +30,8 @@ def compare(current: dict, previous: dict | None) -> dict:
         raise ValueError("previous qualification record belongs to another channel")
     return {
         "previousCandidate": previous["candidateId"],
-        "olderVersion": version_key(current["source"]["version"]) < version_key(previous["source"]["version"]),
+        "olderVersion": ("version" in current["source"] and
+                         version_key(current["source"]["version"]) < version_key(previous["source"]["version"])),
         "regressions": [key for key in REQUIRED
                         if previous["capabilities"][key]["status"] == "PASS"
                         and current["capabilities"][key]["status"] != "PASS"],
@@ -69,25 +74,33 @@ def registry_manifest(reference: str) -> tuple[str, dict] | None:
     return "sha256:" + hashlib.sha256(result.stdout).hexdigest(), json.loads(result.stdout)
 
 
+def published_report(manifest: str) -> dict:
+    archived = subprocess.check_output(
+        ["gh", "release", "download", "wine-oci-" + manifest.removeprefix("sha256:"),
+         "--pattern", "qualification.json", "--output", "-"], timeout=60,
+    )
+    return json.loads(archived)
+
+
+def channel_baseline(family: str) -> tuple[str | None, dict | None]:
+    old = registry_manifest(f"{REPOSITORY}:qualified-{CHANNELS[family]}")
+    if not old:
+        return None, None
+    previous = published_report(old[0])
+    if previous["manifest"] != old[0]:
+        raise ValueError("current channel manifest differs from previous qualification record")
+    return old[0], previous
+
+
 def publish(directory: Path, revision: str, workflow_run: str) -> None:
     definition, report = gate(directory, revision)
     source = definition["source"]
-    channel_name = {"wine-development": "development", "soda": "soda"}[source["family"]]
-    repository = "ghcr.io/pelagians/cage-wine"
+    channel_name = CHANNELS[source["family"]]
     digest = report["manifest"]
-    exact = f"{repository}@{digest}"
-    candidate = f"{repository}:candidate-{definition['id']}"
-    channel = f"{repository}:qualified-{channel_name}"
-    old = registry_manifest(channel)
-    previous = None
-    if old:
-        archived = directory / "previous.json"
-        subprocess.run(["gh", "release", "download", "wine-oci-" + old[0].removeprefix("sha256:"),
-                        "--pattern", "qualification.json", "--output", str(archived)],
-                       check=True, timeout=60)
-        previous = json.loads(archived.read_text())
-        if previous["manifest"] != old[0]:
-            raise ValueError("current channel manifest differs from previous qualification record")
+    exact = f"{REPOSITORY}@{digest}"
+    candidate = f"{REPOSITORY}:candidate-{definition['id']}"
+    channel = f"{REPOSITORY}:qualified-{channel_name}"
+    old, previous = channel_baseline(source["family"])
     report["regressionComparison"] = comparison = compare(report, previous)
     report["publishedImage"] = exact
     report["recipeRuntime"] = {"provider": "wine", "channel": channel_name,
@@ -115,7 +128,12 @@ def publish(directory: Path, revision: str, workflow_run: str) -> None:
                         "--title", f"{source['family']} {source['version']} qualification",
                         "--notes", f"Qualified plain Wine carrier: `{exact}`", "--latest=false", "--prerelease"],
                        check=True, timeout=120)
-    if not comparison["olderVersion"] and not comparison["regressions"] and (not old or old[0] != digest):
+    else:
+        prior_record = published_report(digest)
+        if not eligible(prior_record) or any(
+                prior_record[key] != report[key] for key in ("manifest", "configId", "candidateId", "publishedImage")):
+            raise ValueError("published qualification record does not bind the candidate")
+    if not comparison["olderVersion"] and not comparison["regressions"] and old != digest:
         subprocess.run(["skopeo", "copy", "--preserve-digests", "docker://" + exact, "docker://" + channel],
                        check=True, timeout=900)
         promoted = registry_manifest(channel)
@@ -126,6 +144,17 @@ def publish(directory: Path, revision: str, workflow_run: str) -> None:
 if __name__ == "__main__":
     if sys.argv[1] == "eligible":
         raise SystemExit(0 if eligible(json.loads(Path(sys.argv[2]).read_text())) else 1)
+    if sys.argv[1] == "compare":
+        path = Path(sys.argv[2])
+        record = json.loads(path.read_text())
+        try:
+            _, baseline = channel_baseline(record["source"]["family"])
+            record["regressionComparison"] = compare(record, baseline)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f"Could not read previous qualified channel record: {error}", file=sys.stderr)
+            record["regressionComparison"] = {"status": "INFRASTRUCTURE FAILURE"}
+        write_json(path, record)
+        raise SystemExit(0)
     if sys.argv[1] != "publish":
         raise SystemExit("expected publish or eligible")
     publish(Path(sys.argv[2]), sys.argv[3], sys.argv[4])
