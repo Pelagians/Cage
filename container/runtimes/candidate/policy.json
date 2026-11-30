@@ -1,0 +1,17 @@
+{
+  "baseImage": "ghcr.io/pelagians/pelagian-shell@sha256:b1f82dcc52cb55c4fe21d7547fa83b4c3006d271cef3d4ae1ae5326dbbf56335",
+  "baseConfig": "sha256:c37602055b2983bd3f7a96792fc38c9a40e18d25ab785c53c9e05d68d026fe42",
+  "debianSnapshot": "https://snapshot.debian.org/archive/debian/20261129T000000Z",
+  "debianInReleaseSha256": "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870",
+  "debianPackages": ["cabextract", "p7zip-full", "unzip", "bzip2", "xz-utils", "fontconfig", "python3"],
+  "winehqArchive": "https://dl.winehq.org/wine-builds/debian/",
+  "winehqKey": "D43F640145369C51D786DDEA76F1A20FF987672F",
+  "winetricks": {
+    "revision": "5a59ea07513b24093bd90fad943ecf9543cf05bc",
+    "sha256": "f35c29737ca08a583569e6a3752d52fbe23333c5acfad5f16c4177d25eaf3f4b"
+  },
+  "producers": {
+    "wine-development": {"format": "winehq-deb"},
+    "soda": {"format": "github-tar-xz", "repository": "bottlesdevs/wine", "enabled": false}
+  }
+}

@@ -1,0 +1,197 @@
+"""Lock upstream binary inputs before building an isolated Cage carrier."""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from urllib.request import Request, urlopen
+from urllib.parse import urljoin
+
+from runtime.release_discovery import SCHEMA
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "container/runtimes/candidate"
+LOCK_SCHEMA = "cage.runtime-candidate/v1"
+
+
+def write_json(path: Path, data: dict) -> None:
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def identity(data: dict) -> str:
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def fetch(url: str, path: Path, *, limit: int, sha256: str | None = None, size: int | None = None) -> dict:
+    hashed = hashlib.sha256()
+    length = 0
+    with urlopen(Request(url, headers={"User-Agent": "Cage-runtime-qualification"}), timeout=30) as response:
+        if not response.url.startswith("https://"):
+            raise ValueError("download was redirected outside HTTPS")
+        with path.open("xb") as stream:
+            while chunk := response.read(1024 * 1024):
+                length += len(chunk)
+                if length > limit:
+                    raise ValueError(f"oversized upstream input: {url}")
+                hashed.update(chunk)
+                stream.write(chunk)
+    actual = hashed.hexdigest()
+    if (sha256 is not None and actual != sha256) or (size is not None and length != size):
+        raise ValueError(f"upstream input identity mismatch: {url}")
+    return {"url": url, "sha256": actual, "size": length, "filename": path.name}
+
+
+def deb822(body: str) -> list[dict[str, str]]:
+    records = []
+    for paragraph in body.strip().split("\n\n"):
+        records.append({line.split(":", 1)[0]: line.split(":", 1)[1].strip()
+                        for line in paragraph.splitlines() if line and not line[0].isspace()})
+    return records
+
+
+def winehq_packages(policy: dict, version: str, evidence: Path, output: Path) -> list[dict]:
+    archive = policy["winehqArchive"]
+    evidence.mkdir(mode=0o700)
+    output.mkdir()
+    fetch(urljoin(archive, "../winehq.key"), evidence / "winehq.key", limit=65_536)
+    subprocess.run(["gpg", "--homedir", str(evidence), "--batch", "--dearmor", "--output",
+                    str(evidence / "winehq.gpg"), str(evidence / "winehq.key")], timeout=20, check=True)
+    release = evidence / "InRelease"
+    fetch(archive + "dists/trixie/InRelease", release, limit=256_000)
+    # gpgv's VALIDSIG records distinguish the signing subkey from its primary key.
+    status = subprocess.check_output(["gpgv", "--status-fd", "1", "--keyring",
+                                     str(evidence / "winehq.gpg"), str(release)], text=True, timeout=20)
+    if not any(line.startswith("[GNUPG:] VALIDSIG ")
+               and policy["winehqKey"] in (line.split()[2], line.split()[-1])
+               for line in status.splitlines()):
+        raise ValueError("WineHQ Release was not signed by the pinned authority")
+    entries = {}
+    contents = release.read_text()
+    signed = deb822(contents.split("\n\n", 1)[1].split("\n-----BEGIN", 1)[0])[0]
+    block = re.search(r"^SHA256:\n((?:[ \t].+\n)+)", contents, re.M)
+    if not block or signed.get("Codename") != "trixie":
+        raise ValueError("unsupported WineHQ Release layout")
+    for arch in ("amd64", "i386"):
+        relative = f"main/binary-{arch}/Packages.gz"
+        # InRelease hash lists are continuation fields, ordered under the SHA256 header.
+        matches = [line.split() for line in block[1].splitlines() if line.split()[-1] == relative]
+        if len(matches) != 1:
+            raise ValueError(f"missing signed package index: {relative}")
+        hash_value, size, _ = matches[0]
+        index = evidence / f"Packages-{arch}.gz"
+        fetch(archive + "dists/trixie/" + relative, index, limit=4_000_000, sha256=hash_value, size=int(size))
+        for entry in deb822(gzip.decompress(index.read_bytes()).decode()):
+            entries[entry["Package"], entry["Architecture"], entry["Version"]] = entry
+    package_version = f"{version}~trixie-1"
+    packages = [(name, "amd64") for name in ("winehq-devel", "wine-devel", "wine-devel-amd64")]
+    packages.append(("wine-devel-i386", "i386"))
+
+    def download(package: tuple[str, str]) -> dict:
+        name, arch = package
+        entry = entries.get((name, arch, package_version))
+        if not entry:
+            raise ValueError(f"WineHQ has not published {name}:{arch}={package_version}")
+        relative = entry["Filename"]
+        if not re.fullmatch(r"pool/main/w/wine/[A-Za-z0-9._+~-]+\.deb", relative):
+            raise ValueError("unexpected path in WineHQ package index")
+        return {"package": name, "architecture": arch, "version": package_version,
+                **fetch(archive + relative, output / Path(relative).name, limit=512 * 1024**2,
+                        sha256=entry["SHA256"], size=int(entry["Size"]))}
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(download, packages))
+
+
+def prepare(discovery: Path, destination: Path, family: str, cage_revision: str) -> None:
+    policy = json.loads((BUILD / "policy.json").read_text())
+    observed = json.loads(discovery.read_text())
+    if observed["schemaVersion"] != SCHEMA or not re.fullmatch(r"[a-f0-9]{40}", cage_revision):
+        raise ValueError("unsupported discovery or Cage revision")
+    source = next(candidate for candidate in observed["candidates"] if candidate["family"] == family)
+    provider = policy["producers"][family]
+    if provider["format"] != "winehq-deb" or not re.fullmatch(r"\d+\.\d+", source["version"]):
+        raise ValueError(f"producer unavailable for {family}")
+    revision = source["sourceRevision"]
+    if not re.fullmatch(r"[a-f0-9]{40}", revision) or source["platform"] != "linux/amd64":
+        raise ValueError("invalid upstream release identity")
+    destination.mkdir()
+    context = destination / "context"
+    inputs = context / "inputs"
+    inputs.mkdir(parents=True)
+    evidence = destination / "metadata"
+    evidence.mkdir(mode=0o700)
+    packages = winehq_packages(policy, source["version"], evidence / "winehq", inputs / "wine")
+    source_file = fetch(f"https://raw.githubusercontent.com/wine-mirror/wine/{revision}/dlls/appwiz.cpl/addons.c",
+                        evidence / "addons.c", limit=256_000)
+    addon = (evidence / "addons.c").read_text()
+    mono_version = re.search(r'^#define MONO_VERSION "(\d+\.\d+\.\d+)"$', addon, re.M)
+    mono_hash = re.search(r'^#define MONO_SHA "([0-9a-f]{64})"$', addon, re.M)
+    if not mono_version or not mono_hash:
+        raise ValueError("cannot lock the x86 Wine Mono MSI expected by this source revision")
+    filename = f"wine-mono-{mono_version[1]}-x86.msi"
+    (inputs / "mono").mkdir()
+    mono = fetch(f"https://github.com/wine-mono/wine-mono/releases/download/wine-mono-{mono_version[1]}/{filename}",
+                 inputs / "mono" / filename, limit=256 * 1024**2, sha256=mono_hash[1])
+    winetricks = policy["winetricks"]
+    script = fetch(f"https://raw.githubusercontent.com/Winetricks/winetricks/{winetricks['revision']}/src/winetricks",
+                   inputs / "winetricks", limit=4_000_000, sha256=winetricks["sha256"])
+    shutil.copytree(ROOT / "container/selkies/root", context / "root", symlinks=True)
+    shutil.copy2(ROOT / "container/common/wine-env.sh", context)
+    shutil.copy2(ROOT / "runtime/pixelflux.py", context)
+    shutil.copy2(BUILD / "Dockerfile", context)
+    definition = {
+        "schemaVersion": LOCK_SCHEMA, "cageRevision": cage_revision,
+        "source": {key: source[key] for key in ("family", "version", "tag", "tagObject", "sourceRevision",
+                                                "repository", "platform")},
+        "baseImage": policy["baseImage"], "baseConfig": policy["baseConfig"],
+        "debianSnapshot": policy["debianSnapshot"], "debianInReleaseSha256": policy["debianInReleaseSha256"],
+        "debianPackages": policy["debianPackages"], "winehqSigningKey": policy["winehqKey"],
+        "packages": packages, "mono": mono, "monoSource": source_file,
+        "winetricks": {**script, "revision": winetricks["revision"]},
+    }
+    write_json(destination / "inputs.json", definition)
+
+
+def finalize(destination: Path) -> None:
+    definition = json.loads((destination / "inputs.json").read_text())
+    inputs = destination / "context/inputs"
+    dependencies = []
+    listed = set()
+    for line in (inputs / "dependencies.tsv").read_text().splitlines():
+        filename, name, architecture, version = line.split("\t")
+        if not re.fullmatch(r"[A-Za-z0-9.%+_~:-]+\.deb", filename) or filename in listed:
+            raise ValueError("invalid resolved dependency filename")
+        listed.add(filename)
+        package = inputs / "debs" / filename
+        dependencies.append({"package": name, "architecture": architecture, "version": version,
+                             "filename": package.name, "sha256": digest(package), "size": package.stat().st_size})
+    if not listed or listed != {file.name for file in (inputs / "debs").glob("*.deb")}:
+        raise ValueError("resolved dependency list does not match downloaded artifacts")
+    artifacts = {f"debs/{item['filename']}": item for item in dependencies}
+    artifacts.update({f"wine/{item['filename']}": item for item in definition["packages"]})
+    artifacts[f"mono/{definition['mono']['filename']}"] = definition["mono"]
+    artifacts["winetricks"] = definition["winetricks"]
+    (inputs / "SHA256SUMS").write_text("".join(f"{item['sha256']}  {name}\n" for name, item in sorted(artifacts.items())))
+    definition["dependencies"] = sorted(dependencies, key=lambda item: (item["package"], item["architecture"]))
+    write_json(destination / "candidate.json", {**definition, "id": identity(definition)})
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "prepare":
+        prepare(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), sys.argv[4], sys.argv[5])
+    elif sys.argv[1] == "finalize":
+        finalize(Path(sys.argv[2]).resolve())
+    else:
+        raise SystemExit("expected prepare or finalize")
