@@ -60,7 +60,8 @@ if timeout 20m "$cli" build "$evidence/cfw-7zip.cage.json" --engine podman --wor
         --graphics headless --timeout 120 --receipt C:/CageReceipts/verified.txt \
         --receipt-sha256 05a92502315de0098c70e0d877feb84f370c16670a87e76a3fb4b9181b36f1cc \
         --receipt-output "$evidence/cfw-receipt" > "$evidence/cfw-run.json" &&
-   jq -e '.success and .taskExitCode == 0 and .containerExitCode == 0 and .receipt.independentlyVerified' \
+   jq -e --arg image "$image" \
+      '.success and .runtimeImage == $image and .taskExitCode == 0 and .containerExitCode == 0 and .receipt.independentlyVerified' \
       "$evidence/cfw-run.json" >/dev/null; then
     python3 -m runtime.release_cfw record "$candidate" application PASS '7-Zip archive creation, validation and exact receipt'
 else

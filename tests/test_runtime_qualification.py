@@ -97,6 +97,10 @@ def test_publish_requires_exact_qualified_manifest_but_cfw_failure_is_independen
     previous["capabilities"]["cfw"]["status"] = "PASS"
     assert compare(record, previous) == {"previousCandidate": record["candidateId"], "olderVersion": False,
                                          "regressions": [], "cfwRegressions": ["cfw"]}
+    failed_resolution = deepcopy(record)
+    failed_resolution["source"].pop("version")
+    failed_resolution["capabilities"]["build"]["status"] = "INFRASTRUCTURE FAILURE"
+    assert compare(failed_resolution, previous)["regressions"] == ["build"]
     with pytest.raises(ValueError, match="checkout"):
         gate(tmp_path, "a" * 40)
     tampered = json.loads((tmp_path / "qualification.json").read_text())

@@ -46,6 +46,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ (github.event_name == 'schedule' || inputs.qualify_upstream) && format('cage-upstream-{0}', github.ref) || format('cage-catalog-{0}', github.run_id) }}
+  cancel-in-progress: false
+
 env:
   REGISTRY: ghcr.io/pelagians
   CFW_CANDIDATE_REVISION: 60b58a2ea779c82c9230318b39051fc8ed10d521

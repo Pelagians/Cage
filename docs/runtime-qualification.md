@@ -19,6 +19,9 @@ passed clean-store transport, the public core fixtures and normal offline
 Mono initialization and execution. The negative control returned Cage/task/
 container codes `37/37/0` with a valid receipt on both carriers.
 
+The [Wine Development 11.23 validation release](https://github.com/Pelagians/Cage/releases/tag/wine-validation-11.23-2a0131408f94)
+includes its exact OCI archive, input lock and machine-readable results.
+
 Wine Development's fresh CFW build proved PowerShell 7.6.5, Synchro 4.2.0
 on both architectures and Chocolatey 2.7.4, including package install and
 uninstall. Packaging initially rejected a Shell-provided `/config/Desktop`
@@ -27,6 +30,9 @@ known aliases and still rejects other absolute symlinks. Cage also checks
 the explicit Development version against the foundation during sealing.
 The [follow-up hosted run](https://github.com/Pelagians/Cage/actions/runs/46471681070)
 uses both fixes.
+An independent local packaging retry and fresh Cage build passed the real
+`7zip.install` 26.6.0 workload on the same Wine 11.23 manifest. Cage, task
+and container each exited `0`, with the expected archive-integrity receipt.
 
 The earlier direct 7-Zip File Manager timeout on the pinned Wine 11.0
 foundation occurred during `wine reg add` in graphics setup, before
