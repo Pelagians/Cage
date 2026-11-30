@@ -53,6 +53,11 @@ if [[ "$oci" == 0 ]]; then
         python3 -m runtime.release_report "$candidate" 1 "$core" "$mono"
         exit 0
     fi
+    if [[ "$(podman image inspect --format '{{index .Config.Labels "io.cage.runtime.candidate"}}' "$image")" != "$id" ]]; then
+        echo 'Carrier label does not bind the candidate definition' >> "$evidence/import.log"
+        python3 -m runtime.release_report "$candidate" 65 "$core" "$mono"
+        exit 0
+    fi
     core=0
     timeout 500 bash tests/smoke-core-runtime.sh "$image" > "$evidence/core.log" 2>&1 || core=$?
     if [[ "$core" == 0 ]]; then

@@ -6,7 +6,7 @@ import pytest
 from core.manifest import Manifest, ManifestError
 from core.modules.chocolatey import DEFAULT_CFW_RUNTIME_ARTIFACT
 from runtime.providers import resolve_manifest_runtime, resolve_runtime
-from runtime.release_candidate import identity, select, write_json
+from runtime.release_candidate import LOCK_SCHEMA, identity, select, write_json
 from runtime.release_discovery import SCHEMA as DISCOVERY
 from runtime.release_publish import compare, gate, version_key
 from runtime.release_report import CFW, REQUIRED, SCHEMA
@@ -70,8 +70,8 @@ def test_selection_key_uses_source_identity_and_qualification_tree(tmp_path, mon
 
 def test_publish_requires_exact_qualified_manifest_but_cfw_failure_is_independent(tmp_path, monkeypatch):
     source = {"family": "wine-development", "version": "11.23"}
-    inputs = {"source": source, "cageRevision": REVISION, "selectionKey": "7" * 64}
-    record = {"schemaVersion": SCHEMA, "candidateId": identity(inputs), **inputs,
+    inputs = {"schemaVersion": LOCK_SCHEMA, "source": source, "cageRevision": REVISION, "selectionKey": "7" * 64}
+    record = {**inputs, "schemaVersion": SCHEMA, "candidateId": identity(inputs),
               "configId": "sha256:" + "0" * 64, "manifest": "sha256:" + "1" * 64,
               "archiveSha256": "2" * 64,
               "capabilities": {key: {"status": "PASS"} for key in (*REQUIRED, *CFW)}}

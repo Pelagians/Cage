@@ -74,6 +74,15 @@ Use `channel: "soda"` for a matching Soda version and digest. Existing
 bundles and production runtime aliases do not follow either qualified
 channel.
 
+For a validation release distributed as an OCI archive, download its
+`runtime.oci.tar` and `oci.json`. Verify and import it by config ID:
+
+```sh
+config=$(jq -r .configId oci.json)
+checksum=$(jq -r .archiveSha256 oci.json)
+cage container import-oci runtime.oci.tar --architecture amd64 --config "$config" --archive-sha256 "$checksum"
+```
+
 ## Reproduction
 
 Use a disposable AMD64 Linux worker with rootless Podman, `jq`, GnuPG, an

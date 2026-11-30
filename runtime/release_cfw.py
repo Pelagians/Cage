@@ -8,7 +8,7 @@ import sys
 
 from core.chocolatey.assets.runtime_artifact import validate_records
 from runtime.release_candidate import ROOT, digest, write_json
-from runtime.release_report import outcome
+from runtime.release_report import CFW, outcome
 
 
 PROOFS = {
@@ -69,6 +69,9 @@ def record(candidate: Path, stage: str, status: str, detail: str, revision: str 
     path = candidate / "qualification.json"
     report = json.loads(path.read_text())
     report["capabilities"]["cfw"] = outcome(status, "CFW", detail)
+    if status == "UNSUPPORTED":
+        for capability in CFW:
+            report["capabilities"][capability] = outcome(status, "CFW", detail)
     if stage == "application":
         report["capabilities"]["cfwApplication"] = outcome(status, "Cage", detail)
     if stage == "producer" and revision:

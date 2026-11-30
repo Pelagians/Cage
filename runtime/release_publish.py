@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from container.oci_transport import verify_archive
-from runtime.release_candidate import identity, write_json
+from runtime.release_candidate import LOCK_SCHEMA, identity, write_json
 from runtime.release_report import CFW, REQUIRED, SCHEMA
 
 
@@ -39,7 +39,8 @@ def gate(directory: Path, revision: str) -> tuple[dict, dict]:
     definition = json.loads((directory / "candidate.json").read_text())
     report = json.loads((directory / "qualification.json").read_text())
     candidate_id = definition.pop("id")
-    if (identity(definition) != candidate_id or candidate_id != report["candidateId"]
+    if (definition.get("schemaVersion") != LOCK_SCHEMA or identity(definition) != candidate_id
+            or candidate_id != report["candidateId"]
             or definition["cageRevision"] != revision or report["cageRevision"] != revision
             or definition["source"] != report["source"] or definition.get("selectionKey") != report["selectionKey"]
             or report["schemaVersion"] != SCHEMA):
