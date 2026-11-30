@@ -32,6 +32,10 @@ print(json.dumps({
             {"source": "stale.txt", "target": "C:/CageReceipts/TOKEN.txt"},
         ]},
         {"type": "check", "file": {"path": "C:/CASE PROOF/mixed Name.txt", "exists": True}},
+        {"type": "registry", "changes": [
+            {"action": "set", "key": r"HKCU\Software\CageCoreProof", "name": "Persisted",
+             "type": "dword", "value": 37},
+        ]},
     ],
     "launch": {"entrypoint": exe, "args": [*args, "0", "AMD64"]},
     "entrypoints": [
@@ -63,6 +67,7 @@ for test_case in amd64 exit37 pe32; do
          > "run-$test_case.json" || rc=$?
     test "$rc" -eq "$code"
     cmp stale.txt "receipt-$test_case/data.bin"
+    cmp "Résumé Δ.txt" <(printf '%s\n' "granted bytes")
 done
 python3 - <<'PY'
 import json
