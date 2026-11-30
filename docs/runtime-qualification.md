@@ -19,8 +19,10 @@ passed clean-store transport, the public core fixtures and normal offline
 Mono initialization and execution. The negative control returned Cage/task/
 container codes `37/37/0` with a valid receipt on both carriers.
 
-The [Wine Development 11.23 validation release](https://github.com/Pelagians/Cage/releases/tag/wine-validation-11.23-2a0131408f94)
-includes its exact OCI archive, input lock and machine-readable results.
+The [Wine Development 11.23](https://github.com/Pelagians/Cage/releases/tag/wine-validation-11.23-2a0131408f94)
+and [Soda 11.0-10](https://github.com/Pelagians/Cage/releases/tag/soda-validation-11.0-10-6c9eed4d8d6b)
+validation releases publish the input locks, OCI identities and
+machine-readable results.
 
 Wine Development's fresh CFW build proved PowerShell 7.6.5, Synchro 4.2.0
 on both architectures and Chocolatey 2.7.4, including package install and
@@ -36,8 +38,10 @@ and container each exited `0`, with the expected archive-integrity receipt.
 
 The earlier direct 7-Zip File Manager timeout on the pinned Wine 11.0
 foundation occurred during `wine reg add` in graphics setup, before
-`7zFM.exe` started. This did not invalidate the separate bounded `7z.exe`
-archive creation and integrity test.
+`7zFM.exe` started. On Wine 11.23 the direct probe reached the File Manager
+process, which was still running when the headless deadline expired. GUI
+startup and clean exit are separate from the bounded `7z.exe` archive
+creation and integrity test.
 
 ## Inputs and build
 
