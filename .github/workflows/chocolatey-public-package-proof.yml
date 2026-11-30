@@ -95,6 +95,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e .
+          sudo apt-get update -q
+          sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs
+          test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
       - name: Restore shared Chocolatey module cache
         uses: actions/cache@v4
         with:
@@ -115,7 +118,7 @@ jobs:
           output="dist-${{ matrix.package }}"
           mkdir -p "$output" evidence logs
           set +e
-          cage build "${{ matrix.recipe }}" --output "$output" --engine docker \
+          cage build "${{ matrix.recipe }}" --output "$output" --engine podman \
             --runtime-image "$CAGE_RUNTIME_IMAGE" \
             --module-cache-dir "$CAGE_MODULE_CACHE" \
             --build-timeout "$CAGE_BUILD_TIMEOUT" \
@@ -140,7 +143,7 @@ jobs:
           cage run --dry-run --graphics headless "$bundle" > "evidence/${{ matrix.package }}-launch-plan-evidence.json"
           test -s "evidence/${{ matrix.package }}-launch-plan-evidence.json"
           if [ '${{ matrix.package }}' = 7zip ]; then
-            cage run "$bundle" --engine docker --graphics headless \
+            cage run "$bundle" --engine podman --graphics headless \
               --entrypoint 'C:/Program Files/7-Zip/7z.exe' --timeout 180 \
               > "evidence/7zip-headless-run.json"
           fi
