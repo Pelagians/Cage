@@ -72,12 +72,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          previous=$(gh run list --workflow containers.yml --event schedule --branch "$GITHUB_REF_NAME" \
-            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          gh run list --workflow containers.yml --event schedule --branch "$GITHUB_REF_NAME" \
+            --status completed --limit 5 --json databaseId --jq '.[].databaseId' > "$RUNNER_TEMP/discovery-history"
           args=()
-          if [[ -n "$previous" ]] && gh run download "$previous" --name runtime-discovery --dir "$RUNNER_TEMP/cage-previous"; then
-            args+=(--previous "$RUNNER_TEMP/cage-previous/runtime-discovery.json")
-          fi
+          while IFS= read -r previous; do
+            if gh run download "$previous" --name runtime-discovery --dir "$RUNNER_TEMP/cage-previous"; then
+              args+=(--previous "$RUNNER_TEMP/cage-previous/runtime-discovery.json")
+              break
+            fi
+          done < "$RUNNER_TEMP/discovery-history"
           python3 -m pip install .
           env -u GH_TOKEN cage runners discover "${args[@]}" > "$RUNNER_TEMP/runtime-discovery.json"
       - uses: actions/upload-artifact@v4

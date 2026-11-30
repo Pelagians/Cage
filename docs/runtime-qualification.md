@@ -11,6 +11,28 @@ The core consolidation and the automation can be reviewed separately in
 [Cage #28](https://github.com/Pelagians/Cage/pull/28); the producer-owned
 changes are in [CFW #10](https://github.com/noahgiroux/CFW/pull/10).
 
+## First qualification
+
+The [first hosted run](https://github.com/Pelagians/Cage/actions/runs/46359656347)
+qualified the plain Wine Development 11.23 and Soda 11.0-10 carriers. Each
+passed clean-store transport, the public core fixtures and normal offline
+Mono initialization and execution. The negative control returned Cage/task/
+container codes `37/37/0` with a valid receipt on both carriers.
+
+Wine Development's fresh CFW build proved PowerShell 7.6.5, Synchro 4.2.0
+on both architectures and Chocolatey 2.7.4, including package install and
+uninstall. Packaging initially rejected a Shell-provided `/config/Desktop`
+symlink inherited by Wine's `Default` profile. CFW now excludes the two
+known aliases and still rejects other absolute symlinks. Cage also checks
+the explicit Development version against the foundation during sealing.
+The [follow-up hosted run](https://github.com/Pelagians/Cage/actions/runs/46471681070)
+uses both fixes.
+
+The earlier direct 7-Zip File Manager timeout on the pinned Wine 11.0
+foundation occurred during `wine reg add` in graphics setup, before
+`7zFM.exe` started. This did not invalidate the separate bounded `7z.exe`
+archive creation and integrity test.
+
 ## Inputs and build
 
 - **Wine Development:** Cage verifies WineHQ's Debian `InRelease` signature
@@ -85,7 +107,14 @@ For a validation release distributed as an OCI archive, download its
 config=$(jq -r .configId oci.json)
 checksum=$(jq -r .archiveSha256 oci.json)
 cage container import-oci runtime.oci.tar --architecture amd64 --config "$config" --archive-sha256 "$checksum"
+manifest=$(jq -r .transportManifest oci.json)
+podman tag "$config" ghcr.io/pelagians/cage-wine:local-validation
+podman image inspect "ghcr.io/pelagians/cage-wine@$manifest" --format '{{.Digest}}'
 ```
+
+After import, use `ghcr.io/pelagians/cage-wine@$manifest` as the recipe's
+immutable `image`. The `local-validation` tag establishes the repository name
+in the local store, so the recipe can still use the verified manifest digest.
 
 ## Reproduction
 
