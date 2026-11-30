@@ -310,6 +310,9 @@ jobs:
             ${{ runner.temp }}/candidate/evidence/graphics.tsv
           retention-days: 14
           if-no-files-found: warn
+      - name: Fail CI when required runtime capabilities did not pass
+        if: always()
+        run: python3 -m runtime.release_publish eligible "$RUNNER_TEMP/candidate/qualification.json"
 
   publish-upstream:
     needs: [discover, qualify-upstream]

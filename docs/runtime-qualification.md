@@ -58,6 +58,8 @@ The `soda-11.0-39-experimental` release passed the local clean-store core
 and offline Mono checks after selection from authoritative upstream
 metadata. The opt-in [hosted run](https://github.com/Pelagians/Cage/actions/runs/46484836016)
 also selected it without editing the runtime catalog.
+The [Experimental validation release](https://github.com/Pelagians/Cage/releases/tag/soda-experimental-validation-11.0-39-97ff0f5b55c0)
+publishes this candidate's lock and compatibility results.
 
 All 15 existing catalog aliases resolved to the same versions, image
 references and runner identities before and after the integration changes.
