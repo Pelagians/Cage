@@ -3,10 +3,11 @@ import hashlib
 import io
 import json
 import tarfile
+from unittest.mock import patch
 
 import pytest
 
-from container.oci_transport import verify_archive
+from container.oci_transport import import_image, verify_archive
 
 
 def archive(path, *, omit_layer=False, corrupt=False, reference="", wrong_diff=False):
@@ -73,3 +74,13 @@ def test_requires_the_expected_runtime_and_platform(tmp_path):
         verify_archive(path, expected_config="sha256:" + "0" * 64, architecture="amd64")
     with pytest.raises(ValueError, match="runtime platform"):
         verify_archive(path, expected_config=config, architecture="arm64")
+
+
+def test_import_refuses_mutable_archive_tag_without_calling_engine(tmp_path):
+    path = tmp_path / "image.tar"
+    config, _, _, _ = archive(path, reference="localhost/cage:latest")
+    checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+    with patch("container.oci_transport.subprocess.run") as run:
+        with pytest.raises(ValueError, match="without mutable tags"):
+            import_image("podman", path, expected_config=config, architecture="amd64", expected_sha256=checksum)
+        run.assert_not_called()
