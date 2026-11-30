@@ -33,8 +33,12 @@ print(json.dumps({
         ]},
         {"type": "check", "file": {"path": "C:/CASE PROOF/mixed Name.txt", "exists": True}},
     ],
-    "launch": {"entrypoint": exe, "args": [*args, "0"]},
-    "entrypoints": [{"id": "exit37", "name": "Negative control", "executable": exe, "args": [*args, "37"]}],
+    "launch": {"entrypoint": exe, "args": [*args, "0", "AMD64"]},
+    "entrypoints": [
+        {"id": "exit37", "name": "Negative control", "executable": exe, "args": [*args, "37", "AMD64"]},
+        {"id": "pe32", "name": "PE32 control", "executable": "C:/windows/syswow64/cmd.exe",
+         "args": [*args, "0", "x86"]},
+    ],
 }))
 PY
 "$cage_cli" build case.cage.json --engine "$engine" --workspace "$workspace" \
@@ -47,26 +51,36 @@ test -s "$bundle/prefix/userdef.reg"
 test -f "$bundle/prefix/drive_c/Case Proof/MIXED name.txt"
 test ! -e "$bundle/prefix/drive_c/case proof"
 hash="$(sha256sum stale.txt | cut -d' ' -f1)"
-for code in 0 37; do
+for test_case in amd64 exit37 pe32; do
     args=()
-    if [[ "$code" == 37 ]]; then args+=(--entrypoint exit37); fi
+    code=0
+    if [[ "$test_case" != amd64 ]]; then args+=(--entrypoint "$test_case"); fi
+    if [[ "$test_case" == exit37 ]]; then code=37; fi
     rc=0
     "$cage_cli" run "$bundle" --engine "$engine" --graphics headless --timeout 75 \
          --receipt C:/CageReceipts/token.txt --receipt-sha256 "$hash" \
-         --receipt-output "$workspace/receipt-$code" "${args[@]}" "$workspace/Résumé Δ.txt" \
-         > "run-$code.json" || rc=$?
+         --receipt-output "$workspace/receipt-$test_case" "${args[@]}" "$workspace/Résumé Δ.txt" \
+         > "run-$test_case.json" || rc=$?
     test "$rc" -eq "$code"
-    cmp stale.txt "receipt-$code/data.bin"
+    cmp stale.txt "receipt-$test_case/data.bin"
 done
 python3 - <<'PY'
 import json
 from pathlib import Path
+import struct
 
-first, second = (json.loads(Path(f"run-{code}.json").read_text()) for code in (0, 37))
-assert first["executionId"] != second["executionId"]
-for code, result in ((0, first), (37, second)):
+for path, machine in (("system32", 0x8664), ("syswow64", 0x14c)):
+    raw = Path(f"dist/cage-core-proof-1/prefix/drive_c/windows/{path}/cmd.exe").read_bytes()
+    offset, = struct.unpack_from("<I", raw, 0x3c)
+    assert raw[offset:offset + 4] == b"PE\0\0"
+    assert struct.unpack_from("<H", raw, offset + 4) == (machine,)
+ids = set()
+for name, code in (("amd64", 0), ("exit37", 37), ("pe32", 0)):
+    result = json.loads(Path(f"run-{name}.json").read_text())
+    ids.add(result["executionId"])
     assert result["taskExitCode"] == result["exitCode"] == code, result
     assert result["success"] == (code == 0), result
     assert result["receipt"]["independentlyVerified"], result
     assert "CAGE_CORE_TASK_COMPLETE" in result["applicationStdout"], result
+assert len(ids) == 3
 PY
