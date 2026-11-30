@@ -27,14 +27,19 @@ on:
     - cron: '47 5 * * *'
   workflow_dispatch:
     inputs:
+      qualify_upstream:
+        description: Build and qualify the latest discovered Wine Development release
+        required: false
+        default: false
+        type: boolean
       candidate_provider:
         description: Catalog provider to publish under an immutable candidate tag
-        required: true
+        required: false
         default: wine
         type: string
       candidate_version:
         description: Exact catalog version to publish under an immutable candidate tag
-        required: true
+        required: false
         default: '11.0'
         type: string
 
@@ -43,10 +48,11 @@ permissions:
 
 env:
   REGISTRY: ghcr.io/pelagians
+  CFW_CANDIDATE_REVISION: bfb3685196f159bd498a7feec7fdec92757937f1
 
 jobs:
   discover:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || inputs.qualify_upstream
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -55,6 +61,8 @@ jobs:
     concurrency:
       group: cage-runtime-release-discovery
       cancel-in-progress: false
+    outputs:
+      build: ${{ steps.select.outputs.build }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,8 +75,7 @@ jobs:
           previous=$(gh run list --workflow containers.yml --event schedule --branch "$GITHUB_REF_NAME" \
             --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
           args=()
-          if [[ -n "$previous" ]]; then
-            gh run download "$previous" --name runtime-discovery --dir "$RUNNER_TEMP/cage-previous"
+          if [[ -n "$previous" ]] && gh run download "$previous" --name runtime-discovery --dir "$RUNNER_TEMP/cage-previous"; then
             args+=(--previous "$RUNNER_TEMP/cage-previous/runtime-discovery.json")
           fi
           python3 -m pip install .
@@ -79,9 +86,173 @@ jobs:
           path: ${{ runner.temp }}/runtime-discovery.json
           if-no-files-found: error
           retention-days: 30
+      - name: Deduplicate against independently published qualification
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          key="$(python3 -m runtime.release_candidate select "$RUNNER_TEMP/runtime-discovery.json" wine-development "$GITHUB_SHA")"
+          if gh release list --limit 40 --json tagName --jq '.[].tagName | select(startswith("wine-oci-"))' > "$RUNNER_TEMP/releases"; then
+            while IFS= read -r release; do
+              if gh release download "$release" --pattern qualification.json --output - \
+                    | jq -e --arg key "$key" '.selectionKey == $key and .publishedImage != null and .capabilities.mono.status == "PASS"'; then
+                echo 'build=false' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done < "$RUNNER_TEMP/releases"
+          fi
+          echo 'build=true' >> "$GITHUB_OUTPUT"
+
+  build-upstream:
+    needs: discover
+    if: needs.discover.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime-discovery
+          path: ${{ runner.temp }}/discovery
+      - name: Lock, validate and build the discovered release
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y podman uidmap fuse-overlayfs slirp4netns gpgv
+          candidate="$RUNNER_TEMP/candidate"
+          timeout 10m python3 -m runtime.release_candidate prepare "$RUNNER_TEMP/discovery/runtime-discovery.json" \
+            "$candidate" wine-development "$GITHUB_SHA"
+          bash container/runtimes/candidate/build.sh "$candidate" 2>&1 | tee "$candidate/build.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-candidate
+          path: |
+            ${{ runner.temp }}/candidate/candidate.json
+            ${{ runner.temp }}/candidate/oci.json
+            ${{ runner.temp }}/candidate/runtime.oci.tar
+            ${{ runner.temp }}/candidate/build.log
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: warn
+
+  qualify-upstream:
+    needs: build-upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    outputs:
+      eligible: ${{ steps.result.outputs.eligible }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: noahgiroux/CFW
+          ref: ${{ env.CFW_CANDIDATE_REVISION }}
+          path: cfw-producer
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: upstream-candidate
+          path: ${{ runner.temp }}/candidate
+      - name: Prepare isolated worker tooling
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y podman uidmap fuse-overlayfs slirp4netns mono-mcs gcc-mingw-w64-x86-64
+          python3 -m venv "$RUNNER_TEMP/cage-env"
+          "$RUNNER_TEMP/cage-env/bin/pip" install .
+          echo "$RUNNER_TEMP/cage-env/bin" >> "$GITHUB_PATH"
+      - name: Import into an empty store and independently qualify Cage and Mono
+        run: bash container/runtimes/candidate/qualify.sh "$RUNNER_TEMP/candidate"
+      - name: Rebuild the CFW foundation and run its public application fixture
+        run: bash container/runtimes/candidate/qualify-cfw.sh "$RUNNER_TEMP/candidate" "$GITHUB_WORKSPACE/cfw-producer"
+      - name: Report per-capability status and publication eligibility
+        if: always()
+        id: result
+        run: |
+          python3 - "$RUNNER_TEMP/candidate/qualification.json" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+          from runtime.release_report import REQUIRED
+
+          path = Path(sys.argv[1])
+          if not path.is_file():
+              raise SystemExit("qualification produced no outcome")
+          status = json.loads(path.read_text())["capabilities"]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("### Runtime qualification\n\n| Capability | Status | Owner |\n|---|---|---|\n")
+              for name, result in status.items():
+                  summary.write(f"| {name} | {result['status']} | {result['owner']} |\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              eligible = all(status[name]["status"] == "PASS" for name in REQUIRED)
+              output.write(f"eligible={str(eligible).lower()}\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-qualification
+          path: |
+            ${{ runner.temp }}/candidate/qualification.json
+            ${{ runner.temp }}/candidate/evidence/*.log
+            ${{ runner.temp }}/candidate/evidence/import.json
+            ${{ runner.temp }}/candidate/evidence/core/*.json
+            ${{ runner.temp }}/candidate/evidence/mono/task.txt
+            ${{ runner.temp }}/candidate/evidence/cfw-producer/runtime.json
+            ${{ runner.temp }}/candidate/evidence/cfw-producer/cfw-runtime-manifest.json
+            ${{ runner.temp }}/candidate/evidence/cfw-producer/logs/build-stages.log
+            ${{ runner.temp }}/candidate/evidence/cfw-*.json
+          retention-days: 14
+          if-no-files-found: warn
+
+  publish-upstream:
+    needs: qualify-upstream
+    if: needs.qualify-upstream.outputs.eligible == 'true' && github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.qualify_upstream)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    concurrency:
+      group: cage-qualified-upstream-publication
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: upstream-candidate
+          path: ${{ runner.temp }}/candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: upstream-qualification
+          path: ${{ runner.temp }}/qualified
+      - name: Install OCI copy tool
+        run: sudo apt-get update -q && sudo apt-get install -y skopeo
+      - name: Compare, publish and promote the exact qualified manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/candidate-registry.json
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/qualified/qualification.json" "$RUNNER_TEMP/candidate/qualification.json"
+          printf '%s' "$GH_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          python3 -m runtime.release_publish "$RUNNER_TEMP/candidate" "$GITHUB_SHA" "$GITHUB_RUN_ID"
 
   catalog:
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && !inputs.qualify_upstream
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.catalog.outputs.matrix }}

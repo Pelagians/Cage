@@ -19,6 +19,8 @@ from runtime.release_discovery import SCHEMA
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "container/runtimes/candidate"
 LOCK_SCHEMA = "cage.runtime-candidate/v1"
+INPUT_PATHS = ("artifact", "builder", "cage", "core", "runtime", "tests", "pyproject.toml",
+               ".github/workflows/containers.yml", "container")
 
 
 def write_json(path: Path, data: dict) -> None:
@@ -32,6 +34,20 @@ def digest(path: Path) -> str:
 
 def identity(data: dict) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def select(discovery: Path, family: str, cage_revision: str) -> tuple[dict, str]:
+    observed = json.loads(discovery.read_text())
+    if observed["schemaVersion"] != SCHEMA or not re.fullmatch(r"[a-f0-9]{40}", cage_revision):
+        raise ValueError("unsupported discovery or Cage revision")
+    candidate = next((entry for entry in observed["candidates"] if entry["family"] == family), None)
+    if candidate is None:
+        raise ValueError(f"no release observed for {family}")
+    source = {key: candidate[key] for key in ("family", "version", "tag", "tagObject", "sourceRevision",
+                                             "repository", "platform")}
+    tree = subprocess.check_output(["git", "-C", str(ROOT), "ls-tree", "-r", cage_revision, "--",
+                                    *INPUT_PATHS], text=True, timeout=10)
+    return source, identity({"source": source, "qualificationInputs": tree})
 
 
 def fetch(url: str, path: Path, *, limit: int, sha256: str | None = None, size: int | None = None) -> dict:
@@ -116,10 +132,7 @@ def winehq_packages(policy: dict, version: str, evidence: Path, output: Path) ->
 
 def prepare(discovery: Path, destination: Path, family: str, cage_revision: str) -> None:
     policy = json.loads((BUILD / "policy.json").read_text())
-    observed = json.loads(discovery.read_text())
-    if observed["schemaVersion"] != SCHEMA or not re.fullmatch(r"[a-f0-9]{40}", cage_revision):
-        raise ValueError("unsupported discovery or Cage revision")
-    source = next(candidate for candidate in observed["candidates"] if candidate["family"] == family)
+    source, selection_key = select(discovery, family, cage_revision)
     provider = policy["producers"][family]
     if provider["format"] != "winehq-deb" or not re.fullmatch(r"\d+\.\d+", source["version"]):
         raise ValueError(f"producer unavailable for {family}")
@@ -152,9 +165,7 @@ def prepare(discovery: Path, destination: Path, family: str, cage_revision: str)
     shutil.copy2(ROOT / "runtime/pixelflux.py", context)
     shutil.copy2(BUILD / "Dockerfile", context)
     definition = {
-        "schemaVersion": LOCK_SCHEMA, "cageRevision": cage_revision,
-        "source": {key: source[key] for key in ("family", "version", "tag", "tagObject", "sourceRevision",
-                                                "repository", "platform")},
+        "schemaVersion": LOCK_SCHEMA, "cageRevision": cage_revision, "selectionKey": selection_key, "source": source,
         "baseImage": policy["baseImage"], "baseConfig": policy["baseConfig"],
         "debianSnapshot": policy["debianSnapshot"], "debianInReleaseSha256": policy["debianInReleaseSha256"],
         "debianPackages": policy["debianPackages"], "winehqSigningKey": policy["winehqKey"],
@@ -193,5 +204,7 @@ if __name__ == "__main__":
         prepare(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), sys.argv[4], sys.argv[5])
     elif sys.argv[1] == "finalize":
         finalize(Path(sys.argv[2]).resolve())
+    elif sys.argv[1] == "select":
+        print(select(Path(sys.argv[2]), sys.argv[3], sys.argv[4])[1])
     else:
-        raise SystemExit("expected prepare or finalize")
+        raise SystemExit("expected prepare, finalize or select")
