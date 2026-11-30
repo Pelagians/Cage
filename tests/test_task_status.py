@@ -76,6 +76,9 @@ def test_timeout_cancels_owned_container():
     cid = "c" * 64
 
     def engine(argv, **kwargs):
+        if argv[1] == "stop":
+            assert argv[-1] == cid
+            return subprocess.CompletedProcess(argv, 1)
         if argv[1] == "rm":
             removed.append(argv[-1])
             return subprocess.CompletedProcess(argv, 0)
@@ -88,6 +91,7 @@ def test_timeout_cancels_owned_container():
     assert removed == [cid]
     assert not result["success"]
     assert result["stdout"] == "partial"
+    assert result["cancellation"] == "forced-removal-completed"
     assert re.fullmatch(r"[0-9a-f]{32}", result["executionId"])
 
 

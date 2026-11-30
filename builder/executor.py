@@ -13,6 +13,7 @@ import os, re, shutil, subprocess, sys, tempfile, time
 import selectors
 import urllib.parse
 import urllib.request
+import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +27,7 @@ from builder.pipeline import generate_build_script
 from core.manifest import Manifest
 from runtime.providers import required_cfw_runtime_artifact, required_cfw_runtime_image, resolve_manifest_runtime, resolve_runtime
 from runtime.runner_cache import ensure_runner
+from runtime.task_status import cancel_container, read_status, wrap_script
 
 
 @dataclass
@@ -134,6 +136,9 @@ class BuildResult:
     error: str | None = None
     runner_cache: dict[str, Any] | None = None
     module_cache: dict[str, Any] | None = None
+    execution_id: str | None = None
+    container_exit_code: int | None = None
+    task_exit_code: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -150,6 +155,9 @@ class BuildResult:
             "error": self.error,
             "runnerCache": self.runner_cache,
             "moduleCache": self.module_cache,
+            "executionId": self.execution_id,
+            "containerExitCode": self.container_exit_code,
+            "taskExitCode": self.task_exit_code,
         }
 
 
@@ -749,11 +757,16 @@ def execute_inside_container(
         build_wrapper += (f'DISPLAY="$({python} - <<\'CAGE_BUILD_SESSION_PY\'\n'
                           + load_asset("build-session.py") + '\nCAGE_BUILD_SESSION_PY\n)"\nexport DISPLAY\n')
     build_wrapper += "exec bash /opt/cage/build/run.sh\n"
+    execution_id = uuid.uuid4().hex
+    status_filename = f"build-task-{execution_id}.status"
     environment: dict[str, str] = {
         "CAGE_RUNTIME_IMAGE": img,
         "PUID": str(os.getuid()),
         "PGID": str(os.getgid()),
-        "CAGE_BUILD_SCRIPT_B64": base64.b64encode(build_wrapper.encode("utf-8")).decode("ascii"),
+        "CAGE_BUILD_SCRIPT_B64": wrap_script(
+            base64.b64encode(build_wrapper.encode("utf-8")).decode("ascii"),
+            execution_id, status_path=f"/opt/cage/logs/{status_filename}",
+        ),
         "CAGE_SESSION_MODE": "build",
         "CAGE_WINE_GRAPHICS": "xwayland",
         "CAGE_EXIT_WHEN_DONE": "true",
@@ -792,8 +805,6 @@ def execute_inside_container(
     cmd.append(img)
 
     # ---- Execute ----
-    status_receipt = bundle_path / "logs" / "container-exit-code"
-    status_receipt.unlink(missing_ok=True)
     log_lines: list[str] = []
     log_lines.append(f"[cage] Engine: {engine}")
     log_lines.append(f"[cage] Image:  {img}")
@@ -805,14 +816,26 @@ def execute_inside_container(
         log_lines.append(f"[cage] Module cache: {module_cache['cacheDir']} mounted at {module_cache['containerDir']}")
     log_lines.append("")
 
+    cancellation = None
     try:
         for line in log_lines:
             print(line, file=sys.stderr, flush=True)
-        result = _run_container_command(cmd, timeout=timeout)
-        if result.returncode == 0 and manifest.runtime.provider == "wine-arm64ec":
+        with tempfile.TemporaryDirectory(prefix="cage-build-") as temporary:
+            cidfile = Path(temporary) / "container-id"
+            try:
+                result = _run_container_command([*cmd[:-1], "--cidfile", str(cidfile), cmd[-1]], timeout=timeout)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                cancellation = cancel_container(engine, cidfile)
+                raise
+        try:
+            task_exit_code = read_status(host_bundle / "logs", execution_id, filename=status_filename)
+        except (OSError, ValueError):
+            task_exit_code = None
+        exit_code = result.returncode or (1 if task_exit_code is None else task_exit_code)
+        if exit_code == 0 and manifest.runtime.provider == "wine-arm64ec":
             from runtime.arm64ec import seal_native_bundle
             seal_native_bundle(bundle_path, manifest, img)
-        elif result.returncode == 0 and managed_wine:
+        elif exit_code == 0 and managed_wine:
             from artifact.desktop import normalize_seed
             normalize_seed(bundle_path / 'prefix')
         log_lines.append(result.stdout or "")
@@ -822,27 +845,20 @@ def execute_inside_container(
         log_text = "\n".join(log_lines)
         (bundle_path / "logs" / "build.log").write_text(log_text, encoding="utf-8")
 
-        if status_receipt.is_file():
-            try:
-                exit_code = int(status_receipt.read_text(encoding="utf-8").strip())
-            except ValueError:
-                exit_code = result.returncode
-            status_receipt.unlink(missing_ok=True)
-        else:
-            exit_code = result.returncode
-        container_success = exit_code == 0
         prefix_size = None
         prefix_file_count = None
         runnable = False
         error: str | None = None
 
-        if not container_success:
+        if result.returncode or task_exit_code:
             success = False
             state = "build-failed"
-            error = f"container exited with code {exit_code}"
+            error = (f"container exited with code {result.returncode}" if result.returncode
+                     else f"build task exited with code {task_exit_code}")
             materialized_prefix = False
         else:
-            host_evidence_ok = _write_host_chocolatey_package_evidence(manifest, bundle_path)
+            host_evidence_ok = (task_exit_code is None
+                                or _write_host_chocolatey_package_evidence(manifest, bundle_path))
             prefix_verification = verify_prefix_materialization(bundle_path)
             checks = list(prefix_verification.get("checks") or [])
             has_default_launch = manifest.launch is not None
@@ -851,6 +867,8 @@ def execute_inside_container(
                 if check.get("ok") is not True
                 and (check.get("id") != "launch-executable" or has_default_launch)
             ]
+            if task_exit_code is None:
+                failed_checks.append({"message": "container ended without a fresh valid Cage build task status"})
             if not host_evidence_ok:
                 failed_checks.append({
                     "id": "host-chocolatey-package-evidence",
@@ -859,7 +877,7 @@ def execute_inside_container(
                 })
             from artifact.linux_state import declared_outputs, linux_state_identity
             linux_outputs = declared_outputs(bundle_path)
-            if linux_outputs:
+            if linux_outputs and task_exit_code is not None:
                 graph = json.loads((bundle_path / "metadata/graph.json").read_text(encoding="utf-8"))
                 base_image = graph["runnerRuntime"]["image"]
                 if img != base_image:
@@ -927,6 +945,9 @@ def execute_inside_container(
             error=error,
             runner_cache=runner_cache,
             module_cache=module_cache,
+            execution_id=execution_id,
+            container_exit_code=result.returncode,
+            task_exit_code=task_exit_code,
         )
 
     except FileNotFoundError:
@@ -952,11 +973,18 @@ def execute_inside_container(
             module_cache=module_cache,
         )
 
-    except subprocess.TimeoutExpired as exc:
-        if exc.output:
+    except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
+        if isinstance(exc, subprocess.TimeoutExpired) and exc.output:
             output = exc.output.decode("utf-8", errors="replace") if isinstance(exc.output, bytes) else str(exc.output)
             log_lines.append(output)
-        error = f"Build timed out after {timeout}s."
+        error = (f"Build timed out after {timeout}s" if isinstance(exc, subprocess.TimeoutExpired)
+                 else "Build interrupted")
+        if cancellation:
+            error += f" ({cancellation})"
+        try:
+            task_exit_code = read_status(host_bundle / "logs", execution_id, filename=status_filename)
+        except (OSError, ValueError):
+            task_exit_code = None
         log_lines.append(error)
         log_text = "\n".join(log_lines)
         (bundle_path / "logs" / "build.log").write_text(log_text, encoding="utf-8")
@@ -967,6 +995,8 @@ def execute_inside_container(
             error=error,
             log_excerpt=(log_text[-1000:] if log_text else None),
         )
+        if isinstance(exc, KeyboardInterrupt):
+            raise
         return BuildResult(
             success=False, bundle_path=str(host_bundle),
             runtime_provider=manifest.runtime.provider,
@@ -975,6 +1005,8 @@ def execute_inside_container(
             error=error,
             runner_cache=runner_cache,
             module_cache=module_cache,
+            execution_id=execution_id,
+            task_exit_code=task_exit_code,
         )
 
     except subprocess.CalledProcessError as exc:

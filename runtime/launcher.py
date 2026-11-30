@@ -26,7 +26,7 @@ from container.manager import normalize_engine
 from core.compatibility import compatibility_environment
 from core.windows_paths import validate_component
 from runtime.runner_cache import DEFAULT_CACHE_DIR, diagnose_runner
-from runtime.task_status import STATUS_MOUNT, read_regular, read_status, wrap_script
+from runtime.task_status import STATUS_MOUNT, cancel_container, read_status, wrap_script
 
 RUN_PLAN_SCHEMA_VERSION = "cage.run-plan/v0"
 RUN_RESULT_SCHEMA_VERSION = "cage.run-result/v0"
@@ -374,6 +374,7 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
         except (OSError, ValueError) as error:
             raise RunError(f"could not create receipt output: {error}") from error
     task_code = None
+    cancellation = None
     try:
         with ExitStack() as stack:
             actual_argv = argv
@@ -400,7 +401,7 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
                         task_code = read_status(status_directory, execution_id)
                     except (OSError, ValueError):
                         task_code = None
-                    _remove_timed_out_container(container["engine"], cidfile)
+                    cancellation = cancel_container(container["engine"], cidfile)
                 raise
             if execution_id:
                 try:
@@ -453,18 +454,8 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
             **({"executionId": execution_id, "containerExitCode": None, "taskExitCode": task_code}
                if execution_id else {}),
             **(application_streams(output) if receipt else {}),
+            **({"cancellation": cancellation} if cancellation else {}),
         }
-
-
-def _remove_timed_out_container(engine: str, cidfile: Path) -> None:
-    """Cancel only the container created by this invocation."""
-    try:
-        container_id = read_regular(cidfile, 65).strip().decode("ascii")
-        if re.fullmatch(r"[a-f0-9]{64}", container_id):
-            subprocess.run([engine, "rm", "--force", container_id], capture_output=True,
-                           timeout=15, check=False)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        pass
 
 
 

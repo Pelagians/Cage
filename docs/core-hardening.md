@@ -68,10 +68,12 @@ the prefix architecture. Bundle verification repeats the registry check; a
 previously sealed directory missing required hives must be rebuilt from its
 inputs.
 
-Universal headless tasks require a fresh execution status. Use `--bounded`
+Container builds and universal headless tasks require fresh execution statuses. Use `--bounded`
 to request the same behavior for a Selkies launch. A bounded run defaults to
 600 seconds; `--timeout` selects a different limit. On timeout, the result
 distinguishes an observed task exit from an unfinished container session.
+Cage attempts a bounded stop and falls back to removal of only the container
+identified by the current invocation.
 For exact output checks on disposable Wine prefixes:
 
 ```sh
@@ -149,7 +151,7 @@ fresh-prefix or managed application execution.
 
 | Milestone | Qualification boundary | Remaining work and owner |
 | --- | --- | --- |
-| I. Core consolidation | Portable, non-proprietary regression fixtures for build, run and seal | Cage: finish build-status/cleanup, checkpoint and import auditing, persisted case-sensitive policy and rootless storage qualification. Pelagian Shell: publish an atomic authenticated client-session handoff for newly built carriers. Wine/Shell: qualify the i386 XComposite closure and diagnose rendering/resize independently. |
+| I. Core consolidation | Portable, non-proprietary regression fixtures for build, run and seal | Cage: qualify interrupted-build durability, checkpoint and import auditing, persisted case-sensitive policy and rootless storage. Pelagian Shell: publish an atomic client-session handoff for newly built carriers. Wine/Shell: qualify the i386 XComposite closure and diagnose rendering/resize independently. |
 | II. Runtime ecosystem | Explicit candidates with immutable producer, runtime and foundation identities | Cage: wire verified assets, Wine Development and Soda candidate production, exact-channel resolution, per-capability evidence and promotion. CFW: qualify an independently produced foundation against each applicable candidate. Raven is a distinct Linux backend requiring its own lifecycle and state adapter. |
 | III. Application portability | Separate qualified state and lifecycle for each export | Cage: integrate PR #24, extend single-entrypoint/single-active-lock restrictions only after native proof, and qualify signing, notarization, relocation, updates and rollback. Keep macOS ordinary host access distinct from container isolation. Shell/Wine/desktop portals own compositor, clipboard and Win32 dialog integration at their respective boundaries. |
 | IV. Continuous compatibility | Generated public results from pinned runtime and recipe work | Cage owns recipe tiers, machine-readable evidence, publishing and retention; per-capability statuses, dates and CI run references must represent individual results. CFW and Shell return independent producer evidence. |

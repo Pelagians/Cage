@@ -1,12 +1,21 @@
 """Test helpers for constructing truthfully runnable Cage bundles."""
 from __future__ import annotations
 
+import base64
 import json
+import re
 import shutil
 from pathlib import Path
 
 from artifact.bundle import update_bundle_execution_metadata
 from core.windows_paths import prefix_target
+
+
+def record_successful_build_task(bundle: Path, argv: list[str]) -> None:
+    """Record the exact status that the normal build wrapper would publish."""
+    encoded = next(arg.partition("=")[2] for arg in argv if arg.startswith("CAGE_BUILD_SCRIPT_B64="))
+    execution_id = re.search(r"CAGE_EXECUTION_ID=([a-f0-9]{32})", base64.b64decode(encoded).decode())[1]
+    (bundle / "logs" / f"build-task-{execution_id}.status").write_text(f"{execution_id} 0\n")
 
 
 def materialize_runnable_prefix(

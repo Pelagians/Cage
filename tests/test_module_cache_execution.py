@@ -13,7 +13,7 @@ from builder.executor import execute_inside_container
 from cage.cli import build_parser
 from compat.evidence import run_compat_test
 from core.manifest import Manifest
-from tests.bundle_fixtures import materialize_runnable_prefix
+from tests.bundle_fixtures import materialize_runnable_prefix, record_successful_build_task
 
 
 MANIFEST = {
@@ -39,11 +39,12 @@ class ModuleCacheExecutionTests(unittest.TestCase):
                 stdout = "container ok"
                 stderr = ""
 
-            def fake_run(*_args, **_kwargs):
+            def fake_run(argv, **_kwargs):
                 materialize_runnable_prefix(
                     bundle,
                     entrypoint=MANIFEST["launch"]["entrypoint"],
                 )
+                record_successful_build_task(bundle, argv)
                 return Completed()
 
             runtime_image = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
