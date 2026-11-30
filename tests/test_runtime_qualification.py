@@ -10,8 +10,8 @@ from core.modules.chocolatey import DEFAULT_CFW_RUNTIME_ARTIFACT
 from runtime.providers import resolve_manifest_runtime, resolve_runtime
 from runtime.release_candidate import LOCK_SCHEMA, identity, select, write_json
 from runtime.release_discovery import SCHEMA as DISCOVERY
-from runtime.release_publish import compare, gate, version_key
-from runtime.release_report import CFW, REQUIRED, SCHEMA
+from runtime.release_publish import compare, gate, promote, version_key
+from runtime.release_report import CFW, REQUIRED, SCHEMA, markdown
 
 
 IMAGE = "ghcr.io/pelagians/cage-wine@sha256:" + "f" * 64
@@ -41,6 +41,26 @@ def test_soda_uses_its_own_channel_and_numeric_release_order():
     assert version_key("11.0-10") > version_key("11.0-9")
     with pytest.raises(ManifestError, match="unsupported runtime version"):
         Manifest.from_dict(recipe(version="11.0-10", channel="development"))
+    experimental = Manifest.from_dict(recipe(version="11.0-39", channel="soda-experimental"))
+    assert resolve_runtime(experimental.runtime).family == "soda-experimental"
+
+
+def test_existing_catalog_alias_does_not_follow_qualified_channels():
+    manifest = Manifest.from_dict(recipe(version="latest", image=None, channel=None))
+    binding = resolve_runtime(manifest.runtime)
+    assert binding.requested_version == "latest"
+    assert binding.version == "11.0"
+    assert binding.oci_image == "ghcr.io/pelagians/cage-wine:11.0"
+
+
+def test_compatibility_markdown_does_not_imply_untested_capabilities_passed():
+    report = {"source": {"family": "soda", "version": "11.0-10"}, "capabilities": {
+        "cfw": {"status": "UNSUPPORTED", "owner": "CFW", "detail": "No provider target"},
+        "graphicsInteraction": {"status": "NOT TESTED", "owner": "Cage | Shell", "detail": "No observation"},
+    }}
+    rendered = markdown(report)
+    assert "| cfw | UNSUPPORTED | CFW |" in rendered
+    assert r"| graphicsInteraction | NOT TESTED | Cage \| Shell |" in rendered
 
 
 def test_development_cfw_requires_the_same_exact_wine_version_and_image(tmp_path):
@@ -103,6 +123,12 @@ def test_publish_requires_exact_qualified_manifest_but_cfw_failure_is_independen
     assert compare(failed_resolution, previous)["regressions"] == ["build"]
     with pytest.raises(ValueError, match="checkout"):
         gate(tmp_path, "a" * 40)
+    write_json(tmp_path / "acquisition.json", {
+        "candidateId": record["candidateId"], "manifest": "sha256:" + "a" * 64,
+        "configId": record["configId"], "status": "PASS",
+    })
+    with pytest.raises(ValueError, match="acquisition receipt"):
+        promote(tmp_path, REVISION)
     tampered = json.loads((tmp_path / "qualification.json").read_text())
     tampered["capabilities"]["pe32"]["status"] = "NOT TESTED"
     write_json(tmp_path / "qualification.json", tampered)

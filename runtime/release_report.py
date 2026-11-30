@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import sys
 
 from runtime.release_candidate import digest, write_json
@@ -13,7 +14,33 @@ SCHEMA = "cage.runtime-qualification/v1"
 CORE = ("coreExecution", "pe32", "amd64", "filesystem", "persistence", "receipts", "isolation", "lifecycle")
 CFW = ("cfw", "cfwPowerShell", "cfwSynchroX86", "cfwSynchroX64", "cfwChocolatey",
        "cfwFoundation", "cfwApplication")
+GRAPHICS = {
+    "graphicsStartup": "Shell sockets and decoded viewer frames",
+    "graphicsReadiness": "Live Notepad view and strict Shell geometry check",
+    "graphicsInteraction": "Requires an input event and application-observable response",
+    "graphicsShutdown": "Bounded engine stop and clean Shell shutdown evidence",
+}
 REQUIRED = ("build", "oci", *CORE, "mono")
+
+
+def markdown(report: dict) -> str:
+    def cell(value: object) -> str:
+        return re.sub(r"\s+", " ", str(value)).replace("|", "\\|").replace("<", "&lt;").replace(">", "&gt;")
+
+    source = report["source"]
+    title = f"# {cell(source['family'])} {cell(source.get('version', ''))} qualification"
+    lines = [title.rstrip(), "", "| Capability | Status | Owner | Evidence |", "|---|---|---|---|"]
+    for name, result in sorted(report["capabilities"].items()):
+        lines.append("| " + " | ".join(cell(value) for value in
+                                       (name, result["status"], result["owner"], result["detail"])) + " |")
+    for field in ("cageRevision", "candidateId", "manifest", "configId", "archiveSha256", "publishedImage"):
+        if report.get(field):
+            lines.extend(("", f"**{field}:** `{cell(report[field])}`"))
+    comparison = report.get("regressionComparison")
+    if comparison and "regressions" in comparison:
+        lines.extend(("", "Required regressions: " + (", ".join(comparison["regressions"]) or "none"),
+                      "CFW regressions: " + (", ".join(comparison["cfwRegressions"]) or "none")))
+    return "\n".join(lines) + "\n"
 
 
 def outcome(status: str, owner: str, detail: str) -> dict:
@@ -22,9 +49,11 @@ def outcome(status: str, owner: str, detail: str) -> dict:
 
 def empty_capabilities() -> dict:
     capabilities = {key: outcome("NOT TESTED", "Cage", "No independent evidence in this run")
-                    for key in (*CAPABILITIES, *REQUIRED, *CFW)}
+                    for key in (*CAPABILITIES, *REQUIRED, *CFW, *GRAPHICS)}
     for key in CFW:
         capabilities[key] = outcome("NOT TESTED", "CFW", "Requires separate producer qualification")
+    for key, detail in GRAPHICS.items():
+        capabilities[key] = outcome("NOT TESTED", "Pelagian Shell / Cage", detail)
     return capabilities
 
 
@@ -72,6 +101,20 @@ def report(directory: Path, oci_code: int, core_code: int, mono_code: int) -> di
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "markdown":
+        print(markdown(json.loads(Path(sys.argv[2]).read_text())), end="")
+        raise SystemExit(0)
+    if sys.argv[1] == "graphics":
+        path = Path(sys.argv[2])
+        result = json.loads(path.read_text())
+        evidence = Path(sys.argv[3])
+        if evidence.is_file():
+            for phase, status in (line.split("\t") for line in evidence.read_text().splitlines()):
+                if phase not in GRAPHICS or status not in {"PASS", "FAIL"}:
+                    raise ValueError("unrecognized graphics observation")
+                result["capabilities"][phase] = outcome(status, "Pelagian Shell / Cage", GRAPHICS[phase])
+        write_json(path, result)
+        raise SystemExit(0)
     if sys.argv[1] == "failure":
         directory = Path(sys.argv[2])
         result = build_failure(directory, *sys.argv[3:])

@@ -10,6 +10,7 @@ snapshot="$(jq -er .debianSnapshot "$candidate/inputs.json")"
 snapshot_hash="$(jq -er .debianInReleaseSha256 "$candidate/inputs.json")"
 mapfile -t packages < <(jq -er '.debianPackages[]' "$candidate/inputs.json")
 version="$(jq -er .source.version "$candidate/inputs.json")"
+tag="$(jq -er .source.tag "$candidate/inputs.json")"
 revision="$(jq -er .source.sourceRevision "$candidate/inputs.json")"
 format="$(jq -er .format "$candidate/inputs.json")"
 test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
@@ -28,6 +29,7 @@ id="$(jq -er .id "$candidate/candidate.json")"
 timeout 25m podman build --pull=never --format oci --network none --http-proxy=false \
     --build-arg "BASE_IMAGE=$base" --build-arg "CANDIDATE_ID=$id" \
     --build-arg "SOURCE_REVISION=$revision" --build-arg "WINE_VERSION=$version" \
+    --build-arg "UPSTREAM_TAG=$tag" \
     --build-arg "PRODUCER_FORMAT=$format" --build-arg "INSTALL_PACKAGES=${packages[*]}" \
     --iidfile "$candidate/config-id" "$candidate/context"
 image="$(cat "$candidate/config-id")"

@@ -120,7 +120,8 @@ def get_provider(provider: str) -> dict[str, Any] | None:
 
 def is_release_candidate(provider: str, version: str, channel: str | None, image: str | None) -> bool:
     """Explicit opt-in to a digest-pinned release outside the bundled catalog."""
-    versions = {"development": r"[0-9]+\.[1-9][0-9]*", "soda": r"[0-9]+\.[0-9]+-[0-9]+"}
+    soda = r"[0-9]+\.[0-9]+-[0-9]+"
+    versions = {"development": r"[0-9]+\.[1-9][0-9]*", "soda": soda, "soda-experimental": soda}
     return (provider == "wine" and channel in versions
             and re.fullmatch(versions[channel], version) is not None
             and re.fullmatch(r"ghcr\.io/pelagians/cage-wine@sha256:[a-f0-9]{64}", image or "") is not None)

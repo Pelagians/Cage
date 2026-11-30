@@ -3,6 +3,7 @@ FROM ${BASE_IMAGE}
 ARG CANDIDATE_ID
 ARG SOURCE_REVISION
 ARG WINE_VERSION
+ARG UPSTREAM_TAG
 ARG BASE_IMAGE
 ARG PRODUCER_FORMAT
 ARG INSTALL_PACKAGES
@@ -33,7 +34,7 @@ RUN --mount=type=bind,source=inputs,target=/inputs,readonly \
         test "$(wine --version)" = "wine-${WINE_VERSION}" ;; \
       github-tar-xz) \
         python3 -c 'import tarfile; tarfile.open("/inputs/runner.tar.xz", "r:xz").extractall("/opt", filter="data")'; \
-        ln -s "/opt/soda-${WINE_VERSION}-x86_64" /opt/cage-wine; \
+        ln -s "/opt/${UPSTREAM_TAG}-x86_64" /opt/cage-wine; \
         /opt/cage-wine/bin/wine --version | grep -E "^wine-${WINE_VERSION%-*}([[:space:]-]|$)" ;; \
       *) exit 64 ;; \
     esac; \

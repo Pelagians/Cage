@@ -23,6 +23,12 @@
         "libxcursor1:i386", "libxi6:i386", "libxinerama1:i386", "libxrandr2:i386", "libxrender1:i386",
         "ocl-icd-libopencl1", "ocl-icd-libopencl1:i386"
       ]
+    },
+    "soda-experimental": {
+      "format": "github-tar-xz",
+      "channel": "soda-experimental",
+      "repository": "bottlesdevs/wine",
+      "dependencyPolicy": "soda"
     }
   }
 }

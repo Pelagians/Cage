@@ -134,7 +134,7 @@ def winehq_packages(policy: dict, version: str, evidence: Path, output: Path) ->
 def soda_asset(provider: dict, source: dict, evidence: Path, inputs: Path) -> dict:
     repository = provider["repository"]
     tag = source["tag"]
-    if not re.fullmatch(r"soda-\d+\.\d+-\d+", tag):
+    if not re.fullmatch(r"soda-\d+\.\d+-\d+(?:-experimental)?", tag):
         raise ValueError("invalid Soda release tag")
     meta = evidence / "github-release.json"
     fetch(f"https://api.github.com/repos/{repository}/releases/tags/{tag}", meta, limit=512_000)
@@ -186,7 +186,8 @@ def prepare(discovery: Path, destination: Path, family: str, cage_revision: str)
     inputs.mkdir(parents=True)
     evidence = destination / "metadata"
     evidence.mkdir(mode=0o700)
-    package_names = policy["debianPackages"] + provider.get("debianPackages", [])
+    dependency_policy = policy["producers"][provider.get("dependencyPolicy", family)]
+    package_names = policy["debianPackages"] + dependency_policy.get("debianPackages", [])
     if provider["format"] == "winehq-deb":
         packages = winehq_packages(policy, source["version"], evidence / "winehq", inputs / "wine")
         source_file = fetch(f"https://raw.githubusercontent.com/wine-mirror/wine/{revision}/dlls/appwiz.cpl/addons.c",

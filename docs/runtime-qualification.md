@@ -89,11 +89,16 @@ and `NOT TESTED`. A failed grouped core fixture does not give its other
 capabilities an inferred pass. Browser rendering, native graphics, ARM64,
 desktop exports and migrations need their own qualification.
 
-Only the publication job has registry and repository write privileges; it
-verifies the same OCI bytes again and never loads or executes the image. It
+Only the publication and promotion jobs have registry and repository write
+privileges. Publication verifies the same OCI bytes again without loading
+or executing the image. It
 publishes the content-locked candidate tag and a GitHub release record keyed
-by OCI manifest digest. It compares the previous qualified channel record and
-does not move a channel backwards or promote a required runtime regression.
+by OCI manifest digest. A separate read-only worker pulls via an installed
+Cage build in an empty Podman store and compares the manifest, config and
+ordered layer content identities. Promotion requires that receipt and the
+previous qualified channel comparison. A channel never moves backwards or
+promotes a required runtime regression. The release includes both JSON and
+Markdown reports.
 CFW regressions are reported independently. Discovery deduplicates against
 the source and qualification-input identities of completed releases. A
 lock or test change can produce a new candidate for the same upstream tag.

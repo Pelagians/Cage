@@ -65,5 +65,10 @@ if timeout 20m "$cli" build "$evidence/cfw-7zip.cage.json" --engine podman --wor
       "$evidence/cfw-run.json" >/dev/null; then
     python3 -m runtime.release_cfw record "$candidate" application PASS '7-Zip archive creation, validation and exact receipt'
 else
-    python3 -m runtime.release_cfw record "$candidate" application FAIL 'Cage CFW workload failed; see cfw-build and cfw-run evidence'
+    status=FAIL
+    if jq -e '.execution.containerExitCode == 125 and .execution.taskExitCode == null' \
+         "$evidence/cfw-build.json" >/dev/null 2>&1; then
+        status='INFRASTRUCTURE FAILURE'
+    fi
+    python3 -m runtime.release_cfw record "$candidate" application "$status" 'Cage CFW workload failed; see cfw-build and cfw-run evidence'
 fi

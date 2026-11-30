@@ -9,8 +9,9 @@ CAGE_ISOLATED_STORE="$(realpath -m "${CAGE_QUALIFICATION_STORE:-$candidate/quali
 export CAGE_ISOLATED_STORE
 mkdir "$CAGE_ISOLATED_STORE" "$evidence/bin"
 real_podman="$(command -v podman)"
-printf '#!/bin/bash\nexec %q --root "$CAGE_ISOLATED_STORE/graph" --runroot "$CAGE_ISOLATED_STORE/run" --storage-driver overlay "$@"\n' \
-    "$real_podman" > "$evidence/bin/podman"
+printf '[network]\ndefault_rootless_network_cmd="slirp4netns"\n' > "$evidence/containers.conf"
+printf '#!/bin/bash\nexport CONTAINERS_CONF_OVERRIDE=%q\nexec %q --root "$CAGE_ISOLATED_STORE/graph" --runroot "$CAGE_ISOLATED_STORE/run" --storage-driver overlay "$@"\n' \
+    "$evidence/containers.conf" "$real_podman" > "$evidence/bin/podman"
 chmod 0755 "$evidence/bin/podman"
 export PATH="$evidence/bin:$PATH"
 export CONTAINER_ENGINE=podman

@@ -10,11 +10,11 @@ import sys
 
 from container.oci_transport import verify_archive
 from runtime.release_candidate import LOCK_SCHEMA, identity, write_json
-from runtime.release_report import CFW, REQUIRED, SCHEMA
+from runtime.release_report import CFW, REQUIRED, SCHEMA, markdown
 
 
 REPOSITORY = "ghcr.io/pelagians/cage-wine"
-CHANNELS = {"wine-development": "development", "soda": "soda"}
+CHANNELS = {"wine-development": "development", "soda": "soda", "soda-experimental": "soda-experimental"}
 
 
 def version_key(version: str) -> tuple[int, ...]:
@@ -98,10 +98,9 @@ def publish(directory: Path, revision: str, workflow_run: str) -> None:
     channel_name = CHANNELS[source["family"]]
     digest = report["manifest"]
     exact = f"{REPOSITORY}@{digest}"
-    candidate = f"{REPOSITORY}:candidate-{definition['id']}"
-    channel = f"{REPOSITORY}:qualified-{channel_name}"
-    old, previous = channel_baseline(source["family"])
-    report["regressionComparison"] = comparison = compare(report, previous)
+    candidate = f"{REPOSITORY}:candidate-{definition['id'][:24]}-{digest.removeprefix('sha256:')}"
+    _, previous = channel_baseline(source["family"])
+    report["regressionComparison"] = compare(report, previous)
     report["publishedImage"] = exact
     report["recipeRuntime"] = {"provider": "wine", "channel": channel_name,
                                "version": source["version"], "image": exact}
@@ -118,13 +117,15 @@ def publish(directory: Path, revision: str, workflow_run: str) -> None:
     if not installed or installed[0] != digest or installed[1]["config"]["digest"] != report["configId"]:
         raise ValueError("registry does not serve the exact qualified config and manifest")
     write_json(directory / "qualification.json", report)
+    (directory / "qualification.md").write_text(markdown(report), encoding="utf-8")
     tag = "wine-oci-" + digest.removeprefix("sha256:")
     released = subprocess.run(["gh", "release", "view", tag], capture_output=True, text=True, timeout=60)
     if released.returncode:
         if "release not found" not in released.stderr.lower():
             raise RuntimeError(released.stderr.strip())
         subprocess.run(["gh", "release", "create", tag, str(directory / "candidate.json"),
-                        str(directory / "qualification.json"), "--target", revision,
+                        str(directory / "qualification.json"), str(directory / "qualification.md"),
+                        str(directory / "oci.json"), "--target", revision,
                         "--title", f"{source['family']} {source['version']} qualification",
                         "--notes", f"Qualified plain Wine carrier: `{exact}`", "--latest=false", "--prerelease"],
                        check=True, timeout=120)
@@ -133,12 +134,39 @@ def publish(directory: Path, revision: str, workflow_run: str) -> None:
         if not eligible(prior_record) or any(
                 prior_record[key] != report[key] for key in ("manifest", "configId", "candidateId", "publishedImage")):
             raise ValueError("published qualification record does not bind the candidate")
+
+
+def promote(directory: Path, revision: str) -> None:
+    report = json.loads((directory / "qualification.json").read_text())
+    receipt = json.loads((directory / "acquisition.json").read_text())
+    if (not eligible(report) or report["cageRevision"] != revision
+            or receipt != {"candidateId": report["candidateId"], "manifest": report["manifest"],
+                           "configId": report["configId"], "status": "PASS"}):
+        raise ValueError("publication lacks an exact clean-store acquisition receipt")
+    digest = report["manifest"]
+    exact = f"{REPOSITORY}@{digest}"
+    if report["publishedImage"] != exact:
+        raise ValueError("qualification report does not bind the public image")
+    live = registry_manifest(exact)
+    if not live or live[0] != digest or live[1]["config"]["digest"] != report["configId"]:
+        raise ValueError("exact candidate no longer resolves in the registry")
+    family = report["source"]["family"]
+    old, previous = channel_baseline(family)
+    comparison = compare(report, previous)
     if not comparison["olderVersion"] and not comparison["regressions"] and old != digest:
+        channel = f"{REPOSITORY}:qualified-{CHANNELS[family]}"
         subprocess.run(["skopeo", "copy", "--preserve-digests", "docker://" + exact, "docker://" + channel],
                        check=True, timeout=900)
         promoted = registry_manifest(channel)
         if not promoted or promoted[0] != digest:
             raise ValueError("qualified channel did not resolve to the verified digest")
+    tag = "wine-oci-" + digest.removeprefix("sha256:")
+    release = json.loads(subprocess.check_output(
+        ["gh", "release", "view", tag, "--json", "assets"], timeout=60,
+    ))
+    if not any(asset["name"] == "acquisition.json" for asset in release["assets"]):
+        subprocess.run(["gh", "release", "upload", tag, str(directory / "acquisition.json")],
+                       check=True, timeout=120)
 
 
 if __name__ == "__main__":
@@ -154,6 +182,9 @@ if __name__ == "__main__":
             print(f"Could not read previous qualified channel record: {error}", file=sys.stderr)
             record["regressionComparison"] = {"status": "INFRASTRUCTURE FAILURE"}
         write_json(path, record)
+        raise SystemExit(0)
+    if sys.argv[1] == "promote":
+        promote(Path(sys.argv[2]), sys.argv[3])
         raise SystemExit(0)
     if sys.argv[1] != "publish":
         raise SystemExit("expected publish or eligible")

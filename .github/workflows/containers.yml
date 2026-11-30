@@ -32,6 +32,11 @@ on:
         required: false
         default: false
         type: boolean
+      include_experimental:
+        description: Include Soda Experimental in this qualification run
+        required: false
+        default: false
+        type: boolean
       candidate_provider:
         description: Catalog provider to publish under an immutable candidate tag
         required: false
@@ -52,7 +57,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io/pelagians
-  CFW_CANDIDATE_REVISION: 60b58a2ea779c82c9230318b39051fc8ed10d521
+  CFW_CANDIDATE_REVISION: c5f33726237bc382c29fbdd2ac637c7c136cb31a
 
 jobs:
   discover:
@@ -97,18 +102,23 @@ jobs:
         id: select
         env:
           GH_TOKEN: ${{ github.token }}
+          INCLUDE_EXPERIMENTAL: ${{ inputs.include_experimental }}
         run: |
           set -euo pipefail
           : > "$RUNNER_TEMP/completed-keys"
           if gh release list --limit 40 --json tagName --jq '.[].tagName | select(startswith("wine-oci-"))' > "$RUNNER_TEMP/releases"; then
             while IFS= read -r release; do
+              gh release download "$release" --pattern acquisition.json --output - |
+                jq -e '.status == "PASS"' >/dev/null || continue
               gh release download "$release" --pattern qualification.json --output - \
                 | jq -r 'select(.publishedImage != null and .capabilities.mono.status == "PASS") | .selectionKey // empty' \
                 >> "$RUNNER_TEMP/completed-keys" || true
             done < "$RUNNER_TEMP/releases"
           fi
           wanted=()
-          for family in wine-development soda; do
+          selected=(wine-development soda)
+          if [[ "$INCLUDE_EXPERIMENTAL" == true ]]; then selected+=(soda-experimental); fi
+          for family in "${selected[@]}"; do
             key="$(python3 -m runtime.release_candidate select "$RUNNER_TEMP/runtime-discovery.json" "$family" "$GITHUB_SHA")"
             if ! grep -Fxq "$key" "$RUNNER_TEMP/completed-keys"; then
               wanted+=("$family")
@@ -233,6 +243,20 @@ jobs:
           else
             python3 -m runtime.release_cfw record "$RUNNER_TEMP/candidate" producer UNSUPPORTED 'CFW contract has no Soda target'
           fi
+      - name: Observe hosted graphics phases independently
+        if: steps.preflight.outputs.ready == 'true'
+        run: |
+          set -Eeuo pipefail
+          candidate="$RUNNER_TEMP/candidate"
+          report="$candidate/qualification.json"
+          if [[ "$(jq -er '.capabilities.coreExecution.status' "$report")" != PASS ]]; then exit 0; fi
+          export CAGE_ISOLATED_STORE="$candidate/qualification-store"
+          export PATH="$candidate/evidence/bin:$PATH"
+          export CONTAINER_ENGINE=podman
+          export CAGE_GRAPHICS_EVIDENCE="$candidate/evidence/graphics.tsv"
+          image="ghcr.io/pelagians/cage-wine@$(jq -er .manifest "$report")"
+          timeout 450 bash tests/smoke-shell-runtime.sh "$image" > "$candidate/evidence/graphics.log" 2>&1 || true
+          python3 -m runtime.release_report graphics "$report" "$CAGE_GRAPHICS_EVIDENCE"
       - name: Report per-capability status and publication eligibility
         if: always()
         env:
@@ -276,6 +300,7 @@ jobs:
             ${{ runner.temp }}/candidate/evidence/cfw-producer/cfw-runtime-manifest.json
             ${{ runner.temp }}/candidate/evidence/cfw-producer/logs/build-stages.log
             ${{ runner.temp }}/candidate/evidence/cfw-*.json
+            ${{ runner.temp }}/candidate/evidence/graphics.tsv
           retention-days: 14
           if-no-files-found: warn
 
@@ -315,7 +340,7 @@ jobs:
           path: ${{ runner.temp }}/qualified
       - name: Install OCI copy tool
         run: sudo apt-get update -q && sudo apt-get install -y skopeo
-      - name: Compare, publish and promote the exact qualified manifest
+      - name: Compare and stage the exact qualified manifest
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -329,6 +354,88 @@ jobs:
           fi
           printf '%s' "$GH_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
           python3 -m runtime.release_publish publish "$RUNNER_TEMP/candidate" "$GITHUB_SHA" "$GITHUB_RUN_ID"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: staged-runtime-${{ matrix.family }}
+          path: |
+            ${{ runner.temp }}/candidate/qualification.json
+            ${{ runner.temp }}/candidate/oci.json
+          retention-days: 14
+
+  acquire-upstream:
+    needs: [discover, publish-upstream]
+    if: always() && needs.publish-upstream.result != 'skipped' && needs.discover.outputs.families != '[]' && github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        family: ${{ fromJSON(needs.discover.outputs.families) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-runtime-${{ matrix.family }}
+          path: ${{ runner.temp }}/acquired
+      - name: Pull and execute through installed Cage in an empty rootless store
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/acquired"
+          if ! python3 -m runtime.release_publish eligible "$proof/qualification.json"; then exit 0; fi
+          sudo apt-get update -q
+          sudo apt-get install -y podman uidmap fuse-overlayfs slirp4netns
+          python3 -m venv "$RUNNER_TEMP/cage-env"
+          "$RUNNER_TEMP/cage-env/bin/pip" install .
+          PATH="$RUNNER_TEMP/cage-env/bin:$PATH" bash container/runtimes/candidate/acquire.sh "$proof"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runtime-acquisition-${{ matrix.family }}
+          path: |
+            ${{ runner.temp }}/acquired/qualification.json
+            ${{ runner.temp }}/acquired/acquisition.json
+            ${{ runner.temp }}/acquired/acquisition.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  promote-upstream:
+    needs: [discover, acquire-upstream]
+    if: always() && needs.acquire-upstream.result != 'skipped' && needs.discover.outputs.families != '[]' && github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        family: ${{ fromJSON(needs.discover.outputs.families) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: runtime-acquisition-${{ matrix.family }}
+          path: ${{ runner.temp }}/acquired
+      - name: Promote an independently acquired digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/candidate-registry.json
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/acquired"
+          if ! python3 -m runtime.release_publish eligible "$proof/qualification.json"; then exit 0; fi
+          test -s "$proof/acquisition.json"
+          sudo apt-get update -q
+          sudo apt-get install -y skopeo
+          printf '%s' "$GH_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          python3 -m runtime.release_publish promote "$proof" "$GITHUB_SHA"
 
   catalog:
     if: github.event_name != 'schedule' && !inputs.qualify_upstream
