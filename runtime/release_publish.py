@@ -44,13 +44,18 @@ def gate(directory: Path, revision: str) -> tuple[dict, dict]:
             or definition["source"] != report["source"] or definition.get("selectionKey") != report["selectionKey"]
             or report["schemaVersion"] != SCHEMA):
         raise ValueError("qualification record is not bound to this definition and checkout")
-    if any(report["capabilities"][key]["status"] != "PASS" for key in REQUIRED):
+    if not eligible(report):
         raise ValueError("required runtime capabilities have not all passed")
     artifact = verify_archive(directory / "runtime.oci.tar", expected_config=report["configId"],
                               expected_sha256=report["archiveSha256"], architecture="amd64")
     if artifact["transportManifest"] != report["manifest"]:
         raise ValueError("qualification bound to a different OCI manifest")
     return {**definition, "id": candidate_id}, report
+
+
+def eligible(report: dict) -> bool:
+    return report["schemaVersion"] == SCHEMA and all(
+        report["capabilities"][key]["status"] == "PASS" for key in REQUIRED)
 
 
 def registry_manifest(reference: str) -> tuple[str, dict] | None:
@@ -66,13 +71,12 @@ def registry_manifest(reference: str) -> tuple[str, dict] | None:
 def publish(directory: Path, revision: str, workflow_run: str) -> None:
     definition, report = gate(directory, revision)
     source = definition["source"]
-    if source["family"] != "wine-development":
-        raise ValueError("candidate publication is not enabled for this producer")
+    channel_name = {"wine-development": "development", "soda": "soda"}[source["family"]]
     repository = "ghcr.io/pelagians/cage-wine"
     digest = report["manifest"]
     exact = f"{repository}@{digest}"
     candidate = f"{repository}:candidate-{definition['id']}"
-    channel = f"{repository}:qualified-development"
+    channel = f"{repository}:qualified-{channel_name}"
     old = registry_manifest(channel)
     previous = None
     if old:
@@ -85,7 +89,7 @@ def publish(directory: Path, revision: str, workflow_run: str) -> None:
             raise ValueError("current channel manifest differs from previous qualification record")
     report["regressionComparison"] = comparison = compare(report, previous)
     report["publishedImage"] = exact
-    report["recipeRuntime"] = {"provider": "wine", "channel": "development",
+    report["recipeRuntime"] = {"provider": "wine", "channel": channel_name,
                                "version": source["version"], "image": exact}
     if not workflow_run.isdecimal():
         raise ValueError("invalid workflow run identifier")
@@ -107,7 +111,7 @@ def publish(directory: Path, revision: str, workflow_run: str) -> None:
             raise RuntimeError(released.stderr.strip())
         subprocess.run(["gh", "release", "create", tag, str(directory / "candidate.json"),
                         str(directory / "qualification.json"), "--target", revision,
-                        "--title", f"Wine Development {source['version']} qualification",
+                        "--title", f"{source['family']} {source['version']} qualification",
                         "--notes", f"Qualified plain Wine carrier: `{exact}`", "--latest=false", "--prerelease"],
                        check=True, timeout=120)
     if not comparison["olderVersion"] and not comparison["regressions"] and (not old or old[0] != digest):
@@ -119,4 +123,8 @@ def publish(directory: Path, revision: str, workflow_run: str) -> None:
 
 
 if __name__ == "__main__":
-    publish(Path(sys.argv[1]), sys.argv[2], sys.argv[3])
+    if sys.argv[1] == "eligible":
+        raise SystemExit(0 if eligible(json.loads(Path(sys.argv[2]).read_text())) else 1)
+    if sys.argv[1] != "publish":
+        raise SystemExit("expected publish or eligible")
+    publish(Path(sys.argv[2]), sys.argv[3], sys.argv[4])

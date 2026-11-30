@@ -1,0 +1,95 @@
+# Automated runtime qualification
+
+`Build Cage Runtime Containers` uses its existing scheduled discovery job to
+observe upstream Git tag objects and revisions. The scheduled release pipeline
+selects the newest Wine Development and Soda observations independently. No
+catalog edit is required for an observed release or for using a qualified
+release by digest. `qualify_upstream: true` runs the same pipeline manually;
+registry and release publication are available only from Cage `main`.
+
+## Inputs and build
+
+- **Wine Development:** Cage verifies WineHQ's Debian `InRelease` signature
+  against the pinned WineHQ key, then verifies both architecture indexes and
+  the four Development package hashes from those indexes. The lock records
+  the authoritative Wine Git tag object and revision. This is a carrier made
+  from WineHQ's published binaries; Wine is not recompiled by Cage.
+- **Soda:** Cage binds Bottles' release revision, release ID, asset ID and
+  published x86_64 archive checksum. It inventories the bundled Mono MSI,
+  checks archive boundaries, and uses the same carrier builder and tests.
+- The base Pelagian Shell OCI manifest and config, Debian snapshot and signed
+  index, package names/versions/architectures/hashes, Winetricks and Mono
+  content are locked. The snapshot may need updating when upstream increases
+  a Linux dependency; a failed resolution is recorded instead of substituting
+  another dependency source. Package archives are staged before the carrier
+  build, which has networking disabled. `candidate.json` records the build
+  revision, input identity, platform and all resolved files.
+
+The qualification worker starts with a separate empty rootless Podman store.
+It verifies the OCI archive and compares the installed config, manifest and
+uncompressed layer identities. The core fixture covers two genuine PE
+architectures, Windows ordinal path resolution, persisted registry state,
+individual read-only grants, receipt bytes, independent task/container exit
+codes, and clean build and launch completion. The Mono fixture runs on a
+fresh offline prefix with Gecko suppressed. It relies on normal Wineboot
+addon behavior and executes a compiled .NET Framework probe under Mono.
+
+Wine Development's CFW job executes CFW's separately pinned, producer-owned
+build against the exact OCI manifest. Cage verifies the prepared foundation
+manifest, archive and evidence; records PowerShell, both Synchro architectures
+and Chocolatey separately; and adopts the foundation to run the existing
+public 7-Zip archive workload. Its CFW result cannot veto a plain runtime
+release. Soda's CFW target is unsupported by the current CFW producer.
+
+## Reports and publication
+
+Workflow artifacts contain `candidate.json`, `oci.json` and
+`qualification.json`, plus the build, import and test evidence. Capability
+records distinguish `PASS`, `FAIL`, `INFRASTRUCTURE FAILURE`, `UNSUPPORTED`
+and `NOT TESTED`. A failed grouped core fixture does not give its other
+capabilities an inferred pass. Browser rendering, native graphics, ARM64,
+desktop exports and migrations need their own qualification.
+
+Only the publication job has registry and repository write privileges; it
+verifies the same OCI bytes again and never loads or executes the image. It
+publishes the content-locked candidate tag and a GitHub release record keyed
+by OCI manifest digest. It compares the previous qualified channel record and
+does not move a channel backwards or promote a required runtime regression.
+CFW regressions are reported independently. Discovery deduplicates against
+the source and qualification-input identities of completed releases. A
+lock or test change can produce a new candidate for the same upstream tag.
+
+Use the `recipeRuntime` block of a published report to opt in. For example:
+
+```json
+{
+  "provider": "wine",
+  "version": "11.23",
+  "channel": "development",
+  "image": "ghcr.io/pelagians/cage-wine@sha256:<manifest-digest>"
+}
+```
+
+Use `channel: "soda"` for a matching Soda version and digest. Existing
+bundles and production runtime aliases do not follow either qualified
+channel.
+
+## Reproduction
+
+Use a disposable AMD64 Linux worker with rootless Podman, `jq`, GnuPG, an
+installed Cage wheel, and `mcs`. Set `CAGE_CLI` for an alternate Cage
+executable. Have enough local storage for a build graph, a separate clean
+graph, staging archives and Windows prefixes.
+
+```sh
+cage runners discover > discovery.json
+python3 -m runtime.release_candidate prepare discovery.json ./candidate wine-development "$(git rev-parse HEAD)"
+bash container/runtimes/candidate/build.sh ./candidate
+bash container/runtimes/candidate/qualify.sh ./candidate
+bash container/runtimes/candidate/qualify-cfw.sh ./candidate /path/to/pinned/CFW
+```
+
+Run the same first three commands with the `soda` family to exercise Soda.
+The CFW step requires the pinned producer checkout and the AMD64 MinGW
+compiler. Keep candidate workers separate from registry credentials and
+unrelated application state.

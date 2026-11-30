@@ -62,7 +62,7 @@ jobs:
       group: cage-runtime-release-discovery
       cancel-in-progress: false
     outputs:
-      build: ${{ steps.select.outputs.build }}
+      families: ${{ steps.select.outputs.families }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -92,25 +92,37 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          key="$(python3 -m runtime.release_candidate select "$RUNNER_TEMP/runtime-discovery.json" wine-development "$GITHUB_SHA")"
+          : > "$RUNNER_TEMP/completed-keys"
           if gh release list --limit 40 --json tagName --jq '.[].tagName | select(startswith("wine-oci-"))' > "$RUNNER_TEMP/releases"; then
             while IFS= read -r release; do
-              if gh release download "$release" --pattern qualification.json --output - \
-                    | jq -e --arg key "$key" '.selectionKey == $key and .publishedImage != null and .capabilities.mono.status == "PASS"'; then
-                echo 'build=false' >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
+              gh release download "$release" --pattern qualification.json --output - \
+                | jq -r 'select(.publishedImage != null and .capabilities.mono.status == "PASS") | .selectionKey // empty' \
+                >> "$RUNNER_TEMP/completed-keys" || true
             done < "$RUNNER_TEMP/releases"
           fi
-          echo 'build=true' >> "$GITHUB_OUTPUT"
+          wanted=()
+          for family in wine-development soda; do
+            key="$(python3 -m runtime.release_candidate select "$RUNNER_TEMP/runtime-discovery.json" "$family" "$GITHUB_SHA")"
+            if ! grep -Fxq "$key" "$RUNNER_TEMP/completed-keys"; then
+              wanted+=("$family")
+            fi
+          done
+          families="$(jq -cn '$ARGS.positional' --args "${wanted[@]}")"
+          echo "families=$families" >> "$GITHUB_OUTPUT"
 
   build-upstream:
     needs: discover
-    if: needs.discover.outputs.build == 'true'
+    if: needs.discover.outputs.families != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 70
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        family: ${{ fromJSON(needs.discover.outputs.families) }}
+    env:
+      FAMILY: ${{ matrix.family }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -120,40 +132,49 @@ jobs:
           name: runtime-discovery
           path: ${{ runner.temp }}/discovery
       - name: Lock, validate and build the discovered release
+        continue-on-error: true
         run: |
           set -Eeuo pipefail
+          candidate="$RUNNER_TEMP/candidate"
+          trap 'mkdir -p "$candidate"; printf "%s\n" "$stage" > "$candidate/failed-stage"' ERR
+          stage=worker-setup
           sudo apt-get update -q
           sudo apt-get install -y podman uidmap fuse-overlayfs slirp4netns gpgv
-          candidate="$RUNNER_TEMP/candidate"
+          stage=lock-inputs
           timeout 10m python3 -m runtime.release_candidate prepare "$RUNNER_TEMP/discovery/runtime-discovery.json" \
-            "$candidate" wine-development "$GITHUB_SHA"
+            "$candidate" "$FAMILY" "$GITHUB_SHA"
+          stage=build-carrier
           bash container/runtimes/candidate/build.sh "$candidate" 2>&1 | tee "$candidate/build.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: upstream-candidate
+          name: upstream-candidate-${{ matrix.family }}
           path: |
             ${{ runner.temp }}/candidate/candidate.json
             ${{ runner.temp }}/candidate/oci.json
             ${{ runner.temp }}/candidate/runtime.oci.tar
             ${{ runner.temp }}/candidate/build.log
+            ${{ runner.temp }}/candidate/failed-stage
           compression-level: 0
           retention-days: 7
           if-no-files-found: warn
 
   qualify-upstream:
-    needs: build-upstream
+    needs: [discover, build-upstream]
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 170
     permissions:
       contents: read
-    outputs:
-      eligible: ${{ steps.result.outputs.eligible }}
+    strategy:
+      fail-fast: false
+      matrix:
+        family: ${{ fromJSON(needs.discover.outputs.families) }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/checkout@v4
+        if: matrix.family == 'wine-development'
         with:
           repository: noahgiroux/CFW
           ref: ${{ env.CFW_CANDIDATE_REVISION }}
@@ -161,9 +182,24 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: upstream-candidate
+          name: upstream-candidate-${{ matrix.family }}
           path: ${{ runner.temp }}/candidate
+      - name: Record build readiness
+        id: preflight
+        env:
+          FAMILY: ${{ matrix.family }}
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/candidate"
+          if [[ -s "$candidate/failed-stage" ]]; then
+            python3 -m runtime.release_report failure "$candidate" "$FAMILY" "$GITHUB_SHA" "$(cat "$candidate/failed-stage")"
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+          else
+            test -s "$candidate/runtime.oci.tar" && test -s "$candidate/oci.json"
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Prepare isolated worker tooling
+        if: steps.preflight.outputs.ready == 'true'
         run: |
           set -euo pipefail
           sudo apt-get update -q
@@ -172,9 +208,24 @@ jobs:
           "$RUNNER_TEMP/cage-env/bin/pip" install .
           echo "$RUNNER_TEMP/cage-env/bin" >> "$GITHUB_PATH"
       - name: Import into an empty store and independently qualify Cage and Mono
+        if: steps.preflight.outputs.ready == 'true'
         run: bash container/runtimes/candidate/qualify.sh "$RUNNER_TEMP/candidate"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: upstream-plain-${{ matrix.family }}
+          path: ${{ runner.temp }}/candidate/qualification.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Rebuild the CFW foundation and run its public application fixture
-        run: bash container/runtimes/candidate/qualify-cfw.sh "$RUNNER_TEMP/candidate" "$GITHUB_WORKSPACE/cfw-producer"
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          FAMILY: ${{ matrix.family }}
+        run: |
+          if [[ "$FAMILY" == wine-development ]]; then
+            bash container/runtimes/candidate/qualify-cfw.sh "$RUNNER_TEMP/candidate" "$GITHUB_WORKSPACE/cfw-producer"
+          else
+            python3 -m runtime.release_cfw record "$RUNNER_TEMP/candidate" producer UNSUPPORTED 'CFW contract has no Soda target'
+          fi
       - name: Report per-capability status and publication eligibility
         if: always()
         id: result
@@ -201,7 +252,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: upstream-qualification
+          name: upstream-qualification-${{ matrix.family }}
           path: |
             ${{ runner.temp }}/candidate/qualification.json
             ${{ runner.temp }}/candidate/evidence/*.log
@@ -216,27 +267,38 @@ jobs:
           if-no-files-found: warn
 
   publish-upstream:
-    needs: qualify-upstream
-    if: needs.qualify-upstream.outputs.eligible == 'true' && github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.qualify_upstream)
+    needs: [discover, qualify-upstream]
+    if: always() && needs.discover.result == 'success' && needs.discover.outputs.families != '[]' && github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.qualify_upstream)
     runs-on: ubuntu-latest
     timeout-minutes: 40
     concurrency:
-      group: cage-qualified-upstream-publication
+      group: cage-qualified-upstream-publication-${{ matrix.family }}
       cancel-in-progress: false
     permissions:
       contents: write
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        family: ${{ fromJSON(needs.discover.outputs.families) }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: upstream-candidate
+          name: upstream-candidate-${{ matrix.family }}
           path: ${{ runner.temp }}/candidate
       - uses: actions/download-artifact@v4
+        id: final-evidence
+        continue-on-error: true
         with:
-          name: upstream-qualification
+          name: upstream-qualification-${{ matrix.family }}
+          path: ${{ runner.temp }}/qualified
+      - uses: actions/download-artifact@v4
+        if: steps.final-evidence.outcome != 'success'
+        with:
+          name: upstream-plain-${{ matrix.family }}
           path: ${{ runner.temp }}/qualified
       - name: Install OCI copy tool
         run: sudo apt-get update -q && sudo apt-get install -y skopeo
@@ -248,8 +310,12 @@ jobs:
         run: |
           set -euo pipefail
           cp "$RUNNER_TEMP/qualified/qualification.json" "$RUNNER_TEMP/candidate/qualification.json"
+          if ! python3 -m runtime.release_publish eligible "$RUNNER_TEMP/candidate/qualification.json"; then
+            echo 'This candidate has no passing runtime qualification. Skipping registry publication.'
+            exit 0
+          fi
           printf '%s' "$GH_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
-          python3 -m runtime.release_publish "$RUNNER_TEMP/candidate" "$GITHUB_SHA" "$GITHUB_RUN_ID"
+          python3 -m runtime.release_publish publish "$RUNNER_TEMP/candidate" "$GITHUB_SHA" "$GITHUB_RUN_ID"
 
   catalog:
     if: github.event_name != 'schedule' && !inputs.qualify_upstream
