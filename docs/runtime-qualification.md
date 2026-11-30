@@ -56,9 +56,11 @@ replace stable Soda or count as a newer Wine Development release.
 
 The candidate reports separate hosted startup (Shell sockets and decoded
 viewer frames), readiness (a live Notepad window and its geometry),
-interaction, and controlled container shutdown. The interaction result
-needs an application-observable response to a delivered input event.
-Frame or geometry evidence alone does not qualify interaction.
+interaction (streamed Ctrl+O and Escape opened and dismissed the Windows
+file dialog), and controlled container shutdown. All four passed on the
+published Soda 11.0-10 OCI manifest. The validation release has separate
+graphics evidence. Native Wayland, browser rendering and other
+applications are outside this probe.
 
 The first Soda CFW producer experiment reached prefix initialization but
 stopped before installation. Its `winepath` returned a path and successful

@@ -17,7 +17,7 @@ CFW = ("cfw", "cfwPowerShell", "cfwSynchroX86", "cfwSynchroX64", "cfwChocolatey"
 GRAPHICS = {
     "graphicsStartup": "Shell sockets and decoded viewer frames",
     "graphicsReadiness": "Live Notepad view and strict Shell geometry check",
-    "graphicsInteraction": "Requires an input event and application-observable response",
+    "graphicsInteraction": "Streamed Ctrl+O and Escape open and dismiss Notepad's file dialog",
     "graphicsShutdown": "Bounded engine stop and clean Shell shutdown evidence",
 }
 REQUIRED = ("build", "oci", *CORE, "mono")
