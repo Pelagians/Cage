@@ -23,6 +23,9 @@ The [Wine Development 11.23](https://github.com/Pelagians/Cage/releases/tag/wine
 and [Soda 11.0-10](https://github.com/Pelagians/Cage/releases/tag/soda-validation-11.0-10-6c9eed4d8d6b)
 validation releases publish the input locks, OCI identities and
 machine-readable results.
+These GitHub Releases records do not move the GHCR qualified channels.
+The local registry upload was denied package-write scope; the main-only
+publication job is pending integration in Cage.
 
 Wine Development's fresh CFW build proved PowerShell 7.6.5, Synchro 4.2.0
 on both architectures and Chocolatey 2.7.4, including package install and
