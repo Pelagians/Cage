@@ -2,6 +2,7 @@
 # Run the public case, receipt, status and read-only document fixture on a selected carrier.
 set -euo pipefail
 image="${1:?supply the exact candidate Wine image}"
+cage_cli="${CAGE_CLI:-cage}"
 engine="${CONTAINER_ENGINE:-podman}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 workspace="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cage-core-proof.XXXXXX")"
@@ -18,14 +19,14 @@ import json
 import sys
 
 exe = "C:/WINDOWS/System32/cmd.exe"
-args = ["/d", "/c", r"C:\CASE PROOF\probe.cmd"]
+args = ["/d", "/c", r"C:\probe.cmd"]
 print(json.dumps({
     "schemaVersion": "cage.app/v0", "name": "cage-core-proof", "version": "1",
     "runtime": {"provider": "wine", "version": "11.0", "image": sys.argv[1]},
     "compatibility": {"arch": "win64"},
     "modules": [
         {"type": "files", "mappings": [
-            {"source": "probe.cmd", "target": "C:/Case Proof/Probe.cmd"},
+            {"source": "probe.cmd", "target": "C:/Probe.cmd"},
             {"source": "payload.txt", "target": r"C:\case proof\MIXED name.txt"},
             {"source": "stale.txt", "target": "C:/CageReceipts/TOKEN.txt"},
         ]},
@@ -35,10 +36,10 @@ print(json.dumps({
     "entrypoints": [{"id": "exit37", "name": "Negative control", "executable": exe, "args": [*args, "37"]}],
 }))
 PY
-cage build case.cage.json --engine "$engine" --workspace "$workspace" \
-    --output "$workspace/dist" --build-timeout 180 > build.json
+"$cage_cli" build case.cage.json --engine "$engine" --workspace "$workspace" \
+    --output "$workspace/dist" --module-cache-dir "$workspace/module-cache" --build-timeout 180 > build.json
 bundle="$workspace/dist/cage-core-proof-1"
-cage bundle verify "$bundle" > bundle.json
+"$cage_cli" bundle verify "$bundle" > bundle.json
 test -s "$bundle/prefix/system.reg"
 test -s "$bundle/prefix/user.reg"
 test -s "$bundle/prefix/userdef.reg"
@@ -49,7 +50,7 @@ for code in 0 37; do
     args=()
     if [[ "$code" == 37 ]]; then args+=(--entrypoint exit37); fi
     rc=0
-    cage run "$bundle" --engine "$engine" --graphics headless --timeout 75 \
+    "$cage_cli" run "$bundle" --engine "$engine" --graphics headless --timeout 75 \
          --receipt C:/CageReceipts/token.txt --receipt-sha256 "$hash" \
          --receipt-output "$workspace/receipt-$code" "${args[@]}" "$workspace/Résumé Δ.txt" \
          > "run-$code.json" || rc=$?

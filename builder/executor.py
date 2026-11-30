@@ -21,7 +21,7 @@ from typing import Any
 from artifact.bundle import update_bundle_execution_metadata
 from artifact.inspection import verify_bundle, verify_prefix_materialization
 from container.manager import normalize_engine
-from core.chocolatey.assets import load_asset_bytes
+from core.chocolatey.assets import load_asset, load_asset_bytes
 from builder.pipeline import generate_build_script
 from core.manifest import Manifest
 from runtime.providers import required_cfw_runtime_artifact, required_cfw_runtime_image, resolve_manifest_runtime, resolve_runtime
@@ -743,7 +743,12 @@ def execute_inside_container(
         _volume_mount(host_bundle, "/opt/cage", engine=engine),
         _volume_mount(host_workspace, "/workspace", engine=engine, read_only=True),
     ]
-    build_wrapper = "set -euo pipefail\nexec bash /opt/cage/build/run.sh\n"
+    build_wrapper = "set -euo pipefail\n"
+    if manifest.runtime.provider != "wine-arm64ec":
+        python = "s6-setuidgid abc python3" if root_build else "python3"
+        build_wrapper += (f'DISPLAY="$({python} - <<\'CAGE_BUILD_SESSION_PY\'\n'
+                          + load_asset("build-session.py") + '\nCAGE_BUILD_SESSION_PY\n)"\nexport DISPLAY\n')
+    build_wrapper += "exec bash /opt/cage/build/run.sh\n"
     environment: dict[str, str] = {
         "CAGE_RUNTIME_IMAGE": img,
         "PUID": str(os.getuid()),

@@ -157,9 +157,6 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
         from core.chocolatey import load_asset
 
         init_commands.extend([
-            'DISPLAY="$(python3 - <<\'CAGE_BUILD_SESSION_PY\'\n'
-            + load_asset("build-session.py") + "\nCAGE_BUILD_SESSION_PY\n)\"",
-            "export DISPLAY",
             'cage_windows_unsets="$(python3 - <<\'CAGE_WINDOWS_ENV_PY\'\n'
             + load_asset("windows-environment.py") + "\nCAGE_WINDOWS_ENV_PY\n)\"",
             'eval "$cage_windows_unsets"',
