@@ -886,7 +886,7 @@ def build_parser():
                    help="Host loopback HTTPS port for --graphics selkies")
     p.add_argument("--name", help="Optional container name")
     p.add_argument("--timeout", type=int, default=None,
-                   help="Optional max seconds for the run process")
+                   help="Max seconds for the run process (bounded Wine tasks default to 600)")
     p.add_argument("--bounded", action="store_true",
                    help="End the universal Selkies session when its task exits and require task status")
     p.add_argument("--receipt", help="Capture a fresh file below C:/CageReceipts/ at task exit")

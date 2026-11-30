@@ -360,6 +360,8 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
     bounded = (environment.get("CAGE_EXIT_WHEN_DONE") == "true" and bool(encoded)
                and plan.get("runtime", {}).get("provider") != "wine-arm64ec")
     execution_id = uuid.uuid4().hex if bounded else None
+    if execution_id and timeout is None:
+        timeout = 600
     receipt = plan.get("receipt")
     if receipt:
         from runtime.receipts import application_streams, validate_destination, verify
@@ -371,10 +373,8 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
             output.mkdir(mode=0o700)
         except (OSError, ValueError) as error:
             raise RunError(f"could not create receipt output: {error}") from error
-        if timeout is None:
-            timeout = 600
+    task_code = None
     try:
-        task_code = None
         with ExitStack() as stack:
             actual_argv = argv
             if execution_id:
@@ -396,6 +396,10 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
                                       timeout=timeout, check=False)
             except (subprocess.TimeoutExpired, KeyboardInterrupt):
                 if execution_id:
+                    try:
+                        task_code = read_status(status_directory, execution_id)
+                    except (OSError, ValueError):
+                        task_code = None
                     _remove_timed_out_container(container["engine"], cidfile)
                 raise
             if execution_id:
@@ -446,8 +450,9 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
             "stdout": stdout,
             "stderr": stderr or f"cage run timed out after {timeout}s",
             "error": f"timed out after {timeout}s",
-            **({"executionId": execution_id, "containerExitCode": None, "taskExitCode": None}
+            **({"executionId": execution_id, "containerExitCode": None, "taskExitCode": task_code}
                if execution_id else {}),
+            **(application_streams(output) if receipt else {}),
         }
 
 

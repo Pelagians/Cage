@@ -89,3 +89,19 @@ def test_timeout_cancels_owned_container():
     assert not result["success"]
     assert result["stdout"] == "partial"
     assert re.fullmatch(r"[0-9a-f]{32}", result["executionId"])
+
+
+def test_timeout_retains_completed_task_status_when_the_session_does_not_stop():
+    def engine(argv, **kwargs):
+        encoded = next(arg.split("=", 1)[1] for arg in argv if arg.startswith("CAGE_LAUNCH_SCRIPT_B64="))
+        execution_id = re.search(r"CAGE_EXECUTION_ID=([a-f0-9]{32})", base64.b64decode(encoded).decode())[1]
+        directory = next(arg.rsplit(":", 1)[0] for arg in argv if arg.endswith(":" + STATUS_MOUNT))
+        Path(directory, "status").write_text(f"{execution_id} 0\n")
+        assert kwargs["timeout"] == 600
+        raise subprocess.TimeoutExpired(argv, 600)
+
+    with patch("runtime.launcher.subprocess.run", side_effect=engine):
+        result = execute_run_plan(plan())
+    assert not result["success"]
+    assert result["taskExitCode"] == 0
+    assert result["containerExitCode"] is None
