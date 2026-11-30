@@ -23,8 +23,11 @@
       "observedTag": "soda-11.0-39-experimental",
       "sourceRevision": "dcb4e370d61aa17887903fcf61cad1a9859dd09d",
       "assetSha256": "2183f6b5789c3c19b8aa6d843b7fdcf427261ac2973f1a012c9eb9502162b120",
-      "status": "NOT TESTED",
-      "evidence": "https://github.com/Pelagians/Cage/actions/runs/46484836016"
+      "status": "PASS",
+      "manifest": "sha256:97ff0f5b55c043b3fd7f16edee5c304b1ec06ef0c6109d71395b13a6fdfc7cb2",
+      "configId": "sha256:5bd829d7156be24c2bde15caf04250b373faae9cec6f259b07ea76de0effbc88",
+      "scope": "Offline carrier build, exact clean-store import, PE32 and AMD64 core fixtures and offline Mono passed locally. CFW is unsupported.",
+      "hostedCandidateRun": "https://github.com/Pelagians/Cage/actions/runs/46484836016"
     },
     "caffe": {
       "observedTag": "caffe-10.0",

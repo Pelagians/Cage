@@ -54,6 +54,15 @@ upstream revisions, available asset hashes and gaps against this contract.
 Soda Experimental can enter the common runner pipeline via
 `qualify_upstream: true` and `include_experimental: true`; it does not
 replace stable Soda or count as a newer Wine Development release.
+The `soda-11.0-39-experimental` release passed the local clean-store core
+and offline Mono checks after selection from authoritative upstream
+metadata. The opt-in [hosted run](https://github.com/Pelagians/Cage/actions/runs/46484836016)
+also selected it without editing the runtime catalog.
+
+All 15 existing catalog aliases resolved to the same versions, image
+references and runner identities before and after the integration changes.
+The Wine and Soda validation releases contain the compared alias inventory.
+Existing application recipes and the pinned CFW 11.0 environment were unchanged.
 
 The candidate reports separate hosted startup (Shell sockets and decoded
 viewer frames), readiness (a live Notepad window and its geometry),
