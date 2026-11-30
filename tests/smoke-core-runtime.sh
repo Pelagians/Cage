@@ -20,6 +20,7 @@ import sys
 
 exe = "C:/WINDOWS/System32/cmd.exe"
 args = ["/d", "/c", r"C:\probe.cmd"]
+cwd = r"C:\cASe pROOf"
 print(json.dumps({
     "schemaVersion": "cage.app/v0", "name": "cage-core-proof", "version": "1",
     "runtime": {"provider": "wine", "version": "11.0", "image": sys.argv[1]},
@@ -37,11 +38,12 @@ print(json.dumps({
              "type": "dword", "value": 37},
         ]},
     ],
-    "launch": {"entrypoint": exe, "args": [*args, "0", "AMD64"]},
+    "launch": {"entrypoint": exe, "args": [*args, "0", "AMD64"], "workingDirectory": cwd},
     "entrypoints": [
-        {"id": "exit37", "name": "Negative control", "executable": exe, "args": [*args, "37", "AMD64"]},
+        {"id": "exit37", "name": "Negative control", "executable": exe,
+         "args": [*args, "37", "AMD64"], "workingDirectory": cwd},
         {"id": "pe32", "name": "PE32 control", "executable": "C:/windows/syswow64/cmd.exe",
-         "args": [*args, "0", "x86"]},
+         "args": [*args, "0", "x86"], "workingDirectory": cwd},
     ],
 }))
 PY

@@ -24,7 +24,7 @@ from typing import Any
 from artifact.inspection import verify_bundle
 from container.manager import normalize_engine
 from core.compatibility import compatibility_environment
-from core.windows_paths import validate_component
+from core.windows_paths import split_path, validate_component
 from runtime.runner_cache import DEFAULT_CACHE_DIR, diagnose_runner
 from runtime.task_status import STATUS_MOUNT, cancel_container, read_status, wrap_script
 
@@ -113,9 +113,9 @@ def build_run_plan(
             f"(sessionContract={session_contract or 'missing'}); publish and pin one producer-owned "
             "image with sessionContract=cage.selkies-wayland/v1"
         )
-    mapped_inputs = not state_dir and session_contract == "cage.selkies-wayland/v1" and runtime.get("launcher") == "wine"
+    disposable_wine = not state_dir and session_contract == "cage.selkies-wayland/v1" and runtime.get("launcher") == "wine"
     file_arguments = _file_arguments(files or [], engine=selected_engine, writable=writable_files,
-                                     mapped_drive=mapped_inputs)
+                                     mapped_drive=disposable_wine)
 
     graph_network = runtime.get("network", "none")
     selected_network = network if network is not None else graph_network
@@ -147,6 +147,14 @@ def build_run_plan(
     image = derived_image or base_image
     launch_command = _launch_command(runtime, launch, [item["winePath"] for item in file_arguments])
     runner_cache = _runner_cache_plan(runtime, runner_cache_dir, require_runner=require_runner, engine=selected_engine)
+    windows_working_dir = launch.get("workingDirectory") if disposable_wine else None
+    if windows_working_dir:
+        try:
+            drive, _ = split_path(windows_working_dir)
+            if drive != "C":
+                raise ValueError("runtime working directory must be on the prefix's C: drive")
+        except ValueError as error:
+            raise RunError(str(error)) from error
     receipt_plan = None
     if any(value is not None for value in (receipt, receipt_sha256, receipt_output)):
         from runtime.receipts import validate_path, validate_destination
@@ -168,7 +176,8 @@ def build_run_plan(
         compatibility_env,
         runner_enabled=bool(runner_cache and runner_cache.get("status") == "present"),
         receipt=receipt_plan,
-        input_mapping=mapped_inputs and bool(file_arguments),
+        input_mapping=disposable_wine and bool(file_arguments),
+        windows_working_dir=windows_working_dir,
     )
     if session_contract == "cage.native-wine/v1" and verification.get("runnable"):
         from runtime.arm64ec import native_launch_script
@@ -224,10 +233,14 @@ def build_run_plan(
         environment["PUID"] = str(os.getuid())
         environment["PGID"] = str(os.getgid())
     mounts = lifecycle_mounts + [item["mount"] for item in file_arguments] + ([runner_cache["mount"]] if runner_cache and runner_cache.get("status") == "present" else [])
-    if receipt_plan:
+    if receipt_plan or windows_working_dir:
         from core import windows_paths
+
+        mounts.append(_volume_mount(Path(windows_paths.__file__), "/opt/cage-task-helpers/windows_paths.py",
+                                    engine=selected_engine, read_only=True))
+    if receipt_plan:
         from runtime import receipts, task_status
-        for helper in (windows_paths, receipts, task_status):
+        for helper in (receipts, task_status):
             path = Path(helper.__file__)
             mounts.append(_volume_mount(path, "/opt/cage-task-helpers/" + path.name,
                                         engine=selected_engine, read_only=True))
@@ -635,6 +648,7 @@ def _launch_script(
     runner_enabled: bool = False,
     receipt: dict[str, str] | None = None,
     input_mapping: bool = False,
+    windows_working_dir: str | None = None,
 ) -> str:
     lines = [
         "set -euo pipefail",
@@ -663,6 +677,12 @@ def _launch_script(
     working_dir = launch.get("workingDirectory")
     if working_dir:
         lines.append(f"export CAGE_WORKING_DIRECTORY={shlex.quote(str(working_dir))}")
+    if windows_working_dir:
+        lines.extend([
+            'cage_working_directory="$(python3 /opt/cage-task-helpers/windows_paths.py resolve '
+            + shlex.quote(windows_working_dir) + ')"',
+            'cd -- "$cage_working_directory"',
+        ])
 
     for key, value in sorted((compatibility_env or {}).items()):
         if not _ENV_NAME.fullmatch(key):

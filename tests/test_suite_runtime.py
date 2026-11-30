@@ -87,6 +87,15 @@ class SuiteRunPlanTests(unittest.TestCase):
         self.assertIn(mount, plan["container"]["argv"])
         self.assertIn("input drive I: is already occupied", plan["container"]["script"])
 
+    @patch("runtime.launcher.normalize_engine", new=lambda engine: engine)
+    def test_working_directory_uses_the_shared_windows_resolver(self):
+        with tempfile.TemporaryDirectory() as temp:
+            manifest = Manifest.from_dict(suite_manifest_data())
+            bundle = create_bundle(manifest, Path(temp), dry_run=True)
+            plan = build_run_plan(bundle, engine="docker", entrypoint="writer", allow_non_runnable=True)
+        self.assertIn("windows_paths.py resolve 'C:/Program Files/Acme Suite'", plan["container"]["script"])
+        self.assertIn('cd -- "$cage_working_directory"', plan["container"]["script"])
+
     def test_run_plan_rejects_unknown_suite_entrypoint(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
