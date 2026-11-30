@@ -205,7 +205,7 @@ jobs:
           fi
 
       - name: Promote qualified digest to release tags
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && matrix.production_inputs_changed == true
         env:
           IMAGE_UNDER_TEST: ${{ steps.image.outputs.image }}
           RELEASE_REF: ${{ matrix.published_ref }}
