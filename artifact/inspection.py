@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -139,18 +140,11 @@ def _has_symlink_ancestor(path: Path) -> bool:
 
 
 def _is_contained_regular_file(path: Path | None, root: Path) -> bool:
-    if path is None or _has_symlink_ancestor(root):
+    if path is None or _has_symlink_ancestor(root) or _has_symlink_ancestor(path):
         return False
-    try:
-        relative = path.relative_to(root)
-    except ValueError:
-        return False
-    current = root
-    for part in relative.parts:
-        current = current / part
-        if current.is_symlink():
-            return False
-    if not path.is_file():
+    absolute_path = Path(os.path.abspath(path))
+    absolute_root = Path(os.path.abspath(root))
+    if not absolute_path.is_relative_to(absolute_root) or not absolute_path.is_file():
         return False
     try:
         return path.resolve().is_relative_to(root.resolve())
