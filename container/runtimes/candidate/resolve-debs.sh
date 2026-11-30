@@ -26,3 +26,13 @@ for package in /inputs/debs/*.deb; do
     printf '%s\t' "${package##*/}"
     dpkg-deb --show --showformat='${Package}\t${Architecture}\t${Version}\n' "$package"
 done > /inputs/dependencies.tsv
+# Use neutral names because apt percent-encodes epochs in its archive cache.
+mkdir -p /inputs/repo
+index=0
+for package in /inputs/debs/*.deb /inputs/wine/*.deb; do
+    index=$((index + 1))
+    ln -f "$package" "/inputs/repo/$index.deb"
+    dpkg-deb --field "$package"
+    printf 'Filename: %s.deb\nSize: %s\nSHA256: %s\n\n' \
+        "$index" "$(stat -c %s "$package")" "$(sha256sum "$package" | cut -d ' ' -f1)"
+done > /inputs/repo/Packages

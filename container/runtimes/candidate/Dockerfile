@@ -13,8 +13,15 @@ RUN --mount=type=bind,source=inputs,target=/inputs,readonly \
     set -eux; \
     cd /inputs; sha256sum -c SHA256SUMS; \
     dpkg --add-architecture i386; \
-    apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- \
-      --no-download --no-install-recommends -y install /inputs/debs/*.deb /inputs/wine/*.deb; \
+    mkdir -p /tmp/cage-apt/lists /tmp/cage-apt/sources; \
+    printf 'deb [trusted=yes] file:/inputs/repo ./\n' > /tmp/cage-apt/sources/local.list; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=/tmp/cage-apt/sources \
+      -o Dir::State::lists=/tmp/cage-apt/lists update; \
+    apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=/tmp/cage-apt/sources \
+      -o Dir::State::lists=/tmp/cage-apt/lists --no-install-recommends -y install \
+      winehq-devel cabextract p7zip-full unzip bzip2 xz-utils fontconfig python3; \
+    rm -rf /tmp/cage-apt /var/cache/apt/archives/*.deb; \
     install -m 0755 /inputs/winetricks /usr/local/bin/winetricks; \
     install -d /opt/wine-devel/share/wine/mono; \
     install -m 0644 /inputs/mono/*.msi /opt/wine-devel/share/wine/mono/; \
