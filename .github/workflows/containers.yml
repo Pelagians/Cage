@@ -48,7 +48,7 @@ permissions:
 
 env:
   REGISTRY: ghcr.io/pelagians
-  CFW_CANDIDATE_REVISION: bfb3685196f159bd498a7feec7fdec92757937f1
+  CFW_CANDIDATE_REVISION: 60b58a2ea779c82c9230318b39051fc8ed10d521
 
 jobs:
   discover:

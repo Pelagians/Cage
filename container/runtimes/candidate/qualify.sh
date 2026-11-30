@@ -5,7 +5,8 @@ candidate="$(realpath "${1:?supply a built candidate directory}")"
 cd "$root"
 evidence="$candidate/evidence"
 mkdir "$evidence"
-export CAGE_ISOLATED_STORE="$candidate/qualification-store"
+CAGE_ISOLATED_STORE="$(realpath -m "${CAGE_QUALIFICATION_STORE:-$candidate/qualification-store}")"
+export CAGE_ISOLATED_STORE
 mkdir "$CAGE_ISOLATED_STORE" "$evidence/bin"
 real_podman="$(command -v podman)"
 printf '#!/bin/bash\nexec %q --root "$CAGE_ISOLATED_STORE/graph" --runroot "$CAGE_ISOLATED_STORE/run" --storage-driver overlay "$@"\n' \

@@ -5,7 +5,8 @@ candidate="$(realpath "${1:?supply a qualified candidate}")"
 cfw="$(realpath "${2:?supply the pinned CFW checkout}")"
 cd "$root"
 evidence="$candidate/evidence"
-export CAGE_ISOLATED_STORE="$candidate/qualification-store"
+CAGE_ISOLATED_STORE="$(realpath -m "${CAGE_QUALIFICATION_STORE:-$candidate/qualification-store}")"
+export CAGE_ISOLATED_STORE
 export PATH="$evidence/bin:$PATH"
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy
 report="$candidate/qualification.json"
@@ -49,6 +50,9 @@ if ! python3 -m runtime.release_cfw fixture "$candidate" "$evidence/cfw-producer
     exit 0
 fi
 cli="${CAGE_CLI:-cage}"
+# Application adoption uses the verified archive. Reclaim the producer's
+# task-owned working prefix before creating the independent application bundle.
+find "$evidence/cfw-producer/prefix" -depth -delete
 if timeout 20m "$cli" build "$evidence/cfw-7zip.cage.json" --engine podman --workspace "$evidence" \
         --output "$evidence/cfw-dist" --module-cache-dir "$evidence/cfw-module-cache" --build-timeout 1050 \
         > "$evidence/cfw-build.json" 2> "$evidence/cfw-build.log" &&
