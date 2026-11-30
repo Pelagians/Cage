@@ -596,7 +596,21 @@ def cmd_prefix_audit(args):
             if drive != "C":
                 raise ValueError("case-sensitive directories must be on C:/")
             case_sensitive.add(parts)
-        result = audit_drive(prefix / "drive_c", case_sensitive=case_sensitive)
+        root = prefix / "drive_c"
+        if args.prefix_command == "normalize":
+            from core.windows_normalize import materialize_normalization, plan_normalization
+            plan = plan_normalization(root, case_sensitive=case_sensitive)
+            valid = not (plan["conflicts"] or plan["unsafePaths"])
+            if valid and args.output:
+                output = Path(args.output)
+                if Path(output.absolute()).is_relative_to(prefix):
+                    raise ValueError("normalized C: output must be outside the original prefix")
+                materialize_normalization(root, output, plan, case_sensitive=case_sensitive)
+            print(json.dumps({"schemaVersion": "cage.prefix-normalization/v1", "prefix": str(prefix),
+                              "output": str(Path(args.output).absolute()) if valid and args.output else None,
+                              **plan}, indent=2))
+            return int(not valid)
+        result = audit_drive(root, case_sensitive=case_sensitive)
     except (OSError, ValueError) as error:
         raise RunError(str(error)) from error
     print(json.dumps({
@@ -806,11 +820,19 @@ def build_parser():
 
     p = sub.add_parser("prefix", help="Inspect a Wine prefix's Windows filesystem")
     psub = p.add_subparsers(dest="prefix_command", required=True)
-    p = psub.add_parser("audit", help="Report ambiguous names and unsafe paths within drive_c without changing it")
-    p.add_argument("prefix")
-    p.add_argument("--case-sensitive", action="append", default=[], metavar="C:/DIRECTORY",
-                   help="Use exact spelling for the children of this directory during the audit")
-    p.set_defaults(func=cmd_prefix_audit)
+    for operation, help_text in (
+        ("audit", "Report ambiguous names and unsafe paths in drive_c"),
+        ("normalize", "Plan or write a separate normalized C: tree, leaving the source prefix intact"),
+    ):
+        p = psub.add_parser(operation, help=help_text)
+        p.add_argument("prefix")
+        p.add_argument("--case-sensitive", action="append", default=[], metavar="C:/DIRECTORY",
+                       help="Use exact spelling for children of this directory")
+        if operation == "normalize":
+            target = p.add_mutually_exclusive_group(required=True)
+            target.add_argument("--dry-run", action="store_true")
+            target.add_argument("--output", help="Create a new normalized drive_c tree at this path")
+        p.set_defaults(func=cmd_prefix_audit)
 
     # build
     p = sub.add_parser("build", help="Create an immutable execution bundle "
