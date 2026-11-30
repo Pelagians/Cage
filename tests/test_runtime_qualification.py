@@ -8,7 +8,7 @@ from core.modules.chocolatey import DEFAULT_CFW_RUNTIME_ARTIFACT
 from runtime.providers import resolve_manifest_runtime, resolve_runtime
 from runtime.release_candidate import identity, select, write_json
 from runtime.release_discovery import SCHEMA as DISCOVERY
-from runtime.release_publish import compare, gate
+from runtime.release_publish import compare, gate, version_key
 from runtime.release_report import CFW, REQUIRED, SCHEMA
 
 
@@ -30,6 +30,15 @@ def test_release_version_requires_an_explicit_digest_binding():
         Manifest.from_dict(recipe(image="ghcr.io/pelagians/cage-wine:qualified-development"))
     with pytest.raises(ManifestError, match="unsupported runtime version"):
         Manifest.from_dict(recipe(channel=None))
+
+
+def test_soda_uses_its_own_channel_and_numeric_release_order():
+    manifest = Manifest.from_dict(recipe(version="11.0-10", channel="soda"))
+    binding = resolve_runtime(manifest.runtime)
+    assert (binding.version, binding.oci_image, binding.family) == ("11.0-10", IMAGE, "soda")
+    assert version_key("11.0-10") > version_key("11.0-9")
+    with pytest.raises(ManifestError, match="unsupported runtime version"):
+        Manifest.from_dict(recipe(version="11.0-10", channel="development"))
 
 
 def test_development_cfw_requires_the_same_exact_wine_version_and_image():

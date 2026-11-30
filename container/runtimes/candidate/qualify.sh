@@ -55,6 +55,10 @@ if [[ "$oci" == 0 ]]; then
     fi
     core=0
     timeout 500 bash tests/smoke-core-runtime.sh "$image" > "$evidence/core.log" 2>&1 || core=$?
+    if [[ "$core" == 0 ]]; then
+        # The smoke script verified this task-owned prefix; retain its reports and receipts.
+        find "$evidence/core/dist/cage-core-proof-1/prefix" -depth -delete
+    fi
     if [[ -n "${CAGE_MANAGED_PROBE_EXE:-}" ]] || command -v mcs >/dev/null; then
         mono=0
         timeout 460 bash container/runtimes/candidate/probe-mono.sh "$image" "$evidence/mono" \

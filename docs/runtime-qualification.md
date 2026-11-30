@@ -89,7 +89,8 @@ bash container/runtimes/candidate/qualify.sh ./candidate
 bash container/runtimes/candidate/qualify-cfw.sh ./candidate /path/to/pinned/CFW
 ```
 
-Run the same first three commands with the `soda` family to exercise Soda.
+Replace `wine-development` with `soda` in the preparation command, then run
+the same build and qualification commands to exercise Soda.
 The CFW step requires the pinned producer checkout and the AMD64 MinGW
 compiler. Keep candidate workers separate from registry credentials and
 unrelated application state.

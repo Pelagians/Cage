@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
-import shutil
 import sys
 
 from core.chocolatey.assets.runtime_artifact import validate_records
@@ -53,7 +53,7 @@ def fixture(candidate: Path, producer: Path, revision: str) -> None:
             or produced_evidence.name != evidence_binding["filename"]):
         raise ValueError("CFW artifacts differ from the prepared foundation manifest")
     for filename in names.values():
-        shutil.copyfile(producer / filename, cache / filename)
+        os.link(producer / filename, cache / filename)
     recipe = json.loads((ROOT / "tests/fixtures/cage-cfw-7zip.cage.json").read_text())
     recipe["runtime"] = {"provider": "wine", "channel": "development", "version": version, "image": image}
     recipe["modules"][0]["install"]["runtimeArtifact"] = profile

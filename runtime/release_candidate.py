@@ -200,8 +200,13 @@ def prepare(discovery: Path, destination: Path, family: str, cage_revision: str)
         (inputs / "mono").mkdir()
         mono = fetch(f"https://github.com/wine-mono/wine-mono/releases/download/wine-mono-{mono_version[1]}/{filename}",
                      inputs / "mono" / filename, limit=256 * 1024**2, sha256=mono_hash[1])
-        producer_inputs = {"packages": packages, "mono": mono, "monoSource": source_file,
-                           "winehqSigningKey": policy["winehqKey"]}
+        metadata_dir = evidence / "winehq"
+        producer_inputs = {
+            "packages": packages, "mono": mono, "monoSource": source_file,
+            "winehqSigningKey": policy["winehqKey"],
+            "winehqMetadata": {name: digest(metadata_dir / name)
+                               for name in ("InRelease", "Packages-amd64.gz", "Packages-i386.gz")},
+        }
         package_names.append("winehq-devel")
     elif provider["format"] == "github-tar-xz":
         producer_inputs = {"binary": soda_asset(provider, source, evidence, inputs)}
