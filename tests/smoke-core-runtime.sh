@@ -5,7 +5,12 @@ image="${1:?supply the exact candidate Wine image}"
 cage_cli="${CAGE_CLI:-cage}"
 engine="${CONTAINER_ENGINE:-podman}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
-workspace="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cage-core-proof.XXXXXX")"
+if [[ -n "${CAGE_CORE_PROOF_DIR:-}" ]]; then
+    workspace="$(realpath -m "$CAGE_CORE_PROOF_DIR")"
+    mkdir "$workspace"
+else
+    workspace="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cage-core-proof.XXXXXX")"
+fi
 echo "Cage core proof evidence: $workspace"
 cd "$workspace"
 printf '%s\n' "Cage case fixture" > payload.txt
@@ -14,16 +19,19 @@ printf '%s\n' "granted bytes" > "Résumé Δ.txt"
 printf '%s\n' "not granted" > not-granted.txt
 # cmd.exe batch parsing expects CRLF, independent of checkout settings.
 sed 's/\r\?$/\r/' "$root/tests/fixtures/cage-core-case.cmd" > probe.cmd
-python3 - "$image" > case.cage.json <<'PY'
+python3 - "$image" "${CAGE_DEVELOPMENT_VERSION:-}" > case.cage.json <<'PY'
 import json
 import sys
 
 exe = "C:/WINDOWS/System32/cmd.exe"
 args = ["/d", "/c", r"C:\probe.cmd"]
 cwd = r"C:\cASe pROOf"
+runtime = {"provider": "wine", "version": sys.argv[2] or "11.0", "image": sys.argv[1]}
+if sys.argv[2]:
+    runtime["channel"] = "development"
 print(json.dumps({
     "schemaVersion": "cage.app/v0", "name": "cage-core-proof", "version": "1",
-    "runtime": {"provider": "wine", "version": "11.0", "image": sys.argv[1]},
+    "runtime": runtime,
     "compatibility": {"arch": "win64"},
     "modules": [
         {"type": "files", "mappings": [

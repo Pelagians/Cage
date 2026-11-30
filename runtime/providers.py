@@ -8,6 +8,7 @@ from core.chocolatey.assets.runtime_artifact import profile_identity
 
 from core.manifest import ManifestError, RuntimeSpec
 from runtime.catalog import (
+    is_release_candidate,
     list_catalog_providers,
     resolve_catalog_version,
 )
@@ -104,6 +105,14 @@ def register_provider(provider: RuntimeProvider):
 def resolve_runtime(spec: RuntimeSpec) -> RuntimeBinding:
     if spec.provider in _EXTRA_PROVIDERS:
         return _EXTRA_PROVIDERS[spec.provider].resolve(spec)
+
+    if is_release_candidate(spec.provider, spec.version, spec.channel, spec.image):
+        if spec.runner:
+            raise ManifestError("runtime.runner cannot replace the Wine inside a locked release candidate")
+        return RuntimeBinding(provider=spec.provider, version=spec.version, launcher="wine",
+                              requested_version=spec.version, resolved_version=spec.version,
+                              family="wine-development", channel=spec.channel, source=spec.source,
+                              digest=spec.digest, oci_image=spec.image, runtime_usable=True)
 
     entry = resolve_catalog_version(spec.provider, spec.version, spec.channel)
     if entry is None:
@@ -202,6 +211,11 @@ def resolve_manifest_runtime(manifest) -> RuntimeBinding:
     if binding.architecture == "aarch64":
         raise ManifestError("CFW prepared prefixes are not qualified for ARM64EC; retain the producer's x86_64 runtime")
     image = artifact["wineImage"]
+    versions = artifact["wineVersions"]
+    if binding.family == "wine-development" or versions != ["wine-11.0"]:
+        if (binding.family != "wine-development" or image != binding.oci_image
+                or versions != [f"wine-{binding.version}"]):
+            raise ManifestError("CFW candidate foundation must match the explicit runtime image and Wine version")
     return replace(
         binding,
         oci_image=image,

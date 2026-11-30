@@ -100,9 +100,12 @@ class RuntimeSpec:
                 "runtime.wineGraphics native Wayland is supported only by wine and staging providers"
             )
 
-        from runtime.catalog import list_catalog_providers, resolve_catalog_version
+        from runtime.catalog import is_release_candidate, list_catalog_providers, resolve_catalog_version
 
-        if resolve_catalog_version(provider, version, _optional_str(data, "channel")) is None:
+        channel = _optional_str(data, "channel")
+        image = _optional_str(data, "image")
+        if resolve_catalog_version(provider, version, channel) is None and not is_release_candidate(
+                provider, version, channel, image):
             known = set(list_catalog_providers())
             if provider not in known:
                 raise ManifestError(f"unsupported runtime provider: {provider}")
@@ -283,7 +286,10 @@ def _validate_cfw_boundary(
     chocolatey_modules = [module for module in modules if module.type == "chocolatey"]
     if not chocolatey_modules:
         return
-    if runtime.provider != "wine" or runtime.version != "11.0":
+    from runtime.catalog import is_release_candidate
+
+    if ((runtime.provider, runtime.version) != ("wine", "11.0")
+            and not is_release_candidate(runtime.provider, runtime.version, runtime.channel, runtime.image)):
         raise ManifestError("Chocolatey Phase 1 CFW prepared runtimes require Wine 11.0")
     identities: set[tuple[object, ...]] = set()
     for module in chocolatey_modules:

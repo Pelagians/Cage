@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+root="$(cd "$(dirname "$0")/../../.." && pwd)"
+candidate="$(realpath "${1:?supply a qualified candidate}")"
+cfw="$(realpath "${2:?supply the pinned CFW checkout}")"
+cd "$root"
+evidence="$candidate/evidence"
+export CAGE_ISOLATED_STORE="$candidate/qualification-store"
+export PATH="$evidence/bin:$PATH"
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy
+report="$candidate/qualification.json"
+if [[ "$(jq -er '.capabilities.coreExecution.status' "$report")" != PASS ]]; then
+    exit 0
+fi
+version="$(jq -er .source.version "$report")"
+manifest="$(jq -er .manifest "$report")"
+config="$(jq -er .configId "$report")"
+id="$(jq -er .candidateId "$report")"
+repository=ghcr.io/pelagians/cage-wine
+image="$repository@$manifest"
+revision="$(git -C "$cfw" rev-parse HEAD)"
+if [[ -z "${CFW_CANDIDATE_INSTALLER:-}" ]] && ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
+    python3 -m runtime.release_cfw record "$candidate" producer 'INFRASTRUCTURE FAILURE' 'MinGW compiler unavailable'
+    exit 0
+fi
+if ! podman tag "$config" "$repository:ci-$id" ||
+   [[ "$(podman image inspect --format '{{.Digest}}' "$image")" != "$manifest" ]]; then
+    python3 -m runtime.release_cfw record "$candidate" producer 'INFRASTRUCTURE FAILURE' 'Exact loaded image reference unavailable'
+    exit 0
+fi
+if ! bash "$cfw/compat/qualify-cage-candidate.sh" "$image" "wine-$version" "$evidence/cfw-producer" \
+    > "$evidence/cfw-producer.log" 2>&1; then
+    status='INFRASTRUCTURE FAILURE'
+    detail='CFW producer exited without a completed workload status'
+    if [[ -s "$evidence/cfw-producer/candidate-task-exit" ]]; then
+        status='FAIL'
+        detail='CFW producer workload failed; see cfw-producer logs'
+    fi
+    python3 -m runtime.release_cfw record "$candidate" producer "$status" "$detail" "$revision"
+    exit 0
+fi
+if ! python3 -m runtime.release_cfw fixture "$candidate" "$evidence/cfw-producer" "$revision" \
+      > "$evidence/cfw-verification.log" 2>&1; then
+    python3 -m runtime.release_cfw record "$candidate" producer FAIL 'Prepared foundation verification failed'
+    exit 0
+fi
+cli="${CAGE_CLI:-cage}"
+if timeout 20m "$cli" build "$evidence/cfw-7zip.cage.json" --engine podman --workspace "$evidence" \
+        --output "$evidence/cfw-dist" --module-cache-dir "$evidence/cfw-module-cache" --build-timeout 1050 \
+        > "$evidence/cfw-build.json" 2> "$evidence/cfw-build.log" &&
+   timeout 4m "$cli" run "$evidence/cfw-dist/cfw-7zip-verified-1" --engine podman \
+        --graphics headless --timeout 120 --receipt C:/CageReceipts/verified.txt \
+        --receipt-sha256 05a92502315de0098c70e0d877feb84f370c16670a87e76a3fb4b9181b36f1cc \
+        --receipt-output "$evidence/cfw-receipt" > "$evidence/cfw-run.json" &&
+   jq -e '.success and .taskExitCode == 0 and .containerExitCode == 0 and .receipt.independentlyVerified' \
+      "$evidence/cfw-run.json" >/dev/null; then
+    python3 -m runtime.release_cfw record "$candidate" application PASS '7-Zip archive creation, validation and exact receipt'
+else
+    python3 -m runtime.release_cfw record "$candidate" application FAIL 'Cage CFW workload failed; see cfw-build and cfw-run evidence'
+fi
