@@ -109,9 +109,10 @@ def resolve_runtime(spec: RuntimeSpec) -> RuntimeBinding:
     if is_release_candidate(spec.provider, spec.version, spec.channel, spec.image):
         if spec.runner:
             raise ManifestError("runtime.runner cannot replace the Wine inside a locked release candidate")
+        family = "wine-development" if spec.channel == "development" else "soda"
         return RuntimeBinding(provider=spec.provider, version=spec.version, launcher="wine",
                               requested_version=spec.version, resolved_version=spec.version,
-                              family="wine-development", channel=spec.channel, source=spec.source,
+                              family=family, channel=spec.channel, source=spec.source,
                               digest=spec.digest, oci_image=spec.image, runtime_usable=True)
 
     entry = resolve_catalog_version(spec.provider, spec.version, spec.channel)
@@ -212,7 +213,7 @@ def resolve_manifest_runtime(manifest) -> RuntimeBinding:
         raise ManifestError("CFW prepared prefixes are not qualified for ARM64EC; retain the producer's x86_64 runtime")
     image = artifact["wineImage"]
     versions = artifact["wineVersions"]
-    if binding.family == "wine-development" or versions != ["wine-11.0"]:
+    if binding.family in {"wine-development", "soda"} or versions != ["wine-11.0"]:
         if (binding.family != "wine-development" or image != binding.oci_image
                 or versions != [f"wine-{binding.version}"]):
             raise ManifestError("CFW candidate foundation must match the explicit runtime image and Wine version")

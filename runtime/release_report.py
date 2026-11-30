@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sys
 
-from runtime.release_candidate import write_json
+from runtime.release_candidate import digest, write_json
 from runtime.release_discovery import CAPABILITIES
 
 
@@ -20,13 +20,28 @@ def outcome(status: str, owner: str, detail: str) -> dict:
     return {"status": status, "owner": owner, "detail": detail}
 
 
-def report(directory: Path, oci_code: int, core_code: int, mono_code: int) -> dict:
-    definition = json.loads((directory / "candidate.json").read_text())
-    transport = json.loads((directory / "oci.json").read_text())
+def empty_capabilities() -> dict:
     capabilities = {key: outcome("NOT TESTED", "Cage", "No independent evidence in this run")
                     for key in (*CAPABILITIES, *REQUIRED, *CFW)}
     for key in CFW:
         capabilities[key] = outcome("NOT TESTED", "CFW", "Requires separate producer qualification")
+    return capabilities
+
+
+def build_failure(directory: Path, family: str, revision: str, stage: str) -> dict:
+    capabilities = empty_capabilities()
+    status = "INFRASTRUCTURE FAILURE" if stage != "build-carrier" else "FAIL"
+    capabilities["build"] = outcome(status, "Cage", f"Stopped in {stage}; see this workflow's build evidence")
+    definition = directory / "candidate.json"
+    inputs = json.loads(definition.read_text()) if definition.is_file() else {}
+    return {"schemaVersion": SCHEMA, "cageRevision": revision, "candidateId": inputs.get("id"),
+            "source": inputs.get("source", {"family": family}), "capabilities": capabilities}
+
+
+def report(directory: Path, oci_code: int, core_code: int, mono_code: int) -> dict:
+    definition = json.loads((directory / "candidate.json").read_text())
+    transport = json.loads((directory / "oci.json").read_text())
+    capabilities = empty_capabilities()
     capabilities["build"] = outcome("PASS", "Cage", "Offline closure installed and carrier exported")
     if oci_code == 0:
         capabilities["oci"] = outcome("PASS", "Cage", "Exact config, manifest and layers loaded in an empty store")
@@ -42,16 +57,25 @@ def report(directory: Path, oci_code: int, core_code: int, mono_code: int) -> di
         else:
             capabilities["mono"] = outcome("FAIL", "Wine", f"Mono fixture exit {mono_code}; see mono.log")
     else:
-        capabilities["oci"] = outcome("INFRASTRUCTURE FAILURE", "Cage", f"Clean-store transport failed ({oci_code})")
-    return {
+        status = "FAIL" if oci_code == 65 else "INFRASTRUCTURE FAILURE"
+        capabilities["oci"] = outcome(status, "Cage", f"Clean-store transport failed ({oci_code})")
+    result = {
         "schemaVersion": SCHEMA, "candidateId": definition["id"], "source": definition["source"],
         "cageRevision": definition["cageRevision"], "selectionKey": definition.get("selectionKey"),
         "configId": transport["configId"],
         "manifest": transport["transportManifest"], "archiveSha256": transport["archiveSha256"],
         "capabilities": capabilities,
     }
+    if mono_code == 0:
+        result["managedReceiptSha256"] = digest(directory / "evidence/mono/managed.txt")
+    return result
 
 
 if __name__ == "__main__":
-    directory = Path(sys.argv[1])
-    write_json(directory / "qualification.json", report(directory, *(int(code) for code in sys.argv[2:])))
+    if sys.argv[1] == "failure":
+        directory = Path(sys.argv[2])
+        result = build_failure(directory, *sys.argv[3:])
+    else:
+        directory = Path(sys.argv[1])
+        result = report(directory, *(int(code) for code in sys.argv[2:]))
+    write_json(directory / "qualification.json", result)

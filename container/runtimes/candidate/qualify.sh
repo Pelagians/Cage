@@ -21,7 +21,8 @@ manifest="$(jq -er .transportManifest "$candidate/oci.json")"
 id="$(jq -er .id "$candidate/candidate.json")"
 repository=ghcr.io/pelagians/cage-wine
 image="$repository@$manifest"
-export CAGE_DEVELOPMENT_VERSION="$(jq -er .source.version "$candidate/candidate.json")"
+export CAGE_CANDIDATE_VERSION="$(jq -er .source.version "$candidate/candidate.json")"
+export CAGE_CANDIDATE_CHANNEL="$(jq -er '.channel // "development"' "$candidate/candidate.json")"
 oci=0
 core=125
 mono=125
@@ -36,10 +37,14 @@ from container.oci_transport import import_image
 from runtime.release_candidate import write_json
 
 directory = Path(sys.argv[1])
-result = import_image("podman", directory / "runtime.oci.tar", expected_config=sys.argv[2],
-                      architecture="amd64", expected_sha256=sys.argv[3])
-if result["installedManifest"] != result["transportManifest"]:
-    raise ValueError("loaded runtime manifest differs from the verified transport manifest")
+try:
+    result = import_image("podman", directory / "runtime.oci.tar", expected_config=sys.argv[2],
+                          architecture="amd64", expected_sha256=sys.argv[3])
+    if result["installedManifest"] != result["transportManifest"]:
+        raise ValueError("loaded runtime manifest differs from the verified transport manifest")
+except ValueError as error:
+    print(error, file=sys.stderr)
+    raise SystemExit(75 if "not enough space" in str(error) else 65)
 write_json(directory / "evidence/import.json", result)
 PY
 if [[ "$oci" == 0 ]]; then

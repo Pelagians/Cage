@@ -11,7 +11,18 @@
     "sha256": "f35c29737ca08a583569e6a3752d52fbe23333c5acfad5f16c4177d25eaf3f4b"
   },
   "producers": {
-    "wine-development": {"format": "winehq-deb"},
-    "soda": {"format": "github-tar-xz", "repository": "bottlesdevs/wine", "enabled": false}
+    "wine-development": {"format": "winehq-deb", "channel": "development"},
+    "soda": {
+      "format": "github-tar-xz",
+      "channel": "soda",
+      "repository": "bottlesdevs/wine",
+      "debianPackages": [
+        "libasound2-plugins", "libasound2-plugins:i386", "libfreetype6:i386", "libgnutls30t64:i386",
+        "libgl1:i386", "libgphoto2-6t64:i386", "libgstreamer-plugins-base1.0-0:i386",
+        "libntlm0", "libpulse0:i386", "libvulkan1:i386", "libx11-6:i386", "libxcomposite1:i386",
+        "libxcursor1:i386", "libxi6:i386", "libxinerama1:i386", "libxrandr2:i386", "libxrender1:i386",
+        "ocl-icd-libopencl1", "ocl-icd-libopencl1:i386"
+      ]
+    }
   }
 }

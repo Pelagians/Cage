@@ -4,6 +4,8 @@ ARG CANDIDATE_ID
 ARG SOURCE_REVISION
 ARG WINE_VERSION
 ARG BASE_IMAGE
+ARG PRODUCER_FORMAT
+ARG INSTALL_PACKAGES
 LABEL org.pelagian.cage.session-contract="cage.selkies-wayland/v1" \
     org.pelagian.cage.root-build-operations="v1" \
     io.pelagians.cage.pelagian-shell-image="${BASE_IMAGE}" \
@@ -20,15 +22,25 @@ RUN --mount=type=bind,source=inputs,target=/inputs,readonly \
       -o Dir::State::lists=/tmp/cage-apt/lists update; \
     apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=/tmp/cage-apt/sources \
       -o Dir::State::lists=/tmp/cage-apt/lists --no-install-recommends -y install \
-      winehq-devel cabextract p7zip-full unzip bzip2 xz-utils fontconfig python3; \
+      $INSTALL_PACKAGES; \
     rm -rf /tmp/cage-apt /var/cache/apt/archives/*.deb; \
     install -m 0755 /inputs/winetricks /usr/local/bin/winetricks; \
-    install -d /opt/wine-devel/share/wine/mono; \
-    install -m 0644 /inputs/mono/*.msi /opt/wine-devel/share/wine/mono/; \
-    test "$(wine --version)" = "wine-${WINE_VERSION}"; \
+    case "$PRODUCER_FORMAT" in \
+      winehq-deb) \
+        install -d /opt/wine-devel/share/wine/mono; \
+        install -m 0644 /inputs/mono/*.msi /opt/wine-devel/share/wine/mono/; \
+        ln -s /opt/wine-devel /opt/cage-wine; \
+        test "$(wine --version)" = "wine-${WINE_VERSION}" ;; \
+      github-tar-xz) \
+        python3 -c 'import tarfile; tarfile.open("/inputs/runner.tar.xz", "r:xz").extractall("/opt", filter="data")'; \
+        ln -s "/opt/soda-${WINE_VERSION}-x86_64" /opt/cage-wine; \
+        /opt/cage-wine/bin/wine --version | grep -E "^wine-${WINE_VERSION%-*}([[:space:]-]|$)" ;; \
+      *) exit 64 ;; \
+    esac; \
     dpkg --audit > /tmp/cage-package-audit; test ! -s /tmp/cage-package-audit; \
     rm /tmp/cage-package-audit
 ENV PELAGIAN_SHELL_PROFILE=legacy-apps \
+    PATH=/opt/cage-wine/bin:${PATH} \
     CAGE_ROOT=/opt/cage \
     WINEPREFIX=/opt/cage/prefix \
     WINEARCH=win64 \
@@ -44,7 +56,7 @@ RUN set -eux; \
     pelagian-shellctl status >/dev/null; \
     pelagian-layoutd status >/dev/null; \
     for arch in x86_64 i386; do \
-      test -s "/opt/wine-devel/lib/wine/${arch}-unix/winex11.so"; \
-      test -s "/opt/wine-devel/lib/wine/${arch}-windows/cmd.exe"; \
+      test -s "/opt/cage-wine/lib/wine/${arch}-unix/winex11.so"; \
+      test -s "/opt/cage-wine/lib/wine/${arch}-windows/cmd.exe"; \
     done
 WORKDIR /opt/cage

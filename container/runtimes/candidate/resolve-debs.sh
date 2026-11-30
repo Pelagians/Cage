@@ -20,8 +20,10 @@ apt-get "${apt_config[@]}" update
 mapfile -t releases < <(find /tmp/cage-apt/lists -maxdepth 1 -type f -name '*_InRelease')
 test "${#releases[@]}" -eq 1
 printf '%s  %s\n' "$expected" "${releases[0]}" | sha256sum -c -
+shopt -s nullglob
+wine=(/inputs/wine/*.deb)
 apt-get "${apt_config[@]}" -o Dir::Cache::archives=/inputs/debs \
-    --download-only --no-install-recommends -y install "$@" /inputs/wine/*.deb
+    --download-only --no-install-recommends -y install "$@" "${wine[@]}"
 for package in /inputs/debs/*.deb; do
     printf '%s\t' "${package##*/}"
     dpkg-deb --show --showformat='${Package}\t${Architecture}\t${Version}\n' "$package"
@@ -29,7 +31,7 @@ done > /inputs/dependencies.tsv
 # Use neutral names because apt percent-encodes epochs in its archive cache.
 mkdir -p /inputs/repo
 index=0
-for package in /inputs/debs/*.deb /inputs/wine/*.deb; do
+for package in /inputs/debs/*.deb "${wine[@]}"; do
     index=$((index + 1))
     ln -f "$package" "/inputs/repo/$index.deb"
     dpkg-deb --field "$package"

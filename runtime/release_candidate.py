@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 from urllib.request import Request, urlopen
 from urllib.parse import urljoin
 
@@ -130,14 +131,54 @@ def winehq_packages(policy: dict, version: str, evidence: Path, output: Path) ->
         return list(pool.map(download, packages))
 
 
+def soda_asset(provider: dict, source: dict, evidence: Path, inputs: Path) -> dict:
+    repository = provider["repository"]
+    tag = source["tag"]
+    if not re.fullmatch(r"soda-\d+\.\d+-\d+", tag):
+        raise ValueError("invalid Soda release tag")
+    meta = evidence / "github-release.json"
+    fetch(f"https://api.github.com/repos/{repository}/releases/tags/{tag}", meta, limit=512_000)
+    release = json.loads(meta.read_text())
+    target = release["target_commitish"]
+    if release["tag_name"] != tag or release["draft"] or target != source["sourceRevision"]:
+        raise ValueError("Soda release does not bind the observed build revision")
+    archive_name = f"{tag}-x86_64.tar.xz"
+    assets = [asset for asset in release["assets"] if asset["name"] == archive_name and asset["state"] == "uploaded"]
+    if len(assets) != 1:
+        raise ValueError("no unique uploaded AMD64 Soda release asset")
+    asset, = assets
+    expected = f"https://github.com/{repository}/releases/download/{tag}/{archive_name}"
+    if asset["browser_download_url"] != expected or not re.fullmatch(r"sha256:[a-f0-9]{64}", asset["digest"] or ""):
+        raise ValueError("Soda AMD64 release asset lacks a pinned digest")
+    tar = inputs / "runner.tar.xz"
+    downloaded = fetch(expected, tar, limit=384 * 1024**2, sha256=asset["digest"][7:], size=asset["size"])
+    top = archive_name.removesuffix(".tar.xz")
+    with tarfile.open(tar, "r:xz") as archive:
+        total = 0
+        members = set()
+        for member in archive:
+            path = Path(member.name)
+            total += member.size
+            if (not path.parts or path.parts[0] != top or ".." in path.parts or member.name in members
+                    or total > 2 * 1024**3 or len(members) >= 30_000):
+                raise ValueError("unexpected Soda archive layout or size")
+            members.add(member.name)
+        mono = [name for name in members if re.fullmatch(
+            rf"{re.escape(top)}/share/wine/mono/wine-mono-\d+\.\d+\.\d+-x86\.msi", name)]
+        if len(mono) != 1:
+            raise ValueError("no unique bundled Mono installer in Soda")
+        with archive.extractfile(mono[0]) as stream:
+            bundled = {"member": mono[0], "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+    return {**downloaded, "releaseId": release["id"], "assetId": asset["id"], "bundledMono": bundled}
+
+
 def prepare(discovery: Path, destination: Path, family: str, cage_revision: str) -> None:
     policy = json.loads((BUILD / "policy.json").read_text())
     source, selection_key = select(discovery, family, cage_revision)
     provider = policy["producers"][family]
-    if provider["format"] != "winehq-deb" or not re.fullmatch(r"\d+\.\d+", source["version"]):
-        raise ValueError(f"producer unavailable for {family}")
     revision = source["sourceRevision"]
-    if not re.fullmatch(r"[a-f0-9]{40}", revision) or source["platform"] != "linux/amd64":
+    if (not re.fullmatch(r"[a-f0-9]{40}", revision) or source["platform"] != "linux/amd64"
+            or not re.fullmatch(r"\d+\.\d+(?:-\d+)?", source["version"])):
         raise ValueError("invalid upstream release identity")
     destination.mkdir()
     context = destination / "context"
@@ -145,18 +186,27 @@ def prepare(discovery: Path, destination: Path, family: str, cage_revision: str)
     inputs.mkdir(parents=True)
     evidence = destination / "metadata"
     evidence.mkdir(mode=0o700)
-    packages = winehq_packages(policy, source["version"], evidence / "winehq", inputs / "wine")
-    source_file = fetch(f"https://raw.githubusercontent.com/wine-mirror/wine/{revision}/dlls/appwiz.cpl/addons.c",
-                        evidence / "addons.c", limit=256_000)
-    addon = (evidence / "addons.c").read_text()
-    mono_version = re.search(r'^#define MONO_VERSION "(\d+\.\d+\.\d+)"$', addon, re.M)
-    mono_hash = re.search(r'^#define MONO_SHA "([0-9a-f]{64})"$', addon, re.M)
-    if not mono_version or not mono_hash:
-        raise ValueError("cannot lock the x86 Wine Mono MSI expected by this source revision")
-    filename = f"wine-mono-{mono_version[1]}-x86.msi"
-    (inputs / "mono").mkdir()
-    mono = fetch(f"https://github.com/wine-mono/wine-mono/releases/download/wine-mono-{mono_version[1]}/{filename}",
-                 inputs / "mono" / filename, limit=256 * 1024**2, sha256=mono_hash[1])
+    package_names = policy["debianPackages"] + provider.get("debianPackages", [])
+    if provider["format"] == "winehq-deb":
+        packages = winehq_packages(policy, source["version"], evidence / "winehq", inputs / "wine")
+        source_file = fetch(f"https://raw.githubusercontent.com/wine-mirror/wine/{revision}/dlls/appwiz.cpl/addons.c",
+                            evidence / "addons.c", limit=256_000)
+        addon = (evidence / "addons.c").read_text()
+        mono_version = re.search(r'^#define MONO_VERSION "(\d+\.\d+\.\d+)"$', addon, re.M)
+        mono_hash = re.search(r'^#define MONO_SHA "([0-9a-f]{64})"$', addon, re.M)
+        if not mono_version or not mono_hash:
+            raise ValueError("cannot lock the x86 Wine Mono MSI expected by this source revision")
+        filename = f"wine-mono-{mono_version[1]}-x86.msi"
+        (inputs / "mono").mkdir()
+        mono = fetch(f"https://github.com/wine-mono/wine-mono/releases/download/wine-mono-{mono_version[1]}/{filename}",
+                     inputs / "mono" / filename, limit=256 * 1024**2, sha256=mono_hash[1])
+        producer_inputs = {"packages": packages, "mono": mono, "monoSource": source_file,
+                           "winehqSigningKey": policy["winehqKey"]}
+        package_names.append("winehq-devel")
+    elif provider["format"] == "github-tar-xz":
+        producer_inputs = {"binary": soda_asset(provider, source, evidence, inputs)}
+    else:
+        raise ValueError(f"unknown producer format for {family}")
     winetricks = policy["winetricks"]
     script = fetch(f"https://raw.githubusercontent.com/Winetricks/winetricks/{winetricks['revision']}/src/winetricks",
                    inputs / "winetricks", limit=4_000_000, sha256=winetricks["sha256"])
@@ -168,8 +218,8 @@ def prepare(discovery: Path, destination: Path, family: str, cage_revision: str)
         "schemaVersion": LOCK_SCHEMA, "cageRevision": cage_revision, "selectionKey": selection_key, "source": source,
         "baseImage": policy["baseImage"], "baseConfig": policy["baseConfig"],
         "debianSnapshot": policy["debianSnapshot"], "debianInReleaseSha256": policy["debianInReleaseSha256"],
-        "debianPackages": policy["debianPackages"], "winehqSigningKey": policy["winehqKey"],
-        "packages": packages, "mono": mono, "monoSource": source_file,
+        "debianPackages": package_names, "format": provider["format"], "channel": provider["channel"],
+        **producer_inputs,
         "winetricks": {**script, "revision": winetricks["revision"]},
     }
     write_json(destination / "inputs.json", definition)
@@ -191,8 +241,11 @@ def finalize(destination: Path) -> None:
     if not listed or listed != {file.name for file in (inputs / "debs").glob("*.deb")}:
         raise ValueError("resolved dependency list does not match downloaded artifacts")
     artifacts = {f"debs/{item['filename']}": item for item in dependencies}
-    artifacts.update({f"wine/{item['filename']}": item for item in definition["packages"]})
-    artifacts[f"mono/{definition['mono']['filename']}"] = definition["mono"]
+    artifacts.update({f"wine/{item['filename']}": item for item in definition.get("packages", [])})
+    if "mono" in definition:
+        artifacts[f"mono/{definition['mono']['filename']}"] = definition["mono"]
+    if "binary" in definition:
+        artifacts["runner.tar.xz"] = definition["binary"]
     artifacts["winetricks"] = definition["winetricks"]
     (inputs / "SHA256SUMS").write_text("".join(f"{item['sha256']}  {name}\n" for name, item in sorted(artifacts.items())))
     definition["dependencies"] = sorted(dependencies, key=lambda item: (item["package"], item["architecture"]))

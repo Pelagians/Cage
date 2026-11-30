@@ -19,7 +19,7 @@ printf '%s\n' "granted bytes" > "Résumé Δ.txt"
 printf '%s\n' "not granted" > not-granted.txt
 # cmd.exe batch parsing expects CRLF, independent of checkout settings.
 sed 's/\r\?$/\r/' "$root/tests/fixtures/cage-core-case.cmd" > probe.cmd
-python3 - "$image" "${CAGE_DEVELOPMENT_VERSION:-}" > case.cage.json <<'PY'
+python3 - "$image" "${CAGE_CANDIDATE_VERSION:-}" "${CAGE_CANDIDATE_CHANNEL:-}" > case.cage.json <<'PY'
 import json
 import sys
 
@@ -28,7 +28,7 @@ args = ["/d", "/c", r"C:\probe.cmd"]
 cwd = r"C:\cASe pROOf"
 runtime = {"provider": "wine", "version": sys.argv[2] or "11.0", "image": sys.argv[1]}
 if sys.argv[2]:
-    runtime["channel"] = "development"
+    runtime["channel"] = sys.argv[3]
 print(json.dumps({
     "schemaVersion": "cage.app/v0", "name": "cage-core-proof", "version": "1",
     "runtime": runtime,
@@ -90,10 +90,14 @@ for path, machine in (("system32", 0x8664), ("syswow64", 0x14c)):
     assert raw[offset:offset + 4] == b"PE\0\0"
     assert struct.unpack_from("<H", raw, offset + 4) == (machine,)
 ids = set()
+build = json.loads(Path("build.json").read_text())
+assert build["execution"]["success"]
+assert build["execution"]["taskExitCode"] == build["execution"]["containerExitCode"] == 0
 for name, code in (("amd64", 0), ("exit37", 37), ("pe32", 0)):
     result = json.loads(Path(f"run-{name}.json").read_text())
     ids.add(result["executionId"])
     assert result["taskExitCode"] == result["exitCode"] == code, result
+    assert result["containerExitCode"] == 0, result
     assert result["success"] == (code == 0), result
     assert result["receipt"]["independentlyVerified"], result
     assert "CAGE_CORE_TASK_COMPLETE" in result["applicationStdout"], result

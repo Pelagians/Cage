@@ -13,6 +13,10 @@ if [[ "$(jq -er '.capabilities.coreExecution.status' "$report")" != PASS ]]; the
     exit 0
 fi
 version="$(jq -er .source.version "$report")"
+if [[ "$(jq -er .source.family "$report")" != wine-development || "$version" != 11.* ]]; then
+    python3 -m runtime.release_cfw record "$candidate" producer UNSUPPORTED 'CFW producer contract supports Wine Development only'
+    exit 0
+fi
 manifest="$(jq -er .manifest "$report")"
 config="$(jq -er .configId "$report")"
 id="$(jq -er .candidateId "$report")"
