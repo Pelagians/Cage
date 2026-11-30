@@ -362,7 +362,7 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
     execution_id = uuid.uuid4().hex if bounded else None
     receipt = plan.get("receipt")
     if receipt:
-        from runtime.receipts import validate_destination, verify
+        from runtime.receipts import application_streams, validate_destination, verify
         if not execution_id:
             raise RunError("receipt capture requires a bounded task")
         output = Path(receipt["output"])
@@ -422,6 +422,7 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
         if receipt:
             evidence = verify(output, receipt["path"], receipt["sha256"], execution_id, task_code)
             result["receipt"] = evidence
+            result.update(application_streams(output))
             if not evidence["independentlyVerified"]:
                 if result["success"]:
                     result.update(success=False, exitCode=1)
@@ -679,13 +680,16 @@ def _launch_script(
 
     command_line = shlex.join(command)
     if receipt:
+        from runtime.receipts import RECEIPT_MOUNT
+
         lines.insert(1, "readonly CAGE_EXECUTION_ID")
         helper = "python3 /opt/cage-task-helpers/receipts.py"
         path = shlex.quote(receipt["path"])
         digest = shlex.quote(receipt["sha256"])
         lines.extend([
             f"{helper} prepare {path}",
-            f"rc=0; {command_line} || rc=$?",
+            f"rc=0; {command_line} > {RECEIPT_MOUNT}/application.stdout "
+            f"2> {RECEIPT_MOUNT}/application.stderr || rc=$?",
             f'{helper} capture {path} --sha256 {digest} --exit-code "$rc"',
             'exit "$rc"',
         ])

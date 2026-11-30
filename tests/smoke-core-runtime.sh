@@ -27,6 +27,7 @@ print(json.dumps({
     "modules": [
         {"type": "files", "mappings": [
             {"source": "probe.cmd", "target": "C:/Probe.cmd"},
+            {"source": "payload.txt", "target": "C:/Case Proof/canonical.txt"},
             {"source": "payload.txt", "target": r"C:\case proof\MIXED name.txt"},
             {"source": "stale.txt", "target": "C:/CageReceipts/TOKEN.txt"},
         ]},
@@ -67,5 +68,5 @@ for code, result in ((0, first), (37, second)):
     assert result["taskExitCode"] == result["exitCode"] == code, result
     assert result["success"] == (code == 0), result
     assert result["receipt"]["independentlyVerified"], result
-    assert "CAGE_CORE_TASK_COMPLETE" in result["stdout"], result
+    assert "CAGE_CORE_TASK_COMPLETE" in result["applicationStdout"], result
 PY

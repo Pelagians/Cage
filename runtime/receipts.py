@@ -74,6 +74,16 @@ def verify(output: Path, value: str, expected: str, execution_id: str, task_code
     }
 
 
+def application_streams(output: Path) -> dict[str, str]:
+    streams = {}
+    for name, key in (("stdout", "applicationStdout"), ("stderr", "applicationStderr")):
+        try:
+            streams[key] = read_regular(output / f"application.{name}", MAX_BYTES).decode("utf-8", errors="replace")
+        except (OSError, ValueError):
+            continue
+    return streams
+
+
 def _main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("prepare", "capture"))
