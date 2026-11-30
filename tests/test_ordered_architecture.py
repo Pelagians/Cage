@@ -306,6 +306,7 @@ fi
         with patch("builder.executor.subprocess.run", return_value=response) as inspected:
             _verify_root_build_capability("docker", "qualified@sha256:abc")
         self.assertIn("root-build-operations", inspected.call_args.args[0][-2])
+
         response.stdout = "<no value>\n"
         with patch("builder.executor.subprocess.run", return_value=response):
             with self.assertRaisesRegex(RuntimeError, "root-build-operations=v1"):
@@ -318,6 +319,20 @@ fi
         with patch("builder.executor.subprocess.run", return_value=response):
             with self.assertRaisesRegex(RuntimeError, "immutable producer image digest"):
                 _immutable_image_ref("podman", "mutable:latest")
+
+    def test_root_build_drops_privileges_without_passing_large_inline_payload_as_one_argument(self):
+        recipe = manifest([
+            {"type": "script", "run": "true", "outputs": ["/opt/vendor"]},
+            {"type": "files", "mappings": [
+                {"target": f"C:/proof-{index}.txt", "content": "a" * 65536}
+                for index in range(2)
+            ]},
+        ])
+        script = generate_build_script(recipe)
+        self.assertGreater(len(script), 128 * 1024)
+        self.assertTrue(all(len(line) < 128 * 1024 for line in script.splitlines()))
+        self.assertIn("s6-setuidgid abc bash -s <<'CAGE_APPLICATION_OPERATION'", script)
+        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
 
     def test_registry_dll_and_checks_are_ordered_with_evidence(self):
         modules = [{"type": "registry", "changes": [

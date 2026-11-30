@@ -338,7 +338,18 @@ def generate_build_script(
         )
         body = step.to_shell_lines()
         if root_build and operation["executionUser"] == "application":
-            lines.append("s6-setuidgid abc bash -c " + shlex.quote("set -euo pipefail\n" + "\n".join(body)))
+            operation_lines = "\n".join(body).splitlines()
+            delimiter = "CAGE_APPLICATION_OPERATION"
+            while delimiter in operation_lines:
+                delimiter += "_"
+            lines.extend([
+                f"s6-setuidgid abc bash -s <<'{delimiter}'",
+                "set -euo pipefail",
+                "{",
+                *operation_lines,
+                "} </dev/null",
+                delimiter,
+            ])
         else:
             lines.extend(body)
     lines.append('echo "[cage] Build complete"')
