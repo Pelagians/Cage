@@ -166,10 +166,21 @@ def import_image(engine: str, source: Path, *, expected_config: str, architectur
         archive = Path(scratch) / "image.tar"
         descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(descriptor, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
                 raise ValueError("OCI import source must be a regular unlinked file")
+            if info.st_size > shutil.disk_usage(scratch).free:
+                raise ValueError("not enough space to stage the OCI runtime archive")
             with archive.open("xb") as destination:
-                shutil.copyfileobj(stream, destination, length=1024 * 1024)
+                remaining = info.st_size
+                while remaining:
+                    chunk = stream.read(min(remaining, 1024 * 1024))
+                    if not chunk:
+                        raise ValueError("OCI source shrank during staging")
+                    destination.write(chunk)
+                    remaining -= len(chunk)
+                if stream.read(1):
+                    raise ValueError("OCI source grew during staging")
         result = verify_archive(archive, expected_config=expected_config, architecture=architecture,
                                 expected_sha256=expected_sha256)
         if result["referenceAnnotation"] not in {None, expected_config}:
