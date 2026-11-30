@@ -46,6 +46,27 @@ process, which was still running when the headless deadline expired. GUI
 startup and clean exit are separate from the bounded `7z.exe` archive
 creation and integrity test.
 
+## Provider and graphics assessment
+
+See the [family assessment](runtime-family-assessment.json) for observed
+upstream revisions, available asset hashes and gaps against this contract.
+Soda Experimental can enter the common runner pipeline via
+`qualify_upstream: true` and `include_experimental: true`; it does not
+replace stable Soda or count as a newer Wine Development release.
+
+The candidate reports separate hosted startup (Shell sockets and decoded
+viewer frames), readiness (a live Notepad window and its geometry),
+interaction, and controlled container shutdown. The interaction result
+needs an application-observable response to a delivered input event.
+Frame or geometry evidence alone does not qualify interaction.
+
+The first Soda CFW producer experiment reached prefix initialization but
+stopped before installation. Its `winepath` returned a path and successful
+statuses, alongside a wineserver synchronization banner on stderr.
+[CFW #11](https://github.com/noahgiroux/CFW/pull/11) separates those streams
+without relaxing the stdout or exit-status checks. Soda consumption of a
+CFW foundation still needs a matching producer contract and Cage proof.
+
 ## Inputs and build
 
 - **Wine Development:** Cage verifies WineHQ's Debian `InRelease` signature

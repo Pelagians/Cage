@@ -1,0 +1,55 @@
+{
+  "schemaVersion": "cage.runtime-family-assessment/v1",
+  "observedOn": "2026-11-30",
+  "platform": "linux/amd64",
+  "families": {
+    "wine-development": {
+      "observedTag": "wine-11.23",
+      "status": "PASS",
+      "evidence": "https://github.com/Pelagians/Cage/releases/tag/wine-validation-11.23-2a0131408f94"
+    },
+    "soda": {
+      "observedTag": "soda-11.0-10",
+      "status": "PASS",
+      "evidence": "https://github.com/Pelagians/Cage/releases/tag/soda-validation-11.0-10-6c9eed4d8d6b",
+      "cfw": {
+        "status": "UNSUPPORTED",
+        "probe": "Wine version, hashes and prefix initialization passed; the producer rejected a wineserver diagnostic mixed into path output.",
+        "followUp": "https://github.com/noahgiroux/CFW/pull/11"
+      }
+    },
+    "soda-experimental": {
+      "observedTag": "soda-11.0-39-experimental",
+      "sourceRevision": "dcb4e370d61aa17887903fcf61cad1a9859dd09d",
+      "assetSha256": "2183f6b5789c3c19b8aa6d843b7fdcf427261ac2973f1a012c9eb9502162b120",
+      "status": "NOT TESTED",
+      "evidence": "https://github.com/Pelagians/Cage/actions/runs/46484836016"
+    },
+    "caffe": {
+      "observedTag": "caffe-10.0",
+      "sourceRevision": "6bd48cd665ae92589f810bca16298a5d75638a9c",
+      "assetSha256": "cfe9642fc4dbfbbdfa2b0efc393fb1d23d916aad1535c104fdf43bd956ad6636",
+      "status": "NOT TESTED",
+      "blocker": "Release metadata points to master rather than the binary build's exact commit. Reconcile provenance and check the package and Mono layout."
+    },
+    "mcsoda": {
+      "observedTag": "mcsoda-11.0-4",
+      "sourceRevision": "5cf808c6e2259ffbb8d55e8d4049948d198b8019",
+      "assetSha256": "8569ef0f1855105404d0a3fc4bf586ef060c058b8b242aeba92480dd718b6dbb",
+      "status": "NOT TESTED",
+      "blocker": "Verify the published SBOM and archive layout, host dependency closure and bundled Mono before enabling a producer."
+    },
+    "wine-staging": {
+      "status": "NOT TESTED",
+      "blocker": "Existing catalog provider has its own carrier build; an upstream-patch and package lock is needed for scheduled qualification."
+    },
+    "umu-proton-ge": {
+      "status": "NOT TESTED",
+      "blocker": "Existing catalog provider needs an UMU/pressure-vessel-specific producer and execution fixture."
+    },
+    "wine-arm64ec": {
+      "status": "NOT TESTED",
+      "blocker": "Use its existing native ARM carrier and FEX contracts; the AMD64 shared qualification does not apply."
+    }
+  }
+}
