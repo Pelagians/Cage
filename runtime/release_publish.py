@@ -56,6 +56,7 @@ def gate(directory: Path, revision: str) -> tuple[dict, dict]:
                               expected_sha256=report["archiveSha256"], architecture="amd64")
     if artifact["transportManifest"] != report["manifest"]:
         raise ValueError("qualification bound to a different OCI manifest")
+    report["verifiedOCI"] = artifact
     return {**definition, "id": candidate_id}, report
 
 
@@ -116,6 +117,7 @@ def publish(directory: Path, revision: str, workflow_run: str) -> None:
     installed = registry_manifest(exact)
     if not installed or installed[0] != digest or installed[1]["config"]["digest"] != report["configId"]:
         raise ValueError("registry does not serve the exact qualified config and manifest")
+    write_json(directory / "oci.json", report.pop("verifiedOCI"))
     write_json(directory / "qualification.json", report)
     (directory / "qualification.md").write_text(markdown(report), encoding="utf-8")
     tag = "wine-oci-" + digest.removeprefix("sha256:")

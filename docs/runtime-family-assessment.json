@@ -14,7 +14,8 @@
       "evidence": "https://github.com/Pelagians/Cage/releases/tag/soda-validation-11.0-10-6c9eed4d8d6b",
       "cfw": {
         "status": "UNSUPPORTED",
-        "probe": "Wine version, hashes and prefix initialization passed; the producer rejected a wineserver diagnostic mixed into path output.",
+        "probe": "After isolating the wineserver stderr banner in CFW #11, prefix initialization, path conversion, CFW install and prerequisite policy passed. PowerShell's managed startup did not reach the scripted marker.",
+        "powershellProbe": "FAIL",
         "followUp": "https://github.com/noahgiroux/CFW/pull/11"
       }
     },

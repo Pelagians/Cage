@@ -59,10 +59,14 @@ def empty_capabilities() -> dict:
 
 def build_failure(directory: Path, family: str, revision: str, stage: str) -> dict:
     capabilities = empty_capabilities()
-    status = "INFRASTRUCTURE FAILURE" if stage != "build-carrier" else "FAIL"
-    capabilities["build"] = outcome(status, "Cage", f"Stopped in {stage}; see this workflow's build evidence")
     definition = directory / "candidate.json"
     inputs = json.loads(definition.read_text()) if definition.is_file() else {}
+    if stage == "qualification-worker" and (directory / "oci.json").is_file():
+        capabilities["build"] = outcome("PASS", "Cage", "Carrier built and exported before qualification")
+        capabilities["coreExecution"] = outcome("INFRASTRUCTURE FAILURE", "Cage", "Qualification worker produced no result")
+    else:
+        status = "INFRASTRUCTURE FAILURE" if stage != "build-carrier" else "FAIL"
+        capabilities["build"] = outcome(status, "Cage", f"Stopped in {stage}; see this workflow's build evidence")
     return {"schemaVersion": SCHEMA, "cageRevision": revision, "candidateId": inputs.get("id"),
             "source": inputs.get("source", {"family": family}), "capabilities": capabilities}
 

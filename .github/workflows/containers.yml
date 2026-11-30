@@ -262,12 +262,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          FAMILY: ${{ matrix.family }}
         run: |
           set -euo pipefail
           report="$RUNNER_TEMP/candidate/qualification.json"
+          if [[ ! -s "$report" ]]; then
+            mkdir -p "$RUNNER_TEMP/candidate"
+            python3 -m runtime.release_report failure "$RUNNER_TEMP/candidate" "$FAMILY" "$GITHUB_SHA" qualification-worker
+          fi
           if command -v skopeo >/dev/null; then
             python3 -m runtime.release_publish compare "$report"
           fi
+          python3 -m runtime.release_report markdown "$report" > "$RUNNER_TEMP/candidate/qualification.md"
           python3 - "$report" <<'PY'
           import json
           import os
@@ -292,6 +298,7 @@ jobs:
           name: upstream-qualification-${{ matrix.family }}
           path: |
             ${{ runner.temp }}/candidate/qualification.json
+            ${{ runner.temp }}/candidate/qualification.md
             ${{ runner.temp }}/candidate/evidence/*.log
             ${{ runner.temp }}/candidate/evidence/import.json
             ${{ runner.temp }}/candidate/evidence/core/*.json

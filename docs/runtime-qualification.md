@@ -9,7 +9,8 @@ registry and release publication are available only from Cage `main`.
 The core consolidation and the automation can be reviewed separately in
 [Cage #27](https://github.com/Pelagians/Cage/pull/27) and
 [Cage #28](https://github.com/Pelagians/Cage/pull/28); the producer-owned
-changes are in [CFW #10](https://github.com/noahgiroux/CFW/pull/10).
+changes from [CFW #10](https://github.com/noahgiroux/CFW/pull/10) are on
+CFW `main`. The pinned producer revision is an ancestor of that merge.
 
 ## First qualification
 
@@ -66,8 +67,10 @@ The first Soda CFW producer experiment reached prefix initialization but
 stopped before installation. Its `winepath` returned a path and successful
 statuses, alongside a wineserver synchronization banner on stderr.
 [CFW #11](https://github.com/noahgiroux/CFW/pull/11) separates those streams
-without relaxing the stdout or exit-status checks. Soda consumption of a
-CFW foundation still needs a matching producer contract and Cage proof.
+without relaxing the stdout or exit-status checks. The retry installed
+CFW and reached PowerShell but the managed probe never entered its
+script; no Synchro or Chocolatey result was inferred. CFW owns diagnosis
+of that startup failure before a Soda producer target can be enabled.
 
 ## Inputs and build
 
