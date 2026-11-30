@@ -57,7 +57,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io/pelagians
-  CFW_CANDIDATE_REVISION: c5f33726237bc382c29fbdd2ac637c7c136cb31a
+  CFW_CANDIDATE_REVISION: c63508208811a799de4e4c5615dc4c5563953046
 
 jobs:
   discover:

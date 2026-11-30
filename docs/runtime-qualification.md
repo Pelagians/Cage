@@ -80,8 +80,9 @@ applications are outside this probe.
 The first Soda CFW producer experiment reached prefix initialization but
 stopped before installation. Its `winepath` returned a path and successful
 statuses, alongside a wineserver synchronization banner on stderr.
-[CFW #11](https://github.com/noahgiroux/CFW/pull/11) separates those streams
-without relaxing the stdout or exit-status checks. The retry installed
+[CFW #11](https://github.com/noahgiroux/CFW/pull/11) is merged and the
+workflow pins its merge commit. It separates those streams without
+relaxing the stdout or exit-status checks. The retry installed
 CFW and reached PowerShell but the managed probe never entered its
 script; no Synchro or Chocolatey result was inferred. CFW owns diagnosis
 of that startup failure before a Soda producer target can be enabled.
