@@ -13,9 +13,10 @@ not expand `ß` into `SS` or normalize decomposed Unicode. The policy matches th
 Wine 11.0 invariant case table. Older runners can use earlier Unicode tables.
 
 `files` mappings, DLL targets, C: file checks, C: installer paths, and declared
-media paths use the shared resolver. An ISO drive must be active and its
-`dosdevices` link must still match the declared mount. Linux outputs and staging
-paths retain POSIX semantics.
+media paths use the shared resolver. Disposable Wine launches also resolve
+an explicit C: `workingDirectory` before starting the application. An ISO
+drive must be active and its `dosdevices` link must still match the declared
+mount. Linux outputs and staging paths retain POSIX semantics.
 
 ```sh
 cage prefix audit /path/to/prefix
