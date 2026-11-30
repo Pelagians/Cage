@@ -503,9 +503,22 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
             if isinstance(expected_cfw_image, str) and "@sha256:" in expected_cfw_image
             else None
         )
+        from runtime.catalog import is_release_candidate
+
+        recipe_runtime = manifest.get("runtime")
+        recipe_runtime = recipe_runtime if isinstance(recipe_runtime, dict) else {}
+        bound_version = runtime_pair["version"]
+        candidate_version = (
+            isinstance(bound_version, str)
+            and recipe_runtime.get("channel") == "development"
+            and recipe_runtime.get("version") == bound_version
+            and recipe_runtime.get("image") == expected_cfw_image
+            and is_release_candidate(runtime_pair["provider"], bound_version, "development", expected_cfw_image)
+        )
         cfw_trust_ok = blocked_dry_run or (
             artifact is not None
-            and artifact.get("wineVersions") == ["wine-11.0"]
+            and (bound_version == "11.0" or candidate_version)
+            and artifact.get("wineVersions") == [f"wine-{bound_version}"]
             and expected_environment == {"WINEDLLOVERRIDES": ""}
             and expected_cfw_image is not None
             and all(pair["image"] == expected_cfw_image for pair in (runtime_pair, builder_pair, runner_pair))

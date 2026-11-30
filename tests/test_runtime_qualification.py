@@ -3,6 +3,8 @@ import json
 
 import pytest
 
+from artifact.bundle import create_bundle
+from artifact.inspection import verify_bundle
 from core.manifest import Manifest, ManifestError
 from core.modules.chocolatey import DEFAULT_CFW_RUNTIME_ARTIFACT
 from runtime.providers import resolve_manifest_runtime, resolve_runtime
@@ -41,7 +43,7 @@ def test_soda_uses_its_own_channel_and_numeric_release_order():
         Manifest.from_dict(recipe(version="11.0-10", channel="development"))
 
 
-def test_development_cfw_requires_the_same_exact_wine_version_and_image():
+def test_development_cfw_requires_the_same_exact_wine_version_and_image(tmp_path):
     definition = recipe()
     definition["modules"] = [{"type": "chocolatey", "install": {"packages": []}}]
     with pytest.raises(ManifestError, match="explicit runtime image and Wine version"):
@@ -50,6 +52,15 @@ def test_development_cfw_requires_the_same_exact_wine_version_and_image():
         **DEFAULT_CFW_RUNTIME_ARTIFACT, "wineVersions": ["wine-11.23"], "wineImage": IMAGE,
     }
     assert resolve_manifest_runtime(Manifest.from_dict(definition)).oci_image == IMAGE
+    bundle = create_bundle(Manifest.from_dict(definition), tmp_path, dry_run=True)
+    result = verify_bundle(bundle)
+    assert result["valid"], result["errors"]
+    path = bundle / "manifest.cage.json"
+    serialized = json.loads(path.read_text())
+    serialized["modules"][0]["install"]["runtimeArtifact"]["wineVersions"] = ["wine-11.22"]
+    write_json(path, serialized)
+    checks = {check["id"]: check["ok"] for check in verify_bundle(bundle)["checks"]}
+    assert not checks["cfw-runtime-trust-root"]
 
 
 def test_selection_key_uses_source_identity_and_qualification_tree(tmp_path, monkeypatch):
