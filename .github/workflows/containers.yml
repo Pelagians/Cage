@@ -67,6 +67,28 @@ env:
   CFW_CANDIDATE_REVISION: 4e06aa865420b4fb814fe9246c3796bddd212b23
 
 jobs:
+  local-cfw-definitions:
+    if: github.event_name == 'schedule' || inputs.qualify_upstream || inputs.qualify_cfw_staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record independent local CFW construction identities
+        env:
+          INCLUDE_EXPERIMENTAL: ${{ inputs.include_experimental }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$INCLUDE_EXPERIMENTAL" == true ]]; then args+=(--include-experimental); fi
+          python3 -m foundations.cfw.qualification "${args[@]}" > "$RUNNER_TEMP/cfw-constructions.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cfw-construction-definitions
+          path: ${{ runner.temp }}/cfw-constructions.json
+          if-no-files-found: error
+
   discover:
     if: github.event_name == 'schedule' || inputs.qualify_upstream
     runs-on: ubuntu-latest
@@ -256,29 +278,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Rebuild the CFW foundation and run its public application fixture
-        id: cfw
         if: steps.preflight.outputs.ready == 'true'
         run: |
           set -euo pipefail
           candidate="$RUNNER_TEMP/candidate"
           bash container/runtimes/candidate/qualify-cfw.sh "$candidate" "$GITHUB_WORKSPACE/cfw-producer"
-          if jq -e '.capabilities.cfw.status == "PASS" and .capabilities.cfwApplication.status == "PASS"' \
-            "$candidate/qualification.json" >/dev/null; then
-            echo 'passed=true' >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/upload-artifact@v4
-        if: steps.cfw.outputs.passed == 'true'
-        with:
-          name: cfw-consumer-verified-foundation-${{ matrix.family }}
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/candidate/evidence/cfw-producer/cfw-runtime-prefix.tar.gz
-            ${{ runner.temp }}/candidate/evidence/cfw-producer/cfw-runtime-prefix.tar.gz.sha256
-            ${{ runner.temp }}/candidate/evidence/cfw-producer/cfw-runtime-manifest.json
-            ${{ runner.temp }}/candidate/evidence/cfw-producer/runtime.json
-            ${{ runner.temp }}/candidate/evidence/cfw-receipt/receipt.json
       - name: Observe hosted graphics phases independently
         if: steps.preflight.outputs.ready == 'true'
         run: |
@@ -530,18 +534,6 @@ jobs:
           python3 -m runtime.release_report markdown "$candidate/qualification.json" > "$candidate/qualification.md"
           jq -e '.capabilities.cfw.status == "PASS" and .capabilities.cfwApplication.status == "PASS"' \
             "$candidate/qualification.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cfw-consumer-verified-foundation-wine-staging
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/staging/evidence/cfw-producer/cfw-runtime-prefix.tar.gz
-            ${{ runner.temp }}/staging/evidence/cfw-producer/cfw-runtime-prefix.tar.gz.sha256
-            ${{ runner.temp }}/staging/evidence/cfw-producer/cfw-runtime-manifest.json
-            ${{ runner.temp }}/staging/evidence/cfw-producer/runtime.json
-            ${{ runner.temp }}/staging/evidence/cfw-receipt/receipt.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
