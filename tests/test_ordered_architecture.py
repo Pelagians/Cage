@@ -334,6 +334,14 @@ fi
             self.assertEqual(_immutable_image_ref("podman", "localhost/cage-shell-smoke:1"), "sha256:" + image_id)
         inspect.assert_called_once()
 
+    def test_freeze_refuses_multiple_matching_repository_digests(self):
+        tag = "localhost/cage-shell-smoke:1"
+        repo_digests = ["localhost/cage-shell-smoke@sha256:" + char * 64 for char in ("b", "c")]
+        result = subprocess.CompletedProcess([], 0, json.dumps([{"Id": "a" * 64, "RepoDigests": repo_digests}]))
+        with patch("builder.executor.subprocess.run", return_value=result):
+            with self.assertRaisesRegex(RuntimeError, "immutable producer image digest"):
+                _immutable_image_ref("podman", tag)
+
     def test_root_build_drops_privileges_without_passing_large_inline_payload_as_one_argument(self):
         recipe = manifest([
             {"type": "script", "run": "true", "outputs": ["/opt/vendor"]},

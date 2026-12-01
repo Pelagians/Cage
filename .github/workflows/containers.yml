@@ -579,8 +579,15 @@ jobs:
           docker save "$podman_tag" | podman load
           CONTAINER_ENGINE=podman tests/smoke-shell-runtime.sh "$podman_tag"
           if [[ '${{ matrix.provider }}' == wine && '${{ matrix.version }}' == 11.0 ]]; then
+            # A Docker archive can leave multiple manifest digests for one local
+            # tag. Bind the ordered proof to the imported image's config ID.
+            identities=$(podman image inspect --format '{{.Id}} {{json .RepoDigests}}' "$podman_tag")
+            read -r podman_id repo_digests <<< "$identities"
+            podman_id="sha256:${podman_id#sha256:}"
+            [[ "$podman_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf 'Ordered runtime: config=%s repoDigests=%s\n' "$podman_id" "$repo_digests"
             python3 -m pip install -e .
-            CONTAINER_ENGINE=podman tests/smoke-ordered-runtime.sh "$podman_tag"
+            CONTAINER_ENGINE=podman tests/smoke-ordered-runtime.sh "$podman_id"
             CONTAINER_ENGINE=podman bash tests/smoke-core-runtime.sh "$podman_tag"
           fi
 

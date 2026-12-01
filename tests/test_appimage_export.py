@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from artifact.appimage import (create_appimage_export_plan, apprun_script, checked_download,
                               unpack_python, stage_native_libraries)
@@ -184,6 +185,20 @@ class AppImageTests(unittest.TestCase):
             (Path(td) / sha).write_text('tampered')
             with self.assertRaisesRegex(DesktopError, 'checksum'):
                 checked_download({'url': 'https://invalid.invalid', 'sha256': sha}, td)
+
+    def test_expired_github_redirect_retries_from_the_pinned_release_url(self):
+        url = 'https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64'
+        payload = b'pinned tool'
+        expected = hashlib.sha256(payload).hexdigest()
+        expired = HTTPError('https://release-assets.githubusercontent.com/expired', 618, 'jwt:expired', {}, None)
+        with tempfile.TemporaryDirectory() as td, patch(
+                'artifact.appimage.urllib.request.urlopen', side_effect=[expired, io.BytesIO(payload)]) as download:
+            self.assertEqual(checked_download({'url': url, 'sha256': expected}, td).read_bytes(), payload)
+        self.assertEqual(download.call_count, 2)
+        self.assertEqual(download.call_args_list[0].args[0], url)
+        retry = download.call_args_list[1].args[0]
+        self.assertTrue(retry.full_url.startswith(url + '?cage_retry='))
+        self.assertEqual(retry.get_header('Cache-control'), 'no-cache')
 
     def test_python_archive_cannot_escape(self):
         import io

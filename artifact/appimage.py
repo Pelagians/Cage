@@ -9,10 +9,13 @@ import os
 from pathlib import Path
 import platform
 import re
+import secrets
 import shutil
 import subprocess
 import tarfile
 import tempfile
+import urllib.error
+import urllib.parse
 import urllib.request
 
 from artifact.desktop import create_desktop_export_plan, stage_desktop_fonts, stage_notices
@@ -76,6 +79,24 @@ def create_appimage_export_plan(bundle, *, allow_host_access=False):
     return plan
 
 
+def _open_tool_download(url):
+    try:
+        return urllib.request.urlopen(url, timeout=120)
+    except urllib.error.HTTPError as error:
+        source = urllib.parse.urlsplit(url)
+        if (error.code != 618 or source.scheme != 'https' or source.netloc != 'github.com'
+                or '/releases/download/' not in source.path):
+            raise
+        error.close()
+
+    # GitHub asset redirects are signed and can expire in an intermediate cache.
+    # Get a fresh redirect from the original release endpoint, once.
+    fresh_query = '&'.join(filter(None, (source.query, 'cage_retry=' + secrets.token_hex(8))))
+    request = urllib.request.Request(source._replace(query=fresh_query).geturl(),
+                                     headers={'Cache-Control': 'no-cache'})
+    return urllib.request.urlopen(request, timeout=120)
+
+
 def checked_download(spec, cache):
     cache = Path(cache)
     cache.mkdir(parents=True, exist_ok=True)
@@ -83,7 +104,7 @@ def checked_download(spec, cache):
     if not path.exists():
         fd, name = tempfile.mkstemp(prefix='.download-', dir=cache)
         try:
-            with os.fdopen(fd, 'wb') as output, urllib.request.urlopen(spec['url'], timeout=120) as response:
+            with os.fdopen(fd, 'wb') as output, _open_tool_download(spec['url']) as response:
                 total = 0
                 while chunk := response.read(1024 * 1024):
                     total += len(chunk)
