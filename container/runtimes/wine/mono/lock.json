@@ -1,0 +1,25 @@
+{
+  "schema": "cage.wine-mono-shared/v1",
+  "version": "10.4.1",
+  "wineChannel": "stable",
+  "winePackageVersion": "11.0.0.0~trixie-1",
+  "release": "https://github.com/wine-mono/wine-mono/releases/tag/wine-mono-10.4.1",
+  "archiveUrl": "https://github.com/wine-mono/wine-mono/releases/download/wine-mono-10.4.1/wine-mono-10.4.1-x86.tar.xz",
+  "archiveBytes": 39590692,
+  "archiveSha256": "a16606ef0724202e6a6848ece6e0cbba64d11e2f11aefe744af1d93c6d9f99bb",
+  "msiSha256": "071f4b2887e1c97a11d791ff3d65be9429eed6dec4c2708888bfd546ba358e23",
+  "sharedDestination": "/opt/wine-stable/share/wine/mono",
+  "topLevelDirectory": "wine-mono-10.4.1",
+  "archiveMembers": 3374,
+  "logicalBytes": 236185939,
+  "maximumMembers": 4096,
+  "maximumLogicalBytes": 268435456,
+  "maximumFileBytes": 67108864,
+  "sourceDateEpoch": 1767225600,
+  "requiredFiles": [
+    "bin/libmono-2.0-x86.dll",
+    "bin/libmono-2.0-x86_64.dll",
+    "lib/mono/4.5/mscorlib.dll",
+    "support/winemono-support.msi"
+  ]
+}

@@ -119,6 +119,8 @@ class ChocolateyModule(ModuleBase):
             "SMOKE_NUPKG_SHA256": asset_sha256("cage-chocolatey-smoke.0.1.0.nupkg"),
         }
         asset_names = (
+            "build-session.py",
+            "windows-environment.py",
             "fetch-verified.sh",
             "failure-diagnostics.sh",
             "seed-cfw-runtime.sh",

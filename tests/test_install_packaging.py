@@ -1,6 +1,7 @@
 """Tests for Cage installability and console entrypoints."""
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 import zipfile
@@ -31,7 +32,8 @@ class InstallPackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source"
             shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns(
-                ".git", ".venv", ".cage", "sources", "__pycache__", "build", "dist", "*.egg-info",
+                ".git", ".venv", ".cage", ".cage-module-cache", "sources", "__pycache__",
+                "build", "dist", "*.egg-info",
             ))
             result = subprocess.run(
                 [sys.executable, "-m", "pip", "wheel", ".", "--no-deps",
@@ -67,13 +69,15 @@ class InstallPackagingTests(unittest.TestCase):
         self.assertIn("bundle", proc.stdout)
 
     def test_dev_script_shim_still_prints_help(self):
-        proc = subprocess.run(
-            [sys.executable, "cmd/cage.py", "--help"],
-            cwd=ROOT,
-            text=True,
-            capture_output=True,
-            timeout=30,
-        )
+        with tempfile.TemporaryDirectory() as cwd:
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / "cmd/cage.py"), "--help"],
+                cwd=cwd,
+                env={**os.environ, "PYTHONPATH": str(ROOT)},
+                text=True,
+                capture_output=True,
+                timeout=30,
+            )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("usage: cage", proc.stdout)
 

@@ -22,8 +22,11 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("core/**", workflow)
         self.assertIn("tests/**", workflow)
         self.assertIn("pyproject.toml", workflow)
-        self.assertIn("python-version: '3.13'", workflow)
-        self.assertIn("python -m pip install -e '.[dev]'", workflow)
+        self.assertIn("python: ['3.11', '3.12', '3.13']", workflow)
+        self.assertIn("python-version: ${{ matrix.python }}", workflow)
+        self.assertIn('python -m pip wheel --no-deps', workflow)
+        self.assertIn('cage --help', workflow)
+        self.assertIn('python -I -m cage --help', workflow)
         self.assertIn("python -m pytest tests/ -q", workflow)
 
 
@@ -63,7 +66,7 @@ class UniversalCfwWorkflowTests(unittest.TestCase):
         )
         self.assertIn("validate_profile(DEFAULT_CFW_RUNTIME_ARTIFACT)", text)
         self.assertIn("sessionContract", text)
-        self.assertIn("docker build", text)
+        self.assertIn("podman build", text)
         self.assertIn("--runtime-image", text)
         self.assertIn("--runtime-image", text)
         self.assertIn("--requalify-cfw-runtime", text)

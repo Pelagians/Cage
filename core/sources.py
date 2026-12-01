@@ -230,6 +230,8 @@ def verify_manifest_sources(manifest: Manifest, *, workspace: Path | str | None 
     for index, module in enumerate(manifest.modules):
         if module.type == "files":
             for mapping_index, mapping in enumerate(module.mappings or []):
+                if "source" not in mapping:
+                    continue
                 add_item(
                     location=f"modules[{index}].mappings[{mapping_index}].source",
                     usage="module:files",
@@ -426,6 +428,8 @@ def audit_manifest_sources(manifest: Manifest, *, workspace: Path | str | None =
     for index, module in enumerate(manifest.modules):
         if module.type == "files":
             for mapping_index, mapping in enumerate(module.mappings or []):
+                if "source" not in mapping:
+                    continue
                 add_item(
                     location=f"modules[{index}].mappings[{mapping_index}].source",
                     usage="module:files",

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -46,6 +47,12 @@ def _bundle(tmp: str | Path) -> Path:
 
 
 class OCIExportPlanTests(unittest.TestCase):
+    def test_relative_bundle_path_is_verified_from_the_callers_working_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = _bundle(tmp)
+            plan = create_oci_export_plan(os.path.relpath(bundle), tag="localhost/relative:1")
+            self.assertTrue(plan["verification"]["runnable"])
+
     def test_create_oci_export_plan_uses_verified_bundle_and_resolved_runtime(self):
         with tempfile.TemporaryDirectory() as tmp:
             bundle = _bundle(tmp)

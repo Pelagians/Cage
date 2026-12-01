@@ -72,7 +72,10 @@ jobs:
 
       - name: Build universal Wine 11 CFW candidate
         run: |
-          docker build \
+          sudo apt-get update -q
+          sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs
+          test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+          podman build \
             --file container/runtimes/wine/Dockerfile \
             --build-arg 'WINE_PACKAGE_VERSION=11.0.0.0~trixie-1' \
             --tag "$CAGE_RUNTIME_IMAGE" \
@@ -86,7 +89,7 @@ jobs:
           mkdir -p /tmp/cage-module-cache dist
           cage build tests/fixtures/chocolatey-bootstrap-smoke.cage.yaml \
             --output dist \
-            --engine docker \
+            --engine podman \
             --runtime-image "$CAGE_RUNTIME_IMAGE" \
             --requalify-cfw-runtime \
             --module-cache-dir /tmp/cage-module-cache \

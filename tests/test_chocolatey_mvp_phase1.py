@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import subprocess
 import io
 import json
 import tempfile
@@ -24,7 +25,7 @@ from builder.pipeline import generate_build_script
 from cage.cli import build_parser, cmd_build
 from core.manifest import Manifest
 from runtime.launcher import build_run_plan
-from tests.bundle_fixtures import materialize_runnable_prefix
+from tests.bundle_fixtures import materialize_runnable_prefix, record_successful_build_task
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,7 +89,7 @@ class CanonicalPrefixScriptTests(unittest.TestCase):
     def test_launch_values_are_shell_quoted_in_generated_script(self):
         data = dict(APP)
         data["launch"] = {
-            "entrypoint": "C:/Program Files/App/$(touch /tmp/cage-injected).exe",
+            "entrypoint": "C:/Program Files/App/$(touch cage-injected).exe",
             "args": ["$(touch /tmp/cage-args-injected)"],
         }
 
@@ -96,7 +97,7 @@ class CanonicalPrefixScriptTests(unittest.TestCase):
 
         self.assertNotIn('echo "C:/Program Files/App/$(touch', script)
         self.assertNotIn('echo "  Args: $(touch', script)
-        self.assertIn("'C:/Program Files/App/$(touch /tmp/cage-injected).exe'", script)
+        self.assertIn("'C:/Program Files/App/$(touch cage-injected).exe'", script)
         self.assertIn("'$(touch /tmp/cage-args-injected)'", script)
 
 
@@ -722,11 +723,13 @@ class ExecutorVerificationTests(unittest.TestCase):
                 stdout = "container claimed success"
                 stderr = ""
 
-            def fake_run(*_args, **_kwargs):
+            def fake_run(argv, **_kwargs):
                 materialize_runnable_prefix(bundle, entrypoint=APP["launch"]["entrypoint"])
+                record_successful_build_task(bundle, argv)
                 return Completed()
 
-            with patch("builder.executor._resolve_public_chocolatey_package_receipt", return_value=None), patch("builder.executor._run_container_command", side_effect=fake_run), patch("sys.stderr", io.StringIO()):
+            with patch("builder.executor._resolve_public_chocolatey_package_receipt", return_value=None), \
+                 patch("builder.executor._run_container_command", side_effect=fake_run), patch("sys.stderr", io.StringIO()):
                 result = execute_inside_container(
                     manifest, bundle, engine="docker",
                     timeout=5, workspace=tmp,
@@ -762,6 +765,23 @@ class ExecutorVerificationTests(unittest.TestCase):
         self.assertEqual(status["state"], "verification-failed")
         self.assertFalse(status["runnable"])
         self.assertIn("materialized prefix", result.error or "")
+
+    def test_build_exit_is_independent_from_the_container_exit(self):
+        manifest = Manifest.from_dict(APP)
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = create_bundle(manifest, Path(tmp), dry_run=False)
+            for container_exit, task_exit in ((0, 37), (125, 0)):
+                with self.subTest(container=container_exit, task=task_exit), \
+                     patch("builder.executor._run_container_command",
+                           return_value=subprocess.CompletedProcess([], container_exit, "", "")), \
+                     patch("builder.executor.read_status", return_value=task_exit):
+                    result = execute_inside_container(
+                        manifest, bundle, engine="docker", image_ref="local/runtime:test", timeout=5, workspace=tmp,
+                    )
+                    self.assertFalse(result.success)
+                    self.assertEqual(result.exit_code, container_exit or task_exit)
+                    self.assertEqual(result.task_exit_code, task_exit)
+                    self.assertEqual(result.container_exit_code, container_exit)
 
 
 class OCIExportGateTests(unittest.TestCase):

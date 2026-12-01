@@ -6,11 +6,14 @@ and applications.
 """
 from __future__ import annotations
 import base64
+import codecs
 import hashlib
 import json
-import os, queue, re, shutil, subprocess, sys, tempfile, threading, time
+import os, re, shutil, subprocess, sys, tempfile, time
+import selectors
 import urllib.parse
 import urllib.request
+import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,11 +22,12 @@ from typing import Any
 from artifact.bundle import update_bundle_execution_metadata
 from artifact.inspection import verify_bundle, verify_prefix_materialization
 from container.manager import normalize_engine
-from core.chocolatey.assets import load_asset_bytes
+from core.chocolatey.assets import load_asset, load_asset_bytes
 from builder.pipeline import generate_build_script
 from core.manifest import Manifest
 from runtime.providers import required_cfw_runtime_artifact, required_cfw_runtime_image, resolve_manifest_runtime, resolve_runtime
 from runtime.runner_cache import ensure_runner
+from runtime.task_status import cancel_container, read_status, wrap_script
 
 
 @dataclass
@@ -39,53 +43,46 @@ def _run_container_command(cmd: list[str], *, timeout: int) -> _CommandResult:
     The CLI's stdout is reserved for machine-readable JSON. Progress therefore
     streams to stderr and is also returned so the caller can persist build.log.
     """
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
-    if proc.stdout is None:
-        raise RuntimeError("container process did not expose stdout")
-
-    lines: list[str] = []
-    output_queue: queue.Queue[str | None] = queue.Queue()
-
-    def _reader() -> None:
-        try:
-            for line in proc.stdout:
-                output_queue.put(line)
-        finally:
-            output_queue.put(None)
-
-    reader = threading.Thread(target=_reader, daemon=True)
-    reader.start()
-
     deadline = time.monotonic() + timeout
-    stream_done = False
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            proc.kill()
-            output = "".join(lines)
-            raise subprocess.TimeoutExpired(cmd, timeout, output=output)
-
+    chunks = []
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    drain_deadline = None
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc, \
+            selectors.DefaultSelector() as ready:
+        ready.register(proc.stdout, selectors.EVENT_READ)
         try:
-            item = output_queue.get(timeout=min(0.2, remaining))
-        except queue.Empty:
-            item = "__CAGE_NO_OUTPUT__"
-
-        if item is None:
-            stream_done = True
-        elif item != "__CAGE_NO_OUTPUT__":
-            lines.append(item)
-            print(item, end="", file=sys.stderr, flush=True)
-
-        if stream_done and proc.poll() is not None:
-            break
-
-    return _CommandResult(proc.returncode or 0, "".join(lines), "")
+            while True:
+                now = time.monotonic()
+                if proc.poll() is not None:
+                    if not ready.get_map():
+                        break
+                    if drain_deadline is None:
+                        drain_deadline = min(now + 1, deadline)
+                    if now >= drain_deadline:
+                        chunks.append("\n[cage] output pipe remained open after the engine exited; capture ended\n")
+                        break
+                remaining = (drain_deadline or deadline) - now
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(cmd, timeout, output="".join(chunks))
+                if not ready.get_map():
+                    try:
+                        proc.wait(timeout=remaining)
+                    except subprocess.TimeoutExpired as error:
+                        raise subprocess.TimeoutExpired(cmd, timeout, output="".join(chunks)) from error
+                    break
+                for key, _ in ready.select(min(0.1, remaining)):
+                    data = os.read(key.fd, 65536)
+                    if not data:
+                        ready.unregister(key.fd)
+                        continue
+                    text = decoder.decode(data)
+                    chunks.append(text)
+                    print(text, end="", file=sys.stderr, flush=True)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    chunks.append(decoder.decode(b"", final=True))
+    return _CommandResult(proc.returncode, "".join(chunks), "")
 
 
 
@@ -139,6 +136,9 @@ class BuildResult:
     error: str | None = None
     runner_cache: dict[str, Any] | None = None
     module_cache: dict[str, Any] | None = None
+    execution_id: str | None = None
+    container_exit_code: int | None = None
+    task_exit_code: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -155,6 +155,9 @@ class BuildResult:
             "error": self.error,
             "runnerCache": self.runner_cache,
             "moduleCache": self.module_cache,
+            "executionId": self.execution_id,
+            "containerExitCode": self.container_exit_code,
+            "taskExitCode": self.task_exit_code,
         }
 
 
@@ -199,18 +202,19 @@ def _pull_image(image_ref: str, engine: str) -> bool:
 
 def _immutable_image_ref(engine: str, image_ref: str) -> str:
     """Freeze a selected runtime before Linux state is captured against it."""
-    if "@sha256:" in image_ref:
+    if re.fullmatch(r"sha256:[a-f0-9]{64}", image_ref) or "@sha256:" in image_ref:
         return image_ref
-    result = subprocess.run([engine, "image", "inspect", "--format", "{{json .RepoDigests}}", image_ref],
+    result = subprocess.run([engine, "image", "inspect", image_ref],
                             capture_output=True, text=True, timeout=30, check=False)
     if result.returncode != 0:
         raise RuntimeError(f"cannot inspect selected Linux base runtime: {image_ref}")
     try:
-        digests = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("selected Linux base runtime has unreadable image digests") from exc
-    if not isinstance(digests, list):
-        raise RuntimeError("selected Linux base runtime has no immutable producer image digest")
+        record, = json.loads(result.stdout)
+        digests = record.get("RepoDigests") or []
+        if not isinstance(digests, list):
+            raise ValueError("invalid repository digest list")
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise RuntimeError("selected Linux base runtime has unreadable image identities") from exc
     repository = image_ref.split("@", 1)[0]
     if ":" in repository.rsplit("/", 1)[-1]:
         repository = repository.rsplit(":", 1)[0]
@@ -219,15 +223,13 @@ def _immutable_image_ref(engine: str, image_ref: str) -> str:
         matches = [item for item in digests if isinstance(item, str) and item.startswith("localhost/" + repository + "@sha256:")]
     if len(matches) == 1:
         return matches[0]
-    # A locally built CI candidate has no RepoDigest until published. Its
-    # content-addressed image ID is still immutable and accepted by engines.
-    if not matches and not digests:
-        identified = subprocess.run([engine, "image", "inspect", "--format", "{{.Id}}", image_ref],
-                                    capture_output=True, text=True, timeout=30, check=False)
-        image_id = identified.stdout.strip()
-        if identified.returncode == 0 and re.fullmatch(r"[0-9a-f]{64}", image_id):
+    # A locally built or imported image may have no digest for its local
+    # tag's repository. Freeze the immutable config ID from the same inspect.
+    if not matches:
+        image_id = record.get("Id") or ""
+        if isinstance(image_id, str) and re.fullmatch(r"[0-9a-f]{64}", image_id):
             image_id = "sha256:" + image_id  # Podman omits Docker's prefix.
-        if identified.returncode == 0 and re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+        if isinstance(image_id, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
             return image_id
     raise RuntimeError("Linux customization requires one immutable producer image digest or local image ID")
 
@@ -748,12 +750,22 @@ def execute_inside_container(
         _volume_mount(host_bundle, "/opt/cage", engine=engine),
         _volume_mount(host_workspace, "/workspace", engine=engine, read_only=True),
     ]
-    build_wrapper = "set -euo pipefail\nexec bash /opt/cage/build/run.sh\n"
+    build_wrapper = "set -euo pipefail\n"
+    if manifest.runtime.provider != "wine-arm64ec":
+        python = "s6-setuidgid abc python3" if root_build else "python3"
+        build_wrapper += (f'DISPLAY="$({python} - <<\'CAGE_BUILD_SESSION_PY\'\n'
+                          + load_asset("build-session.py") + '\nCAGE_BUILD_SESSION_PY\n)"\nexport DISPLAY\n')
+    build_wrapper += "exec bash /opt/cage/build/run.sh\n"
+    execution_id = uuid.uuid4().hex
+    status_filename = f"build-task-{execution_id}.status"
     environment: dict[str, str] = {
         "CAGE_RUNTIME_IMAGE": img,
         "PUID": str(os.getuid()),
         "PGID": str(os.getgid()),
-        "CAGE_BUILD_SCRIPT_B64": base64.b64encode(build_wrapper.encode("utf-8")).decode("ascii"),
+        "CAGE_BUILD_SCRIPT_B64": wrap_script(
+            base64.b64encode(build_wrapper.encode("utf-8")).decode("ascii"),
+            execution_id, status_path=f"/opt/cage/logs/{status_filename}",
+        ),
         "CAGE_SESSION_MODE": "build",
         "CAGE_WINE_GRAPHICS": "xwayland",
         "CAGE_EXIT_WHEN_DONE": "true",
@@ -792,8 +804,6 @@ def execute_inside_container(
     cmd.append(img)
 
     # ---- Execute ----
-    status_receipt = bundle_path / "logs" / "container-exit-code"
-    status_receipt.unlink(missing_ok=True)
     log_lines: list[str] = []
     log_lines.append(f"[cage] Engine: {engine}")
     log_lines.append(f"[cage] Image:  {img}")
@@ -805,14 +815,26 @@ def execute_inside_container(
         log_lines.append(f"[cage] Module cache: {module_cache['cacheDir']} mounted at {module_cache['containerDir']}")
     log_lines.append("")
 
+    cancellation = None
     try:
         for line in log_lines:
             print(line, file=sys.stderr, flush=True)
-        result = _run_container_command(cmd, timeout=timeout)
-        if result.returncode == 0 and manifest.runtime.provider == "wine-arm64ec":
+        with tempfile.TemporaryDirectory(prefix="cage-build-") as temporary:
+            cidfile = Path(temporary) / "container-id"
+            try:
+                result = _run_container_command([*cmd[:-1], "--cidfile", str(cidfile), cmd[-1]], timeout=timeout)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                cancellation = cancel_container(engine, cidfile)
+                raise
+        try:
+            task_exit_code = read_status(host_bundle / "logs", execution_id, filename=status_filename)
+        except (OSError, ValueError):
+            task_exit_code = None
+        exit_code = result.returncode or (1 if task_exit_code is None else task_exit_code)
+        if exit_code == 0 and manifest.runtime.provider == "wine-arm64ec":
             from runtime.arm64ec import seal_native_bundle
             seal_native_bundle(bundle_path, manifest, img)
-        elif result.returncode == 0 and managed_wine:
+        elif exit_code == 0 and managed_wine:
             from artifact.desktop import normalize_seed
             normalize_seed(bundle_path / 'prefix')
         log_lines.append(result.stdout or "")
@@ -822,27 +844,20 @@ def execute_inside_container(
         log_text = "\n".join(log_lines)
         (bundle_path / "logs" / "build.log").write_text(log_text, encoding="utf-8")
 
-        if status_receipt.is_file():
-            try:
-                exit_code = int(status_receipt.read_text(encoding="utf-8").strip())
-            except ValueError:
-                exit_code = result.returncode
-            status_receipt.unlink(missing_ok=True)
-        else:
-            exit_code = result.returncode
-        container_success = exit_code == 0
         prefix_size = None
         prefix_file_count = None
         runnable = False
         error: str | None = None
 
-        if not container_success:
+        if result.returncode or task_exit_code:
             success = False
             state = "build-failed"
-            error = f"container exited with code {exit_code}"
+            error = (f"container exited with code {result.returncode}" if result.returncode
+                     else f"build task exited with code {task_exit_code}")
             materialized_prefix = False
         else:
-            host_evidence_ok = _write_host_chocolatey_package_evidence(manifest, bundle_path)
+            host_evidence_ok = (task_exit_code is None
+                                or _write_host_chocolatey_package_evidence(manifest, bundle_path))
             prefix_verification = verify_prefix_materialization(bundle_path)
             checks = list(prefix_verification.get("checks") or [])
             has_default_launch = manifest.launch is not None
@@ -851,6 +866,8 @@ def execute_inside_container(
                 if check.get("ok") is not True
                 and (check.get("id") != "launch-executable" or has_default_launch)
             ]
+            if task_exit_code is None:
+                failed_checks.append({"message": "container ended without a fresh valid Cage build task status"})
             if not host_evidence_ok:
                 failed_checks.append({
                     "id": "host-chocolatey-package-evidence",
@@ -859,7 +876,7 @@ def execute_inside_container(
                 })
             from artifact.linux_state import declared_outputs, linux_state_identity
             linux_outputs = declared_outputs(bundle_path)
-            if linux_outputs:
+            if linux_outputs and task_exit_code is not None:
                 graph = json.loads((bundle_path / "metadata/graph.json").read_text(encoding="utf-8"))
                 base_image = graph["runnerRuntime"]["image"]
                 if img != base_image:
@@ -927,6 +944,9 @@ def execute_inside_container(
             error=error,
             runner_cache=runner_cache,
             module_cache=module_cache,
+            execution_id=execution_id,
+            container_exit_code=result.returncode,
+            task_exit_code=task_exit_code,
         )
 
     except FileNotFoundError:
@@ -952,11 +972,18 @@ def execute_inside_container(
             module_cache=module_cache,
         )
 
-    except subprocess.TimeoutExpired as exc:
-        if exc.output:
+    except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
+        if isinstance(exc, subprocess.TimeoutExpired) and exc.output:
             output = exc.output.decode("utf-8", errors="replace") if isinstance(exc.output, bytes) else str(exc.output)
             log_lines.append(output)
-        error = f"Build timed out after {timeout}s."
+        error = (f"Build timed out after {timeout}s" if isinstance(exc, subprocess.TimeoutExpired)
+                 else "Build interrupted")
+        if cancellation:
+            error += f" ({cancellation})"
+        try:
+            task_exit_code = read_status(host_bundle / "logs", execution_id, filename=status_filename)
+        except (OSError, ValueError):
+            task_exit_code = None
         log_lines.append(error)
         log_text = "\n".join(log_lines)
         (bundle_path / "logs" / "build.log").write_text(log_text, encoding="utf-8")
@@ -967,6 +994,8 @@ def execute_inside_container(
             error=error,
             log_excerpt=(log_text[-1000:] if log_text else None),
         )
+        if isinstance(exc, KeyboardInterrupt):
+            raise
         return BuildResult(
             success=False, bundle_path=str(host_bundle),
             runtime_provider=manifest.runtime.provider,
@@ -975,6 +1004,8 @@ def execute_inside_container(
             error=error,
             runner_cache=runner_cache,
             module_cache=module_cache,
+            execution_id=execution_id,
+            task_exit_code=task_exit_code,
         )
 
     except subprocess.CalledProcessError as exc:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cage CLI — package and run application recipes for Wine/Proton-family runtimes."""
 from __future__ import annotations
-import argparse, json, sys
+import argparse, json, subprocess, sys
 from pathlib import Path
 
 from artifact.bundle import create_bundle, update_bundle_execution_metadata
@@ -375,6 +375,10 @@ def cmd_run(args):
         state_dir=args.state_dir,
         writable_files=args.writable_files,
         state_action=args.state_action,
+        bounded=args.bounded,
+        receipt=args.receipt,
+        receipt_sha256=args.receipt_sha256,
+        receipt_output=args.receipt_output,
     )
     if args.dry_run:
         print(json.dumps(plan, indent=2, sort_keys=True))
@@ -500,6 +504,37 @@ def cmd_container_ref(args):
     print(ref)
     return 0
 
+
+def cmd_container_oci(args):
+    from container.oci_transport import export_image, import_image, verify_archive
+
+    options = {"expected_config": args.config, "architecture": args.architecture}
+    try:
+        archive = Path(args.archive)
+        if args.container_command == "export-oci":
+            result = export_image("podman", args.image, archive, **options)
+        elif args.container_command == "import-oci":
+            result = import_image("podman", archive, expected_sha256=args.archive_sha256, **options)
+        else:
+            result = verify_archive(archive, expected_sha256=args.archive_sha256, **options)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        detail = getattr(error, "stderr", None)
+        raise RunError(f"OCI runtime transport: {detail.strip()[-2000:] if detail else error}") from error
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_runners_discover(args):
+    from runtime.release_discovery import discover
+
+    try:
+        result = discover(family=args.family, previous=Path(args.previous) if args.previous else None,
+                          limit=args.limit)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        raise RunError(f"runtime release discovery failed: {error}") from error
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
 # ---- downloadable runner commands ----
 
 def cmd_runners_list(args):
@@ -548,6 +583,43 @@ def cmd_runners_diagnose(args):
     return 0
 
 # ---- bundle commands ----
+
+
+def cmd_prefix_audit(args):
+    from core.windows_paths import audit_drive, split_path
+
+    prefix = Path(args.prefix).absolute()
+    try:
+        case_sensitive = set()
+        for directory in args.case_sensitive:
+            drive, parts = split_path(directory)
+            if drive != "C":
+                raise ValueError("case-sensitive directories must be on C:/")
+            case_sensitive.add(parts)
+        root = prefix / "drive_c"
+        if args.prefix_command == "normalize":
+            from core.windows_normalize import materialize_normalization, plan_normalization
+            plan = plan_normalization(root, case_sensitive=case_sensitive)
+            valid = not (plan["conflicts"] or plan["unsafePaths"])
+            if valid and args.output:
+                output = Path(args.output)
+                if Path(output.absolute()).is_relative_to(prefix):
+                    raise ValueError("normalized C: output must be outside the original prefix")
+                materialize_normalization(root, output, plan, case_sensitive=case_sensitive)
+            print(json.dumps({"schemaVersion": "cage.prefix-normalization/v1", "prefix": str(prefix),
+                              "output": str(Path(args.output).absolute()) if valid and args.output else None,
+                              **plan}, indent=2))
+            return int(not valid)
+        result = audit_drive(root, case_sensitive=case_sensitive)
+    except (OSError, ValueError) as error:
+        raise RunError(str(error)) from error
+    print(json.dumps({
+        "schemaVersion": "cage.prefix-audit/v1",
+        "prefix": str(prefix),
+        "caseCollisions": result.collisions,
+        "unsafePaths": result.unsafe,
+    }, indent=2))
+    return int(bool(result.collisions or result.unsafe))
 
 
 def cmd_bundle_inspect(args):
@@ -746,6 +818,22 @@ def build_parser():
     p.add_argument("manifest")
     p.set_defaults(func=cmd_plan)
 
+    p = sub.add_parser("prefix", help="Inspect a Wine prefix's Windows filesystem")
+    psub = p.add_subparsers(dest="prefix_command", required=True)
+    for operation, help_text in (
+        ("audit", "Report ambiguous names and unsafe paths in drive_c"),
+        ("normalize", "Plan or write a separate normalized C: tree, leaving the source prefix intact"),
+    ):
+        p = psub.add_parser(operation, help=help_text)
+        p.add_argument("prefix")
+        p.add_argument("--case-sensitive", action="append", default=[], metavar="C:/DIRECTORY",
+                       help="Use exact spelling for children of this directory")
+        if operation == "normalize":
+            target = p.add_mutually_exclusive_group(required=True)
+            target.add_argument("--dry-run", action="store_true")
+            target.add_argument("--output", help="Create a new normalized drive_c tree at this path")
+        p.set_defaults(func=cmd_prefix_audit)
+
     # build
     p = sub.add_parser("build", help="Create an immutable execution bundle "
                                      "(dry-run or real via container)")
@@ -798,7 +886,12 @@ def build_parser():
                    help="Host loopback HTTPS port for --graphics selkies")
     p.add_argument("--name", help="Optional container name")
     p.add_argument("--timeout", type=int, default=None,
-                   help="Optional max seconds for the run process")
+                   help="Max seconds for the run process (bounded Wine tasks default to 600)")
+    p.add_argument("--bounded", action="store_true",
+                   help="End the universal Selkies session when its task exits and require task status")
+    p.add_argument("--receipt", help="Capture a fresh file below C:/CageReceipts/ at task exit")
+    p.add_argument("--receipt-sha256", help="Expected SHA256 of the output's exact bytes")
+    p.add_argument("--receipt-output", help="New directory for captured output, outside the application bundle")
     p.add_argument("--runner-cache-dir",
                    help="Runner cache directory for runtime.runner archives")
     p.set_defaults(func=cmd_run)
@@ -903,12 +996,33 @@ def build_parser():
     cp.add_argument("version", help="Version tag")
     cp.set_defaults(func=cmd_container_ref)
 
+    for operation, help_text in (
+        ("export-oci", "Export a local Podman runtime without changing its config identity"),
+        ("verify-oci", "Verify a single-platform OCI runtime archive offline"),
+        ("import-oci", "Load a verified config-addressed runtime archive into the selected Podman store"),
+    ):
+        cp = csub.add_parser(operation, help=help_text)
+        if operation == "export-oci":
+            cp.add_argument("image")
+        cp.add_argument("archive")
+        cp.add_argument("--config", required=True, help="Pinned runtime config digest, including sha256:")
+        cp.add_argument("--architecture", required=True, choices=["amd64", "arm64"])
+        if operation != "export-oci":
+            cp.add_argument("--archive-sha256", required=operation == "import-oci")
+        cp.set_defaults(func=cmd_container_oci)
+
     # downloadable runners
     p = sub.add_parser("runners", help="Manage downloadable Wine runner archives")
     rsub = p.add_subparsers(dest="runners_command", required=True)
 
     rp = rsub.add_parser("list", help="List built-in downloadable runner aliases")
     rp.set_defaults(func=cmd_runners_list)
+
+    rp = rsub.add_parser("discover", help="Report upstream source candidates without installing or promoting them")
+    rp.add_argument("--family", help="Limit discovery to one monitored runtime family")
+    rp.add_argument("--previous", help="Previous discovery JSON used to detect changed upstream tag identities")
+    rp.add_argument("--limit", type=int, default=3, help="Maximum returned candidates per family")
+    rp.set_defaults(func=cmd_runners_discover)
 
     rp = rsub.add_parser("ensure", help="Download/extract a runner into the local cache")
     rp.add_argument("runner", help="Runner alias such as pol-8.2, or custom id when --url is supplied")
