@@ -62,9 +62,9 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io/pelagians
-  # Exact producer under review in noahgiroux/CFW#12. This governs independent
-  # candidate qualification only; built-in CFW foundations retain their pins.
-  CFW_CANDIDATE_REVISION: d851cdc51c9fd3794e9c0f9c6f6e4a305225a8d5
+  # Merged producer from noahgiroux/CFW#12. This pin governs candidate
+  # qualification; built-in CFW foundations retain their release pins.
+  CFW_CANDIDATE_REVISION: 4e06aa865420b4fb814fe9246c3796bddd212b23
 
 jobs:
   discover:
