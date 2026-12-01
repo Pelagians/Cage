@@ -9,7 +9,7 @@ import sys
 from core.chocolatey.assets.runtime_artifact import validate_records
 from core.manifest import Manifest
 from runtime.release_candidate import ROOT, digest, write_json
-from runtime.release_report import CFW, outcome
+from runtime.release_report import CFW, SCHEMA, empty_capabilities, outcome
 
 
 PROOFS = {
@@ -35,6 +35,19 @@ def write_target(candidate: Path) -> None:
         "prefixArchitecture": "win64", "loaderMode": "split-unix", "sessionContract": "cage.selkies-wayland/v1",
         "profile": compatibility,
     })
+
+
+def stage_baseline(candidate: Path, target_path: Path, cage_revision: str) -> None:
+    target = json.loads(target_path.read_text())
+    if target["family"] != "wine-staging" or target["candidateId"] is not None:
+        raise ValueError("expected an exact published Wine Staging baseline")
+    source = {key: target[key] for key in ("family", "version", "platform", "sourceRevision")}
+    write_json(candidate / "qualification.json", {
+        "schemaVersion": SCHEMA, "source": source, "cageRevision": cage_revision,
+        "candidateId": target["candidateId"], "manifest": target["image"].split("@")[1],
+        "configId": target["configId"], "capabilities": empty_capabilities(),
+    })
+    write_json(candidate / "evidence/cfw-runner-target.json", target)
 
 
 def fixture(candidate: Path, producer: Path, revision: str) -> None:
@@ -108,6 +121,9 @@ def fixture(candidate: Path, producer: Path, revision: str) -> None:
         report["capabilities"][capability] = outcome("PASS", "CFW", "Verified " + ", ".join(proofs))
     report["cfwProducer"] = {"revision": revision, "archiveSha256": archive_binding["sha256"],
                              "manifestSha256": profile["manifestSha256"], "evidenceSha256": evidence_binding["sha256"]}
+    managed = candidate / "evidence/cfw-managed/observations/observations.json"
+    if managed.is_file():
+        report["cfwManagedProofs"] = json.loads(managed.read_text())
     write_json(candidate / "qualification.json", report)
 
 
@@ -150,5 +166,7 @@ if __name__ == "__main__":
         fixture(directory, Path(sys.argv[3]), sys.argv[4])
     elif sys.argv[1] == "target":
         write_target(directory)
+    elif sys.argv[1] == "baseline":
+        stage_baseline(directory, Path(sys.argv[3]), sys.argv[4])
     else:
         record(directory, *sys.argv[3:])

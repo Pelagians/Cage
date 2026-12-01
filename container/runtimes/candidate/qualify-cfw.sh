@@ -3,6 +3,7 @@ set -Eeuo pipefail
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 candidate="$(realpath "${1:?supply a qualified candidate}")"
 cfw="$(realpath "${2:?supply the pinned CFW checkout}")"
+baseline="${3:-}"
 cd "$root"
 evidence="$candidate/evidence"
 CAGE_ISOLATED_STORE="$(realpath -m "${CAGE_QUALIFICATION_STORE:-$candidate/qualification-store}")"
@@ -10,7 +11,9 @@ export CAGE_ISOLATED_STORE
 export PATH="$evidence/bin:$PATH"
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy
 report="$candidate/qualification.json"
-if [[ "$(jq -er '.capabilities.coreExecution.status' "$report")" != PASS ]]; then
+if [[ -n "$baseline" ]]; then
+    python3 -m runtime.release_cfw baseline "$candidate" "$baseline" "$(git rev-parse HEAD)"
+elif [[ "$(jq -er '.capabilities.coreExecution.status' "$report")" != PASS ]]; then
     exit 0
 fi
 version="$(jq -er .source.version "$report")"
@@ -25,22 +28,26 @@ elif [[ "$family" != wine-development || "$version" != 11.* ]]; then
 fi
 manifest="$(jq -er .manifest "$report")"
 config="$(jq -er .configId "$report")"
-id="$(jq -er .candidateId "$report")"
 repository=ghcr.io/pelagians/cage-wine
+if [[ "$family" == wine-staging ]]; then repository+=-staging; fi
 image="$repository@$manifest"
 revision="$(git -C "$cfw" rev-parse HEAD)"
 if [[ -z "${CFW_CANDIDATE_INSTALLER:-}" ]] && ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
     python3 -m runtime.release_cfw record "$candidate" producer 'INFRASTRUCTURE FAILURE' 'MinGW compiler unavailable'
     exit 0
 fi
-if ! podman tag "$config" "$repository:ci-$id" ||
-   [[ "$(podman image inspect --format '{{.Digest}}' "$image")" != "$manifest" ]]; then
+tag_status=0
+if [[ -z "$baseline" ]]; then
+    id="$(jq -er .candidateId "$report")"
+    podman tag "$config" "$repository:ci-$id" || tag_status=$?
+fi
+if [[ "$tag_status" != 0 || "$(podman image inspect --format '{{.Digest}}' "$image")" != "$manifest" ]]; then
     python3 -m runtime.release_cfw record "$candidate" producer 'INFRASTRUCTURE FAILURE' 'Exact loaded image reference unavailable'
     exit 0
 fi
 args=("$image" "wine-$version")
 if [[ "$runner_bound" == true ]]; then
-    python3 -m runtime.release_cfw target "$candidate"
+    if [[ -z "$baseline" ]]; then python3 -m runtime.release_cfw target "$candidate"; fi
     args=(--target "$evidence/cfw-runner-target.json")
 fi
 if ! bash "$cfw/compat/qualify-cage-candidate.sh" "${args[@]}" "$evidence/cfw-producer" \

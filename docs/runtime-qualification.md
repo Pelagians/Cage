@@ -213,3 +213,14 @@ build and run. That run verifies both filesystem and registry state survived
 seeding, package installation and bundling. The built-in Wine 11.0 foundation
 keeps its exact release pin. CFW results are independent of plain runner
 qualification.
+
+[CFW's five-runner matrix](https://github.com/noahgiroux/CFW/actions/runs/46584461367)
+produced candidate foundations for Wine 11.0, Wine Development 11.23, Soda
+11.0-10, Soda Experimental 11.0-39 and Wine Staging 11.10. These artifacts
+passed the producer and independent managed startup gates. The public-package
+and application receipt is a separate Cage result for each exact image.
+Use `qualify_cfw_staging: true` in a manual `containers.yml` run to exercise the
+pinned Staging image through Cage. This reports CFW evidence without
+publishing a plain Staging image or applying automatic release tags.
+The workflow retains candidate archives as `cfw-consumer-verified-foundation-*`
+only after Cage's adoption and public-package receipt pass.
