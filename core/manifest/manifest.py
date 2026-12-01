@@ -95,9 +95,9 @@ class RuntimeSpec:
                 "runtime.wineGraphics must be one of: "
                 + ", ".join(sorted(ALLOWED_WINE_GRAPHICS_MODES))
             )
-        if wine_graphics == "wayland" and provider not in {"wine", "staging"}:
+        if wine_graphics == "wayland" and provider not in {"wine", "staging", "wine-arm64ec"}:
             raise ManifestError(
-                "runtime.wineGraphics native Wayland is supported only by wine and staging providers"
+                "runtime.wineGraphics native Wayland requires a Wine provider; exact target support is checked by its adapter"
             )
 
         from runtime.catalog import list_catalog_providers, resolve_catalog_version

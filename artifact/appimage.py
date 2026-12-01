@@ -62,7 +62,8 @@ def create_appimage_export_plan(bundle, *, allow_host_access=False):
         'permissions': {'isolation': 'none', 'network': 'host', 'filesystem': 'host-user',
                         'explicitHostAccessAccepted': True, 'recipeNetworkPolicyEnforced': False},
         'tools': lock, 'prerequisites': ['Linux ' + target['architecture'],
-             'X11/XWayland; FUSE or extraction fallback; executable temporary storage'],
+             ('Wayland' if target['graphics']=='wayland' else 'X11/XWayland')
+             + '; FUSE or extraction fallback; executable temporary storage'],
         'distribution': 'local unsigned proof; application compatibility is qualified separately'}
     if managed:
         from core.capabilities import compile_capabilities, require_supported
