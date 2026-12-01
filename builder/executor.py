@@ -202,18 +202,19 @@ def _pull_image(image_ref: str, engine: str) -> bool:
 
 def _immutable_image_ref(engine: str, image_ref: str) -> str:
     """Freeze a selected runtime before Linux state is captured against it."""
-    if "@sha256:" in image_ref:
+    if re.fullmatch(r"sha256:[a-f0-9]{64}", image_ref) or "@sha256:" in image_ref:
         return image_ref
-    result = subprocess.run([engine, "image", "inspect", "--format", "{{json .RepoDigests}}", image_ref],
+    result = subprocess.run([engine, "image", "inspect", image_ref],
                             capture_output=True, text=True, timeout=30, check=False)
     if result.returncode != 0:
         raise RuntimeError(f"cannot inspect selected Linux base runtime: {image_ref}")
     try:
-        digests = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("selected Linux base runtime has unreadable image digests") from exc
-    if not isinstance(digests, list):
-        raise RuntimeError("selected Linux base runtime has no immutable producer image digest")
+        record, = json.loads(result.stdout)
+        digests = record.get("RepoDigests") or []
+        if not isinstance(digests, list):
+            raise ValueError("invalid repository digest list")
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise RuntimeError("selected Linux base runtime has unreadable image identities") from exc
     repository = image_ref.split("@", 1)[0]
     if ":" in repository.rsplit("/", 1)[-1]:
         repository = repository.rsplit(":", 1)[0]
@@ -222,15 +223,13 @@ def _immutable_image_ref(engine: str, image_ref: str) -> str:
         matches = [item for item in digests if isinstance(item, str) and item.startswith("localhost/" + repository + "@sha256:")]
     if len(matches) == 1:
         return matches[0]
-    # A locally built CI candidate has no RepoDigest until published. Its
-    # content-addressed image ID is still immutable and accepted by engines.
-    if not matches and not digests:
-        identified = subprocess.run([engine, "image", "inspect", "--format", "{{.Id}}", image_ref],
-                                    capture_output=True, text=True, timeout=30, check=False)
-        image_id = identified.stdout.strip()
-        if identified.returncode == 0 and re.fullmatch(r"[0-9a-f]{64}", image_id):
+    # A locally built or imported image may have no digest for its local
+    # tag's repository. Freeze the immutable config ID from the same inspect.
+    if not matches:
+        image_id = record.get("Id") or ""
+        if isinstance(image_id, str) and re.fullmatch(r"[0-9a-f]{64}", image_id):
             image_id = "sha256:" + image_id  # Podman omits Docker's prefix.
-        if identified.returncode == 0 and re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+        if isinstance(image_id, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
             return image_id
     raise RuntimeError("Linux customization requires one immutable producer image digest or local image ID")
 

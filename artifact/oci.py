@@ -338,12 +338,12 @@ def _stage_local_base_image(engine: str, base_image: str, containerfile: Path) -
         [engine, 'image', 'inspect', '--format', '{{.Id}}', ref],
         capture_output=True, text=True, timeout=30, check=False)
     original = inspect(base_image)
-    if original.returncode != 0 or original.stdout.strip() != base_image:
+    if original.returncode != 0 or original.stdout.strip().removeprefix('sha256:') != base_image.removeprefix('sha256:'):
         raise OCIExportError('local base image ID no longer resolves to the recorded runtime')
     tagged = subprocess.run([engine, 'tag', base_image, local_tag],
                             capture_output=True, text=True, timeout=30, check=False)
     resolved = inspect(local_tag) if tagged.returncode == 0 else tagged
-    if tagged.returncode != 0 or resolved.returncode != 0 or resolved.stdout.strip() != base_image:
+    if tagged.returncode != 0 or resolved.returncode != 0 or resolved.stdout.strip().removeprefix('sha256:') != base_image.removeprefix('sha256:'):
         raise OCIExportError('could not bind local OCI build base to the recorded runtime image ID')
     content = containerfile.read_text(encoding='utf-8')
     expected = f'FROM {base_image}\n'
