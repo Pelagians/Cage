@@ -32,6 +32,9 @@ PROFILE_FIELDS = {"id", "url", "evidenceUrl", "manifestUrl", "manifestSha256",
                   "wineImage", "wineVersions", "environment", "sessionContract",
                   "runnerTarget", "runnerBindingSha256"}
 REQUIRED_INTERFACE = "chocolatey"
+RUNNER_PROOFS = {"wineIdentity", "installer", "prePwshPolicy", "pathConversions", "pwsh",
+                 "preparedFinalizer", "featurePolicy", "chocolatey", "synchroX64", "synchroX86",
+                 "chocolateyLifecycle"}
 MAX_MEMBERS = 250_000
 MAX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024 * 1024
 
@@ -220,6 +223,8 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
         and len(set(proofs)) == len(proofs),
         "CFW runtime manifest requiredProofs is missing or invalid",
     )
+    if runner_bound:
+        _require(RUNNER_PROOFS <= set(proofs), "CFW runner manifest omits a required behavioral proof")
     interfaces = manifest.get("interfaces")
     if not isinstance(interfaces, dict):
         raise ValueError("CFW runtime manifest interfaces are missing")
@@ -266,6 +271,7 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
         _require(binding.get("target") == profile["runnerTarget"]
                  and binding.get("cfwRevision") == manifest["sourceRevision"]
                  and binding.get("dependencyLockSha256") == manifest["runtimeInputsSha256"]
+                 and manifest.get("sessionContract") == profile["sessionContract"]
                  and isinstance(observed, dict) and observed.get("wineVersion") == manifest["wine"]["version"]
                  and observed.get("loaderMode") == profile["runnerTarget"]["loaderMode"]
                  and observed.get("platform") == profile["runnerTarget"]["platform"],
@@ -482,6 +488,14 @@ def _verify_extract(profile_path: Path, manifest_path: Path, evidence_path: Path
             executable = Path(path).resolve(strict=True)
             _require(programs.get(name) == {"path": str(executable), "sha256": _sha256(executable)},
                      f"CFW runner executable differs from the bound producer: {name}")
+        modules = manifest["runnerBinding"]["observed"]["loaderModules"]
+        root = Path(programs["wine"]["path"]).parent.parent / "lib/wine"
+        names = {"x86_64-unix/ntdll.so", "x86_64-windows/ntdll.dll", "i386-windows/ntdll.dll"}
+        if profile["runnerTarget"]["loaderMode"] == "split-unix":
+            names.add("i386-unix/ntdll.so")
+        _require(set(modules) == names, "CFW runner module inventory differs from its loader mode")
+        for name in sorted(names):
+            _require(_sha256(root / name) == modules[name], f"CFW runner module differs from the bound producer: {name}")
     else:
         validate_records(profile, manifest, evidence, observed_wine, _producer_image_identity(os.environ))
     chocolatey_path = manifest["interfaces"][REQUIRED_INTERFACE]["prefixRelativePath"]

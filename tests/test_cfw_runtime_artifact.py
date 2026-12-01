@@ -102,6 +102,8 @@ class CfwRuntimeArtifactTests(unittest.TestCase):
                           runnerBinding=binding, runnerBindingSha256=digest, sessionContract=session)
         verify = _helper()["validate_records"]
         verify(profile, manifest, evidence, "wine-11.0", IMAGE)
+        with self.assertRaisesRegex(ValueError, "omits a required behavioral proof"):
+            verify(profile, {**manifest, "requiredProofs": ["wineIdentity"]}, evidence, "wine-11.0", IMAGE)
         with self.assertRaisesRegex(ValueError, "runtime Wine image mismatch"):
             verify(profile, manifest, evidence, "wine-11.0", IMAGE[:-1] + "e")
         with self.assertRaisesRegex(ValueError, "binding digest mismatch"):
