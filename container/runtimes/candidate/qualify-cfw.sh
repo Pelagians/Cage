@@ -14,8 +14,13 @@ if [[ "$(jq -er '.capabilities.coreExecution.status' "$report")" != PASS ]]; the
     exit 0
 fi
 version="$(jq -er .source.version "$report")"
-if [[ "$(jq -er .source.family "$report")" != wine-development || "$version" != 11.* ]]; then
-    python3 -m runtime.release_cfw record "$candidate" producer UNSUPPORTED 'CFW producer contract supports Wine Development only'
+family="$(jq -er .source.family "$report")"
+runner_bound=false
+if [[ -f "$cfw/compat/runner_identity.py" ]] &&
+   [[ "$(python3 "$cfw/compat/runner_identity.py" interface)" == cfw.compatibility-contract/v4 ]]; then
+    runner_bound=true
+elif [[ "$family" != wine-development || "$version" != 11.* ]]; then
+    python3 -m runtime.release_cfw record "$candidate" producer UNSUPPORTED 'The pinned CFW producer supports Wine Development only'
     exit 0
 fi
 manifest="$(jq -er .manifest "$report")"
@@ -33,8 +38,13 @@ if ! podman tag "$config" "$repository:ci-$id" ||
     python3 -m runtime.release_cfw record "$candidate" producer 'INFRASTRUCTURE FAILURE' 'Exact loaded image reference unavailable'
     exit 0
 fi
-if ! bash "$cfw/compat/qualify-cage-candidate.sh" "$image" "wine-$version" "$evidence/cfw-producer" \
-    > "$evidence/cfw-producer.log" 2>&1; then
+args=("$image" "wine-$version")
+if [[ "$runner_bound" == true ]]; then
+    python3 -m runtime.release_cfw target "$candidate"
+    args=(--target "$evidence/cfw-runner-target.json")
+fi
+if ! bash "$cfw/compat/qualify-cage-candidate.sh" "${args[@]}" "$evidence/cfw-producer" \
+      > "$evidence/cfw-producer.log" 2>&1; then
     status='INFRASTRUCTURE FAILURE'
     detail='CFW producer exited without a completed workload status'
     if [[ -s "$evidence/cfw-producer/candidate-task-exit" ]]; then
@@ -43,6 +53,25 @@ if ! bash "$cfw/compat/qualify-cage-candidate.sh" "$image" "wine-$version" "$evi
     fi
     python3 -m runtime.release_cfw record "$candidate" producer "$status" "$detail" "$revision"
     exit 0
+fi
+if [[ "$runner_bound" == true ]]; then
+    msi="$evidence/cfw-producer/cache/choc_install_files/$(python3 "$cfw/compat/runtime_inputs.py" get downloads powershell filename)"
+    msi_hash="$(python3 "$cfw/compat/runtime_inputs.py" get downloads powershell sha256)"
+    if ! (
+        set -euo pipefail
+        printf '%s  %s\n' "$msi_hash" "$msi" | sha256sum --check || exit
+        bash "$cfw/compat/diagnostics/compile.sh" "$evidence/cfw-managed-tools" || exit
+        mkdir "$evidence/cfw-managed-payload" || exit
+        msiextract -C "$evidence/cfw-managed-payload" "$msi" || exit
+        bash "$cfw/compat/diagnostics/qualify.sh" "$evidence/cfw-runner-target.json" "$evidence/cfw-managed-tools" \
+            "$evidence/cfw-managed-payload/PowerShell/7" "$evidence/cfw-managed" "$evidence/cfw-producer" || exit
+        jq -e '.["native-i686"].status == "PASS" and .["native-x86_64"].status == "PASS" and
+            .framework.status == "PASS" and .modern.status == "PASS" and .["pwsh-x11"].status == "PASS"' \
+            "$evidence/cfw-managed/observations/observations.json"
+    ) > "$evidence/cfw-managed.log" 2>&1; then
+        python3 -m runtime.release_cfw record "$candidate" producer FAIL 'Independent native or managed CFW proof did not pass'
+        exit 0
+    fi
 fi
 if ! python3 -m runtime.release_cfw fixture "$candidate" "$evidence/cfw-producer" "$revision" \
       > "$evidence/cfw-verification.log" 2>&1; then

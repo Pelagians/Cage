@@ -204,7 +204,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/checkout@v4
-        if: matrix.family == 'wine-development'
         with:
           repository: noahgiroux/CFW
           ref: ${{ env.CFW_CANDIDATE_REVISION }}
@@ -234,6 +233,9 @@ jobs:
           set -euo pipefail
           sudo apt-get update -q
           sudo apt-get install -y podman uidmap fuse-overlayfs slirp4netns mono-mcs gcc-mingw-w64-x86-64 skopeo
+          if [[ -f cfw-producer/compat/runner_identity.py ]]; then
+            sudo apt-get install -y gcc-mingw-w64-i686 mono-devel msitools
+          fi
           python3 -m venv "$RUNNER_TEMP/cage-env"
           "$RUNNER_TEMP/cage-env/bin/pip" install .
           echo "$RUNNER_TEMP/cage-env/bin" >> "$GITHUB_PATH"
@@ -248,14 +250,7 @@ jobs:
           retention-days: 14
       - name: Rebuild the CFW foundation and run its public application fixture
         if: steps.preflight.outputs.ready == 'true'
-        env:
-          FAMILY: ${{ matrix.family }}
-        run: |
-          if [[ "$FAMILY" == wine-development ]]; then
-            bash container/runtimes/candidate/qualify-cfw.sh "$RUNNER_TEMP/candidate" "$GITHUB_WORKSPACE/cfw-producer"
-          else
-            python3 -m runtime.release_cfw record "$RUNNER_TEMP/candidate" producer UNSUPPORTED 'CFW contract has no Soda target'
-          fi
+        run: bash container/runtimes/candidate/qualify-cfw.sh "$RUNNER_TEMP/candidate" "$GITHUB_WORKSPACE/cfw-producer"
       - name: Observe hosted graphics phases independently
         if: steps.preflight.outputs.ready == 'true'
         run: |
@@ -320,6 +315,7 @@ jobs:
             ${{ runner.temp }}/candidate/evidence/cfw-producer/cfw-runtime-manifest.json
             ${{ runner.temp }}/candidate/evidence/cfw-producer/logs/build-stages.log
             ${{ runner.temp }}/candidate/evidence/cfw-*.json
+            ${{ runner.temp }}/candidate/evidence/cfw-managed/observations/observations.json
             ${{ runner.temp }}/candidate/evidence/graphics.tsv
           retention-days: 14
           if-no-files-found: warn

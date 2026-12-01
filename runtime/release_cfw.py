@@ -20,14 +20,44 @@ PROOFS = {
 }
 
 
+def write_target(candidate: Path) -> None:
+    report = json.loads((candidate / "qualification.json").read_text())
+    source = report["source"]
+    version = source["version"]
+    family = source["family"]
+    compatibility = {"wine-development": "winehq", "soda": "bottles", "soda-experimental": "bottles"}[family]
+    write_json(candidate / "evidence/cfw-runner-target.json", {
+        "schemaVersion": "cfw.runner-target/v1", "family": family, "version": version,
+        "wineVersion": version.split("-", 1)[0], "sourceRevision": source["sourceRevision"],
+        "candidateId": report["candidateId"], "image": "ghcr.io/pelagians/cage-wine@" + report["manifest"],
+        "configId": report["configId"], "platform": source["platform"], "windowsArchitectures": ["pe32", "amd64"],
+        "prefixArchitecture": "win64", "loaderMode": "split-unix", "sessionContract": "cage.selkies-wayland/v1",
+        "profile": compatibility,
+    })
+
+
 def fixture(candidate: Path, producer: Path, revision: str) -> None:
     report = json.loads((candidate / "qualification.json").read_text())
     produced_manifest = producer / "cfw-runtime-manifest.json"
     produced_evidence = producer / "runtime.json"
     manifest = json.loads(produced_manifest.read_text())
     evidence = json.loads(produced_evidence.read_text())
+    family = report["source"]["family"]
     version = report["source"]["version"]
-    image = "ghcr.io/pelagians/cage-wine@" + report["manifest"]
+    staging = family == "wine-staging"
+    repository = "ghcr.io/pelagians/cage-wine-staging" if staging else "ghcr.io/pelagians/cage-wine"
+    image = f"{repository}@{report['manifest']}"
+    wine_version = f"wine-{version}"
+    runner_profile = {}
+    if manifest["schemaVersion"] == "cfw.prepared-runtime-manifest/v2":
+        target = manifest["runnerBinding"]["target"]
+        if (target["family"] != family or target["version"] != version or target["image"] != image
+                or target["configId"] != report["configId"]
+                or target["sourceRevision"] != report["source"].get("sourceRevision")
+                or target["candidateId"] != report.get("candidateId")):
+            raise ValueError("CFW runner binding does not match this Cage qualification")
+        wine_version = manifest["runnerBinding"]["observed"]["wineVersion"]
+        runner_profile = {"runnerTarget": target, "runnerBindingSha256": manifest["runnerBindingSha256"]}
     cache = candidate / "evidence/cfw-module-cache"
     cache.mkdir()
     names = {
@@ -37,11 +67,12 @@ def fixture(candidate: Path, producer: Path, revision: str) -> None:
     }
     profile = {
         "id": manifest["runtimeId"], "manifestSha256": digest(produced_manifest),
-        "wineImage": image, "wineVersions": [f"wine-{version}"], "environment": {"WINEDLLOVERRIDES": ""},
+        "wineImage": image, "wineVersions": [wine_version], "environment": {"WINEDLLOVERRIDES": ""},
         "sessionContract": "cage.selkies-wayland/v1",
+        **runner_profile,
         **{key: f"file:///opt/cage-module-cache/{value}" for key, value in names.items()},
     }
-    validate_records(profile, manifest, evidence, f"wine-{version}", image)
+    validate_records(profile, manifest, evidence, wine_version, image)
     required = {proof for names in PROOFS.values() for proof in names}
     if not required <= set(manifest["requiredProofs"]) or manifest["sourceRevision"] != revision:
         raise ValueError("CFW did not provide all expected proofs from the selected producer revision")
@@ -55,8 +86,20 @@ def fixture(candidate: Path, producer: Path, revision: str) -> None:
     for filename in names.values():
         os.link(producer / filename, cache / filename)
     recipe = json.loads((ROOT / "tests/fixtures/cage-cfw-7zip.cage.json").read_text())
-    recipe["runtime"] = {"provider": "wine", "channel": "development", "version": version, "image": image}
+    channel = {"wine-development": "development", "soda": "soda", "soda-experimental": "soda-experimental"}.get(family)
+    recipe["runtime"] = {"provider": "staging" if staging else "wine", "version": version, "image": image}
+    if channel:
+        recipe["runtime"]["channel"] = channel
     recipe["modules"][0]["install"]["runtimeArtifact"] = profile
+    if runner_profile:
+        key = r"HKCU\Software\CageCFWQualification"
+        value = report["manifest"]
+        recipe["modules"].append({"type": "registry", "changes": [
+            {"action": "set", "key": key, "name": "Runner", "type": "string", "value": value},
+        ]})
+        script = recipe["modules"][1]["mappings"][0]
+        command = f'reg query "{key}" /v Runner | findstr /l /c:"{value}" >NUL || exit /b 53\r\n'
+        script["content"] = script["content"].replace("@echo off\r\n", "@echo off\r\n" + command, 1)
     write_json(candidate / "evidence/cfw-7zip.cage.json", recipe)
     for capability, proofs in PROOFS.items():
         report["capabilities"][capability] = outcome("PASS", "CFW", "Verified " + ", ".join(proofs))
@@ -102,5 +145,7 @@ if __name__ == "__main__":
     directory = Path(sys.argv[2])
     if sys.argv[1] == "fixture":
         fixture(directory, Path(sys.argv[3]), sys.argv[4])
+    elif sys.argv[1] == "target":
+        write_target(directory)
     else:
         record(directory, *sys.argv[3:])

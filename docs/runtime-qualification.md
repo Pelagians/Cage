@@ -195,3 +195,21 @@ the same build and qualification commands to exercise Soda.
 The CFW step requires the pinned producer checkout and the AMD64 MinGW
 compiler. Keep candidate workers separate from registry credentials and
 unrelated application state.
+## Runner-bound CFW candidates
+
+CFW's opt-in `cfw.compatibility-contract/v4` adds an exact runner target and
+executable identities to its prepared foundation. Cage accepts that format
+through an explicit `runtimeArtifact` carrying the pinned manifest and runner
+binding digests. The recipe must select the same runner family, release and
+image. During adoption, Cage verifies the archived prefix, producer evidence,
+and executable identities against the selected image. That profile cannot use
+the legacy image requalification override.
+
+When a reviewed CFW pin implements the v4 interface, the candidate workflow
+can pass a freshly discovered Wine Development, Soda or Soda Experimental
+target to CFW. Independent PE32, AMD64, native .NET Framework, modern .NET
+and PowerShell receipts gate the prepared foundation before the public 7-Zip
+build and run. That run verifies both filesystem and registry state survived
+seeding, package installation and bundling. The current legacy CFW pin and
+built-in Wine 11.0 foundation keep their existing behavior. CFW results are
+independent of plain runner qualification.
