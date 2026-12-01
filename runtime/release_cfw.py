@@ -1,0 +1,106 @@
+"""Verify CFW's producer records and create the Cage consumer fixture."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+
+from core.chocolatey.assets.runtime_artifact import validate_records
+from runtime.release_candidate import ROOT, digest, write_json
+from runtime.release_report import CFW, outcome
+
+
+PROOFS = {
+    "cfwPowerShell": ("pwsh", "prePwshPolicy"),
+    "cfwSynchroX86": ("synchroX86",),
+    "cfwSynchroX64": ("synchroX64",),
+    "cfwChocolatey": ("chocolatey", "chocolateyLifecycle"),
+    "cfwFoundation": ("preparedFinalizer", "featurePolicy", "installer", "wineIdentity", "pathConversions"),
+}
+
+
+def fixture(candidate: Path, producer: Path, revision: str) -> None:
+    report = json.loads((candidate / "qualification.json").read_text())
+    produced_manifest = producer / "cfw-runtime-manifest.json"
+    produced_evidence = producer / "runtime.json"
+    manifest = json.loads(produced_manifest.read_text())
+    evidence = json.loads(produced_evidence.read_text())
+    version = report["source"]["version"]
+    image = "ghcr.io/pelagians/cage-wine@" + report["manifest"]
+    cache = candidate / "evidence/cfw-module-cache"
+    cache.mkdir()
+    names = {
+        "url": "cfw-runtime-prefix.tar.gz",
+        "evidenceUrl": produced_evidence.name,
+        "manifestUrl": produced_manifest.name,
+    }
+    profile = {
+        "id": manifest["runtimeId"], "manifestSha256": digest(produced_manifest),
+        "wineImage": image, "wineVersions": [f"wine-{version}"], "environment": {"WINEDLLOVERRIDES": ""},
+        "sessionContract": "cage.selkies-wayland/v1",
+        **{key: f"file:///opt/cage-module-cache/{value}" for key, value in names.items()},
+    }
+    validate_records(profile, manifest, evidence, f"wine-{version}", image)
+    required = {proof for names in PROOFS.values() for proof in names}
+    if not required <= set(manifest["requiredProofs"]) or manifest["sourceRevision"] != revision:
+        raise ValueError("CFW did not provide all expected proofs from the selected producer revision")
+    archive = producer / "cfw-runtime-prefix.tar.gz"
+    archive_binding = manifest["archive"]
+    evidence_binding = manifest["runtimeEvidence"]
+    if (archive.name != archive_binding["filename"] or archive.stat().st_size != archive_binding["bytes"]
+            or digest(archive) != archive_binding["sha256"] or digest(produced_evidence) != evidence_binding["sha256"]
+            or produced_evidence.name != evidence_binding["filename"]):
+        raise ValueError("CFW artifacts differ from the prepared foundation manifest")
+    for filename in names.values():
+        os.link(producer / filename, cache / filename)
+    recipe = json.loads((ROOT / "tests/fixtures/cage-cfw-7zip.cage.json").read_text())
+    recipe["runtime"] = {"provider": "wine", "channel": "development", "version": version, "image": image}
+    recipe["modules"][0]["install"]["runtimeArtifact"] = profile
+    write_json(candidate / "evidence/cfw-7zip.cage.json", recipe)
+    for capability, proofs in PROOFS.items():
+        report["capabilities"][capability] = outcome("PASS", "CFW", "Verified " + ", ".join(proofs))
+    report["cfwProducer"] = {"revision": revision, "archiveSha256": archive_binding["sha256"],
+                             "manifestSha256": profile["manifestSha256"], "evidenceSha256": evidence_binding["sha256"]}
+    write_json(candidate / "qualification.json", report)
+
+
+def record(candidate: Path, stage: str, status: str, detail: str, revision: str | None = None) -> None:
+    path = candidate / "qualification.json"
+    report = json.loads(path.read_text())
+    report["capabilities"]["cfw"] = outcome(status, "CFW", detail)
+    if status == "UNSUPPORTED":
+        for capability in CFW:
+            report["capabilities"][capability] = outcome(status, "CFW", detail)
+    if stage == "application":
+        report["capabilities"]["cfwApplication"] = outcome(status, "Cage", detail)
+    if stage == "producer" and revision:
+        stages = candidate / "evidence/cfw-producer/logs/build-stages.log"
+        if (status == "FAIL" and stages.is_file() and stages.stat().st_size <= 65_536
+                and any(line.startswith("[cfw] ERROR stage=package-runtime ") for line in stages.read_text().splitlines())):
+            report["capabilities"]["cfwFoundation"] = outcome("FAIL", "CFW", "Producer failed to package the prepared prefix")
+        proof_path = candidate / "evidence/cfw-producer/runtime.json"
+        if proof_path.is_file() and proof_path.stat().st_size <= 1024**2:
+            evidence = json.loads(proof_path.read_text())
+            wine = evidence.get("wine", {})
+            if (evidence.get("schemaVersion") == "cfw.runtime-build/v2"
+                    and evidence.get("sourceRevision") == revision
+                    and wine.get("image") == "ghcr.io/pelagians/cage-wine@" + report["manifest"]
+                    and wine.get("version") == "wine-" + report["source"]["version"]):
+                checks = evidence.get("checks", {})
+                for capability, keys in PROOFS.items():
+                    if all(type(checks.get(key)) is bool for key in keys):
+                        passed = all(checks[key] for key in keys)
+                        # A finalizer alone does not prove a packaged, verified foundation.
+                        if capability != "cfwFoundation" or not passed:
+                            report["capabilities"][capability] = outcome(
+                                "PASS" if passed else "FAIL", "CFW", "Producer observations: " + ", ".join(keys))
+    write_json(path, report)
+
+
+if __name__ == "__main__":
+    directory = Path(sys.argv[2])
+    if sys.argv[1] == "fixture":
+        fixture(directory, Path(sys.argv[3]), sys.argv[4])
+    else:
+        record(directory, *sys.argv[3:])

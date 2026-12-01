@@ -204,6 +204,9 @@ currently resolves to Wine `11.0`, and bundle metadata records both
 `requestedVersion: latest` and `resolvedVersion: 11.0`. Use pinned versions or
 resolved OCI digests for customer/production reproducibility.
 
+See [automated runtime qualification](docs/runtime-qualification.md) for
+Wine Development and Soda validation archives and digest-pinned opt-in.
+
 Current curated runtime image set:
 
 | Provider | Aliases | Pinned versions |
