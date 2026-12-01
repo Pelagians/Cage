@@ -73,19 +73,25 @@ class OrderedPlanTests(unittest.TestCase):
 
     def test_local_immutable_image_id_is_bound_for_oci_build(self):
         base = "sha256:" + "a" * 64
-        with tempfile.TemporaryDirectory() as temp:
-            containerfile = Path(temp) / "Containerfile"
-            containerfile.write_text(f"FROM {base}\nRUN true\n")
-            def engine(argv, **_):
-                if argv[1] == "tag":
-                    self.assertEqual(argv[2], base)
-                    return subprocess.CompletedProcess(argv, 0, "", "")
-                return subprocess.CompletedProcess(argv, 0, base + "\n", "")
-            with patch("artifact.oci.subprocess.run", side_effect=engine) as called:
-                tag = _stage_local_base_image("docker", base, containerfile)
-            self.assertEqual(called.call_count, 3)
-            self.assertEqual(tag, "cage-qualified-base:" + "a" * 64)
-            self.assertEqual(containerfile.read_text(), f"FROM {tag}\nRUN true\n")
+        for engine_name, inspected_id in (("docker", base), ("podman", base.removeprefix("sha256:"))):
+            with self.subTest(engine=engine_name), tempfile.TemporaryDirectory() as temp:
+                self._check_local_immutable_image_id(temp, engine_name, base, inspected_id)
+
+    def _check_local_immutable_image_id(self, temp, engine_name, base, inspected_id):
+        containerfile = Path(temp) / "Containerfile"
+        containerfile.write_text(f"FROM {base}\nRUN true\n")
+
+        def engine(argv, **_):
+            if argv[1] == "tag":
+                self.assertEqual(argv[2], base)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(argv, 0, inspected_id + "\n", "")
+
+        with patch("artifact.oci.subprocess.run", side_effect=engine) as called:
+            tag = _stage_local_base_image(engine_name, base, containerfile)
+        self.assertEqual(called.call_count, 3)
+        self.assertEqual(tag, "cage-qualified-base:" + "a" * 64)
+        self.assertEqual(containerfile.read_text(), f"FROM {tag}\nRUN true\n")
 
     def test_install_exit_codes_are_exhaustive(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -312,13 +318,21 @@ fi
             with self.assertRaisesRegex(RuntimeError, "root-build-operations=v1"):
                 _verify_root_build_capability("docker", "old-runtime")
         digest = "ghcr.io/pelagians/cage-wine@sha256:" + "a" * 64
-        response.stdout = json.dumps([digest])
+        response.stdout = json.dumps([{"RepoDigests": [digest]}])
         with patch("builder.executor.subprocess.run", return_value=response):
             self.assertEqual(_immutable_image_ref("podman", "ghcr.io/pelagians/cage-wine:11.0"), digest)
-        response.stdout = "[]"
+        response.stdout = '[{"RepoDigests": []}]'
         with patch("builder.executor.subprocess.run", return_value=response):
             with self.assertRaisesRegex(RuntimeError, "immutable producer image digest"):
                 _immutable_image_ref("podman", "mutable:latest")
+
+    def test_freeze_loaded_podman_image_with_a_digest_for_a_different_repository(self):
+        image_id = "a" * 64
+        original = "ghcr.io/pelagians/cage-wine@sha256:" + "b" * 64
+        response = subprocess.CompletedProcess([], 0, json.dumps([{"Id": image_id, "RepoDigests": [original]}]))
+        with patch("builder.executor.subprocess.run", return_value=response) as inspect:
+            self.assertEqual(_immutable_image_ref("podman", "localhost/cage-shell-smoke:1"), "sha256:" + image_id)
+        inspect.assert_called_once()
 
     def test_root_build_drops_privileges_without_passing_large_inline_payload_as_one_argument(self):
         recipe = manifest([
