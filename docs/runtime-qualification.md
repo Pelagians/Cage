@@ -205,11 +205,11 @@ image. During adoption, Cage verifies the archived prefix, producer evidence,
 and executable identities against the selected image. That profile cannot use
 the legacy image requalification override.
 
-When a reviewed CFW pin implements the v4 interface, the candidate workflow
-can pass a freshly discovered Wine Development, Soda or Soda Experimental
-target to CFW. Independent PE32, AMD64, native .NET Framework, modern .NET
+The candidate workflow passes a freshly discovered Wine Development, Soda or
+Soda Experimental target to the pinned CFW producer. Independent PE32, AMD64,
+native .NET Framework, modern .NET
 and PowerShell receipts gate the prepared foundation before the public 7-Zip
 build and run. That run verifies both filesystem and registry state survived
-seeding, package installation and bundling. The current legacy CFW pin and
-built-in Wine 11.0 foundation keep their existing behavior. CFW results are
-independent of plain runner qualification.
+seeding, package installation and bundling. The built-in Wine 11.0 foundation
+keeps its exact release pin. CFW results are independent of plain runner
+qualification.
