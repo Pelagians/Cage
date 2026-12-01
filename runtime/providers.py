@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
-from core.chocolatey.assets.runtime_artifact import profile_identity
+from core.chocolatey.assets.runtime_artifact import matches_runner_target, profile_identity
 
 from core.manifest import ManifestError, RuntimeSpec
 from runtime.catalog import (
@@ -213,7 +213,11 @@ def resolve_manifest_runtime(manifest) -> RuntimeBinding:
         raise ManifestError("CFW prepared prefixes are not qualified for ARM64EC; retain the producer's x86_64 runtime")
     image = artifact["wineImage"]
     versions = artifact["wineVersions"]
-    if binding.family in {"wine-development", "soda", "soda-experimental"} or versions != ["wine-11.0"]:
+    target = artifact.get("runnerTarget")
+    if target is not None:
+        if not matches_runner_target(target, binding.provider, binding.channel, binding.version, manifest.runtime.image):
+            raise ManifestError("CFW foundation must match the explicit runner family, version and image")
+    elif binding.family in {"wine-development", "soda", "soda-experimental"} or versions != ["wine-11.0"]:
         if (binding.family != "wine-development" or image != binding.oci_image
                 or versions != [f"wine-{binding.version}"]):
             raise ManifestError("CFW candidate foundation must match the explicit runtime image and Wine version")

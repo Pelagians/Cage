@@ -665,6 +665,8 @@ def execute_inside_container(
     if requalify_cfw_runtime:
         if required_cfw_artifact is None or not image_ref:
             raise RuntimeError("CFW requalification requires a prepared runtime and explicit candidate image")
+        if required_cfw_artifact.get("runnerTarget") is not None:
+            raise RuntimeError("a runner-bound CFW foundation cannot be requalified against another image")
         _verify_cfw_requalification_image(engine, image_ref)
     elif required_cfw_artifact is not None and required_cfw_artifact.get("sessionContract") != "cage.selkies-wayland/v1":
         raise RuntimeError(
