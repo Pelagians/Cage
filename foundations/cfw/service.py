@@ -1,0 +1,61 @@
+"""Select a Cage construction definition and pin its sealed consumer profile."""
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+import subprocess
+
+from core.chocolatey.assets.runtime_artifact import matches_runner_target
+from core.manifest import ManifestError
+from runtime.providers import resolve_runtime
+from foundations.cfw import cache, identity, producer
+
+
+def select(manifest, *, force: bool = False) -> dict | None:
+    modules = [module for module in manifest.modules if module.type == "chocolatey"]
+    if not modules:
+        if force:
+            raise ManifestError("--local-foundation requires a Chocolatey module")
+        return None
+    if any("runtimeArtifact" in (module.install or {}) for module in modules):
+        if force:
+            raise ManifestError("--local-foundation cannot replace an explicit runtimeArtifact")
+        if not all("runtimeArtifact" in (module.install or {}) for module in modules) and (
+            manifest.runtime.provider, manifest.runtime.version
+        ) != ("wine", "11.0"):
+            raise ManifestError("pin the same runtimeArtifact on every Chocolatey module, or omit every pin for local construction")
+        return None
+    runtime = manifest.runtime
+    binding = resolve_runtime(runtime)
+    if not force and (runtime.provider, binding.version) == ("wine", "11.0"):
+        # Existing recipes and historical bundle pins retain the qualified foundation.
+        return None
+    for definition in identity.definitions():
+        target = definition["target"]
+        # Catalog aliases may select a reviewed construction pin, but an
+        # explicit manifest or digest is never substituted.
+        image = runtime.image or target["image"]
+        if runtime.digest and runtime.digest.removeprefix("sha256:") != target["image"].split("@sha256:")[1]:
+            continue
+        if matches_runner_target(target, binding.provider, binding.channel, binding.version, image):
+            return identity.plan(definition)
+    raise ManifestError(f"No local CFW construction definition matches {binding.provider} {binding.version} ({binding.oci_image})")
+
+
+def bind(manifest, plan: dict, *, root: Path | None, authorization: Path | None, inputs: Path | None,
+         offline: bool, timeout: int) -> tuple:
+    try:
+        profile, metrics = cache.ensure(
+            plan, cache.root_path(root),
+            build=lambda stage: producer.build(stage, plan, authorization=authorization, inputs=inputs,
+                                               offline=offline, timeout=timeout),
+        )
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+        raise ManifestError(f"Local CFW foundation {plan['constructionSha256']}: {error}") from error
+    runtime = replace(manifest.runtime, image=plan["target"]["image"], version=plan["target"]["version"])
+    modules = [
+        replace(module, install={**(module.install or {}), "runtimeArtifact": profile})
+        if module.type == "chocolatey" else module for module in manifest.modules
+    ]
+    pinned = replace(manifest, runtime=runtime, modules=modules)
+    return pinned, metrics

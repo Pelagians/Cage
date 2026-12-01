@@ -636,6 +636,8 @@ def execute_inside_container(
     module_cache_dir: Path | str | None = None,
     stop_before: str | None = None,
     requalify_cfw_runtime: bool = False,
+    foundation_cache_dir: Path | str | None = None,
+    foundation_offline: bool = False,
 ) -> BuildResult:
     """Run the Cage build inside the runtime provider's Docker/Podman container.
 
@@ -678,6 +680,21 @@ def execute_inside_container(
         raise RuntimeError(
             f"requested runtime image {image_ref} does not match pinned CFW image {required_cfw_image}"
         )
+    foundation_mount = None
+    if required_cfw_artifact and "constructionSha256" in required_cfw_artifact:
+        from artifact.storage import StorageError
+        from core.manifest import ManifestError
+        from foundations.cfw.cache import MOUNT, bound_directory
+        from foundations.cfw.producer import ensure_runner_image
+
+        if engine != "podman":
+            raise ManifestError("a locally constructed CFW foundation requires rootless Podman")
+        try:
+            ensure_runner_image(required_cfw_artifact["runnerTarget"], offline=foundation_offline)
+            directory = bound_directory(required_cfw_artifact, foundation_cache_dir)
+        except (OSError, ValueError, KeyError, StorageError, subprocess.SubprocessError) as error:
+            raise ManifestError(f"Cannot mount the verified local CFW foundation: {error}") from error
+        foundation_mount = _volume_mount(directory, MOUNT, engine=engine, read_only=True)
     img = image_ref or required_cfw_image or _resolve_image_ref(manifest, engine)
     if not img:
         # Fallback: construct a ref for the user's information
@@ -752,6 +769,8 @@ def execute_inside_container(
         _volume_mount(host_bundle, "/opt/cage", engine=engine),
         _volume_mount(host_workspace, "/workspace", engine=engine, read_only=True),
     ]
+    if foundation_mount:
+        mounts.append(foundation_mount)
     build_wrapper = "set -euo pipefail\n"
     if manifest.runtime.provider != "wine-arm64ec":
         python = "s6-setuidgid abc python3" if root_build else "python3"
@@ -793,6 +812,8 @@ def execute_inside_container(
     ]
     if engine == "podman":
         cmd.extend(["--userns=keep-id", "--user", "0:0"])
+    if foundation_mount:
+        cmd.append("--pull=never")
     build_network = getattr(getattr(manifest, "build", None), "network", "none") or "none"
     cmd.extend(["--network", build_network])
     for m in mounts:

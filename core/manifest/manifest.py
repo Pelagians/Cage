@@ -288,19 +288,20 @@ def _validate_cfw_boundary(
         return
     from runtime.catalog import is_release_candidate
 
-    legacy_runtime = ((runtime.provider, runtime.version) == ("wine", "11.0")
-                      or is_release_candidate(runtime.provider, runtime.version, runtime.channel, runtime.image))
+    legacy_default = (runtime.provider, runtime.version) == ("wine", "11.0")
+    legacy_runtime = legacy_default or is_release_candidate(runtime.provider, runtime.version, runtime.channel, runtime.image)
     identities: set[tuple[object, ...]] = set()
     for module in chocolatey_modules:
+        explicit = "runtimeArtifact" in (module.install or {})
         resolver = getattr(module, "_runtime_artifact", None)
         artifact = resolver() if callable(resolver) else None
         target = artifact.get("runnerTarget") if isinstance(artifact, dict) else None
         if target is not None:
             if not matches_runner_target(target, runtime.provider, runtime.channel, runtime.version, runtime.image):
                 raise ManifestError("CFW foundation must match the explicit runner family, version and image")
-        elif not legacy_runtime:
+        elif explicit and not legacy_runtime:
             raise ManifestError("Chocolatey Phase 1 CFW prepared runtimes require Wine 11.0")
-        if isinstance(artifact, dict):
+        if (explicit or legacy_default) and isinstance(artifact, dict):
             identities.add(profile_identity(artifact))
     if len(identities) > 1:
         raise ManifestError("Chocolatey modules declare conflicting CFW prepared runtimes")

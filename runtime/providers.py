@@ -186,6 +186,10 @@ def required_cfw_runtime_artifact(manifest) -> dict[str, Any] | None:
     for module in manifest.modules:
         if getattr(module, "type", None) != "chocolatey":
             continue
+        if ("runtimeArtifact" not in (module.install or {})
+                and (manifest.runtime.provider, manifest.runtime.version) != ("wine", "11.0")):
+            raise ManifestError("CFW prepared prefixes require local construction or an explicit runtimeArtifact "
+                                "matching the explicit runtime image and Wine version")
         resolver = getattr(module, "_runtime_artifact", None)
         artifact = resolver() if callable(resolver) else None
         if isinstance(artifact, dict):

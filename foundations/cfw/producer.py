@@ -1,0 +1,137 @@
+"""Acquire reviewed inputs and run the Cage-owned foundation producer."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import time
+import uuid
+
+from artifact.storage import real_path
+from core.chocolatey import load_asset, load_asset_bytes
+from core.media import extract_archive
+from foundations.cfw.identity import ASSETS, digest, verify_observation
+
+
+def require_authorization(path: Path | None, construction: dict) -> None:
+    if path is None:
+        raise ValueError("no local .NET Framework use authorization; supply --foundation-authorization for this exact plan")
+    approval = json.loads(real_path(path).read_bytes())
+    if (approval.get("schemaVersion") != "cage.cfw-local-authorization/v1"
+            or approval.get("constructionSha256") != construction["constructionSha256"]
+            or approval.get("operation") != "install-and-run-on-linux-wine"
+            or not isinstance(approval.get("reviewReference"), str) or not approval["reviewReference"].strip()):
+        raise ValueError("use authorization must cover these exact inputs and installation/execution on Linux Wine")
+
+
+def acquire(stage: Path, plan: dict, inputs: Path | None, *, offline: bool) -> dict:
+    """Reuse Cage's verified fetcher for vendor URLs; Framework is local-only."""
+    verified = stage / "dependencies"
+    verified.mkdir()
+    supplied = real_path(inputs) if inputs is not None else None
+    download_cache = stage.parent / "vendor-inputs"
+    volume = 0
+    transferred = 0
+    acquire_started = time.monotonic()
+    for name, dependency in plan["dependencies"].items():
+        file = dependency["filename"]
+        destination = verified / file
+        source = real_path(supplied / file) if supplied is not None else None
+        expected = dependency["sha256"]
+        if source is not None and source.is_file():
+            shutil.copyfile(source, destination)
+        elif dependency.get("acquisition") == "authorized-local" or offline:
+            raise ValueError(f"provide the authorized original {file} in --foundation-inputs")
+        else:
+            blob = download_cache / "blobs/sha256" / expected
+            present = blob.is_file() and digest(blob) == expected
+            result = subprocess.run(
+                ["bash", "-c", load_asset("fetch-verified.sh") + '\ncage_fetch_verified "$@"',
+                 "cage-cfw-fetch", dependency["origin"], expected, str(destination), "cage-local-cfw"],
+                env={**os.environ, "CAGE_MODULE_CACHE_DIR": str(download_cache)},
+                timeout=900, capture_output=True, text=True,
+            )
+            if result.returncode:
+                raise ValueError(f"could not acquire verified {name}: {result.stderr.strip()[-500:]}")
+            if not present:
+                transferred += destination.stat().st_size
+        if digest(destination) != expected:
+            raise ValueError(f"dependency hash mismatch: {file}")
+        volume += destination.stat().st_size
+    return {"inputBytes": volume, "downloadedBytes": transferred, "inputSeconds": round(time.monotonic() - acquire_started, 3)}
+
+
+def _podman(*args: str, timeout: int = 45) -> str:
+    result = subprocess.run(["podman", *args], capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise ValueError(f"Podman {args[0]} failed: {result.stderr.strip()[-1000:]}")
+    return result.stdout
+
+
+def ensure_runner_image(target: dict, *, offline: bool) -> None:
+    if _podman("info", "--format", "{{.Host.Security.Rootless}}").strip() != "true":
+        raise ValueError("local CFW construction requires an isolated rootless Podman store")
+    image = target["image"]
+    if not offline:
+        try:
+            _podman("image", "inspect", image)
+        except ValueError:
+            _podman("pull", "--platform=linux/amd64", image, timeout=1200)
+    inspected, = json.loads(_podman("image", "inspect", image))
+    config = inspected["Config"]["Labels"]
+    if (inspected["Digest"] != image.split("@")[1] or inspected["Id"].removeprefix("sha256:") != target["configId"][7:]
+            or f"{inspected['Os']}/{inspected['Architecture']}" != target["platform"]
+            or config.get("org.pelagian.cage.session-contract") != target["sessionContract"]
+            or (target["candidateId"] is not None and (
+                config.get("io.cage.runtime.candidate") != target["candidateId"]
+                or config.get("org.opencontainers.image.revision") != target["sourceRevision"]))):
+        raise ValueError("loaded image differs from the exact foundation manifest, config or runtime labels")
+
+
+def build(stage: Path, plan: dict, *, authorization: Path | None, inputs: Path | None,
+          offline: bool, timeout: int) -> tuple[dict, dict, dict]:
+    require_authorization(authorization, plan)
+    target = plan["target"]
+    ensure_runner_image(target, offline=offline)
+    for name in ("inputs.json", "identity.py", "construct.py", "ManagedReceipt.cs"):
+        shutil.copyfile(ASSETS / name, stage / name)
+    (stage / "home").mkdir(mode=0o700)
+    container = "cage-local-cfw-" + uuid.uuid4().hex
+    common = (
+        "run", "--rm", "--pull=never", "--read-only", "--network=none", "--userns=keep-id",
+        "--cap-drop=ALL", "--security-opt=no-new-privileges", "--http-proxy=false", "--image-volume=ignore",
+        "--tmpfs", "/tmp:rw,exec,mode=1777", "--env", "HOME=/work/home", "--workdir", "/work",
+        "--volume", f"{stage}:/work:Z", "--entrypoint",
+    )
+    # Observe before downloading or executing Windows inputs.
+    observed = json.loads(_podman(*common, "/usr/bin/python3", target["image"], "/work/identity.py"))
+    verify_observation(plan, observed)
+    metrics = acquire(stage, plan, inputs, offline=offline)
+    for name in ("dotnet", "chocolatey"):
+        extract_archive(stage / "dependencies" / plan["dependencies"][name]["filename"], stage / name)
+    (stage / "smoke.nupkg").write_bytes(load_asset_bytes("cage-chocolatey-smoke.0.1.0.nupkg"))
+    x11 = (
+        "command -v Xvfb >/dev/null && command -v xauth >/dev/null && command -v xvfb-run >/dev/null "
+        "|| { echo 'Runner lacks private X11 tools' >&2; exit 69; }; "
+        "exec xvfb-run -a -s " + shlex.quote("-screen 0 1024x768x24 -nolisten tcp") +
+        " /usr/bin/python3 /work/construct.py"
+    )
+    # Insert the name before --entrypoint so timeout cleanup targets only owned work.
+    command = (*common[:-1], "--name", container, common[-1], "/bin/bash", target["image"], "-ec", x11)
+    launched = time.monotonic()
+    try:
+        output = _podman(*command, timeout=timeout)
+    finally:
+        subprocess.run(["podman", "rm", "--force", "--ignore", container], timeout=45, check=True,
+                       stdout=subprocess.DEVNULL)
+    evidence = json.loads((stage / "workload-completed.json").read_bytes())
+    if (not re.fullmatch(r"[0-9a-f]{32}", evidence["receiptToken"])
+            or "Proving Chocolatey bootstrap and offline package lifecycle" not in output):
+        raise ValueError("foundation producer did not finish its Windows-side proof sequence")
+    return observed, {**evidence["checks"], "wineIdentity": True}, {
+        **metrics, "workloadSeconds": round(time.monotonic() - launched, 3),
+    }

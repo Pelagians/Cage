@@ -65,7 +65,15 @@ fetch_or_copy_verified() {
 
 # The pinned manifest digest is the trust root. Archive and evidence digests are
 # accepted only from that verified manifest, never from independent loose fields.
-fetch_or_copy_verified "$manifest_url" "$manifest_sha256" "$manifest"
+if [ "$manifest_url" = file:///opt/cage-foundation/cfw-runtime-manifest.json ]; then
+  manifest=/opt/cage-foundation/cfw-runtime-manifest.json
+  archive=/opt/cage-foundation/cfw-runtime-prefix.tar.gz
+  evidence=/opt/cage-foundation/runtime.json
+  actual="$(sha256sum "$manifest" | cut -d ' ' -f 1)"
+  test "$actual" = "$manifest_sha256"
+else
+  fetch_or_copy_verified "$manifest_url" "$manifest_sha256" "$manifest"
+fi
 python3 "$helper" manifest-fields "$profile" "$manifest" > "$manifest_fields_file"
 mapfile -t manifest_fields < "$manifest_fields_file"
 if [ "${#manifest_fields[@]}" -ne 6 ]; then
@@ -80,8 +88,10 @@ export CFW_CHOCOLATEY_QUERY_LAUNCHER="${manifest_fields[4]}"
 export CFW_CHOCOLATEY_PACKAGE_LAUNCHER="${manifest_fields[5]}"
 export CFW_CHOCOLATEY_PREFIX_PATH="$WINEPREFIX/$cfw_chocolatey_prefix_relative"
 
-fetch_or_copy_verified "$runtime_url" "$archive_sha256" "$archive"
-fetch_or_copy_verified "$evidence_url" "$evidence_sha256" "$evidence"
+if [ "$manifest" != /opt/cage-foundation/cfw-runtime-manifest.json ]; then
+  fetch_or_copy_verified "$runtime_url" "$archive_sha256" "$archive"
+  fetch_or_copy_verified "$evidence_url" "$evidence_sha256" "$evidence"
+fi
 
 # Verification includes schema/provenance/image/Wine checks and safe extraction
 # into a temporary directory. The destination prefix is replaced only after all

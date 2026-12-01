@@ -30,7 +30,7 @@ HOSTNAME_RE = re.compile(
 )
 PROFILE_FIELDS = {"id", "url", "evidenceUrl", "manifestUrl", "manifestSha256",
                   "wineImage", "wineVersions", "environment", "sessionContract",
-                  "runnerTarget", "runnerBindingSha256"}
+                  "runnerTarget", "runnerBindingSha256", "constructionSha256"}
 REQUIRED_INTERFACE = "chocolatey"
 RUNNER_PROOFS = {"wineIdentity", "installer", "prePwshPolicy", "pathConversions", "pwsh",
                  "preparedFinalizer", "featurePolicy", "chocolatey", "synchroX64", "synchroX86",
@@ -94,6 +94,14 @@ def validate_profile(profile: dict[str, Any]) -> None:
     else:
         _require(IMAGE_RE.fullmatch(profile["wineImage"]) is not None,
                  "chocolatey runtimeArtifact.wineImage must be a digest-pinned ghcr.io/pelagians/cage-wine image")
+    if "constructionSha256" in profile:
+        key = profile["constructionSha256"]
+        _require(runner_bound and isinstance(key, str) and SHA256_RE.fullmatch(key)
+                 and profile["id"] == f"cage-local-{key}", "invalid local foundation construction identity")
+        _require(all(profile[field] == f"file:///opt/cage-foundation/{name}" for field, name in (
+            ("url", "cfw-runtime-prefix.tar.gz"), ("manifestUrl", "cfw-runtime-manifest.json"),
+            ("evidenceUrl", "runtime.json"),
+        )), "local CFW foundation must use the isolated read-only cache mount")
     for field in ("url", "evidenceUrl", "manifestUrl"):
         _validate_source(field, profile[field])
     versions = profile.get("wineVersions")
@@ -152,7 +160,7 @@ def profile_identity(profile: dict[str, Any]) -> tuple[object, ...]:
     validate_profile(profile)
     return (profile["id"], profile["manifestSha256"], profile["wineImage"],
             tuple(profile["wineVersions"]), tuple(sorted(profile["environment"].items())),
-            profile.get("sessionContract"), profile.get("runnerBindingSha256"))
+            profile.get("sessionContract"), profile.get("runnerBindingSha256"), profile.get("constructionSha256"))
 
 
 def matches_runner_target(target: dict[str, Any], provider: str, channel: str | None,
@@ -275,7 +283,20 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
                  and isinstance(observed, dict) and observed.get("wineVersion") == manifest["wine"]["version"]
                  and observed.get("loaderMode") == profile["runnerTarget"]["loaderMode"]
                  and observed.get("platform") == profile["runnerTarget"]["platform"],
-                 "CFW foundation does not match its exact runner target and producer inputs")
+                  "CFW foundation does not match its exact runner target and producer inputs")
+    if "constructionSha256" in profile:
+        construction = manifest.get("construction")
+        _require(isinstance(construction, dict) and construction.get("schemaVersion") == "cage.cfw-construction/v1",
+                 "missing Cage foundation construction identity")
+        encoded = (json.dumps(construction, indent=2, sort_keys=True) + "\n").encode()
+        _require(hashlib.sha256(encoded).hexdigest() == profile["constructionSha256"] == manifest.get("constructionSha256")
+                 and construction.get("target") == profile["runnerTarget"]
+                 and construction.get("sourceSha256") == manifest["installerSha256"]
+                 and construction.get("dependencyLockSha256") == manifest["runtimeInputsSha256"]
+                 and construction.get("contractSha256") == manifest["contractSha256"],
+                 "Cage foundation construction does not bind its runner, source, contract and inputs")
+        _require({"nativePe32", "nativeAmd64", "nativeFramework", "modernDotnet"} <= set(proofs),
+                 "Cage foundation omits a required independent native or managed proof")
 
 
 def validate_records(
@@ -300,6 +321,8 @@ def validate_records(
     fields = ("sourceRevision", "contractSha256", "installerSha256", "runtimeInputsSha256", "wine")
     if runner_bound:
         fields += ("sessionContract", "runnerBinding", "runnerBindingSha256")
+    if "constructionSha256" in profile:
+        fields += ("construction", "constructionSha256")
     for field in fields:
         _require(evidence[field] == manifest[field], f"CFW runtime evidence {field} does not match manifest")
     checks = evidence.get("checks")
@@ -472,6 +495,7 @@ def _verify_extract(profile_path: Path, manifest_path: Path, evidence_path: Path
     profile = _read_json(profile_path)
     manifest = _read_json(manifest_path)
     evidence = _read_json(evidence_path)
+    _require(_sha256(manifest_path) == profile.get("manifestSha256"), "CFW runtime manifest checksum mismatch")
     archive_binding = manifest.get("archive") or {}
     evidence_binding = manifest.get("runtimeEvidence") or {}
     _require(_sha256(archive_path) == archive_binding.get("sha256") and archive_path.stat().st_size == archive_binding.get("bytes"),

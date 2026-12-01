@@ -1,0 +1,133 @@
+import hashlib
+import json
+
+import pytest
+
+from artifact.storage import StorageError, build_lock
+from core.chocolatey.assets.runtime_artifact import extract_prepared_prefix, validate_manifest
+from core.manifest import Manifest
+from foundations.cfw import cache, identity, producer
+from foundations.cfw.service import select
+
+
+def test_foundation_provenance_inventory_has_no_unreviewed_files():
+    inventory = identity.record("provenance.json")["classification"]
+    files = {path.name for path in identity.ASSETS.iterdir() if path.name != "__pycache__"}
+    assert files == set(inventory)
+    assert all(path.suffix in {".json", ".py", ".cs"} for path in identity.ASSETS.iterdir() if path.is_file())
+    for path in identity.ASSETS.iterdir():
+        if path.is_file():
+            text = path.read_text()
+            assert "Chocolatey-for-wine.7z" not in text
+            assert "github.com/PietJankbal/" not in text
+
+
+def recipe(target, *, image=None):
+    channel = {"wine-development": "development", "soda": "soda", "soda-experimental": "soda-experimental"}
+    family = target["family"]
+    return Manifest.from_dict({
+        "schemaVersion": "cage.app/v0", "name": "local-cfw-test", "version": "1",
+        "runtime": {"provider": "staging" if family == "wine-staging" else "wine",
+                    "version": target["version"], "image": image or target["image"],
+                    **({"channel": channel[family]} if family in channel else {})},
+        "modules": [{"type": "chocolatey", "install": {"packages": ["7zip.install"]}}],
+    })
+
+
+@pytest.mark.parametrize("definition", identity.definitions(), ids=lambda row: row["target"]["family"])
+def test_exact_definitions_are_plannable_offline(definition):
+    target = definition["target"]
+    parsed = recipe(target)
+    if target["family"] == "wine":
+        assert select(parsed) is None  # Preserve the released legacy default.
+    assert select(parsed, force=True) == identity.plan(definition)
+    with pytest.raises(ValueError, match="No local CFW construction definition"):
+        select(recipe(target, image=target["image"][:-1] + "0" if not target["image"].endswith("0") else target["image"][:-1] + "1"),
+               force=True)
+
+
+def synthetic_plan():
+    definition = identity.definitions()[0]
+    files = {"programs": {"wine": {"path": "/opt/wine/bin/wine", "sha256": "a" * 64}},
+             "loaderModules": {"test": "b" * 64}}
+    definition["runnerFilesSha256"] = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return identity.plan(definition), {
+        **files, "wineVersion": "wine-11.0", "wineserverVersion": "Wine 11.0",
+        "loaderMode": "split-unix", "platform": "linux/amd64",
+    }
+
+
+def synthetic_prefix(stage):
+    prefix = stage / "prefix"
+    path = prefix / "drive_c/ProgramData/chocolatey/choco.exe"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"synthetic payload")
+    for name in ("system.reg", "user.reg", "userdef.reg"):
+        (prefix / name).write_text("WINE REGISTRY Version 2\n#arch=win64\n")
+    drives = prefix / "dosdevices"
+    drives.mkdir()
+    (drives / "c:").symlink_to("../drive_c")
+    (drives / "z:").symlink_to("/")
+
+
+def test_cache_recovery_validation_and_independent_writable_adoption(tmp_path):
+    plan, observed = synthetic_plan()
+    key = plan["constructionSha256"]
+    pending = tmp_path / f".pending-{key}"
+    pending.mkdir()
+    (pending / "interrupted").touch()
+
+    def build(stage):
+        assert not (stage / "interrupted").exists()
+        synthetic_prefix(stage)
+        return observed, dict.fromkeys(plan["requiredProofs"], True), {"downloadedBytes": 0}
+
+    with build_lock(tmp_path / key):
+        with pytest.raises(StorageError, match="busy"):
+            cache.ensure(plan, tmp_path, build=build)
+    profile, metrics = cache.ensure(plan, tmp_path, build=build)
+    assert metrics["status"] == "constructed"
+    assert not pending.exists()
+    assert cache.ensure(plan, tmp_path, build=lambda *_: pytest.fail("warm cache rebuilt"))[1]["status"] == "cache-hit"
+    entry = cache.bound_directory(profile, tmp_path)
+    first, second = tmp_path / "first", tmp_path / "second"
+    for prefix in (first, second):
+        extract_prepared_prefix(entry / cache.ARCHIVE, prefix)
+        assert (prefix / "dosdevices/c:").resolve() == prefix / "drive_c"
+        assert not (prefix / "dosdevices/z:").is_symlink()
+    (first / "drive_c/state").write_text("app-owned")
+    assert not (second / "drive_c/state").exists()
+    manifest = json.loads((entry / cache.MANIFEST).read_bytes())
+    manifest["construction"]["target"]["loaderMode"] = "new-wow64"
+    with pytest.raises(ValueError, match="construction"):
+        validate_manifest(profile, manifest)
+    with (entry / cache.ARCHIVE).open("ab") as archive:
+        archive.write(b"tamper")
+    with pytest.raises(ValueError, match="checksum"):
+        cache.ensure(plan, tmp_path, build=lambda *_: pytest.fail("corrupt cache was silently rebuilt"))
+
+
+def test_failed_proofs_do_not_commit_a_cache_entry(tmp_path):
+    plan, observed = synthetic_plan()
+
+    def unqualified(stage):
+        synthetic_prefix(stage)
+        checks = dict.fromkeys(plan["requiredProofs"], True)
+        checks["nativeFramework"] = False
+        return observed, checks, {}
+
+    with pytest.raises(ValueError, match="required producer proofs"):
+        cache.ensure(plan, tmp_path, build=unqualified)
+    assert not (tmp_path / plan["constructionSha256"]).exists()
+    assert not list(tmp_path.glob(".pending-*"))
+
+
+def test_missing_or_mismatched_authorization_fails_before_acquisition(tmp_path, monkeypatch):
+    monkeypatch.setattr(producer, "ensure_runner_image", lambda *_args, **_kwargs: pytest.fail("accessed container engine"))
+    plan = identity.plan(identity.definitions()[0])
+    path = tmp_path / "wrong-authorization.json"
+    path.write_text(json.dumps({"schemaVersion": "cage.cfw-local-authorization/v1", "constructionSha256": "0" * 64,
+                                "operation": "install-and-run-on-linux-wine", "reviewReference": "test only"}))
+    for authorization in (None, path):
+        with pytest.raises(ValueError, match="authorization"):
+            producer.build(tmp_path, plan, authorization=authorization, inputs=None, offline=True, timeout=1)

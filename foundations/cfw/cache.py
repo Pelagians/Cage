@@ -1,0 +1,190 @@
+"""Publish completed local foundations atomically and verify them before reuse."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import tarfile
+import time
+
+from artifact.storage import build_lock, real_path
+from core.chocolatey.assets.runtime_artifact import validate_records
+from core.wine_prefix import registry_architecture
+from foundations.cfw.identity import canonical, digest, record, verify_observation
+
+
+ARCHIVE = "cfw-runtime-prefix.tar.gz"
+MANIFEST = "cfw-runtime-manifest.json"
+EVIDENCE = "runtime.json"
+MOUNT = "/opt/cage-foundation"
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def root_path(root: Path | str | None = None) -> Path:
+    default = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "cage" / "foundations"
+    path = real_path(Path(root or default).expanduser())
+    if path.exists():
+        info = path.stat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError("foundation cache must be an owned directory without group/other write access")
+    return path
+
+
+def asset(directory: Path, name: str) -> Path:
+    path = real_path(directory / name)
+    if not stat.S_ISREG(path.stat().st_mode) or path.stat().st_nlink != 1:
+        raise ValueError(f"foundation asset is not a private regular file: {name}")
+    return path
+
+
+def profile_for(directory: Path, manifest: dict) -> dict:
+    binding = manifest["runnerBinding"]
+    return {
+        "id": manifest["runtimeId"], "manifestSha256": digest(asset(directory, MANIFEST)),
+        "wineImage": binding["target"]["image"], "wineVersions": [binding["observed"]["wineVersion"]],
+        "sessionContract": binding["target"]["sessionContract"], "environment": manifest["interfaces"]["environment"],
+        "runnerTarget": binding["target"], "runnerBindingSha256": manifest["runnerBindingSha256"],
+        "constructionSha256": manifest["constructionSha256"],
+        "url": f"file://{MOUNT}/{ARCHIVE}", "manifestUrl": f"file://{MOUNT}/{MANIFEST}",
+        "evidenceUrl": f"file://{MOUNT}/{EVIDENCE}",
+    }
+
+
+def read_verified(directory: Path, *, construction: dict | None = None, expected_profile: dict | None = None) -> dict:
+    manifest = json.loads(asset(directory, MANIFEST).read_bytes())
+    path = asset(directory, EVIDENCE)
+    evidence = json.loads(path.read_bytes())
+    profile = profile_for(directory, manifest)
+    if expected_profile is not None and profile != expected_profile:
+        raise ValueError("cached foundation does not match the pinned application profile")
+    if directory.name != manifest["constructionSha256"]:
+        raise ValueError("cached foundation directory does not bind its construction identity")
+    if construction is not None:
+        if manifest["construction"] != construction:
+            raise ValueError("cached foundation does not match the requested construction plan")
+        verify_observation(construction, manifest["runnerBinding"]["observed"])
+    validate_records(profile, manifest, evidence, profile["wineVersions"][0], profile["wineImage"])
+    archive = asset(directory, ARCHIVE)
+    if (digest(path) != manifest["runtimeEvidence"]["sha256"] or archive.stat().st_size != manifest["archive"]["bytes"]
+            or digest(archive) != manifest["archive"]["sha256"]):
+        raise ValueError("cached foundation archive or evidence failed its checksum")
+    return profile
+
+
+def _portable_members(prefix: Path, node: tarfile.TarInfo) -> tarfile.TarInfo | None:
+    if node.name == "./dosdevices/z:" and node.issym() and node.linkname == "/":
+        return None
+    if node.issym():
+        link = prefix / node.name
+        if Path(node.linkname).is_absolute():
+            # Wine creates these host-profile shortcuts on a new prefix.
+            owned = (len(Path(node.name).parts) == 4 and Path(node.name).parts[:2] == ("drive_c", "users")
+                     and Path(node.name).name in {"Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos"})
+            if owned and Path(node.linkname).is_relative_to("/work/home"):
+                return None
+            raise ValueError(f"unexpected absolute symlink in foundation: {node.name}")
+        if not (link.parent / node.linkname).resolve().is_relative_to(prefix):
+            raise ValueError(f"nonportable foundation symlink: {node.name}")
+    if not (node.isdir() or node.isfile() or node.issym()):
+        raise ValueError(f"unsupported foundation member: {node.name}")
+    node.uid = node.gid = 0
+    node.uname = node.gname = ""
+    node.mode &= 0o777
+    return node
+
+
+def seal(output: Path, prefix: Path, construction: dict, observed: dict, proofs: dict, metrics: dict) -> dict:
+    contract = record("contract.json")
+    required = contract["requiredProofs"]
+    if set(proofs) != set(required) or any(value is not True for value in proofs.values()):
+        raise ValueError("cannot seal a foundation without all required producer proofs")
+    verify_observation(construction, observed)
+    registry_architecture(prefix, "win64")
+    interface = contract["interfaces"]
+    if not (prefix / interface["chocolatey"]["prefixRelativePath"]).is_file():
+        raise ValueError("constructed foundation lacks the Chocolatey interface")
+    key = hashlib.sha256(canonical(construction)).hexdigest()
+    source = construction["sourceSha256"][:40]  # legacy revision field; full content identity below
+    binding = {"schemaVersion": "cfw.runner-binding/v1", "target": construction["target"], "observed": observed,
+               "cfwRevision": source, "dependencyLockSha256": construction["dependencyLockSha256"]}
+    common = {
+        "contract": contract["schemaVersion"], "contractSha256": construction["contractSha256"],
+        "status": "passed", "runtimeId": f"cage-local-{key}", "sourceRevision": source,
+        "installerSha256": construction["sourceSha256"], "runtimeInputsSha256": construction["dependencyLockSha256"],
+        "wine": {"image": binding["target"]["image"], "version": observed["wineVersion"], "architecture": "win64"},
+        "sessionContract": binding["target"]["sessionContract"], "runnerBinding": binding,
+        "runnerBindingSha256": hashlib.sha256(canonical(binding)).hexdigest(),
+        "construction": construction, "constructionSha256": key,
+    }
+    output.mkdir(mode=0o700)
+    evidence = {"schemaVersion": "cfw.runtime-build/v3", "provider": "cfw-chocolatey-runtime", **common, "checks": proofs}
+    (output / EVIDENCE).write_bytes(canonical(evidence))
+    metadata = prefix / ".cfw"
+    metadata.mkdir(mode=0o700)
+    (metadata / EVIDENCE).write_bytes(canonical(evidence))
+    archive = output / ARCHIVE
+    with tarfile.open(archive, "w:gz", dereference=True) as tar:
+        def add(node: Path) -> None:
+            name = "./" + node.relative_to(prefix).as_posix()
+            tar.dereference = not node.is_symlink()
+            tar.add(node, arcname=name, recursive=False, filter=lambda item: _portable_members(prefix, item))
+            if node.is_dir() and not node.is_symlink():
+                for child in sorted(node.iterdir()):
+                    add(child)
+        for child in sorted(prefix.iterdir()):
+            add(child)
+    manifest = {
+        "schemaVersion": "cfw.prepared-runtime-manifest/v2", **common, "requiredProofs": required, "interfaces": interface,
+        "archive": {"filename": ARCHIVE, "sha256": digest(archive), "bytes": archive.stat().st_size},
+        "runtimeEvidence": {"filename": EVIDENCE, "sha256": digest(output / EVIDENCE)},
+    }
+    (output / MANIFEST).write_bytes(canonical(manifest))
+    (output / "metrics.json").write_bytes(canonical({
+        **metrics, "archiveBytes": archive.stat().st_size, "archiveAllocatedBytes": archive.stat().st_blocks * 512,
+    }))
+    return read_verified(output, construction=construction)
+
+
+def ensure(plan: dict, root: Path, *, build) -> tuple[dict, dict]:
+    key = plan["constructionSha256"]
+    if not SHA256.fullmatch(key):
+        raise ValueError("invalid foundation construction key")
+    construction = {key: value for key, value in plan.items() if key not in ("constructionSha256", "requiredProofs", "dependencies")}
+    if hashlib.sha256(canonical(construction)).hexdigest() != key:
+        raise ValueError("foundation construction plan does not match its key")
+    destination = real_path(root / key)
+    stage = real_path(root / f".pending-{key}")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    started = time.monotonic()
+    with build_lock(destination):
+        if destination.exists():
+            profile = read_verified(destination, construction=construction)
+            return profile, {"status": "cache-hit", "verificationSeconds": round(time.monotonic() - started, 3)}
+        if stage.exists():
+            # This name is reserved to a prior interrupted build under the same adjacent lock.
+            if not stage.is_dir() or stage.stat().st_uid != os.getuid():
+                raise ValueError("unexpected foundation working directory; retained")
+            shutil.rmtree(stage)
+        stage.mkdir(mode=0o700)
+        try:
+            observed, proofs, metrics = build(stage)
+            output = stage / key
+            profile = seal(output, stage / "prefix", construction, observed, proofs, metrics)
+            os.replace(output, destination)
+        finally:
+            shutil.rmtree(stage)
+        return profile, {"status": "constructed", "constructionSeconds": round(time.monotonic() - started, 3),
+                         **json.loads(asset(destination, "metrics.json").read_bytes())}
+
+
+def bound_directory(profile: dict, root: Path | str | None) -> Path:
+    key = profile["constructionSha256"]
+    if not SHA256.fullmatch(key):
+        raise ValueError("invalid foundation construction key")
+    path = root_path(root) / key
+    read_verified(path, expected_profile=profile)
+    return path
