@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 from core.chocolatey.assets.runtime_artifact import validate_records
+from core.manifest import Manifest
 from runtime.release_candidate import ROOT, digest, write_json
 from runtime.release_report import CFW, outcome
 
@@ -92,14 +93,16 @@ def fixture(candidate: Path, producer: Path, revision: str) -> None:
         recipe["runtime"]["channel"] = channel
     recipe["modules"][0]["install"]["runtimeArtifact"] = profile
     if runner_profile:
-        key = r"HKCU\Software\CageCFWQualification"
-        value = report["manifest"]
-        recipe["modules"].append({"type": "registry", "changes": [
-            {"action": "set", "key": key, "name": "Runner", "type": "string", "value": value},
-        ]})
+        # Query the producer's persisted policy from the application. CFW
+        # recipes intentionally cannot overlay registry modules on a foundation.
+        key = r"HKCU\Software\Wine\DllOverrides"
         script = recipe["modules"][1]["mappings"][0]
-        command = f'reg query "{key}" /v Runner | findstr /l /c:"{value}" >NUL || exit /b 53\r\n'
+        command = (
+            f'reg query "{key}" /v mscoree | '
+            'findstr /r /c:"mscoree *REG_SZ *native *$" >NUL || exit /b 53\r\n'
+        )
         script["content"] = script["content"].replace("@echo off\r\n", "@echo off\r\n" + command, 1)
+    Manifest.from_dict(recipe)
     write_json(candidate / "evidence/cfw-7zip.cage.json", recipe)
     for capability, proofs in PROOFS.items():
         report["capabilities"][capability] = outcome("PASS", "CFW", "Verified " + ", ".join(proofs))
