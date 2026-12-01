@@ -22,14 +22,19 @@ from urllib.parse import urlparse
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
 IMAGE_RE = re.compile(r"^ghcr\.io/pelagians/cage-wine@sha256:[0-9a-f]{64}$")
+STAGING_IMAGE_RE = re.compile(r"^ghcr\.io/pelagians/cage-wine-staging@sha256:[0-9a-f]{64}$")
 RUNTIME_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 UNSAFE_SOURCE_RE = re.compile(r"[\x00-\x1f\x7f$`';&|<>]")
 HOSTNAME_RE = re.compile(
     r"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$"
 )
 PROFILE_FIELDS = {"id", "url", "evidenceUrl", "manifestUrl", "manifestSha256",
-                  "wineImage", "wineVersions", "environment", "sessionContract"}
+                  "wineImage", "wineVersions", "environment", "sessionContract",
+                  "runnerTarget", "runnerBindingSha256"}
 REQUIRED_INTERFACE = "chocolatey"
+RUNNER_PROOFS = {"wineIdentity", "installer", "prePwshPolicy", "pathConversions", "pwsh",
+                 "preparedFinalizer", "featurePolicy", "chocolatey", "synchroX64", "synchroX86",
+                 "chocolateyLifecycle"}
 MAX_MEMBERS = 250_000
 MAX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024 * 1024
 
@@ -82,18 +87,64 @@ def validate_profile(profile: dict[str, Any]) -> None:
              "chocolatey runtimeArtifact.id must be a safe cache identifier")
     _require(SHA256_RE.fullmatch(profile["manifestSha256"]) is not None,
              "chocolatey runtimeArtifact.manifestSha256 must be a complete lowercase sha256")
-    _require(IMAGE_RE.fullmatch(profile["wineImage"]) is not None,
-             "chocolatey runtimeArtifact.wineImage must be a digest-pinned ghcr.io/pelagians/cage-wine image")
+    target = profile.get("runnerTarget")
+    runner_bound = "runnerTarget" in profile or "runnerBindingSha256" in profile
+    if runner_bound:
+        validate_runner_target(profile, target)
+    else:
+        _require(IMAGE_RE.fullmatch(profile["wineImage"]) is not None,
+                 "chocolatey runtimeArtifact.wineImage must be a digest-pinned ghcr.io/pelagians/cage-wine image")
     for field in ("url", "evidenceUrl", "manifestUrl"):
         _validate_source(field, profile[field])
     versions = profile.get("wineVersions")
-    _require(isinstance(versions, list) and len(versions) == 1 and isinstance(versions[0], str)
-             and re.fullmatch(r"wine-11\.(?:0|[1-9][0-9]*)", versions[0]) is not None,
-             "Chocolatey Phase 1 requires exactly one Wine 11 version")
+    if runner_bound:
+        suffix = " (Staging)" if target["family"] == "wine-staging" else ""
+        _require(versions == [f"wine-{target['wineVersion']}{suffix}"],
+                 "CFW runner profile observed Wine version does not match its target")
+    else:
+        _require(isinstance(versions, list) and len(versions) == 1 and isinstance(versions[0], str)
+                 and re.fullmatch(r"wine-11\.(?:0|[1-9][0-9]*)", versions[0]) is not None,
+                 "Chocolatey Phase 1 requires exactly one Wine 11 version")
     _require(profile.get("sessionContract") in (None, "cage.selkies-wayland/v1"),
              "chocolatey runtimeArtifact.sessionContract must be cage.selkies-wayland/v1")
     _require(profile.get("environment") == {"WINEDLLOVERRIDES": ""},
              "chocolatey runtimeArtifact.environment must be exactly {'WINEDLLOVERRIDES': ''} for Phase 1")
+
+
+def validate_runner_target(profile: dict[str, Any], target: Any) -> None:
+    digest = profile.get("runnerBindingSha256")
+    _require(isinstance(digest, str) and SHA256_RE.fullmatch(digest), "missing pinned CFW runner binding digest")
+    _require(isinstance(target, dict) and target.get("schemaVersion") == "cfw.runner-target/v1",
+             "unexpected CFW runner target schema")
+    family = target.get("family")
+    _require(family in ("wine", "wine-development", "wine-staging", "soda", "soda-experimental"),
+             "unknown CFW runner family")
+    pattern = STAGING_IMAGE_RE if family == "wine-staging" else IMAGE_RE
+    config_id = target.get("configId")
+    _require(target.get("image") == profile["wineImage"] and pattern.fullmatch(profile["wineImage"])
+             and isinstance(config_id, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", config_id),
+             "CFW runner target has an unexpected OCI manifest or config")
+    version = target.get("version")
+    wine_version = target.get("wineVersion")
+    soda = family in ("soda", "soda-experimental")
+    version_pattern = r"[1-9][0-9]*\.(?:0|[1-9][0-9]*)" + (r"-[1-9][0-9]*" if soda else "")
+    _require(isinstance(version, str) and re.fullmatch(version_pattern, version)
+             and wine_version == version.split("-", 1)[0], "invalid CFW runner version")
+    session = "cage.selkies-wayland/v1"
+    _require(target.get("platform") == "linux/amd64" and target.get("prefixArchitecture") == "win64"
+             and target.get("windowsArchitectures") == ["pe32", "amd64"]
+             and target.get("loaderMode") in ("split-unix", "new-wow64")
+             and target.get("sessionContract") == profile.get("sessionContract") == session,
+             "CFW runner platform, loader, prefix or session contract mismatch")
+    compatibility = "bottles" if soda else "winehq-staging" if family == "wine-staging" else "winehq"
+    _require(target.get("profile") == compatibility, "CFW runner compatibility profile mismatch")
+    candidate = target.get("candidateId")
+    revision = target.get("sourceRevision")
+    if soda or family == "wine-development" or candidate is not None:
+        _require(isinstance(candidate, str) and SHA256_RE.fullmatch(candidate) and isinstance(revision, str)
+                 and REVISION_RE.fullmatch(revision), "CFW runtime candidate and upstream revision are missing")
+    else:
+        _require(revision is None, "CFW upstream revision has no matching candidate")
 
 
 def profile_identity(profile: dict[str, Any]) -> tuple[object, ...]:
@@ -101,10 +152,25 @@ def profile_identity(profile: dict[str, Any]) -> tuple[object, ...]:
     validate_profile(profile)
     return (profile["id"], profile["manifestSha256"], profile["wineImage"],
             tuple(profile["wineVersions"]), tuple(sorted(profile["environment"].items())),
-            profile.get("sessionContract"))
+            profile.get("sessionContract"), profile.get("runnerBindingSha256"))
 
 
-def _validate_bound_fields(record: dict[str, Any], label: str) -> None:
+def matches_runner_target(target: dict[str, Any], provider: str, channel: str | None,
+                          version: str, image: str | None) -> bool:
+    if target["version"] != version or target["image"] != image:
+        return False
+    family = target["family"]
+    if family == "wine-staging":
+        return provider == "staging"
+    if provider != "wine":
+        return False
+    if family == "wine":
+        return channel not in ("development", "soda", "soda-experimental")
+    expected_channel = "development" if family == "wine-development" else family
+    return channel == expected_channel
+
+
+def _validate_bound_fields(record: dict[str, Any], label: str, image_pattern=IMAGE_RE) -> None:
     revision = record.get("sourceRevision")
     contract_digest = record.get("contractSha256")
     installer = record.get("installerSha256")
@@ -119,7 +185,7 @@ def _validate_bound_fields(record: dict[str, Any], label: str) -> None:
     _require(isinstance(inputs, str) and SHA256_RE.fullmatch(inputs) is not None,
              f"{label} runtimeInputsSha256 is missing or invalid")
     _require(isinstance(wine, dict), f"{label} wine binding is missing")
-    _require(isinstance(wine.get("image"), str) and IMAGE_RE.fullmatch(wine["image"]) is not None,
+    _require(isinstance(wine.get("image"), str) and image_pattern.fullmatch(wine["image"]) is not None,
              f"{label} Wine image is missing or invalid")
     _require(isinstance(wine.get("version"), str) and wine["version"],
              f"{label} Wine version is missing")
@@ -128,9 +194,12 @@ def _validate_bound_fields(record: dict[str, Any], label: str) -> None:
 
 def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None:
     validate_profile(profile)
-    _require(manifest.get("schemaVersion") == "cfw.prepared-runtime-manifest/v1",
+    runner_bound = "runnerTarget" in profile
+    manifest_schema = "cfw.prepared-runtime-manifest/v2" if runner_bound else "cfw.prepared-runtime-manifest/v1"
+    contract_schema = "cfw.compatibility-contract/v4" if runner_bound else "cfw.compatibility-contract/v3"
+    _require(manifest.get("schemaVersion") == manifest_schema,
              "unexpected CFW runtime manifest schema")
-    _require(manifest.get("contract") == "cfw.compatibility-contract/v3",
+    _require(manifest.get("contract") == contract_schema,
              "unexpected CFW runtime compatibility contract")
     _require(manifest.get("status") == "passed", "CFW runtime manifest status is not passed")
     _require(manifest.get("runtimeId") == profile["id"], "CFW runtime manifest identity mismatch")
@@ -154,6 +223,8 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
         and len(set(proofs)) == len(proofs),
         "CFW runtime manifest requiredProofs is missing or invalid",
     )
+    if runner_bound:
+        _require(RUNNER_PROOFS <= set(proofs), "CFW runner manifest omits a required behavioral proof")
     interfaces = manifest.get("interfaces")
     if not isinstance(interfaces, dict):
         raise ValueError("CFW runtime manifest interfaces are missing")
@@ -187,7 +258,24 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
              "CFW runtime manifest Chocolatey package launcher must be wineconsole")
     _require(interfaces.get("environment") == profile["environment"],
              "CFW runtime manifest environment does not match profile")
-    _validate_bound_fields(manifest, "manifest")
+    image_pattern = STAGING_IMAGE_RE if runner_bound and profile["runnerTarget"]["family"] == "wine-staging" else IMAGE_RE
+    _validate_bound_fields(manifest, "manifest", image_pattern)
+    if runner_bound:
+        binding = manifest.get("runnerBinding")
+        _require(isinstance(binding, dict) and binding.get("schemaVersion") == "cfw.runner-binding/v1",
+                 "missing CFW runner binding")
+        encoded = (json.dumps(binding, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        _require(hashlib.sha256(encoded).hexdigest() == profile["runnerBindingSha256"] == manifest.get("runnerBindingSha256"),
+                 "CFW runner binding digest mismatch")
+        observed = binding.get("observed")
+        _require(binding.get("target") == profile["runnerTarget"]
+                 and binding.get("cfwRevision") == manifest["sourceRevision"]
+                 and binding.get("dependencyLockSha256") == manifest["runtimeInputsSha256"]
+                 and manifest.get("sessionContract") == profile["sessionContract"]
+                 and isinstance(observed, dict) and observed.get("wineVersion") == manifest["wine"]["version"]
+                 and observed.get("loaderMode") == profile["runnerTarget"]["loaderMode"]
+                 and observed.get("platform") == profile["runnerTarget"]["platform"],
+                 "CFW foundation does not match its exact runner target and producer inputs")
 
 
 def validate_records(
@@ -198,15 +286,21 @@ def validate_records(
     actual_image: str,
 ) -> None:
     validate_manifest(profile, manifest)
-    _require(evidence.get("schemaVersion") == "cfw.runtime-build/v2",
+    runner_bound = "runnerTarget" in profile
+    evidence_schema = "cfw.runtime-build/v3" if runner_bound else "cfw.runtime-build/v2"
+    _require(evidence.get("schemaVersion") == evidence_schema,
              "unexpected CFW runtime evidence schema")
     _require(evidence.get("contract") == manifest.get("contract"),
              "CFW runtime evidence contract does not match manifest")
     _require(evidence.get("provider") == "cfw-chocolatey-runtime", "unexpected CFW runtime provider")
     _require(evidence.get("status") == "passed", "CFW runtime evidence status is not passed")
     _require(evidence.get("runtimeId") == profile["id"], "CFW runtime evidence identity mismatch")
-    _validate_bound_fields(evidence, "evidence")
-    for field in ("sourceRevision", "contractSha256", "installerSha256", "runtimeInputsSha256", "wine"):
+    image_pattern = STAGING_IMAGE_RE if runner_bound and profile["runnerTarget"]["family"] == "wine-staging" else IMAGE_RE
+    _validate_bound_fields(evidence, "evidence", image_pattern)
+    fields = ("sourceRevision", "contractSha256", "installerSha256", "runtimeInputsSha256", "wine")
+    if runner_bound:
+        fields += ("sessionContract", "runnerBinding", "runnerBindingSha256")
+    for field in fields:
         _require(evidence[field] == manifest[field], f"CFW runtime evidence {field} does not match manifest")
     checks = evidence.get("checks")
     if not isinstance(checks, dict):
@@ -385,7 +479,25 @@ def _verify_extract(profile_path: Path, manifest_path: Path, evidence_path: Path
     _require(_sha256(evidence_path) == evidence_binding.get("sha256"),
              "CFW runtime evidence does not match manifest")
     observed_wine = subprocess.run(["wine", "--version"], text=True, capture_output=True, check=True).stdout.strip()
-    validate_records(profile, manifest, evidence, observed_wine, _producer_image_identity(os.environ))
+    if "runnerTarget" in profile:
+        validate_records(profile, manifest, evidence, observed_wine, os.environ.get("CAGE_RUNTIME_IMAGE", ""))
+        programs = manifest["runnerBinding"]["observed"]["programs"]
+        for name in ("wine", "wineboot", "wineconsole", "winepath", "wineserver"):
+            path = shutil.which(name)
+            _require(path is not None, f"CFW runner executable is missing: {name}")
+            executable = Path(path).resolve(strict=True)
+            _require(programs.get(name) == {"path": str(executable), "sha256": _sha256(executable)},
+                     f"CFW runner executable differs from the bound producer: {name}")
+        modules = manifest["runnerBinding"]["observed"]["loaderModules"]
+        root = Path(programs["wine"]["path"]).parent.parent / "lib/wine"
+        names = {"x86_64-unix/ntdll.so", "x86_64-windows/ntdll.dll", "i386-windows/ntdll.dll"}
+        if profile["runnerTarget"]["loaderMode"] == "split-unix":
+            names.add("i386-unix/ntdll.so")
+        _require(set(modules) == names, "CFW runner module inventory differs from its loader mode")
+        for name in sorted(names):
+            _require(_sha256(root / name) == modules[name], f"CFW runner module differs from the bound producer: {name}")
+    else:
+        validate_records(profile, manifest, evidence, observed_wine, _producer_image_identity(os.environ))
     chocolatey_path = manifest["interfaces"][REQUIRED_INTERFACE]["prefixRelativePath"]
     extract_prepared_prefix(archive_path, prefix, required_files=(chocolatey_path,))
 

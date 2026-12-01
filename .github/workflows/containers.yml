@@ -37,6 +37,11 @@ on:
         required: false
         default: false
         type: boolean
+      qualify_cfw_staging:
+        description: Independently qualify the pinned Wine Staging CFW runner in Cage
+        required: false
+        default: false
+        type: boolean
       candidate_provider:
         description: Catalog provider to publish under an immutable candidate tag
         required: false
@@ -57,7 +62,9 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io/pelagians
-  CFW_CANDIDATE_REVISION: c63508208811a799de4e4c5615dc4c5563953046
+  # Merged producer from noahgiroux/CFW#12. This pin governs candidate
+  # qualification; built-in CFW foundations retain their release pins.
+  CFW_CANDIDATE_REVISION: 4e06aa865420b4fb814fe9246c3796bddd212b23
 
 jobs:
   discover:
@@ -204,7 +211,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/checkout@v4
-        if: matrix.family == 'wine-development'
         with:
           repository: noahgiroux/CFW
           ref: ${{ env.CFW_CANDIDATE_REVISION }}
@@ -234,6 +240,9 @@ jobs:
           set -euo pipefail
           sudo apt-get update -q
           sudo apt-get install -y podman uidmap fuse-overlayfs slirp4netns mono-mcs gcc-mingw-w64-x86-64 skopeo
+          if [[ -f cfw-producer/compat/runner_identity.py ]]; then
+            sudo apt-get install -y gcc-mingw-w64-i686 mono-devel msitools
+          fi
           python3 -m venv "$RUNNER_TEMP/cage-env"
           "$RUNNER_TEMP/cage-env/bin/pip" install .
           echo "$RUNNER_TEMP/cage-env/bin" >> "$GITHUB_PATH"
@@ -247,15 +256,29 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Rebuild the CFW foundation and run its public application fixture
+        id: cfw
         if: steps.preflight.outputs.ready == 'true'
-        env:
-          FAMILY: ${{ matrix.family }}
         run: |
-          if [[ "$FAMILY" == wine-development ]]; then
-            bash container/runtimes/candidate/qualify-cfw.sh "$RUNNER_TEMP/candidate" "$GITHUB_WORKSPACE/cfw-producer"
-          else
-            python3 -m runtime.release_cfw record "$RUNNER_TEMP/candidate" producer UNSUPPORTED 'CFW contract has no Soda target'
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/candidate"
+          bash container/runtimes/candidate/qualify-cfw.sh "$candidate" "$GITHUB_WORKSPACE/cfw-producer"
+          if jq -e '.capabilities.cfw.status == "PASS" and .capabilities.cfwApplication.status == "PASS"' \
+            "$candidate/qualification.json" >/dev/null; then
+            echo 'passed=true' >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/upload-artifact@v4
+        if: steps.cfw.outputs.passed == 'true'
+        with:
+          name: cfw-consumer-verified-foundation-${{ matrix.family }}
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/candidate/evidence/cfw-producer/cfw-runtime-prefix.tar.gz
+            ${{ runner.temp }}/candidate/evidence/cfw-producer/cfw-runtime-prefix.tar.gz.sha256
+            ${{ runner.temp }}/candidate/evidence/cfw-producer/cfw-runtime-manifest.json
+            ${{ runner.temp }}/candidate/evidence/cfw-producer/runtime.json
+            ${{ runner.temp }}/candidate/evidence/cfw-receipt/receipt.json
       - name: Observe hosted graphics phases independently
         if: steps.preflight.outputs.ready == 'true'
         run: |
@@ -320,6 +343,10 @@ jobs:
             ${{ runner.temp }}/candidate/evidence/cfw-producer/cfw-runtime-manifest.json
             ${{ runner.temp }}/candidate/evidence/cfw-producer/logs/build-stages.log
             ${{ runner.temp }}/candidate/evidence/cfw-*.json
+            ${{ runner.temp }}/candidate/evidence/cfw-managed/observations/observations.json
+            ${{ runner.temp }}/candidate/evidence/cfw-dist/cfw-7zip-verified-1/metadata/chocolatey-package-evidence.json
+            ${{ runner.temp }}/candidate/evidence/cfw-receipt/receipt.json
+            ${{ runner.temp }}/candidate/evidence/cfw-receipt/data.bin
             ${{ runner.temp }}/candidate/evidence/graphics.tsv
           retention-days: 14
           if-no-files-found: warn
@@ -460,8 +487,81 @@ jobs:
           printf '%s' "$GH_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
           python3 -m runtime.release_publish promote "$proof" "$GITHUB_SHA"
 
+  qualify-cfw-staging:
+    if: github.event_name == 'workflow_dispatch' && inputs.qualify_cfw_staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: noahgiroux/CFW
+          ref: ${{ env.CFW_CANDIDATE_REVISION }}
+          path: cfw-producer
+          persist-credentials: false
+      - name: Verify the exact Staging runner and exercise CFW through Cage
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs \
+            gcc-mingw-w64-{x86-64,i686} mono-devel msitools
+          python3 -m venv "$RUNNER_TEMP/cage-env"
+          "$RUNNER_TEMP/cage-env/bin/pip" install .
+          export PATH="$RUNNER_TEMP/cage-env/bin:$PATH"
+          candidate="$RUNNER_TEMP/staging"
+          mkdir -p "$candidate/evidence/bin"
+          # Use the same short store for the pull and the nested CFW proof.
+          # Podman enforces a 50-character runroot limit.
+          export CAGE_QUALIFICATION_STORE="$candidate/store"
+          export CAGE_ISOLATED_STORE="$CAGE_QUALIFICATION_STORE"
+          printf '[network]\ndefault_rootless_network_cmd="slirp4netns"\n' > "$candidate/evidence/containers.conf"
+          printf '#!/bin/bash\nexport CONTAINERS_CONF_OVERRIDE=%q\nexec %q --root "$CAGE_ISOLATED_STORE/graph" --runroot "$CAGE_ISOLATED_STORE/run" --storage-driver overlay "$@"\n' \
+            "$candidate/evidence/containers.conf" "$(command -v podman)" > "$candidate/evidence/bin/podman"
+          chmod 0755 "$candidate/evidence/bin/podman"
+          export PATH="$candidate/evidence/bin:$PATH"
+          test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+          bash cfw-producer/compat/diagnostics/stage-baseline.sh wine-staging "$candidate/carrier"
+          bash container/runtimes/candidate/qualify-cfw.sh "$candidate" "$GITHUB_WORKSPACE/cfw-producer" \
+            "$candidate/carrier/target.json"
+          python3 -m runtime.release_report markdown "$candidate/qualification.json" > "$candidate/qualification.md"
+          jq -e '.capabilities.cfw.status == "PASS" and .capabilities.cfwApplication.status == "PASS"' \
+            "$candidate/qualification.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cfw-consumer-verified-foundation-wine-staging
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/staging/evidence/cfw-producer/cfw-runtime-prefix.tar.gz
+            ${{ runner.temp }}/staging/evidence/cfw-producer/cfw-runtime-prefix.tar.gz.sha256
+            ${{ runner.temp }}/staging/evidence/cfw-producer/cfw-runtime-manifest.json
+            ${{ runner.temp }}/staging/evidence/cfw-producer/runtime.json
+            ${{ runner.temp }}/staging/evidence/cfw-receipt/receipt.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cfw-staging-qualification
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/staging/carrier/target.json
+            ${{ runner.temp }}/staging/qualification.*
+            ${{ runner.temp }}/staging/evidence/cfw-*.json
+            ${{ runner.temp }}/staging/evidence/cfw-*.log
+            ${{ runner.temp }}/staging/evidence/cfw-managed/observations/observations.json
+            ${{ runner.temp }}/staging/evidence/cfw-producer/runtime.json
+            ${{ runner.temp }}/staging/evidence/cfw-producer/cfw-runtime-manifest.json
+            ${{ runner.temp }}/staging/evidence/cfw-producer/logs/*.log
+            ${{ runner.temp }}/staging/evidence/cfw-dist/cfw-7zip-verified-1/metadata/chocolatey-package-evidence.json
+            ${{ runner.temp }}/staging/evidence/cfw-receipt/receipt.json
+            ${{ runner.temp }}/staging/evidence/cfw-receipt/data.bin
+
   catalog:
-    if: github.event_name != 'schedule' && !inputs.qualify_upstream
+    if: github.event_name != 'schedule' && !inputs.qualify_upstream && !inputs.qualify_cfw_staging
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.catalog.outputs.matrix }}

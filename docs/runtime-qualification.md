@@ -195,3 +195,32 @@ the same build and qualification commands to exercise Soda.
 The CFW step requires the pinned producer checkout and the AMD64 MinGW
 compiler. Keep candidate workers separate from registry credentials and
 unrelated application state.
+## Runner-bound CFW candidates
+
+CFW's opt-in `cfw.compatibility-contract/v4` adds an exact runner target and
+executable identities to its prepared foundation. Cage accepts that format
+through an explicit `runtimeArtifact` carrying the pinned manifest and runner
+binding digests. The recipe must select the same runner family, release and
+image. During adoption, Cage verifies the archived prefix, producer evidence,
+and executable identities against the selected image. That profile cannot use
+the legacy image requalification override.
+
+The candidate workflow passes a freshly discovered Wine Development, Soda or
+Soda Experimental target to the pinned CFW producer. Independent PE32, AMD64,
+native .NET Framework, modern .NET
+and PowerShell receipts gate the prepared foundation before the public 7-Zip
+build and run. That run verifies both filesystem and registry state survived
+seeding, package installation and bundling. The built-in Wine 11.0 foundation
+keeps its exact release pin. CFW results are independent of plain runner
+qualification.
+
+[CFW's five-runner matrix](https://github.com/noahgiroux/CFW/actions/runs/46584461367)
+produced candidate foundations for Wine 11.0, Wine Development 11.23, Soda
+11.0-10, Soda Experimental 11.0-39 and Wine Staging 11.10. These artifacts
+passed the producer and independent managed startup gates. The public-package
+and application receipt is a separate Cage result for each exact image.
+Use `qualify_cfw_staging: true` in a manual `containers.yml` run to exercise the
+pinned Staging image through Cage. This reports CFW evidence without
+publishing a plain Staging image or applying automatic release tags.
+The workflow retains candidate archives as `cfw-consumer-verified-foundation-*`
+only after Cage's adoption and public-package receipt pass.
