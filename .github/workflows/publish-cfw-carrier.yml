@@ -1,0 +1,121 @@
+name: Publish the exact runner carrier for a qualified CFW foundation
+
+on:
+  workflow_dispatch:
+    inputs:
+      family:
+        description: Reviewed runner carrier
+        required: true
+        type: choice
+        options: [wine-development, soda, soda-experimental]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cage-cfw-carrier-${{ inputs.family }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Identify retained runner and qualification artifacts
+        id: reviewed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAMILY: ${{ inputs.family }}
+        run: |
+          set -euo pipefail
+          read -r run revision digest carrier report < <(python3 -m runtime.cfw_carrier_release inputs "$FAMILY")
+          gh api "repos/Pelagians/Cage/actions/runs/$run" | jq -e --arg revision "$revision" \
+            '.head_sha == $revision and .event == "workflow_dispatch" and .status == "completed"
+             and .head_repository.full_name == "Pelagians/Cage" and .path == ".github/workflows/containers.yml"' >/dev/null
+          gh api "repos/Pelagians/Cage/actions/runs/$run/jobs" | jq -e --arg family "$FAMILY" \
+            'any(.jobs[]; .name == ("qualify-upstream (" + $family + ")") and .conclusion == "success")' >/dev/null
+          gh api "repos/Pelagians/Cage/actions/runs/$run/artifacts" | jq -e \
+            --arg family "$FAMILY" --argjson carrier "$carrier" --argjson report "$report" \
+            'any(.artifacts[]; .id == $carrier and .name == ("upstream-candidate-" + $family) and .expired == false)
+             and any(.artifacts[]; .id == $report and .name == ("upstream-qualification-" + $family) and .expired == false)' >/dev/null
+          printf 'run=%s\ndigest=%s\n' "$run" "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: upstream-candidate-${{ inputs.family }}
+          run-id: ${{ steps.reviewed.outputs.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/carrier
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: upstream-qualification-${{ inputs.family }}
+          run-id: ${{ steps.reviewed.outputs.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/qualification
+      - name: Verify OCI bytes and CFW adoption binding
+        env:
+          FAMILY: ${{ inputs.family }}
+        run: |
+          python3 -m runtime.cfw_carrier_release stage "$FAMILY" \
+            "$RUNNER_TEMP/carrier" "$RUNNER_TEMP/qualification"
+      - name: Publish only the reviewed carrier
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/carrier-registry.json
+          DIGEST: ${{ steps.reviewed.outputs.digest }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y skopeo
+          repo=ghcr.io/pelagians/cage-wine
+          image="$repo@sha256:$DIGEST"
+          if ! skopeo inspect --no-creds --raw "docker://$image" > "$RUNNER_TEMP/live.json"; then
+            printf '%s' "$GH_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+            skopeo copy --preserve-digests "oci-archive:$RUNNER_TEMP/carrier/runtime.oci.tar" \
+              "docker://$repo:cfw-carrier-$DIGEST"
+            skopeo inspect --no-creds --raw "docker://$image" > "$RUNNER_TEMP/live.json"
+          fi
+          printf '%s  %s\n' "$DIGEST" "$RUNNER_TEMP/live.json" | sha256sum -c
+          jq -e --slurpfile oci "$RUNNER_TEMP/carrier/oci.json" \
+            '.config.digest == $oci[0].configId and
+             [.layers[] | [.digest, .size]] == [$oci[0].layers[] | [.digest, .bytes]]' \
+            "$RUNNER_TEMP/live.json" >/dev/null
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: published-cfw-carrier
+          path: |
+            ${{ runner.temp }}/carrier/oci.json
+            ${{ runner.temp }}/carrier/qualification.json
+          if-no-files-found: error
+
+  acquire:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: published-cfw-carrier
+          path: ${{ runner.temp }}/acquired
+      - name: Acquire the exact carrier using installed Cage in an empty store
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y podman uidmap fuse-overlayfs slirp4netns pipx
+          pipx install "git+https://github.com/Pelagians/Cage.git@$GITHUB_SHA"
+          PATH="$HOME/.local/bin:$PATH" bash container/runtimes/candidate/acquire.sh "$RUNNER_TEMP/acquired"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: cfw-carrier-acquisition
+          path: ${{ runner.temp }}/acquired/acquisition.*

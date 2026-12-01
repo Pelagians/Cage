@@ -1,0 +1,156 @@
+name: Qualify CFW foundations independently of the runner release
+
+on:
+  schedule:
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+    inputs:
+      include_experimental:
+        description: Include the separately qualified Soda Experimental carrier
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cage-cfw-foundations-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    if: github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        family: ${{ fromJSON(inputs.include_experimental && '["wine-development","soda","soda-experimental","wine-staging"]' || '["wine-development","soda","wine-staging"]') }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: noahgiroux/CFW
+          ref: main
+          path: cfw-producer
+          persist-credentials: false
+      - name: Select an independently qualified carrier and compare CFW inputs
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: Pelagians/Cage
+          FAMILY: ${{ matrix.family }}
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/f"
+          mkdir -p "$candidate/evidence/bin"
+          target="$candidate/target.json"
+          if [[ "$FAMILY" == wine-staging ]]; then
+            jq -ce '.[] | select(.family == "wine-staging") |
+              del(.release, .archiveSha256) + {schemaVersion:"cfw.runner-target/v1",
+                wineVersion:.version, platform:"linux/amd64", windowsArchitectures:["pe32","amd64"],
+                prefixArchitecture:"win64", loaderMode:"split-unix", sessionContract:"cage.selkies-wayland/v1"}' \
+              cfw-producer/compat/diagnostics/baselines.json > "$target"
+          else
+            command -v skopeo >/dev/null || { sudo apt-get update -q; sudo apt-get install -y skopeo; }
+            FAMILY="$FAMILY" python3 - "$candidate" <<'PY'
+          import os
+          from pathlib import Path
+          import sys
+          from runtime.release_cfw import write_target
+          from runtime.release_candidate import write_json
+          from runtime.release_publish import channel_baseline, eligible
+
+          family = os.environ["FAMILY"]
+          manifest, report = channel_baseline(family)
+          if manifest and eligible(report):
+              candidate = Path(sys.argv[1])
+              write_json(candidate / "qualification.json", report)
+              write_target(candidate)
+              (candidate / "evidence/cfw-runner-target.json").rename(candidate / "target.json")
+          PY
+            if [[ ! -s "$target" ]]; then exit 0; fi
+          fi
+          key=$(python3 -m runtime.release_cfw maintenance-key "$target" cfw-producer "$GITHUB_SHA")
+          # First prefer an immutable producer publication; otherwise a retained
+          # receipt from this main-only workflow avoids repeated builds before release.
+          if gh api --paginate repos/noahgiroux/CFW/releases |
+              jq -s -e --arg key "$key" 'flatten | any(.[]; .immutable == true and .draft == false and
+                (.tag_name | startswith("cfw-foundation-v1-")) and
+                ((.body | fromjson) | .cfwQualificationKey == $key and .qualification.consumer == "PASS"))' >/dev/null; then
+            exit 0
+          fi
+          for run in $(gh api "repos/Pelagians/Cage/actions/artifacts?name=cfw-maintenance-$key" |
+              jq -r '.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main" and
+                .workflow_run.repository_id == .workflow_run.head_repository_id) | .workflow_run.id'); do
+            if gh api "repos/Pelagians/Cage/actions/runs/$run" |
+                jq -e '.path == ".github/workflows/qualify-cfw-foundation.yml" and
+                  .head_repository.full_name == "Pelagians/Cage" and .status == "completed" and
+                  (.event == "schedule" or .event == "workflow_dispatch")' >/dev/null; then
+              exit 0
+            fi
+          done
+          printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+      - name: Pull the immutable runner and independently exercise CFW
+        if: steps.select.outputs.key != ''
+        env:
+          CFW_QUALIFICATION_KEY: ${{ steps.select.outputs.key }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs \
+            gcc-mingw-w64-{x86-64,i686} mono-devel msitools
+          python3 -m venv "$RUNNER_TEMP/cage-env"
+          "$RUNNER_TEMP/cage-env/bin/pip" install .
+          export PATH="$RUNNER_TEMP/cage-env/bin:$PATH"
+          candidate="$RUNNER_TEMP/f"
+          export CAGE_QUALIFICATION_STORE="$candidate/store"
+          export CAGE_ISOLATED_STORE="$CAGE_QUALIFICATION_STORE"
+          printf '[network]\ndefault_rootless_network_cmd="slirp4netns"\n' > "$candidate/evidence/containers.conf"
+          printf '#!/bin/bash\nexport CONTAINERS_CONF_OVERRIDE=%q\nexec %q --root "$CAGE_ISOLATED_STORE/graph" --runroot "$CAGE_ISOLATED_STORE/run" --storage-driver overlay "$@"\n' \
+            "$candidate/evidence/containers.conf" "$(command -v podman)" > "$candidate/evidence/bin/podman"
+          chmod 0755 "$candidate/evidence/bin/podman"
+          export PATH="$candidate/evidence/bin:$PATH"
+          test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+          image=$(jq -er .image "$candidate/target.json")
+          podman pull "$image"
+          bash container/runtimes/candidate/qualify-cfw.sh "$candidate" "$GITHUB_WORKSPACE/cfw-producer" \
+            "$candidate/target.json"
+          jq -e '.capabilities.cfw.status == "PASS" and .capabilities.cfwApplication.status == "PASS"' \
+            "$candidate/qualification.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.select.outputs.key != ''
+        with:
+          name: cfw-consumer-verified-foundation-${{ matrix.family }}
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/f/evidence/cfw-producer/cfw-runtime-prefix.tar.gz
+            ${{ runner.temp }}/f/evidence/cfw-producer/cfw-runtime-prefix.tar.gz.sha256
+            ${{ runner.temp }}/f/evidence/cfw-producer/cfw-runtime-manifest.json
+            ${{ runner.temp }}/f/evidence/cfw-producer/runtime.json
+            ${{ runner.temp }}/f/evidence/cfw-receipt/receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.select.outputs.key != ''
+        with:
+          name: cfw-maintenance-report-${{ matrix.family }}
+          path: |
+            ${{ runner.temp }}/f/qualification.json
+            ${{ runner.temp }}/f/evidence/cfw-*.json
+            ${{ runner.temp }}/f/evidence/cfw-*.log
+            ${{ runner.temp }}/f/evidence/cfw-managed/observations/observations.json
+            ${{ runner.temp }}/f/evidence/cfw-dist/cfw-7zip-verified-1/metadata/chocolatey-package-evidence.json
+            ${{ runner.temp }}/f/evidence/cfw-receipt/data.bin
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.select.outputs.key != ''
+        with:
+          name: cfw-maintenance-${{ steps.select.outputs.key }}
+          path: ${{ runner.temp }}/f/qualification.json
+          if-no-files-found: error
+          retention-days: 14

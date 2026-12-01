@@ -203,6 +203,47 @@ def required_cfw_runtime_image(manifest) -> str | None:
     return artifact["wineImage"] if artifact is not None else None
 
 
+def pin_cfw_foundation(manifest):
+    """Resolve a runner first, then pin a matching producer release into the recipe."""
+    from core.modules.chocolatey import ChocolateyModule, DEFAULT_CFW_RUNTIME_ARTIFACT
+    from runtime.cfw_discovery import discover_foundation, pin_runner_image
+
+    modules = [module for module in manifest.modules if isinstance(module, ChocolateyModule)]
+    if not modules or all("runtimeArtifact" in (module.install or {}) for module in modules):
+        return manifest
+    binding = resolve_runtime(manifest.runtime)
+    explicit = [module._runtime_artifact() for module in modules if "runtimeArtifact" in (module.install or {})]
+    legacy_default = (
+        (binding.provider, binding.version) == ("wine", "11.0")
+        and binding.family not in {"wine-development", "soda", "soda-experimental"}
+        and (not manifest.runtime.image
+             or DEFAULT_CFW_RUNTIME_ARTIFACT is not None
+             and manifest.runtime.image == DEFAULT_CFW_RUNTIME_ARTIFACT["wineImage"])
+    )
+    if explicit:
+        profile = explicit[0]
+    elif legacy_default:
+        return manifest
+    else:
+        if binding.architecture not in (None, "x86_64", "amd64") or not binding.oci_image:
+            raise ManifestError("CFW discovery requires a Linux AMD64 Cage Wine runtime")
+        try:
+            image = pin_runner_image(binding.oci_image)
+            profile = discover_foundation(image, binding.provider, binding.channel, binding.version)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise ManifestError(f"Could not discover CFW foundations for {binding.oci_image}: {error}") from error
+        if profile is None:
+            raise ManifestError(f"No published CFW foundation matches {binding.provider} {binding.version} on {image}")
+        manifest = replace(manifest, runtime=replace(manifest.runtime, image=image, version=binding.version))
+    pinned = [
+        replace(module, install={**(module.install or {}), "runtimeArtifact": profile})
+        if isinstance(module, ChocolateyModule) and "runtimeArtifact" not in (module.install or {})
+        else module
+        for module in manifest.modules
+    ]
+    return replace(manifest, modules=pinned)
+
+
 def resolve_manifest_runtime(manifest) -> RuntimeBinding:
     """Resolve a manifest runtime, honoring a CFW producer-image lock."""
     binding = resolve_runtime(manifest.runtime)

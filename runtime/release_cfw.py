@@ -4,11 +4,12 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 from core.chocolatey.assets.runtime_artifact import validate_records
 from core.manifest import Manifest
-from runtime.release_candidate import ROOT, digest, write_json
+from runtime.release_candidate import ROOT, digest, identity, write_json
 from runtime.release_report import CFW, SCHEMA, empty_capabilities, outcome
 
 
@@ -37,17 +38,34 @@ def write_target(candidate: Path) -> None:
     })
 
 
-def stage_baseline(candidate: Path, target_path: Path, cage_revision: str) -> None:
+def stage_baseline(candidate: Path, target_path: Path, cage_revision: str, key: str | None = None) -> None:
     target = json.loads(target_path.read_text())
-    if target["family"] != "wine-staging" or target["candidateId"] is not None:
-        raise ValueError("expected an exact published Wine Staging baseline")
     source = {key: target[key] for key in ("family", "version", "platform", "sourceRevision")}
-    write_json(candidate / "qualification.json", {
+    report = {
         "schemaVersion": SCHEMA, "source": source, "cageRevision": cage_revision,
         "candidateId": target["candidateId"], "manifest": target["image"].split("@")[1],
         "configId": target["configId"], "capabilities": empty_capabilities(),
-    })
+    }
+    if key:
+        report["cfwQualificationKey"] = key
+    write_json(candidate / "qualification.json", report)
     write_json(candidate / "evidence/cfw-runner-target.json", target)
+
+
+def maintenance_key(target_path: Path, cfw: Path, cage_revision: str) -> str:
+    target = json.loads(target_path.read_text())
+    cfw_revision = subprocess.check_output(["git", "-C", str(cfw), "rev-parse", "HEAD"],
+                                           text=True, timeout=10).strip()
+    paths = (
+        "core", "artifact", "builder", "runtime", "cage", "pyproject.toml",
+        "tests/fixtures/cage-cfw-7zip.cage.json", "container/runtimes/candidate/qualify-cfw.sh",
+        ".github/workflows/qualify-cfw-foundation.yml",
+    )
+    tree = subprocess.check_output(["git", "-C", str(ROOT), "ls-tree", "-r", cage_revision, "--", *paths],
+                                   text=True, timeout=10)
+    return identity({"target": target, "producerRevision": cfw_revision, "consumerInputs": tree,
+                     "contractSha256": digest(cfw / "compat/contract.json"),
+                     "dependencyLockSha256": digest(cfw / "compat/runtime-inputs.json")})
 
 
 def fixture(candidate: Path, producer: Path, revision: str) -> None:
@@ -167,6 +185,8 @@ if __name__ == "__main__":
     elif sys.argv[1] == "target":
         write_target(directory)
     elif sys.argv[1] == "baseline":
-        stage_baseline(directory, Path(sys.argv[3]), sys.argv[4])
+        stage_baseline(directory, Path(sys.argv[3]), sys.argv[4], os.environ.get("CFW_QUALIFICATION_KEY"))
+    elif sys.argv[1] == "maintenance-key":
+        print(maintenance_key(directory, Path(sys.argv[3]), sys.argv[4]))
     else:
         record(directory, *sys.argv[3:])

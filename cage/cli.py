@@ -41,7 +41,7 @@ from core.manifest import ManifestError, RuntimeSpec, load_manifest
 from core.capabilities import CapabilityError
 from core.sources import audit_manifest_sources, verify_manifest_sources
 from core.media import MediaStageError, stage_media
-from runtime.providers import list_providers, resolve_manifest_runtime, resolve_runtime
+from runtime.providers import list_providers, pin_cfw_foundation, resolve_manifest_runtime, resolve_runtime
 from runtime.launcher import RunError, build_run_plan, execute_run_plan
 from runtime.runner_cache import RunnerCacheError, diagnose_runner, ensure_runner
 from runtime.runner_catalog import RunnerCatalogError, RunnerSpec, resolve_runner_spec, runner_catalog_payload
@@ -71,7 +71,7 @@ def cmd_storage(args):
 
 
 def cmd_inspect(args):
-    manifest = load_manifest(Path(args.manifest))
+    manifest = pin_cfw_foundation(load_manifest(Path(args.manifest)))
     payload = manifest.to_dict()
     payload["resolvedRuntime"] = resolve_manifest_runtime(manifest).to_dict()
     print(json.dumps(payload, indent=2, sort_keys=True))
@@ -79,7 +79,7 @@ def cmd_inspect(args):
 
 
 def cmd_plan(args):
-    manifest = load_manifest(Path(args.manifest))
+    manifest = pin_cfw_foundation(load_manifest(Path(args.manifest)))
     binding = resolve_manifest_runtime(manifest)
     result = {
         "manifest": manifest.name,
@@ -215,6 +215,7 @@ def cmd_build(args):
                         timeout=min(args.build_timeout, 900))
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
+    manifest = pin_cfw_foundation(manifest)
     bundle_path = create_bundle(
         manifest, Path(args.output), dry_run=args.dry_run,
     )

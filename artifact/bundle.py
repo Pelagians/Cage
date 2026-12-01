@@ -7,7 +7,7 @@ import shutil
 from artifact.graph import build_execution_graph
 from builder.pipeline import build_plan
 from core.manifest import Manifest
-from runtime.providers import resolve_manifest_runtime
+from runtime.providers import pin_cfw_foundation, resolve_manifest_runtime
 
 STATUS_SCHEMA_VERSION = "cage.bundle-status/v0"
 STEP_EVIDENCE_SCHEMA_VERSION = "cage.step-evidence/v0"
@@ -29,6 +29,8 @@ def bundle_path_for(manifest: Manifest, output_dir: Path) -> Path:
 
 def create_bundle(manifest: Manifest, output_dir: Path, *,
                   dry_run: bool) -> Path:
+    manifest = pin_cfw_foundation(manifest)
+    runtime = resolve_manifest_runtime(manifest)
     bundle_path = bundle_path_for(manifest, output_dir)
     if bundle_path.exists():
         raise FileExistsError(bundle_path)
@@ -42,7 +44,6 @@ def create_bundle(manifest: Manifest, output_dir: Path, *,
         source = Path(helper.__file__)
         shutil.copyfile(source, bundle_path / "build" / source.name)
 
-    runtime = resolve_manifest_runtime(manifest)
     _write_json(bundle_path / "manifest.cage.json",
                 manifest.to_dict())
     _write_json(bundle_path / "runtime/runtime.json",

@@ -224,3 +224,30 @@ pinned Staging image through Cage. This reports CFW evidence without
 publishing a plain Staging image or applying automatic release tags.
 The workflow retains candidate archives as `cfw-consumer-verified-foundation-*`
 only after Cage's adoption and public-package receipt pass.
+## Durable CFW foundations
+
+An ordinary Chocolatey recipe can discover a published runner-bound CFW
+foundation after Cage resolves its runtime. For candidate channels, specify
+the candidate's immutable `runtime.image`, `runtime.version` and
+`runtime.channel`. For catalog runtimes Cage can pin the selected GHCR tag's
+Linux AMD64 manifest before discovery. The default Wine 11.0 foundation
+remains pinned to the existing built-in profile. Advanced builds can continue
+to specify `install.runtimeArtifact` explicitly.
+
+Cage reads immutable `cfw-foundation-v1-*` releases from
+[the CFW producer](https://github.com/noahgiroux/CFW/releases). It selects a
+matching family, release and exact OCI manifest, then records the selected
+profile in the application bundle. Build verification still checks the
+manifest, prefix archive, runtime evidence, runner executable and loader
+hashes, and producer environment. A missing match is an error: a carrier
+promoted to `qualified-*` for plain Cage does not provide a CFW foundation.
+
+The independent `qualify-cfw-foundation.yml` workflow reuses the exact public
+carrier and deduplicates by runner, producer revision, compatibility contract,
+dependency lock and Cage qualification inputs. It does not rebuild or promote
+plain carriers. Soda Experimental remains opt-in. The
+`publish-cfw-carrier.yml` recovery workflow preserves the exact historical
+manifest from the passing qualification run without moving a channel tag.
+`acquire-cfw-foundation.yml` checks publicly acquired archives with installed
+Cage, including persistence and incorrect-image, manifest, archive and loader
+controls.

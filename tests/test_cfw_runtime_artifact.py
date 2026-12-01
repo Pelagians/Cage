@@ -124,8 +124,11 @@ class CfwRuntimeArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "explicit runner family"):
             resolve_manifest_runtime(Manifest.from_dict(recipe))
 
-    def test_staging_recipe_requires_an_explicit_staging_foundation(self):
-        from runtime.providers import resolve_manifest_runtime
+    def test_staging_recipe_discovers_or_pins_an_exact_foundation(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from artifact.bundle import create_bundle
+        from runtime.providers import pin_cfw_foundation, resolve_manifest_runtime
 
         profile = _records()[0]
         image = "ghcr.io/pelagians/cage-wine-staging@sha256:" + "d" * 64
@@ -141,12 +144,20 @@ class CfwRuntimeArtifactTests(unittest.TestCase):
                   "runtime": {"provider": "staging", "version": "11.10", "image": image},
                   "modules": [{"type": "chocolatey", "install": {"packages": []}}],
                   "launch": {"entrypoint": "C:/test.exe"}}
-        with self.assertRaisesRegex(ValueError, "require Wine 11.0"):
-            Manifest.from_dict(recipe)
-        recipe["modules"][0]["install"]["runtimeArtifact"] = {
+        with patch("runtime.cfw_discovery.discover_foundation", return_value=None):
+            with self.assertRaisesRegex(ValueError, "No published CFW foundation matches"):
+                pin_cfw_foundation(Manifest.from_dict(recipe))
+        bound = {
             **profile, "wineImage": image, "wineVersions": ["wine-11.10 (Staging)"],
             "sessionContract": session, "runnerTarget": target, "runnerBindingSha256": "6" * 64,
         }
+        with patch("runtime.cfw_discovery.discover_foundation", return_value=bound) as lookup:
+            with TemporaryDirectory() as directory:
+                bundle = create_bundle(Manifest.from_dict(recipe), Path(directory), dry_run=True)
+                recorded = json.loads((bundle / "manifest.cage.json").read_text())
+            self.assertEqual(recorded["modules"][0]["install"]["runtimeArtifact"], bound)
+            lookup.assert_called_once_with(image, "staging", "staging-latest", "11.10")
+        recipe["modules"][0]["install"]["runtimeArtifact"] = bound
         self.assertEqual(resolve_manifest_runtime(Manifest.from_dict(recipe)).oci_image, image)
         recipe["runtime"]["image"] = image[:-1] + "e"
         with self.assertRaisesRegex(ValueError, "explicit runner family, version and image"):
