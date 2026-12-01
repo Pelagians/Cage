@@ -6,7 +6,7 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any
 
-from core.chocolatey.assets.runtime_artifact import profile_identity
+from core.chocolatey.assets.runtime_artifact import matches_runner_target, profile_identity
 
 from .errors import ManifestError
 from .desktop import normalize_desktop
@@ -288,13 +288,18 @@ def _validate_cfw_boundary(
         return
     from runtime.catalog import is_release_candidate
 
-    if ((runtime.provider, runtime.version) != ("wine", "11.0")
-            and not is_release_candidate(runtime.provider, runtime.version, runtime.channel, runtime.image)):
-        raise ManifestError("Chocolatey Phase 1 CFW prepared runtimes require Wine 11.0")
+    legacy_runtime = ((runtime.provider, runtime.version) == ("wine", "11.0")
+                      or is_release_candidate(runtime.provider, runtime.version, runtime.channel, runtime.image))
     identities: set[tuple[object, ...]] = set()
     for module in chocolatey_modules:
         resolver = getattr(module, "_runtime_artifact", None)
         artifact = resolver() if callable(resolver) else None
+        target = artifact.get("runnerTarget") if isinstance(artifact, dict) else None
+        if target is not None:
+            if not matches_runner_target(target, runtime.provider, runtime.channel, runtime.version, runtime.image):
+                raise ManifestError("CFW foundation must match the explicit runner family, version and image")
+        elif not legacy_runtime:
+            raise ManifestError("Chocolatey Phase 1 CFW prepared runtimes require Wine 11.0")
         if isinstance(artifact, dict):
             identities.add(profile_identity(artifact))
     if len(identities) > 1:

@@ -514,7 +514,10 @@ jobs:
           export PATH="$RUNNER_TEMP/cage-env/bin:$PATH"
           candidate="$RUNNER_TEMP/staging"
           mkdir -p "$candidate/evidence/bin"
-          export CAGE_ISOLATED_STORE="$candidate/store"
+          # Use the same short store for the pull and the nested CFW proof.
+          # Podman enforces a 50-character runroot limit.
+          export CAGE_QUALIFICATION_STORE="$candidate/store"
+          export CAGE_ISOLATED_STORE="$CAGE_QUALIFICATION_STORE"
           printf '[network]\ndefault_rootless_network_cmd="slirp4netns"\n' > "$candidate/evidence/containers.conf"
           printf '#!/bin/bash\nexport CONTAINERS_CONF_OVERRIDE=%q\nexec %q --root "$CAGE_ISOLATED_STORE/graph" --runroot "$CAGE_ISOLATED_STORE/run" --storage-driver overlay "$@"\n' \
             "$candidate/evidence/containers.conf" "$(command -v podman)" > "$candidate/evidence/bin/podman"

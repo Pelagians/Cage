@@ -124,6 +124,34 @@ class CfwRuntimeArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "explicit runner family"):
             resolve_manifest_runtime(Manifest.from_dict(recipe))
 
+    def test_staging_recipe_requires_an_explicit_staging_foundation(self):
+        from runtime.providers import resolve_manifest_runtime
+
+        profile = _records()[0]
+        image = "ghcr.io/pelagians/cage-wine-staging@sha256:" + "d" * 64
+        session = "cage.selkies-wayland/v1"
+        target = {
+            "schemaVersion": "cfw.runner-target/v1", "family": "wine-staging", "version": "11.10",
+            "wineVersion": "11.10", "image": image, "configId": "sha256:" + "5" * 64,
+            "sourceRevision": None, "candidateId": None, "platform": "linux/amd64",
+            "windowsArchitectures": ["pe32", "amd64"], "prefixArchitecture": "win64",
+            "loaderMode": "split-unix", "profile": "winehq-staging", "sessionContract": session,
+        }
+        recipe = {"schemaVersion": "cage.app/v0", "name": "bound-staging", "version": "1",
+                  "runtime": {"provider": "staging", "version": "11.10", "image": image},
+                  "modules": [{"type": "chocolatey", "install": {"packages": []}}],
+                  "launch": {"entrypoint": "C:/test.exe"}}
+        with self.assertRaisesRegex(ValueError, "require Wine 11.0"):
+            Manifest.from_dict(recipe)
+        recipe["modules"][0]["install"]["runtimeArtifact"] = {
+            **profile, "wineImage": image, "wineVersions": ["wine-11.10 (Staging)"],
+            "sessionContract": session, "runnerTarget": target, "runnerBindingSha256": "6" * 64,
+        }
+        self.assertEqual(resolve_manifest_runtime(Manifest.from_dict(recipe)).oci_image, image)
+        recipe["runtime"]["image"] = image[:-1] + "e"
+        with self.assertRaisesRegex(ValueError, "explicit runner family, version and image"):
+            Manifest.from_dict(recipe)
+
     def test_host_and_embedded_verifier_reject_the_same_invalid_profiles(self):
         from core.modules.chocolatey import ChocolateyModule, ModuleError
         verify = _helper()["validate_profile"]
