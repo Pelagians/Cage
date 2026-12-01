@@ -8,7 +8,7 @@ from artifact.inspection import verify_bundle
 from core.manifest import Manifest, ManifestError
 from core.modules.chocolatey import DEFAULT_CFW_RUNTIME_ARTIFACT
 from runtime.providers import resolve_manifest_runtime, resolve_runtime
-from runtime.release_candidate import LOCK_SCHEMA, identity, select, write_json
+from runtime.release_candidate import LOCK_SCHEMA, capture_release_metadata, identity, select, write_json
 from runtime.release_discovery import SCHEMA as DISCOVERY
 from runtime.release_publish import compare, gate, promote, version_key
 from runtime.release_report import CFW, REQUIRED, SCHEMA, markdown
@@ -61,6 +61,25 @@ def test_compatibility_markdown_does_not_imply_untested_capabilities_passed():
     rendered = markdown(report)
     assert "| cfw | UNSUPPORTED | CFW |" in rendered
     assert r"| graphicsInteraction | NOT TESTED | Cage \| Shell |" in rendered
+
+
+def test_bottles_metadata_lookup_uses_the_selected_release_endpoint(tmp_path, monkeypatch):
+    tag = "soda-11.0-39-experimental"
+    source = {"tag": tag}
+    monkeypatch.setattr("runtime.release_candidate.select", lambda *args: (source, "selection-key"))
+
+    def gh_api(argv, *, timeout):
+        assert argv == ["gh", "api", f"repos/bottlesdevs/wine/releases/tags/{tag}"]
+        assert timeout == 30
+        return json.dumps({"tag_name": tag}).encode()
+
+    monkeypatch.setattr("runtime.release_candidate.subprocess.check_output", gh_api)
+    output = tmp_path / "release.json"
+    capture_release_metadata(tmp_path / "discovery.json", "soda-experimental", REVISION, output)
+    assert json.loads(output.read_text()) == {"tag_name": tag}
+    source["tag"] = "--hostname"
+    with pytest.raises(ValueError, match="invalid Soda release tag"):
+        capture_release_metadata(tmp_path / "discovery.json", "soda-experimental", REVISION, output)
 
 
 def test_development_cfw_requires_the_same_exact_wine_version_and_image(tmp_path):

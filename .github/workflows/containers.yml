@@ -148,6 +148,14 @@ jobs:
         with:
           name: runtime-discovery
           path: ${{ runner.temp }}/discovery
+      - name: Read Bottles release metadata with the read-only workflow token
+        if: matrix.family != 'wine-development'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m runtime.release_candidate metadata "$RUNNER_TEMP/discovery/runtime-discovery.json" \
+            "$FAMILY" "$GITHUB_SHA" "$RUNNER_TEMP/bottles-release.json"
       - name: Lock, validate and build the discovered release
         continue-on-error: true
         run: |
@@ -158,8 +166,13 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y podman uidmap fuse-overlayfs slirp4netns gpgv
           stage=lock-inputs
+          metadata=()
+          if [[ "$FAMILY" != wine-development ]]; then
+            test -s "$RUNNER_TEMP/bottles-release.json"
+            metadata+=("$RUNNER_TEMP/bottles-release.json")
+          fi
           timeout 10m python3 -m runtime.release_candidate prepare "$RUNNER_TEMP/discovery/runtime-discovery.json" \
-            "$candidate" "$FAMILY" "$GITHUB_SHA"
+            "$candidate" "$FAMILY" "$GITHUB_SHA" "${metadata[@]}"
           stage=build-carrier
           bash container/runtimes/candidate/build.sh "$candidate" 2>&1 | tee "$candidate/build.log"
       - uses: actions/upload-artifact@v4

@@ -131,13 +131,39 @@ def winehq_packages(policy: dict, version: str, evidence: Path, output: Path) ->
         return list(pool.map(download, packages))
 
 
-def soda_asset(provider: dict, source: dict, evidence: Path, inputs: Path) -> dict:
+def soda_release_endpoint(provider: dict, source: dict) -> str:
     repository = provider["repository"]
     tag = source["tag"]
     if not re.fullmatch(r"soda-\d+\.\d+-\d+(?:-experimental)?", tag):
         raise ValueError("invalid Soda release tag")
+    return f"repos/{repository}/releases/tags/{tag}"
+
+
+def capture_release_metadata(discovery: Path, family: str, revision: str, destination: Path) -> None:
+    provider = json.loads((BUILD / "policy.json").read_text())["producers"][family]
+    if provider["format"] != "github-tar-xz":
+        raise ValueError("producer does not use GitHub release metadata")
+    source, _ = select(discovery, family, revision)
+    endpoint = soda_release_endpoint(provider, source)
+    response = subprocess.check_output(["gh", "api", endpoint], timeout=30)
+    if len(response) > 512_000:
+        raise ValueError("GitHub release metadata exceeds the size limit")
+    with destination.open("xb") as stream:
+        stream.write(response)
+
+
+def soda_asset(provider: dict, source: dict, evidence: Path, inputs: Path,
+               release_metadata: Path | None = None) -> dict:
+    repository = provider["repository"]
+    tag = source["tag"]
+    endpoint = soda_release_endpoint(provider, source)
     meta = evidence / "github-release.json"
-    fetch(f"https://api.github.com/repos/{repository}/releases/tags/{tag}", meta, limit=512_000)
+    if release_metadata is None:
+        fetch(f"https://api.github.com/{endpoint}", meta, limit=512_000)
+    else:
+        if release_metadata.stat().st_size > 512_000:
+            raise ValueError("GitHub release metadata exceeds the size limit")
+        shutil.copyfile(release_metadata, meta)
     release = json.loads(meta.read_text())
     target = release["target_commitish"]
     if release["tag_name"] != tag or release["draft"] or target != source["sourceRevision"]:
@@ -172,7 +198,8 @@ def soda_asset(provider: dict, source: dict, evidence: Path, inputs: Path) -> di
     return {**downloaded, "releaseId": release["id"], "assetId": asset["id"], "bundledMono": bundled}
 
 
-def prepare(discovery: Path, destination: Path, family: str, cage_revision: str) -> None:
+def prepare(discovery: Path, destination: Path, family: str, cage_revision: str,
+            release_metadata: Path | None = None) -> None:
     policy = json.loads((BUILD / "policy.json").read_text())
     source, selection_key = select(discovery, family, cage_revision)
     provider = policy["producers"][family]
@@ -210,7 +237,7 @@ def prepare(discovery: Path, destination: Path, family: str, cage_revision: str)
         }
         package_names.append("winehq-devel")
     elif provider["format"] == "github-tar-xz":
-        producer_inputs = {"binary": soda_asset(provider, source, evidence, inputs)}
+        producer_inputs = {"binary": soda_asset(provider, source, evidence, inputs, release_metadata)}
     else:
         raise ValueError(f"unknown producer format for {family}")
     winetricks = policy["winetricks"]
@@ -260,10 +287,13 @@ def finalize(destination: Path) -> None:
 
 if __name__ == "__main__":
     if sys.argv[1] == "prepare":
-        prepare(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), sys.argv[4], sys.argv[5])
+        prepare(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), sys.argv[4], sys.argv[5],
+                Path(sys.argv[6]).resolve() if len(sys.argv) > 6 else None)
+    elif sys.argv[1] == "metadata":
+        capture_release_metadata(Path(sys.argv[2]), sys.argv[3], sys.argv[4], Path(sys.argv[5]))
     elif sys.argv[1] == "finalize":
         finalize(Path(sys.argv[2]).resolve())
     elif sys.argv[1] == "select":
         print(select(Path(sys.argv[2]), sys.argv[3], sys.argv[4])[1])
     else:
-        raise SystemExit("expected prepare, finalize or select")
+        raise SystemExit("expected metadata, prepare, finalize or select")
