@@ -46,7 +46,7 @@ def bind(manifest, plan: dict, *, root: Path | None, authorization: Path | None,
          offline: bool, timeout: int) -> tuple:
     try:
         profile, metrics = cache.ensure(
-            plan, cache.root_path(root),
+            plan, cache.root_path(root), recover=producer.recover,
             build=lambda stage: producer.build(stage, plan, authorization=authorization, inputs=inputs,
                                                offline=offline, timeout=timeout),
         )

@@ -1,5 +1,7 @@
 import hashlib
 import json
+import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -131,3 +133,27 @@ def test_missing_or_mismatched_authorization_fails_before_acquisition(tmp_path, 
     for authorization in (None, path):
         with pytest.raises(ValueError, match="authorization"):
             producer.build(tmp_path, plan, authorization=authorization, inputs=None, offline=True, timeout=1)
+
+
+def test_interrupted_producer_removal_requires_its_owned_container_label(tmp_path, monkeypatch):
+    name = "cage-local-cfw-" + "1" * 32
+    container_id = "c" * 64
+    (tmp_path / "producer-container").write_text(name)
+    monkeypatch.setattr(producer.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(
+        returncode=0, check_returncode=lambda: None,
+    ))
+    labels = {}
+    removed = []
+
+    def podman(*args, **kwargs):
+        if args[:2] == ("container", "inspect"):
+            return json.dumps([{"Id": container_id, "Config": {"Labels": labels}}])
+        removed.append(args)
+
+    monkeypatch.setattr(producer, "_podman", podman)
+    with pytest.raises(ValueError, match="does not belong"):
+        producer.recover(tmp_path)
+    assert not removed
+    labels["io.cage.foundation.workdir"] = hashlib.sha256(os.fsencode(tmp_path)).hexdigest()
+    producer.recover(tmp_path)
+    assert removed == [("rm", "--force", "--ignore", container_id)]

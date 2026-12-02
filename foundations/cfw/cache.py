@@ -149,7 +149,7 @@ def seal(output: Path, prefix: Path, construction: dict, observed: dict, proofs:
     return read_verified(output, construction=construction)
 
 
-def ensure(plan: dict, root: Path, *, build) -> tuple[dict, dict]:
+def ensure(plan: dict, root: Path, *, build, recover=None) -> tuple[dict, dict]:
     key = plan["constructionSha256"]
     if not SHA256.fullmatch(key):
         raise ValueError("invalid foundation construction key")
@@ -168,6 +168,8 @@ def ensure(plan: dict, root: Path, *, build) -> tuple[dict, dict]:
             # This name is reserved to a prior interrupted build under the same adjacent lock.
             if not stage.is_dir() or stage.stat().st_uid != os.getuid():
                 raise ValueError("unexpected foundation working directory; retained")
+            if recover:
+                recover(stage)
             shutil.rmtree(stage)
         stage.mkdir(mode=0o700)
         try:
@@ -176,7 +178,8 @@ def ensure(plan: dict, root: Path, *, build) -> tuple[dict, dict]:
             profile = seal(output, stage / "prefix", construction, observed, proofs, metrics)
             os.replace(output, destination)
         finally:
-            shutil.rmtree(stage)
+            if not (stage / "producer-container").exists():
+                shutil.rmtree(stage)
         return profile, {"status": "constructed", "constructionSeconds": round(time.monotonic() - started, 3),
                          **json.loads(asset(destination, "metrics.json").read_bytes())}
 

@@ -1,6 +1,7 @@
 """Acquire reviewed inputs and run the Cage-owned foundation producer."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -92,6 +93,39 @@ def ensure_runner_image(target: dict, *, offline: bool) -> None:
         raise ValueError("loaded image differs from the exact foundation manifest, config or runtime labels")
 
 
+def recover(stage: Path) -> None:
+    marker = real_path(stage / "producer-container")
+    if not marker.exists():
+        return
+    if not marker.is_file():
+        raise ValueError("interrupted foundation container marker is not a regular file")
+    container = marker.read_text().strip()
+    if not re.fullmatch("cage-local-cfw-[0-9a-f]{32}", container):
+        raise ValueError("interrupted foundation has an invalid container identity")
+    outcome = subprocess.run(["podman", "container", "exists", container], timeout=45, check=False)
+    if outcome.returncode == 1:
+        return
+    outcome.check_returncode()
+    inspected, = json.loads(_podman("container", "inspect", container))
+    owner = hashlib.sha256(os.fsencode(stage)).hexdigest()
+    if (inspected["Config"].get("Labels") or {}).get("io.cage.foundation.workdir") != owner:
+        raise ValueError("interrupted container does not belong to the foundation cache; retained")
+    _podman("rm", "--force", "--ignore", inspected["Id"])
+
+
+def _run_owned(stage: Path, options: tuple[str, ...], *command: str, timeout: int = 45) -> str:
+    container = "cage-local-cfw-" + uuid.uuid4().hex
+    owner = hashlib.sha256(os.fsencode(stage)).hexdigest()
+    marker = stage / "producer-container"
+    marker.write_text(container + "\n")
+    try:
+        return _podman("run", "--name", container, "--label", f"io.cage.foundation.workdir={owner}",
+                       *options, "--entrypoint", *command, timeout=timeout)
+    finally:
+        recover(stage)
+        marker.unlink()
+
+
 def build(stage: Path, plan: dict, *, authorization: Path | None, inputs: Path | None,
           offline: bool, timeout: int) -> tuple[dict, dict, dict]:
     require_authorization(authorization, plan)
@@ -100,15 +134,14 @@ def build(stage: Path, plan: dict, *, authorization: Path | None, inputs: Path |
     for name in ("inputs.json", "identity.py", "construct.py", "ManagedReceipt.cs"):
         shutil.copyfile(ASSETS / name, stage / name)
     (stage / "home").mkdir(mode=0o700)
-    container = "cage-local-cfw-" + uuid.uuid4().hex
     common = (
-        "run", "--rm", "--pull=never", "--read-only", "--network=none", "--userns=keep-id",
+        "--rm", "--pull=never", "--read-only", "--network=none", "--userns=keep-id",
         "--cap-drop=ALL", "--security-opt=no-new-privileges", "--http-proxy=false", "--image-volume=ignore",
         "--tmpfs", "/tmp:rw,exec,mode=1777", "--env", "HOME=/work/home", "--workdir", "/work",
-        "--volume", f"{stage}:/work:Z", "--entrypoint",
+        "--volume", f"{stage}:/work:Z",
     )
     # Observe before downloading or executing Windows inputs.
-    observed = json.loads(_podman(*common, "/usr/bin/python3", target["image"], "/work/identity.py"))
+    observed = json.loads(_run_owned(stage, common, "/usr/bin/python3", target["image"], "/work/identity.py"))
     verify_observation(plan, observed)
     metrics = acquire(stage, plan, inputs, offline=offline)
     for name in ("dotnet", "chocolatey"):
@@ -120,14 +153,8 @@ def build(stage: Path, plan: dict, *, authorization: Path | None, inputs: Path |
         "exec xvfb-run -a -s " + shlex.quote("-screen 0 1024x768x24 -nolisten tcp") +
         " /usr/bin/python3 /work/construct.py"
     )
-    # Insert the name before --entrypoint so timeout cleanup targets only owned work.
-    command = (*common[:-1], "--name", container, common[-1], "/bin/bash", target["image"], "-ec", x11)
     launched = time.monotonic()
-    try:
-        output = _podman(*command, timeout=timeout)
-    finally:
-        subprocess.run(["podman", "rm", "--force", "--ignore", container], timeout=45, check=True,
-                       stdout=subprocess.DEVNULL)
+    output = _run_owned(stage, common, "/bin/bash", target["image"], "-ec", x11, timeout=timeout)
     evidence = json.loads((stage / "workload-completed.json").read_bytes())
     if (not re.fullmatch(r"[0-9a-f]{32}", evidence["receiptToken"])
             or "Proving Chocolatey bootstrap and offline package lifecycle" not in output):
