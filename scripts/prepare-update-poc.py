@@ -4,12 +4,12 @@ from pathlib import Path
 import hashlib
 import json
 import sys
-import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from core.manifest import load_manifest
 from core.media import stage_media
+from core.sources import open_publisher_download
 
 VERSION = '8.8.9'
 SHA256 = '4db7d6ae535eb6315e1005137344664cab341555ada9b073644bdea53070e628'
@@ -23,7 +23,7 @@ def main():
         temporary = source.with_suffix('.partial')
         source.parent.mkdir(parents=True, exist_ok=True)
         url = 'https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v' + VERSION + '/' + source.name
-        with urllib.request.urlopen(url, timeout=90) as response, temporary.open('xb') as output:
+        with open_publisher_download(url, timeout=90) as response, temporary.open('xb') as output:
             total = 0
             while chunk := response.read(1024 * 1024):
                 total += len(chunk)

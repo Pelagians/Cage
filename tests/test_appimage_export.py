@@ -192,7 +192,7 @@ class AppImageTests(unittest.TestCase):
         expected = hashlib.sha256(payload).hexdigest()
         expired = HTTPError('https://release-assets.githubusercontent.com/expired', 618, 'jwt:expired', {}, None)
         with tempfile.TemporaryDirectory() as td, patch(
-                'artifact.appimage.urllib.request.urlopen', side_effect=[expired, io.BytesIO(payload)]) as download:
+                'core.sources.urlopen', side_effect=[expired, io.BytesIO(payload)]) as download:
             self.assertEqual(checked_download({'url': url, 'sha256': expected}, td).read_bytes(), payload)
         self.assertEqual(download.call_count, 2)
         self.assertEqual(download.call_args_list[0].args[0], url)
