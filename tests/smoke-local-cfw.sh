@@ -70,21 +70,46 @@ for name in ("first", "second"):
     Path(name + ".json").write_text(json.dumps(recipe))
 PY
 
-common=(--engine podman --build-timeout 5400 --local-foundation --foundation-cache-dir "$work/foundations")
+preload_seconds=null
+transport_sha="$(jq -r --arg family "$family" '
+    .foundations[] | select(.target.family == $family) | .carrierArchiveSha256 // empty
+' definitions.json)"
+if [[ -n "$transport_sha" && -n "${CAGE_CFW_CARRIER_DIR:-}" ]]; then
+    target="$(jq -ce --arg family "$family" '.foundations[] | select(.target.family == $family) | .target' definitions.json)"
+    image="$(jq -er .image <<< "$target")"
+    config="$(jq -er .configId <<< "$target")"
+    manifest="${image##*@}"
+    started=$SECONDS
+    "$cage" container import-oci "$CAGE_CFW_CARRIER_DIR/$family.oci.tar" --config "$config" \
+        --architecture amd64 --archive-sha256 "$transport_sha" > carrier.json
+    jq -e --arg manifest "$manifest" '.transportManifest == $manifest and .installedManifest == $manifest' carrier.json
+    podman tag "$config" "${image%@*}:local-foundation-proof"
+    test "$(podman image inspect --format '{{.Digest}}' "$image")" = "$manifest"
+    preload_seconds=$((SECONDS - started))
+fi
+
+common=(--engine podman --build-timeout 5400 --local-foundation
+        --foundation-cache-dir "$work/foundations" --module-cache-dir "$work/modules")
 started=$SECONDS
 "$cage" build first.json "${common[@]}" --foundation-inputs "$inputs" --foundation-authorization "$authorization" > cold.json
 cold_seconds=$((SECONDS - started))
 jq -e '.execution.success and .foundation.status == "constructed"' cold.json >/dev/null
 first="$(jq -er .bundle cold.json)"
+"$cage" bundle verify "$first" > first-verify.json
+image="$(jq -er '.modules[0].install.runtimeArtifact.wineImage' "$first/manifest.cage.json")"
 receipt=05a92502315de0098c70e0d877feb84f370c16670a87e76a3fb4b9181b36f1cc
 "$cage" run "$first" --engine podman --graphics headless --timeout 120 \
     --receipt C:/CageReceipts/verified.txt --receipt-sha256 "$receipt" --receipt-output "$work/receipt" > first-run.json
-jq -e '.success and .receipt.independentlyVerified and .taskExitCode == 0 and .containerExitCode == 0' first-run.json
+jq -e --arg image "$image" \
+    '.success and .runtimeImage == $image and .receipt.independentlyVerified and .taskExitCode == 0 and .containerExitCode == 0' \
+    first-run.json
 printf '%s  receipt/data.bin\n' "$receipt" | sha256sum --check
 "$cage" run "$first" --engine podman --graphics headless --bounded --timeout 120 --state-dir "$work/first-state" > first-state.json
 "$cage" run "$first" --engine podman --graphics headless --bounded --timeout 120 --state-dir "$work/first-state" \
     --entrypoint restart > restart.json
-jq -e '.success and .taskExitCode == 0 and .containerExitCode == 0' restart.json
+jq -e --arg image "$image" --slurpfile initial first-state.json \
+    '.success and .runtimeImage == $image and .taskExitCode == 0 and .containerExitCode == 0 and
+     .executionId != $initial[0].executionId and $initial[0].success' restart.json
 
 # No authorization or inputs are provided to the second build; only a verified
 # cache hit can succeed. Foundation acquisition is offline, package install is not.
@@ -93,6 +118,7 @@ started=$SECONDS
 warm_seconds=$((SECONDS - started))
 jq -e '.execution.success and .foundation.status == "cache-hit"' warm.json
 second="$(jq -er .bundle warm.json)"
+"$cage" bundle verify "$second" > second-verify.json
 jq -e --slurpfile original "$first/manifest.cage.json" \
     '.modules[0].install.runtimeArtifact == $original[0].modules[0].install.runtimeArtifact' "$second/manifest.cage.json"
 rc=0
@@ -102,8 +128,26 @@ test "$rc" -eq 54
 jq -e '.taskExitCode == 54 and .containerExitCode == 0' second-state.json
 test ! -e "$first/prefix/drive_c/state.txt" && test ! -e "$second/prefix/drive_c/state.txt"
 test -z "$(podman ps -aq)"
+key="$(jq -er '.modules[0].install.runtimeArtifact.constructionSha256' "$first/manifest.cage.json")"
+foundation="$(jq -er '.modules[0].install.runtimeArtifact.manifestSha256' "$first/manifest.cage.json")"
+archive="$(jq -er '.archive.sha256' "$first/metadata/cfw-runtime-manifest.json")"
+package_evidence=metadata/chocolatey-package-evidence.json
+jq -e --slurpfile warm "$second/$package_evidence" '
+    select(.sourceUrl == "https://community.chocolatey.org/api/v2/" and .requested == $warm[0].requested)
+    | .requested[] | select(.id == "7zip.install") | {id, version, nupkgSha256, feedReceipt}
+' "$first/$package_evidence" > public-package.json
+cache_allocated="$(du -sx -B1 "$work/foundations" | cut -f1)"
+bundles_allocated="$(du -sx -B1 -c "$first" "$second" | tail -1 | cut -f1)"
+store_allocated="$(podman unshare du -sx -B1 "$work/graph" | cut -f1)"
 jq -n --arg family "$family" --slurpfile cold cold.json --slurpfile warm warm.json \
     --argjson coldBuildSeconds "$cold_seconds" --argjson warmBuildSeconds "$warm_seconds" \
+    --arg key "$key" --arg foundation "$foundation" --arg image "$image" --arg archive "$archive" --arg receipt "$receipt" \
+    --slurpfile package public-package.json --argjson cacheBytes "$cache_allocated" \
+    --argjson bundlesBytes "$bundles_allocated" --argjson storeBytes "$store_allocated" --argjson preloadSeconds "$preload_seconds" \
     '{runnerFamily:$family, producer:"PASS", consumer:"PASS", publication:"LOCAL ONLY",
+      constructionSha256:$key, foundationManifestSha256:$foundation, runnerImage:$image,
+      foundationArchiveSha256:$archive, applicationReceiptSha256:$receipt,
+      publicPackage:$package[0], storageAllocatedBytes:{foundationCache:$cacheBytes, applicationBundles:$bundlesBytes, podmanStore:$storeBytes},
+      carrierPreloadSeconds:$preloadSeconds,
       cold:$cold[0].foundation, warm:$warm[0].foundation, coldBuildSeconds:$coldBuildSeconds, warmBuildSeconds:$warmBuildSeconds,
       restart:"PASS", isolation:"PASS", cleanup:"PASS"}' > qualification.json

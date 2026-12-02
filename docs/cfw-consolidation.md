@@ -109,6 +109,12 @@ results before approving those replacements. Attribution alone is not clearance.
   use different carrier digests. Staging and Wine 11.0 exact targets are
   public; the three original branch carrier archives were recovered and
   verified privately. Do not substitute the plain `qualified-*` digests.
+- The [scheduled `main` run](https://github.com/Pelagians/Cage/actions/runs/46778864035)
+  discovered the same Wine Development 11.23 and Soda 11.0-10 sources and
+  rebuilt them because Cage #29 changed their qualification keys. Both passed
+  clean-store acquisition and moved their `qualified-*` aliases. Experimental
+  was skipped. This is scheduled requalification of changed Cage inputs;
+  it does not establish unattended qualification of a newly released runner.
 - [CFW releases](https://github.com/noahgiroux/CFW/releases) `cfw-runtime-v1.0.1`
   through `v1.0.7` publish prepared Wine 11.0 archives and are potentially
   affected; review the exact prefix contents and terms before new distribution.
@@ -139,9 +145,34 @@ qualification on each target, including consumer restart and warm adoption.
 `tests/smoke-local-cfw.sh` exercises those gates from installed Cage in a
 new rootless store. It takes the family, directory of authorized originals,
 exact construction authorization and a new short work directory. It records
-the sealed archive size and allocation, dependency bytes, cold and warm timing,
-exact 7-Zip receipt, restart, application-state isolation and cleanup results.
+the sealed archive size, allocated cache, bundle and OCI store sizes, vendor-input
+download bytes, cold and warm timing, public 7-Zip package identity and receipt,
+restart, application-state isolation and cleanup results.
 Do not send its working directory or application outputs to public artifact storage.
+
+The construction index records the recovered Wine Development, Soda and Soda
+Experimental carrier archive hashes. For a private proof with one of those
+carriers, set `CAGE_CFW_CARRIER_DIR` to a directory containing the verified
+`<family>.oci.tar` from the historical Cage candidate output. The harness
+checks the archive hash and platform/config identity using installed Cage
+before loading it, then checks the exact manifest in the empty proof store.
+The archive transport does not change the construction key.
+
+The `Qualify Cage-owned CFW foundations` workflow can run the same harness
+on a protected, dedicated rootless Podman worker. Restrict the
+`cage-cfw-authorized` runner group to this workflow on Cage `main`, and
+configure an environment limited to
+`main`, before setting `CAGE_CFW_PRIVATE_WORKERS=true`. Set the worker-local
+input and authorization directories via `CAGE_CFW_AUTHORIZED_INPUTS_PATH` and
+`CAGE_CFW_AUTHORIZATION_RECORDS_PATH`. The authorization filename is the
+construction SHA-256 plus `.json`. The job emits only the passing synthetic
+receipt and measurements. Its deduplication key includes both the
+construction key and the Cage consumer, workflow and harness source trees.
+Set `CAGE_CFW_CARRIER_ARCHIVES_PATH` to the private carrier directory if
+those exact carriers are unavailable in the registry. The worker needs
+space in its temporary filesystem for the carrier and both application builds.
+The worker remains disabled without those administrative prerequisites.
+
 Only then remove legacy cross-repository jobs or switch the Wine 11.0 default.
 After verified migration, the CFW repository can say:
 

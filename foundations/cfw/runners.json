@@ -8,6 +8,7 @@
   },
   "wine-development": {
     "version": "11.23",
+    "carrierArchiveSha256": "57bfbe2f763c04ead3edeee44b0b70c17a8a2adde531de032e4f3cb6e834c656",
     "manifest": "a6dbacb9e9833b0bcce702696536bf7cb9786022fe913c1f3be52c0b999c5882",
     "config": "6bf22ab8ad6d2130dd8f939f516860e15d02b52a40a624796529ae9275b18b55",
     "profile": "winehq",
@@ -17,6 +18,7 @@
   },
   "soda": {
     "version": "11.0-10",
+    "carrierArchiveSha256": "f39d1631572383bd1dc14d34b41f27a8416b5af06dd91f19f397608ff3f5e1dd",
     "manifest": "cec15a850f8e3242d3418f6a2c7c8af8a9efaa3cbe554fab59e6e1ccf87243c5",
     "config": "2b56c2f9a94fbfcccb80f05d72c1c9dc2eab9494f573cb33c42fe671be37d6a5",
     "profile": "bottles",
@@ -26,6 +28,7 @@
   },
   "soda-experimental": {
     "version": "11.0-39",
+    "carrierArchiveSha256": "301cd9f8aa0b9dfffbb5d9dc3e7881aba7f48913883dcdcae39b1eaefe366187",
     "manifest": "4faca737bac7b46c22ef309a6b2b4934597c5f7475c40921abede0ae3e3edff2",
     "config": "da82eae934042115ec3e44da5c5fd6bb16e76b3dba55d986982b6bb56ca83094",
     "profile": "bottles",
