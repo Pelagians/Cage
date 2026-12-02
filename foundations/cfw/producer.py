@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import time
@@ -113,14 +112,23 @@ def recover(stage: Path) -> None:
     _podman("rm", "--force", "--ignore", inspected["Id"])
 
 
-def _run_owned(stage: Path, options: tuple[str, ...], *command: str, timeout: int = 45) -> str:
+def _run_owned(stage: Path, options: tuple[str, ...], image: str, *command: str, timeout: int = 180) -> str:
     container = "cage-local-cfw-" + uuid.uuid4().hex
     owner = hashlib.sha256(os.fsencode(stage)).hexdigest()
     marker = stage / "producer-container"
     marker.write_text(container + "\n")
+    # Keep bash as PID 1 so xvfb-run receives Xvfb's readiness signal.
+    x11 = """
+for tool in Xvfb xauth xvfb-run xset; do
+    command -v "$tool" >/dev/null || { echo "Runner lacks private X11 tool: $tool" >&2; exit 69; }
+done
+xvfb-run -a -s '-screen 0 1024x768x24 -nolisten tcp' /bin/bash -ec 'xset q >/dev/null; exec "$@"' cage-probe "$@"
+exit "$?"
+"""
     try:
         return _podman("run", "--name", container, "--label", f"io.cage.foundation.workdir={owner}",
-                       *options, "--entrypoint", *command, timeout=timeout)
+                       *options, "--entrypoint", "/bin/bash", image, "-ec", x11, "cage-foundation", *command,
+                       timeout=timeout)
     finally:
         recover(stage)
         marker.unlink()
@@ -140,21 +148,15 @@ def build(stage: Path, plan: dict, *, authorization: Path | None, inputs: Path |
         "--tmpfs", "/tmp:rw,exec,mode=1777", "--env", "HOME=/work/home", "--workdir", "/work",
         "--volume", f"{stage}:/work:Z",
     )
-    # Observe before downloading or executing Windows inputs.
-    observed = json.loads(_run_owned(stage, common, "/usr/bin/python3", target["image"], "/work/identity.py"))
+    # Verify runner identity and private display access before acquiring Windows inputs.
+    observed = json.loads(_run_owned(stage, common, target["image"], "/usr/bin/python3", "/work/identity.py"))
     verify_observation(plan, observed)
     metrics = acquire(stage, plan, inputs, offline=offline)
     for name in ("dotnet", "chocolatey"):
         extract_archive(stage / "dependencies" / plan["dependencies"][name]["filename"], stage / name)
     (stage / "smoke.nupkg").write_bytes(load_asset_bytes("cage-chocolatey-smoke.0.1.0.nupkg"))
-    x11 = (
-        "command -v Xvfb >/dev/null && command -v xauth >/dev/null && command -v xvfb-run >/dev/null "
-        "|| { echo 'Runner lacks private X11 tools' >&2; exit 69; }; "
-        "exec xvfb-run -a -s " + shlex.quote("-screen 0 1024x768x24 -nolisten tcp") +
-        " /usr/bin/python3 /work/construct.py"
-    )
     launched = time.monotonic()
-    output = _run_owned(stage, common, "/bin/bash", target["image"], "-ec", x11, timeout=timeout)
+    output = _run_owned(stage, common, target["image"], "/usr/bin/python3", "/work/construct.py", timeout=timeout)
     evidence = json.loads((stage / "workload-completed.json").read_bytes())
     if (not re.fullmatch(r"[0-9a-f]{32}", evidence["receiptToken"])
             or "Proving Chocolatey bootstrap and offline package lifecycle" not in output):

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -157,3 +158,33 @@ def test_interrupted_producer_removal_requires_its_owned_container_label(tmp_pat
     labels["io.cage.foundation.workdir"] = hashlib.sha256(os.fsencode(tmp_path)).hexdigest()
     producer.recover(tmp_path)
     assert removed == [("rm", "--force", "--ignore", container_id)]
+
+
+def test_producer_checks_private_x11_before_running_its_command(tmp_path, monkeypatch):
+    for name, script in {
+        "Xvfb": "exit 0",
+        "xauth": "exit 0",
+        "xset": 'exit "${CAGE_TEST_XSET_STATUS:-0}"',
+        "xvfb-run": 'shift 3; exec "$@"',
+    }.items():
+        tool = tmp_path / name
+        tool.write_text(f"#!/bin/sh\n{script}\n")
+        tool.chmod(0o700)
+    monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path), os.environ["PATH"])))
+    monkeypatch.setattr(producer, "recover", lambda stage: None)
+
+    def podman(*args, timeout):
+        shell, _, *command = args[args.index("--entrypoint") + 1:]
+        return subprocess.run([shell, *command], timeout=timeout, check=True, text=True, capture_output=True).stdout
+
+    monkeypatch.setattr(producer, "_podman", podman)
+    output = tmp_path / "entered"
+    command = ("/bin/sh", "-c", 'printf "%s" "$1" > "$2"', "probe", "exact argument", str(output))
+    monkeypatch.setenv("CAGE_TEST_XSET_STATUS", "1")
+    with pytest.raises(subprocess.CalledProcessError):
+        producer._run_owned(tmp_path, (), "image", *command)
+    assert not output.exists()
+    monkeypatch.delenv("CAGE_TEST_XSET_STATUS")
+    producer._run_owned(tmp_path, (), "image", *command)
+    assert output.read_text() == "exact argument"
+    assert not (tmp_path / "producer-container").exists()
