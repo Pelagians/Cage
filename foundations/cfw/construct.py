@@ -94,7 +94,7 @@ def powershell(setup: Path, version: str, nonce: str) -> None:
         ("synchro64", r"C:\windows\system32\WindowsPowerShell\v1.0\powershell.exe"),
     )
     for name, executable in destinations:
-        run("wineconsole", "--backend=user", executable, "-NoLogo", "-NoProfile", "-NonInteractive",
+        run("wineconsole", executable, "-NoLogo", "-NoProfile", "-NonInteractive",
             "-ExecutionPolicy", "Bypass", "-File", f"{SETUP}\\probe.ps1", f"{SETUP}\\{name}.txt", status=37)
         receipt(setup / f"{name}.txt", f"{nonce}:{version}")
 
@@ -102,7 +102,7 @@ def powershell(setup: Path, version: str, nonce: str) -> None:
 def chocolatey(files: dict, setup: Path, version: str, nonce: str) -> None:
     bootstrap = setup / "chocolatey" / "tools" / "chocolateyInstall.ps1"
     require(bootstrap.is_file(), "Chocolatey package is missing its vendor install script")
-    run("wineconsole", "--backend=user", POWERSHELL, "-NoLogo", "-NoProfile", "-NonInteractive",
+    run("wineconsole", POWERSHELL, "-NoLogo", "-NoProfile", "-NonInteractive",
         "-ExecutionPolicy", "Bypass", "-File", f"{SETUP}\\chocolatey\\tools\\chocolateyInstall.ps1", timeout=300)
     expected = PREFIX / "drive_c/ProgramData/chocolatey/choco.exe"
     require(expected.is_file() and expected.stat().st_size > 0, "canonical Chocolatey executable is missing")
@@ -125,7 +125,7 @@ def chocolatey(files: dict, setup: Path, version: str, nonce: str) -> None:
     require("cage-chocolatey-smoke" not in run("wine", CHOCOLATEY, "list", "--exact",
                                             "cage-chocolatey-smoke", "--limit-output").lower(),
             "local package was present before installation")
-    run("wineconsole", "--backend=user", CHOCOLATEY, "install", *flags, "--version", "0.1.0", timeout=600)
+    run("wineconsole", CHOCOLATEY, "install", *flags, "--version", "0.1.0", timeout=600)
     require((proof / names[0]).is_file(), "local package did not create its sentinel")
     marker = run("wine", "reg.exe", "query", r"HKCU\Environment", "/v", "CAGE_CHOCOLATEY_SMOKE")
     require(nonce in marker, "local package did not persist the current registry marker")
@@ -134,7 +134,7 @@ def chocolatey(files: dict, setup: Path, version: str, nonce: str) -> None:
                 ("PSVersion", "ProcessPath", "Is64BitProcess", "helperCommand")), "package PowerShell evidence is incomplete")
     output = run("wine", CHOCOLATEY, "list", "--exact", "cage-chocolatey-smoke", "--limit-output")
     require("cage-chocolatey-smoke|0.1.0" in output.splitlines(), "local package installation was not observed")
-    run("wineconsole", "--backend=user", CHOCOLATEY, "uninstall", *flags, timeout=600)
+    run("wineconsole", CHOCOLATEY, "uninstall", *flags, timeout=600)
     removed = json.loads((proof / names[2]).read_bytes())
     require(installed.get("RunId") == removed.get("RunId") == nonce and removed.get("markerRemoved") is True,
             "Chocolatey uninstall receipt did not attest marker removal for this run")
