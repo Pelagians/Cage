@@ -93,7 +93,8 @@ def cmd_plan(args):
     manifest = load_manifest(Path(args.manifest))
     from foundations.cfw.service import select
 
-    construction = select(manifest, force=getattr(args, "local_foundation", False))
+    construction = select(manifest, force=getattr(args, "local_foundation", False),
+                          mono=getattr(args, "mono_foundation", False))
     if construction:
         print(json.dumps({"manifest": manifest.name, "version": manifest.version,
                           "foundationConstruction": construction, "applicationBuild": "after foundation verification"},
@@ -126,7 +127,10 @@ def cmd_plan(args):
 
 
 def cmd_foundations(args):
-    from foundations.cfw.qualification import construction_index
+    if args.mono_foundation:
+        from foundations.mono.qualification import construction_index
+    else:
+        from foundations.cfw.qualification import construction_index
 
     print(json.dumps(construction_index(include_experimental=args.include_experimental), indent=2, sort_keys=True))
     return 0
@@ -227,13 +231,15 @@ def cmd_build(args):
     manifest = load_manifest(Path(args.manifest))
     from foundations.cfw.service import bind, select
 
-    construction = select(manifest, force=getattr(args, "local_foundation", False))
+    construction = select(manifest, force=getattr(args, "local_foundation", False),
+                          mono=getattr(args, "mono_foundation", False))
     if getattr(args, "target", "container") in {"flatpak", "appimage"}:
         from artifact.desktop import validate_desktop_recipe
         from builder.flatpak import build_flatpak_bundle
         if any(getattr(args, name, None) for name in (
             "engine", "runtime_image", "image_tag", "runner_cache_dir", "module_cache_dir", "requalify_cfw_runtime",
-            "local_foundation", "foundation_inputs", "foundation_authorization", "foundation_cache_dir", "foundation_offline"
+            "local_foundation", "mono_foundation", "foundation_inputs", "foundation_authorization",
+            "foundation_cache_dir", "foundation_offline"
         )):
             raise DesktopError("container runtime/cache options do not apply to desktop build targets")
         if construction:
@@ -350,6 +356,8 @@ def cmd_build(args):
     if foundation_metrics or getattr(args, "foundation_cache_dir", None) or getattr(args, "foundation_offline", False):
         foundation_options = {"foundation_cache_dir": getattr(args, "foundation_cache_dir", None),
                               "foundation_offline": getattr(args, "foundation_offline", False)}
+    if getattr(args, "foundation_authorization", None) is not None:
+        foundation_options["foundation_authorization"] = args.foundation_authorization
     build_result = execute_inside_container(
         manifest,
         bundle_path,
@@ -877,6 +885,7 @@ def build_parser():
                                     "with OCI image reference")
     p.add_argument("manifest")
     p.add_argument("--local-foundation", action="store_true", help="Plan local construction for the legacy Wine 11.0 default")
+    p.add_argument("--mono-foundation", action="store_true", help="Plan the local Wine Mono Chocolatey foundation")
     p.set_defaults(func=cmd_plan)
 
     p = sub.add_parser("prefix", help="Inspect a Wine prefix's Windows filesystem")
@@ -896,6 +905,7 @@ def build_parser():
         p.set_defaults(func=cmd_prefix_audit)
 
     p = sub.add_parser("foundations", help="List exact local CFW construction definitions offline")
+    p.add_argument("--mono-foundation", action="store_true", help="List local Wine Mono candidates instead")
     p.add_argument("--include-experimental", action="store_true", help="Include the Soda Experimental definition")
     p.set_defaults(func=cmd_foundations)
 
@@ -928,6 +938,7 @@ def build_parser():
     p.add_argument("--requalify-cfw-runtime", action="store_true",
                     help="Test a prepared CFW prefix against an explicit universal candidate image")
     p.add_argument("--local-foundation", action="store_true", help="Construct locally instead of selecting the legacy Wine 11.0 profile")
+    p.add_argument("--mono-foundation", action="store_true", help="Build or reuse the local Wine Mono Chocolatey foundation")
     p.add_argument("--foundation-cache-dir", type=Path, help="Private cache of verified local foundations")
     p.add_argument("--foundation-inputs", type=Path, help="Directory of original, hash-pinned vendor dependencies")
     p.add_argument("--foundation-authorization", type=Path, help="Local use authorization record for the exact construction")

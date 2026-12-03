@@ -12,7 +12,9 @@ import tarfile
 import time
 
 from artifact.storage import build_lock, real_path
-from core.chocolatey.assets.runtime_artifact import validate_records
+from core.chocolatey.assets.runtime_artifact import (
+    MONO_CHOCOLATEY_FILES, MONO_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION, validate_records,
+)
 from core.wine_prefix import registry_architecture
 from foundations.cfw.identity import canonical, digest, record, verify_observation
 
@@ -43,7 +45,7 @@ def asset(directory: Path, name: str) -> Path:
 
 def profile_for(directory: Path, manifest: dict) -> dict:
     binding = manifest["runnerBinding"]
-    return {
+    profile = {
         "id": manifest["runtimeId"], "manifestSha256": digest(asset(directory, MANIFEST)),
         "wineImage": binding["target"]["image"], "wineVersions": [binding["observed"]["wineVersion"]],
         "sessionContract": binding["target"]["sessionContract"], "environment": manifest["interfaces"]["environment"],
@@ -52,6 +54,13 @@ def profile_for(directory: Path, manifest: dict) -> dict:
         "url": f"file://{MOUNT}/{ARCHIVE}", "manifestUrl": f"file://{MOUNT}/{MANIFEST}",
         "evidenceUrl": f"file://{MOUNT}/{EVIDENCE}",
     }
+    files = manifest["interfaces"]["chocolatey"].get("files")
+    if files is not None:
+        profile["chocolateyFiles"] = files
+    shim_provider = manifest["interfaces"]["chocolatey"].get("shimProvider")
+    if shim_provider is not None:
+        profile["shimProvider"] = shim_provider
+    return profile
 
 
 def read_verified(directory: Path, *, construction: dict | None = None, expected_profile: dict | None = None) -> dict:
@@ -72,6 +81,9 @@ def read_verified(directory: Path, *, construction: dict | None = None, expected
     if (digest(path) != manifest["runtimeEvidence"]["sha256"] or archive.stat().st_size != manifest["archive"]["bytes"]
             or digest(archive) != manifest["archive"]["sha256"]):
         raise ValueError("cached foundation archive or evidence failed its checksum")
+    for name, expected in evidence.get("producerReceipts", {}).items():
+        if Path(name).name != name or digest(asset(directory / "receipts", name)) != expected:
+            raise ValueError(f"foundation producer receipt failed its checksum: {name}")
     return profile
 
 
@@ -97,16 +109,25 @@ def _portable_members(prefix: Path, node: tarfile.TarInfo) -> tarfile.TarInfo | 
     return node
 
 
-def seal(output: Path, prefix: Path, construction: dict, observed: dict, proofs: dict, metrics: dict) -> dict:
-    contract = record("contract.json")
+def seal(output: Path, prefix: Path, construction: dict, observed: dict, proofs: dict, metrics: dict,
+         contract: dict | None = None) -> dict:
+    contract = contract if contract is not None else record("contract.json")
     required = contract["requiredProofs"]
     if set(proofs) != set(required) or any(value is not True for value in proofs.values()):
         raise ValueError("cannot seal a foundation without all required producer proofs")
     verify_observation(construction, observed)
     registry_architecture(prefix, "win64")
-    interface = contract["interfaces"]
-    if not (prefix / interface["chocolatey"]["prefixRelativePath"]).is_file():
+    interface = {**contract["interfaces"], "chocolatey": dict(contract["interfaces"]["chocolatey"])}
+    executable = prefix / interface["chocolatey"]["prefixRelativePath"]
+    if not executable.is_file():
         raise ValueError("constructed foundation lacks the Chocolatey interface")
+    implementation = construction.get("implementation")
+    mono = implementation in (MONO_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION)
+    if mono:
+        files = {name: digest(asset(executable.parent, name)) for name in sorted(MONO_CHOCOLATEY_FILES)}
+        if files["tools/shimgen.exe"] != contract["shimgenSha256"]:
+            raise ValueError("constructed shim generator does not match its contract")
+        interface["chocolatey"]["files"] = files
     key = hashlib.sha256(canonical(construction)).hexdigest()
     source = construction["sourceSha256"][:40]  # legacy revision field; full content identity below
     binding = {"schemaVersion": "cfw.runner-binding/v1", "target": construction["target"], "observed": observed,
@@ -121,13 +142,19 @@ def seal(output: Path, prefix: Path, construction: dict, observed: dict, proofs:
         "construction": construction, "constructionSha256": key,
     }
     output.mkdir(mode=0o700)
-    evidence = {"schemaVersion": "cfw.runtime-build/v3", "provider": "cfw-chocolatey-runtime", **common, "checks": proofs}
+    provider = implementation if mono else "cfw-chocolatey-runtime"
+    evidence = {"schemaVersion": "cfw.runtime-build/v3", "provider": provider, **common, "checks": proofs}
+    if mono:
+        receipts = output / "receipts"
+        shutil.copytree(prefix.parent / "proofs", receipts)
+        evidence["producerReceipts"] = {path.name: digest(asset(receipts, path.name))
+                                        for path in sorted(receipts.iterdir())}
     (output / EVIDENCE).write_bytes(canonical(evidence))
     metadata = prefix / ".cfw"
     metadata.mkdir(mode=0o700)
     (metadata / EVIDENCE).write_bytes(canonical(evidence))
     archive = output / ARCHIVE
-    with tarfile.open(archive, "w:gz", dereference=True) as tar:
+    with tarfile.open(archive, "w:gz", dereference=True, compresslevel=1 if mono else 9) as tar:
         def add(node: Path) -> None:
             name = "./" + node.relative_to(prefix).as_posix()
             tar.dereference = not node.is_symlink()
@@ -149,7 +176,7 @@ def seal(output: Path, prefix: Path, construction: dict, observed: dict, proofs:
     return read_verified(output, construction=construction)
 
 
-def ensure(plan: dict, root: Path, *, build, recover=None) -> tuple[dict, dict]:
+def ensure(plan: dict, root: Path, *, build, recover=None, contract: dict | None = None) -> tuple[dict, dict]:
     key = plan["constructionSha256"]
     if not SHA256.fullmatch(key):
         raise ValueError("invalid foundation construction key")
@@ -175,7 +202,7 @@ def ensure(plan: dict, root: Path, *, build, recover=None) -> tuple[dict, dict]:
         try:
             observed, proofs, metrics = build(stage)
             output = stage / key
-            profile = seal(output, stage / "prefix", construction, observed, proofs, metrics)
+            profile = seal(output, stage / "prefix", construction, observed, proofs, metrics, contract)
             os.replace(output, destination)
         finally:
             if not (stage / "producer-container").exists():

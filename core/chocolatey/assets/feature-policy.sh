@@ -16,9 +16,10 @@ cd "$choco_working_directory"
 # Selkies desktop interposers are native Linux session concerns and include
 # 64-bit-only libraries that must not be inherited by Wine's 32-bit children.
 unset LD_PRELOAD
+{{CHOCOLATEY_IDENTITY_CHECK}}
 
 set +e
-timeout "${CAGE_CHOCOLATEY_FEATURE_TIMEOUT:-120s}" "${choco_launcher[@]}" feature list --limit-output > "$feature_list_log" 2>&1
+timeout "${CAGE_CHOCOLATEY_FEATURE_TIMEOUT:-120s}" "${choco_launcher[@]}" feature list --limit-output "${unofficial[@]}" > "$feature_list_log" 2>&1
 feature_list_rc="$?"
 timeout "${CAGE_CHOCOLATEY_FEATURE_SETTLE_TIMEOUT:-120s}" wineserver -w >> "$feature_list_log" 2>&1
 feature_list_settle_rc="$?"

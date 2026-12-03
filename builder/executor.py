@@ -538,7 +538,8 @@ def _write_host_chocolatey_package_evidence(manifest: Manifest, bundle_path: Pat
     modules = [module for module in manifest.modules if getattr(module, "type", None) == "chocolatey"]
     if not modules:
         return True
-    packages = [package for module in modules for package in module._packages()]
+    requests = [request for module in modules for request in module.package_requests()]
+    packages = [name for name, _, _ in requests]
     if not isinstance(packages, list) or not all(isinstance(package, str) for package in packages):
         return False
     if not packages:
@@ -579,14 +580,22 @@ def _write_host_chocolatey_package_evidence(manifest: Manifest, bundle_path: Pat
     try:
         evidence = json.loads(output.read_text(encoding="utf-8"))
         observed = {item["id"]: item for item in evidence["requested"]}
-        for package in packages:
+        for package, version, checksum in requests:
             item = observed.get(package)
             if not isinstance(item, dict) or not isinstance(item.get("version"), str):
+                return False
+            if version is not None and item["version"] != version:
                 return False
             receipt = _resolve_public_chocolatey_package_receipt(
                 source_url, package, item["version"]
             )
+            authority = "host-resolved-public-feed-receipt"
+            if receipt is None and checksum is not None and source_url != "https://community.chocolatey.org/api/v2/":
+                receipt = {"version": version, "packageHashAlgorithm": "SHA512", "packageHash": checksum}
+                authority = "recipe-pinned-sha512"
             if receipt is None:
+                return False
+            if checksum is not None and receipt["packageHash"] != checksum:
                 return False
             nupkg_path = lib / item["nupkgPath"] if isinstance(item, dict) else None
             if nupkg_path is not None and (
@@ -604,8 +613,11 @@ def _write_host_chocolatey_package_evidence(manifest: Manifest, bundle_path: Pat
             ):
                 return False
             item["feedReceipt"] = receipt
-            item["authority"] = "host-resolved-public-feed-receipt"
-        evidence["authority"] = "host-resolved-public-feed-receipt"
+            item["authority"] = authority
+            if version is not None:
+                item["requestedVersion"] = version
+        authorities = {item["authority"] for item in evidence["requested"]}
+        evidence["authority"] = next(iter(authorities)) if len(authorities) == 1 else "per-package"
         if output.is_symlink() or _has_symlink_component(output.parent, bundle_path):
             return False
         temporary_output = output.with_name(output.name + ".host.tmp")
@@ -638,6 +650,7 @@ def execute_inside_container(
     requalify_cfw_runtime: bool = False,
     foundation_cache_dir: Path | str | None = None,
     foundation_offline: bool = False,
+    foundation_authorization: Path | None = None,
 ) -> BuildResult:
     """Run the Cage build inside the runtime provider's Docker/Podman container.
 
@@ -690,6 +703,15 @@ def execute_inside_container(
         if engine != "podman":
             raise ManifestError("a locally constructed CFW foundation requires rootless Podman")
         try:
+            if "chocolateyFiles" in required_cfw_artifact and "shimProvider" not in required_cfw_artifact:
+                from foundations.mono.producer import require_shimgen_authorization
+
+                require_shimgen_authorization(foundation_authorization, required_cfw_artifact["constructionSha256"],
+                                              shimgen_sha256=required_cfw_artifact["chocolateyFiles"]["tools/shimgen.exe"])
+            elif "shimProvider" in required_cfw_artifact:
+                from foundations.mono.producer import verify_open_shim
+
+                verify_open_shim(required_cfw_artifact["chocolateyFiles"]["tools/shimgen.exe"])
             ensure_runner_image(required_cfw_artifact["runnerTarget"], offline=foundation_offline)
             directory = bound_directory(required_cfw_artifact, foundation_cache_dir)
         except (OSError, ValueError, KeyError, StorageError, subprocess.SubprocessError) as error:

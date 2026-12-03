@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "cage.mono-chocolatey-scoop/v1",
+  "implementation": "cage.mono-chocolatey-scoop/v1",
+  "publication": "local-only",
+  "shimgenSha256": "94a4afaea1c8b63a595ee77c477aadf87322ee0d6205eae8ed4e47cae78e05b7",
+  "launchers": {
+    "shim-console.exe": "6fb321249c246fe5385107414a2e562252917dcca4fbe50de0f180ad29f914a1",
+    "shim-windows.exe": "20308456f7e4c2adcb930b419425c327d97ec60681c52b1bafb46dee59c9181e"
+  },
+  "requiredProofs": ["wineIdentity", "wineMono", "pwsh", "synchroX86", "synchroX64", "featurePolicy",
+                     "chocolateyLifecycle", "shimgen", "noNativeFramework"],
+  "interfaces": {
+    "environment": {"WINEDLLOVERRIDES": ""},
+    "chocolatey": {
+      "windowsPath": "C:\\ProgramData\\chocolatey\\choco.exe",
+      "prefixRelativePath": "drive_c/ProgramData/chocolatey/choco.exe",
+      "queryLauncher": "wine",
+      "packageLauncher": "wineconsole",
+      "shimProvider": "cage.scoop-shim/v1"
+    }
+  }
+}

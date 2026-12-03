@@ -42,12 +42,16 @@ def acquire(stage: Path, plan: dict, inputs: Path | None, *, offline: bool) -> d
         destination = verified / file
         source = real_path(supplied / file) if supplied is not None else None
         expected = dependency["sha256"]
+        blob = download_cache / "blobs/sha256" / expected
         if source is not None and source.is_file():
             shutil.copyfile(source, destination)
-        elif dependency.get("acquisition") == "authorized-local" or offline:
-            raise ValueError(f"provide the authorized original {file} in --foundation-inputs")
+        elif dependency.get("acquisition") in {"authorized-local", "supplied"}:
+            raise ValueError(f"provide the pinned original {file} in --foundation-inputs")
+        elif offline:
+            if not real_path(blob).is_file():
+                raise ValueError(f"provide the pinned original {file} in --foundation-inputs or the verified vendor cache")
+            shutil.copyfile(blob, destination)
         else:
-            blob = download_cache / "blobs/sha256" / expected
             present = blob.is_file() and digest(blob) == expected
             result = subprocess.run(
                 ["bash", "-c", load_asset("fetch-verified.sh") + '\ncage_fetch_verified "$@"',
@@ -112,7 +116,8 @@ def recover(stage: Path) -> None:
     _podman("rm", "--force", "--ignore", inspected["Id"])
 
 
-def _run_owned(stage: Path, options: tuple[str, ...], image: str, *command: str, timeout: int = 180) -> str:
+def _run_owned(stage: Path, options: tuple[str, ...], image: str, *command: str,
+               timeout: int = 180, private_display: bool = True) -> str:
     container = "cage-local-cfw-" + uuid.uuid4().hex
     owner = hashlib.sha256(os.fsencode(stage)).hexdigest()
     marker = stage / "producer-container"
@@ -126,8 +131,10 @@ xvfb-run -a -s '-screen 0 1024x768x24 -nolisten tcp' /bin/bash -ec 'xset q >/dev
 exit "$?"
 """
     try:
+        entrypoint, arguments = ("/bin/bash", ("-ec", x11, "cage-foundation", *command)) if private_display else (
+            command[0], command[1:])
         return _podman("run", "--name", container, "--label", f"io.cage.foundation.workdir={owner}",
-                       *options, "--entrypoint", "/bin/bash", image, "-ec", x11, "cage-foundation", *command,
+                       *options, "--entrypoint", entrypoint, image, *arguments,
                        timeout=timeout)
     finally:
         recover(stage)

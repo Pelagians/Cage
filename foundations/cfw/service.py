@@ -11,15 +11,17 @@ from runtime.providers import resolve_runtime
 from foundations.cfw import cache, identity, producer
 
 
-def select(manifest, *, force: bool = False) -> dict | None:
+def select(manifest, *, force: bool = False, mono: bool = False) -> dict | None:
+    if force and mono:
+        raise ManifestError("choose either --mono-foundation or --local-foundation")
     modules = [module for module in manifest.modules if module.type == "chocolatey"]
     if not modules:
-        if force:
-            raise ManifestError("--local-foundation requires a Chocolatey module")
+        if force or mono:
+            raise ManifestError("local foundation selection requires a Chocolatey module")
         return None
     if any("runtimeArtifact" in (module.install or {}) for module in modules):
-        if force:
-            raise ManifestError("--local-foundation cannot replace an explicit runtimeArtifact")
+        if force or mono:
+            raise ManifestError("local foundation selection cannot replace an explicit runtimeArtifact")
         if not all("runtimeArtifact" in (module.install or {}) for module in modules) and (
             manifest.runtime.provider, manifest.runtime.version
         ) != ("wine", "11.0"):
@@ -27,7 +29,7 @@ def select(manifest, *, force: bool = False) -> dict | None:
         return None
     runtime = manifest.runtime
     binding = resolve_runtime(runtime)
-    if not force and (runtime.provider, binding.version) == ("wine", "11.0"):
+    if not force and not mono and (runtime.provider, binding.version) == ("wine", "11.0"):
         # Existing recipes and historical bundle pins retain the qualified foundation.
         return None
     for definition in identity.definitions():
@@ -38,17 +40,34 @@ def select(manifest, *, force: bool = False) -> dict | None:
         if runtime.digest and runtime.digest.removeprefix("sha256:") != target["image"].split("@sha256:")[1]:
             continue
         if matches_runner_target(target, binding.provider, binding.channel, binding.version, image):
+            if mono:
+                from foundations.mono.producer import plan
+                return plan(definition)
             return identity.plan(definition)
     raise ManifestError(f"No local CFW construction definition matches {binding.provider} {binding.version} ({binding.oci_image})")
 
 
 def bind(manifest, plan: dict, *, root: Path | None, authorization: Path | None, inputs: Path | None,
          offline: bool, timeout: int) -> tuple:
+    from core.chocolatey.assets.runtime_artifact import MONO_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION
+
     try:
+        if plan["implementation"] in (MONO_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION):
+            from foundations.mono import producer as mono_producer
+
+            closed = plan["implementation"] == MONO_IMPLEMENTATION
+            contract = mono_producer.record("contract.json" if closed else "open-contract.json")
+            if closed:
+                mono_producer.require_shimgen_authorization(authorization, plan["constructionSha256"])
+            build = lambda stage: mono_producer.build(stage, plan, inputs=inputs, authorization=authorization,
+                                                     offline=offline, timeout=timeout)
+        else:
+            producer.require_authorization(authorization, plan)
+            contract = None
+            build = lambda stage: producer.build(stage, plan, authorization=authorization, inputs=inputs,
+                                                 offline=offline, timeout=timeout)
         profile, metrics = cache.ensure(
-            plan, cache.root_path(root), recover=producer.recover,
-            build=lambda stage: producer.build(stage, plan, authorization=authorization, inputs=inputs,
-                                               offline=offline, timeout=timeout),
+            plan, cache.root_path(root), recover=producer.recover, build=build, contract=contract,
         )
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         raise ManifestError(f"Local CFW foundation {plan['constructionSha256']}: {error}") from error

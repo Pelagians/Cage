@@ -30,7 +30,15 @@ HOSTNAME_RE = re.compile(
 )
 PROFILE_FIELDS = {"id", "url", "evidenceUrl", "manifestUrl", "manifestSha256",
                   "wineImage", "wineVersions", "environment", "sessionContract",
-                  "runnerTarget", "runnerBindingSha256", "constructionSha256"}
+                  "runnerTarget", "runnerBindingSha256", "constructionSha256", "chocolateyFiles", "shimProvider"}
+MONO_CONTRACT = "cage.mono-chocolatey-contract/v1"
+MONO_IMPLEMENTATION = "cage.mono-chocolatey/v1"
+OPEN_MONO_CONTRACT = "cage.mono-chocolatey-scoop/v1"
+OPEN_MONO_IMPLEMENTATION = "cage.mono-chocolatey-scoop/v1"
+OPEN_SHIM_PROVIDER = "cage.scoop-shim/v1"
+MONO_CHOCOLATEY_FILES = {"choco.exe", "chocolatey.dll", "tools/shimgen.exe"}
+MONO_PROOFS = {"wineIdentity", "wineMono", "pwsh", "synchroX86", "synchroX64", "featurePolicy",
+               "chocolateyLifecycle", "shimgen", "noNativeFramework"}
 REQUIRED_INTERFACE = "chocolatey"
 RUNNER_PROOFS = {"wineIdentity", "installer", "prePwshPolicy", "pathConversions", "pwsh",
                  "preparedFinalizer", "featurePolicy", "chocolatey", "synchroX64", "synchroX86",
@@ -102,6 +110,15 @@ def validate_profile(profile: dict[str, Any]) -> None:
             ("url", "cfw-runtime-prefix.tar.gz"), ("manifestUrl", "cfw-runtime-manifest.json"),
             ("evidenceUrl", "runtime.json"),
         )), "local CFW foundation must use the isolated read-only cache mount")
+    if "chocolateyFiles" in profile:
+        files = profile["chocolateyFiles"]
+        _require("constructionSha256" in profile and isinstance(files, dict)
+                 and set(files) == MONO_CHOCOLATEY_FILES
+                 and all(isinstance(value, str) and SHA256_RE.fullmatch(value) for value in files.values()),
+                 "unofficial Chocolatey requires local construction and all tool digests")
+    if "shimProvider" in profile:
+        _require(profile["shimProvider"] == OPEN_SHIM_PROVIDER and "chocolateyFiles" in profile,
+                 "unknown or unbound Chocolatey shim provider")
     for field in ("url", "evidenceUrl", "manifestUrl"):
         _validate_source(field, profile[field])
     versions = profile.get("wineVersions")
@@ -205,6 +222,10 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
     runner_bound = "runnerTarget" in profile
     manifest_schema = "cfw.prepared-runtime-manifest/v2" if runner_bound else "cfw.prepared-runtime-manifest/v1"
     contract_schema = "cfw.compatibility-contract/v4" if runner_bound else "cfw.compatibility-contract/v3"
+    mono = "chocolateyFiles" in profile
+    open_shim = profile.get("shimProvider") == OPEN_SHIM_PROVIDER
+    if mono:
+        contract_schema = OPEN_MONO_CONTRACT if open_shim else MONO_CONTRACT
     _require(manifest.get("schemaVersion") == manifest_schema,
              "unexpected CFW runtime manifest schema")
     _require(manifest.get("contract") == contract_schema,
@@ -231,7 +252,9 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
         and len(set(proofs)) == len(proofs),
         "CFW runtime manifest requiredProofs is missing or invalid",
     )
-    if runner_bound:
+    if mono:
+        _require(set(proofs) == MONO_PROOFS, "Mono foundation omits required behavioral proofs")
+    elif runner_bound:
         _require(RUNNER_PROOFS <= set(proofs), "CFW runner manifest omits a required behavioral proof")
     interfaces = manifest.get("interfaces")
     if not isinstance(interfaces, dict):
@@ -239,6 +262,10 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
     chocolatey = interfaces.get(REQUIRED_INTERFACE)
     if not isinstance(chocolatey, dict):
         raise ValueError("CFW runtime manifest Chocolatey interface is missing")
+    _require(chocolatey.get("files") == profile.get("chocolateyFiles"),
+             "Chocolatey executable digests do not match the prepared manifest")
+    _require(chocolatey.get("shimProvider") == profile.get("shimProvider"),
+             "Chocolatey shim provider does not match the prepared manifest")
     windows_path = chocolatey.get("windowsPath")
     prefix_path = chocolatey.get("prefixRelativePath")
     query_launcher = chocolatey.get("queryLauncher")
@@ -295,8 +322,13 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
                  and construction.get("dependencyLockSha256") == manifest["runtimeInputsSha256"]
                  and construction.get("contractSha256") == manifest["contractSha256"],
                  "Cage foundation construction does not bind its runner, source, contract and inputs")
-        _require({"nativePe32", "nativeAmd64", "nativeFramework", "modernDotnet"} <= set(proofs),
-                 "Cage foundation omits a required independent native or managed proof")
+        if mono:
+            implementation = OPEN_MONO_IMPLEMENTATION if open_shim else MONO_IMPLEMENTATION
+            _require(construction.get("implementation") == implementation,
+                     "invalid Mono Chocolatey construction implementation")
+        else:
+            _require({"nativePe32", "nativeAmd64", "nativeFramework", "modernDotnet"} <= set(proofs),
+                     "Cage foundation omits a required independent native or managed proof")
 
 
 def validate_records(
@@ -313,7 +345,10 @@ def validate_records(
              "unexpected CFW runtime evidence schema")
     _require(evidence.get("contract") == manifest.get("contract"),
              "CFW runtime evidence contract does not match manifest")
-    _require(evidence.get("provider") == "cfw-chocolatey-runtime", "unexpected CFW runtime provider")
+    provider = "cfw-chocolatey-runtime"
+    if "chocolateyFiles" in profile:
+        provider = OPEN_MONO_IMPLEMENTATION if profile.get("shimProvider") == OPEN_SHIM_PROVIDER else MONO_IMPLEMENTATION
+    _require(evidence.get("provider") == provider, "unexpected CFW runtime provider")
     _require(evidence.get("status") == "passed", "CFW runtime evidence status is not passed")
     _require(evidence.get("runtimeId") == profile["id"], "CFW runtime evidence identity mismatch")
     image_pattern = STAGING_IMAGE_RE if runner_bound and profile["runnerTarget"]["family"] == "wine-staging" else IMAGE_RE
@@ -363,6 +398,7 @@ def extract_prepared_prefix(
     prefix: Path,
     *,
     required_files: tuple[str, ...] = (),
+    file_digests: dict[str, str] | None = None,
 ) -> None:
     archive_path = Path(archive_path)
     prefix = Path(prefix)
@@ -431,7 +467,8 @@ def extract_prepared_prefix(
             target.symlink_to(member.linkname)
 
         _require((staging / "drive_c").is_dir(), "CFW prepared prefix is missing drive_c")
-        for relative in required_files:
+        file_digests = file_digests or {}
+        for relative in dict.fromkeys((*required_files, *file_digests)):
             parts = _member_parts(relative)
             required = staging.joinpath(*parts)
             current = staging
@@ -441,6 +478,9 @@ def extract_prepared_prefix(
                          f"CFW prepared prefix interface path must not contain symlinks: {relative}")
             _require(required.is_file() and required.stat().st_size > 0,
                      f"CFW prepared prefix is missing required interface file: {relative}")
+            if relative in file_digests:
+                _require(_sha256(required) == file_digests[relative],
+                         f"constructed Chocolatey digest mismatch: {relative}")
         for directory, mode in sorted(directory_modes, key=lambda item: len(item[0].parts), reverse=True):
             directory.chmod(mode)
         backup = staging_parent / "previous-prefix"
@@ -523,7 +563,10 @@ def _verify_extract(profile_path: Path, manifest_path: Path, evidence_path: Path
     else:
         validate_records(profile, manifest, evidence, observed_wine, _producer_image_identity(os.environ))
     chocolatey_path = manifest["interfaces"][REQUIRED_INTERFACE]["prefixRelativePath"]
-    extract_prepared_prefix(archive_path, prefix, required_files=(chocolatey_path,))
+    files = profile.get("chocolateyFiles", {})
+    parent = PurePosixPath(chocolatey_path).parent
+    extract_prepared_prefix(archive_path, prefix, required_files=(chocolatey_path,),
+                            file_digests={str(parent / name): expected for name, expected in files.items()})
 
 
 def main(argv: list[str]) -> int:

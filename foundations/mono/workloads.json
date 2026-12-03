@@ -1,0 +1,104 @@
+{
+  "7zip": {
+    "recipe": {
+      "schemaVersion": "cage.app/v0",
+      "name": "mono-integration-7zip",
+      "version": "1",
+      "build": {
+        "network": "bridge"
+      },
+      "modules": [
+        {
+          "type": "chocolatey",
+          "install": {
+            "packages": [
+              {
+                "id": "7zip.install",
+                "version": "26.6.0",
+                "sha512": "576003239c1c058d111bbc36a93ea1d23caaa08d63759b8d8646c98ef754646e43874b1aaf8be89d3448a5fd0d82cb2a2581a3c75713670c929bb330d11158f0"
+              }
+            ]
+          }
+        },
+        {
+          "type": "files",
+          "mappings": [
+            {
+              "target": "C:/CageProof/input.txt",
+              "content": "Cage Wine Mono, Chocolatey and 7-Zip\nIndependent receipt payload: 26.6.0\n"
+            },
+            {
+              "target": "C:/CageProof/run.cmd",
+              "content": "@echo off\r\nif exist C:\\CageRuntimeMutation.txt exit /b 41\r\nreg query HKCU\\Software\\CageMonoResearch /v RuntimeMutation >NUL 2>&1 && exit /b 42\r\nreg query \"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\7-Zip\" /v DisplayVersion || exit /b 43\r\nreg query \"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\7-Zip\" /v DisplayVersion | findstr /c:\"26.06\" >NUL || exit /b 44\r\nif not exist \"C:\\Program Files\\7-Zip\\7z.exe\" exit /b 45\r\nif exist C:\\CageReceipts\\archive.7z exit /b 46\r\ncd /d C:\\CageProof || exit /b 47\r\n\"C:\\Program Files\\7-Zip\\7z.exe\" a -mtm=off -mta=off -mtc=off C:\\CageReceipts\\archive.7z input.txt || exit /b 48\r\n\"C:\\Program Files\\7-Zip\\7z.exe\" t C:\\CageReceipts\\archive.7z || exit /b 49\r\n>C:\\CageRuntimeMutation.txt echo DISPOSABLE\r\nreg add HKCU\\Software\\CageMonoResearch /v RuntimeMutation /t REG_SZ /d disposable /f >NUL || exit /b 50\r\necho CAGE_MONO_7ZIP_PASS\r\nexit /b 0\r\n"
+            }
+          ]
+        }
+      ],
+      "launch": {
+        "entrypoint": "C:/windows/System32/cmd.exe",
+        "args": [
+          "/d",
+          "/c",
+          "C:\\CageProof\\run.cmd"
+        ]
+      }
+    },
+    "receipt": {
+      "path": "C:/CageReceipts/archive.7z",
+      "sha256": "1297c9de820c8c5d5a072927db4f8d4d80fae41c3a5714dac0e7586fafd96fe0"
+    }
+  },
+  "jq": {
+    "recipe": {
+      "schemaVersion": "cage.app/v0",
+      "name": "mono-integration-jq",
+      "version": "1",
+      "build": {
+        "network": "bridge"
+      },
+      "modules": [
+        {
+          "type": "chocolatey",
+          "install": {
+            "packages": [
+              {
+                "id": "jq",
+                "version": "1.8.1",
+                "sha512": "4a78075d5bcc06a2476d2b9bc4b0936040af8870317c0b50b37a7cde6adea215d017e506ae833a977496ee1f69b8f8066772bbcb789669679855116567a61662"
+              }
+            ]
+          }
+        },
+        {
+          "type": "files",
+          "mappings": [
+            {
+              "target": "C:/CageProof/input.txt",
+              "content": "{\"words\":[\"Mono\",\"Chocolatey\"],\"numbers\":[2,7,4]}\r\n"
+            },
+            {
+              "target": "C:/CageProof/run.cmd",
+              "content": "@echo off\r\nif exist \"C:\\Program Files\\7-Zip\\7z.exe\" exit /b 51\r\nreg query \"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\7-Zip\" >NUL 2>&1 && exit /b 52\r\nif exist C:\\CageRuntimeMutation.txt exit /b 53\r\nreg query HKCU\\Software\\CageMonoResearch /v RuntimeMutation >NUL 2>&1 && exit /b 54\r\nif not exist C:\\ProgramData\\chocolatey\\bin\\jq.exe exit /b 55\r\nC:\\ProgramData\\chocolatey\\bin\\jq.exe --version || exit /b 56\r\nC:\\ProgramData\\chocolatey\\bin\\jq.exe -b -c -f C:\\CageProof\\filter.jq C:\\CageProof\\input.txt >C:\\CageReceipts\\jq.json || exit /b 57\r\necho CAGE_MONO_JQ_PASS\r\nexit /b 0\r\n"
+            },
+            {
+              "target": "C:/CageProof/filter.jq",
+              "content": "{words: (.words|join(\" \")), sum: (.numbers|add)}\n"
+            }
+          ]
+        }
+      ],
+      "launch": {
+        "entrypoint": "C:/windows/System32/cmd.exe",
+        "args": [
+          "/d",
+          "/c",
+          "C:\\CageProof\\run.cmd"
+        ]
+      }
+    },
+    "receipt": {
+      "path": "C:/CageReceipts/jq.json",
+      "sha256": "b9de774bd2e729c5949e34d0bdc8de056d0f22c0e54559f14ae117d867196c72"
+    }
+  }
+}
