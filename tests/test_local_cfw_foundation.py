@@ -2,6 +2,8 @@ import hashlib
 import json
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -123,6 +125,76 @@ def test_failed_proofs_do_not_commit_a_cache_entry(tmp_path):
         cache.ensure(plan, tmp_path, build=unqualified)
     assert not (tmp_path / plan["constructionSha256"]).exists()
     assert not list(tmp_path.glob(".pending-*"))
+
+
+def test_waiting_foundation_writer_reuses_result_and_warm_readers_do_not_contend(tmp_path):
+    plan, observed = synthetic_plan()
+    key = plan["constructionSha256"]
+    started, release = Event(), Event()
+
+    def build(stage):
+        started.set()
+        assert release.wait(5)
+        synthetic_prefix(stage)
+        return observed, dict.fromkeys(plan["requiredProofs"], True), {}
+
+    def no_build(_stage):
+        pytest.fail("a second writer attempted to build the same foundation")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(cache.ensure, plan, tmp_path, build=build)
+        assert started.wait(5)
+        second = pool.submit(cache.ensure, plan, tmp_path, build=no_build, lock_timeout=5)
+        assert not (tmp_path / key).exists()
+        release.set()
+        profile, metrics = first.result(timeout=5)
+        assert metrics["status"] == "constructed"
+        assert second.result(timeout=5)[0] == profile
+        with build_lock(tmp_path / key):
+            futures = [pool.submit(cache.ensure, plan, tmp_path, build=no_build) for _ in range(2)]
+            assert all(future.result(timeout=5)[1]["status"] == "cache-hit" for future in futures)
+
+
+def test_a_killed_writer_releases_the_stable_lock_and_owned_stage_is_recovered(tmp_path):
+    plan, observed = synthetic_plan()
+    key = plan["constructionSha256"]
+    pending = tmp_path / f".pending-{key}"
+    process = subprocess.Popen(
+        [os.sys.executable, "-c", """
+from artifact.storage import build_lock
+from pathlib import Path
+import sys
+with build_lock(Path(sys.argv[1])):
+    Path(sys.argv[2]).mkdir()
+    print("ready", flush=True)
+    sys.stdin.read()
+""", str(tmp_path / key), str(pending)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert process.stdout.readline().strip() == "ready"
+    finally:
+        process.kill()
+        process.communicate(timeout=5)
+    recovered = []
+
+    def build(stage):
+        synthetic_prefix(stage)
+        return observed, dict.fromkeys(plan["requiredProofs"], True), {}
+
+    cache.ensure(plan, tmp_path, build=build, recover=recovered.append)
+    assert recovered == [pending]
+    assert not pending.exists()
+
+
+def test_incomplete_published_entry_is_retained_and_not_rebuilt(tmp_path):
+    plan, _ = synthetic_plan()
+    published = tmp_path / plan["constructionSha256"]
+    published.mkdir()
+    (published / "recovery-marker").touch()
+    with pytest.raises(FileNotFoundError):
+        cache.ensure(plan, tmp_path, build=lambda _: pytest.fail("incomplete cache was rewritten"))
+    assert (published / "recovery-marker").is_file()
 
 
 def test_missing_or_mismatched_authorization_fails_before_acquisition(tmp_path, monkeypatch):

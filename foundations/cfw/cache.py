@@ -24,6 +24,8 @@ MANIFEST = "cfw-runtime-manifest.json"
 EVIDENCE = "runtime.json"
 MOUNT = "/opt/cage-foundation"
 SHA256 = re.compile(r"[0-9a-f]{64}")
+READY_RECEIPTS = {"status.txt", "mono-installed.txt", "mono-payload.sha256", "shim-build.log",
+                  "shim-headless.log", "shim-uninstall.log"}
 
 
 def root_path(root: Path | str | None = None) -> Path:
@@ -38,7 +40,9 @@ def root_path(root: Path | str | None = None) -> Path:
 
 def asset(directory: Path, name: str) -> Path:
     path = real_path(directory / name)
-    if not stat.S_ISREG(path.stat().st_mode) or path.stat().st_nlink != 1:
+    info = path.stat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+            or info.st_mode & 0o022):
         raise ValueError(f"foundation asset is not a private regular file: {name}")
     return path
 
@@ -81,10 +85,29 @@ def read_verified(directory: Path, *, construction: dict | None = None, expected
     if (digest(path) != manifest["runtimeEvidence"]["sha256"] or archive.stat().st_size != manifest["archive"]["bytes"]
             or digest(archive) != manifest["archive"]["sha256"]):
         raise ValueError("cached foundation archive or evidence failed its checksum")
-    for name, expected in evidence.get("producerReceipts", {}).items():
+    receipts = evidence.get("producerReceipts", {})
+    if not isinstance(receipts, dict) or (profile.get("shimProvider") and not READY_RECEIPTS <= receipts.keys()):
+        raise ValueError("foundation producer receipts are incomplete")
+    for name, expected in receipts.items():
         if Path(name).name != name or digest(asset(directory / "receipts", name)) != expected:
             raise ValueError(f"foundation producer receipt failed its checksum: {name}")
     return profile
+
+
+def _sync_directory(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _sync_stage(output: Path) -> None:
+    for directory, _, names in os.walk(output, topdown=False):
+        for name in names:
+            with (Path(directory) / name).open("rb") as stream:
+                os.fsync(stream.fileno())
+        _sync_directory(Path(directory))
 
 
 def _portable_members(prefix: Path, node: tarfile.TarInfo) -> tarfile.TarInfo | None:
@@ -176,7 +199,8 @@ def seal(output: Path, prefix: Path, construction: dict, observed: dict, proofs:
     return read_verified(output, construction=construction)
 
 
-def ensure(plan: dict, root: Path, *, build, recover=None, contract: dict | None = None) -> tuple[dict, dict]:
+def ensure(plan: dict, root: Path, *, build, recover=None, contract: dict | None = None,
+           lock_timeout: float = 0) -> tuple[dict, dict]:
     key = plan["constructionSha256"]
     if not SHA256.fullmatch(key):
         raise ValueError("invalid foundation construction key")
@@ -187,10 +211,18 @@ def ensure(plan: dict, root: Path, *, build, recover=None, contract: dict | None
     stage = real_path(root / f".pending-{key}")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     started = time.monotonic()
-    with build_lock(destination):
+    # Published entries are immutable; never serialize independent readers or
+    # permit a writer to replace a sealed (including a suspect) entry.
+    if destination.exists():
+        profile = read_verified(destination, construction=construction)
+        return profile, {"status": "cache-hit", "verificationSeconds": round(time.monotonic() - started, 3)}
+    with build_lock(destination, wait_seconds=lock_timeout):
+        lock_seconds = round(time.monotonic() - started, 3)
         if destination.exists():
+            verification = time.monotonic()
             profile = read_verified(destination, construction=construction)
-            return profile, {"status": "cache-hit", "verificationSeconds": round(time.monotonic() - started, 3)}
+            return profile, {"status": "cache-hit", "cacheLockSeconds": lock_seconds,
+                             "verificationSeconds": round(time.monotonic() - verification, 3)}
         if stage.exists():
             # This name is reserved to a prior interrupted build under the same adjacent lock.
             if not stage.is_dir() or stage.stat().st_uid != os.getuid():
@@ -202,12 +234,17 @@ def ensure(plan: dict, root: Path, *, build, recover=None, contract: dict | None
         try:
             observed, proofs, metrics = build(stage)
             output = stage / key
+            sealing = time.monotonic()
             profile = seal(output, stage / "prefix", construction, observed, proofs, metrics, contract)
+            _sync_stage(output)
             os.replace(output, destination)
+            _sync_directory(root)
+            promotion_seconds = round(time.monotonic() - sealing, 3)
         finally:
             if not (stage / "producer-container").exists():
                 shutil.rmtree(stage)
         return profile, {"status": "constructed", "constructionSeconds": round(time.monotonic() - started, 3),
+                         "cacheLockSeconds": lock_seconds, "sealAndPromoteSeconds": promotion_seconds,
                          **json.loads(asset(destination, "metrics.json").read_bytes())}
 
 

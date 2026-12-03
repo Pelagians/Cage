@@ -68,6 +68,7 @@ def bind(manifest, plan: dict, *, root: Path | None, authorization: Path | None,
                                                  offline=offline, timeout=timeout)
         profile, metrics = cache.ensure(
             plan, cache.root_path(root), recover=producer.recover, build=build, contract=contract,
+            lock_timeout=timeout if plan["implementation"] == OPEN_MONO_IMPLEMENTATION else 0,
         )
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         raise ManifestError(f"Local CFW foundation {plan['constructionSha256']}: {error}") from error
