@@ -42,11 +42,6 @@ on:
         required: false
         default: false
         type: boolean
-      qualify_mono:
-        description: Run pinned local-only Mono qualification on the private worker
-        required: false
-        default: false
-        type: boolean
       candidate_provider:
         description: Catalog provider to publish under an immutable candidate tag
         required: false
@@ -93,80 +88,6 @@ jobs:
           name: cfw-construction-definitions
           path: ${{ runner.temp }}/cfw-constructions.json
           if-no-files-found: error
-
-  local-mono-definitions:
-    if: github.event_name == 'schedule' || inputs.qualify_upstream || inputs.qualify_cfw_staging || inputs.qualify_mono
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Record independently keyed Mono construction candidates
-        env:
-          INCLUDE_EXPERIMENTAL: ${{ inputs.include_experimental }}
-        run: |
-          set -euo pipefail
-          args=()
-          if [[ "$INCLUDE_EXPERIMENTAL" == true ]]; then args+=(--include-experimental); fi
-          python3 -m foundations.mono.qualification "${args[@]}" > "$RUNNER_TEMP/mono-constructions.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mono-construction-definitions
-          path: ${{ runner.temp }}/mono-constructions.json
-          if-no-files-found: error
-
-  qualify-local-mono:
-    # A dedicated worker must be explicitly enabled. Never execute PR code on it.
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      vars.CAGE_MONO_QUALIFICATION_ENABLED == 'true' &&
-      (github.event_name == 'schedule' || inputs.qualify_mono || github.event_name == 'push')
-    runs-on: [self-hosted, linux, x64, cage-mono-qualification]
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        family: ${{ fromJSON(inputs.include_experimental && '["wine","wine-development","soda","soda-experimental","wine-staging"]' || '["wine","wine-development","soda","wine-staging"]') }}
-    concurrency:
-      group: cage-local-mono-${{ matrix.family }}
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Qualify independently with no publication
-        env:
-          FAMILY: ${{ matrix.family }}
-          INCLUDE_EXPERIMENTAL: ${{ inputs.include_experimental }}
-          STATE: ${{ vars.CAGE_MONO_QUALIFICATION_STATE }}
-        run: |
-          set -euo pipefail
-          umask 077
-          test -n "$STATE"
-          test -d "$STATE/vendor"
-          mkdir -p "$STATE/proofs/$FAMILY"
-          scratch="$(mktemp -d "$RUNNER_TEMP/cage-mono.XXXXXX")"
-          python3 -m venv "$scratch/venv"
-          "$scratch/venv/bin/pip" install "$GITHUB_WORKSPACE"
-          export PATH="$scratch/venv/bin:$PATH"
-          export CAGE_INCLUDE_EXPERIMENTAL="$INCLUDE_EXPERIMENTAL"
-          digest="$(cage foundations --mono-foundation --include-experimental |
-            jq -er --arg family "$FAMILY" '.foundations[] | select(.target.family==$family) | .constructionSha256')"
-          selected="$STATE/proofs/$FAMILY/$digest"
-          export CAGE_MONO_PREVIOUS_PROOF="$selected"
-          attempt="$STATE/proofs/$FAMILY/$digest.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
-          cd "$scratch"
-          bash "$GITHUB_WORKSPACE/foundations/mono/qualify-apps.sh" \
-            "$FAMILY" "$attempt" "$STATE/cache" "$STATE/vendor"
-          if test -s "$attempt/local-qualification.json"; then
-            # Keep all attempts and preserve the paths embedded in their evidence.
-            ln -s "$(basename "$attempt")" "$selected.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT.link"
-            mv -Tf "$selected.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT.link" "$selected"
-          fi
-          if test -s "$selected/local-qualification.json"; then
-            cat "$selected/local-qualification.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
 
   discover:
     if: github.event_name == 'schedule' || inputs.qualify_upstream

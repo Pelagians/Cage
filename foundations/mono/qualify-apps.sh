@@ -7,6 +7,11 @@ output="${2:?new evidence directory}"
 cache="${3:?private foundation cache}"
 vendor="${4:?verified input directory}"
 previous="${CAGE_MONO_PREVIOUS_PROOF:-}"
+build_timeout="${CAGE_MONO_BUILD_TIMEOUT:-480}"
+launch_timeout="${CAGE_MONO_LAUNCH_TIMEOUT:-180}"
+[[ "$build_timeout" =~ ^[1-9][0-9]{0,3}$ && "$launch_timeout" =~ ^[1-9][0-9]{0,3}$ ]]
+acquisition=(--foundation-offline)
+[[ "${CAGE_MONO_ACQUIRE:-false}" != true ]] || acquisition=()
 if [[ "$family" == soda-experimental && "${CAGE_INCLUDE_EXPERIMENTAL:-}" != true ]]; then
     echo 'Experimental requires CAGE_INCLUDE_EXPERIMENTAL=true' >&2
     exit 64
@@ -40,10 +45,7 @@ PY
 key="$(jq -er --arg family "$family" '.foundations[] | select(.target.family==$family) | .constructionSha256' \
     "$output/constructions.json")"
 if [[ -n "$previous" && -d "$previous" ]] &&
-    jq -e --arg key "$key" --arg family "$family" \
-        '.family==$family and .constructionSha256==$key and .publicWorkloads=="PASS"' \
-        "$previous/local-qualification.json" >/dev/null &&
-    (cd "$previous" && sha256sum --strict --status -c receipt-files.sha256); then
+    python3 -m foundations.mono.qualification_receipts check "$previous" "$family" "$key"; then
     jq -n --arg key "$key" '{constructionSha256:$key, status:"unchanged-qualified-inputs"}' \
         > "$output/selection.json"
     exit 0
@@ -51,13 +53,14 @@ fi
 for app in 7zip jq; do
     /usr/bin/time -f '%e elapsed / %x exit' -o "$output/$app.time" \
         cage build "$output/$app.json" --mono-foundation --engine podman \
-        --foundation-offline --foundation-inputs "$vendor" --foundation-cache-dir "$cache" \
-        --build-timeout 480 --output "$output/bundles" > "$output/$app.build.json" 2> "$output/$app.build.log"
+        "${acquisition[@]}" --foundation-inputs "$vendor" --foundation-cache-dir "$cache" \
+        --build-timeout "$build_timeout" --output "$output/bundles" > "$output/$app.build.json" 2> "$output/$app.build.log"
     bundle="$(jq -er '.bundle | select(. != "")' "$output/$app.build.json")"
+    cp "$bundle/metadata/chocolatey-package-evidence.json" "$output/$app.package.json"
     mapfile -t receipt < "$output/$app.receipt"
     for trial in 1 2; do
         directory="$output/$app-run-$trial"
-        cage run "$bundle" --engine podman --network none --graphics headless --bounded --timeout 180 \
+        cage run "$bundle" --engine podman --network none --graphics headless --bounded --timeout "$launch_timeout" \
             --receipt "${receipt[0]}" --receipt-sha256 "${receipt[1]}" --receipt-output "$directory" \
             > "$directory.json" 2> "$directory.log"
         jq -e '.success and .receipt.independentlyVerified and
@@ -79,5 +82,4 @@ test ! -e "$seven_zip/prefix/drive_c/ProgramData/chocolatey/lib/jq"
 test ! -e "$jq_app/prefix/drive_c/ProgramData/chocolatey/lib/7zip.install"
 jq -n --arg family "$family" --arg key "$(jq -r .constructionSha256 "$seven_zip/metadata/cfw-runtime-manifest.json")" \
     '{family:$family, constructionSha256:$key, publicWorkloads:"PASS"}' > "$output/local-qualification.json"
-(cd "$output" && sha256sum local-qualification.json 7zip.build.json jq.build.json \
-    {7zip-run-1,7zip-run-2,jq-run-1,jq-run-2}/{receipt.json,data.bin} > receipt-files.sha256)
+python3 -m foundations.mono.qualification_receipts write "$output"

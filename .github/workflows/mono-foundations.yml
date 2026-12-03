@@ -1,0 +1,85 @@
+name: Qualify Cage Mono foundations
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'foundations/**'
+      - 'core/**'
+      - 'artifact/storage.py'
+      - 'builder/**'
+      - 'cage/**'
+      - 'runtime/**'
+      - 'pyproject.toml'
+      - 'tests/qualify-mono-lifecycle.sh'
+      - '.github/workflows/mono-foundations.yml'
+  schedule:
+    - cron: '19 7 * * *'
+  workflow_dispatch:
+    inputs:
+      include_experimental:
+        description: Include Soda Experimental
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cage-local-mono-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    # The private worker is opt-in, and never runs pull request code.
+    if: github.ref == 'refs/heads/main' && vars.CAGE_MONO_QUALIFICATION_ENABLED == 'true'
+    runs-on: [self-hosted, linux, x64, cage-mono-qualification]
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        family: ${{ fromJSON(inputs.include_experimental && '["wine","wine-staging","wine-development","soda","soda-experimental"]' || '["wine","wine-staging","wine-development","soda"]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Qualify with installed Cage and retain receipts
+        env:
+          FAMILY: ${{ matrix.family }}
+          INCLUDE_EXPERIMENTAL: ${{ inputs.include_experimental }}
+          STATE: ${{ vars.CAGE_MONO_QUALIFICATION_STATE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$STATE"
+          test -d "$STATE/vendor"
+          mkdir -p "$STATE/proofs/$FAMILY"
+          scratch="$(mktemp -d "$RUNNER_TEMP/cage-mono.XXXXXX")"
+          python3 -m venv "$scratch/venv"
+          "$scratch/venv/bin/pip" install "$GITHUB_WORKSPACE"
+          export PATH="$scratch/venv/bin:$PATH"
+          export CAGE_INCLUDE_EXPERIMENTAL="$INCLUDE_EXPERIMENTAL"
+          digest="$(cage foundations --mono-foundation --include-experimental |
+            jq -er --arg family "$FAMILY" '.foundations[] | select(.target.family==$family) | .constructionSha256')"
+          selected="$STATE/proofs/$FAMILY/$digest"
+          lifecycle="$GITHUB_WORKSPACE/tests/qualify-mono-lifecycle.sh"
+          if bash "$lifecycle" "$selected" check; then
+            export CAGE_MONO_PREVIOUS_PROOF="$selected"
+          fi
+          attempt="$STATE/proofs/$FAMILY/$digest.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          cd "$scratch"
+          bash "$GITHUB_WORKSPACE/foundations/mono/qualify-apps.sh" \
+            "$FAMILY" "$attempt" "$STATE/cache" "$STATE/vendor"
+          if python3 -m foundations.mono.qualification_receipts check "$attempt" "$FAMILY" "$digest"; then
+            bash "$lifecycle" "$attempt"
+            ln -s "$(basename "$attempt")" "$selected.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT.link"
+            mv -Tf "$selected.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT.link" "$selected"
+          fi
+          if python3 -m foundations.mono.qualification_receipts check "$selected" "$FAMILY" "$digest" &&
+             bash "$lifecycle" "$selected" check; then
+            cat "$selected/local-qualification.json" >> "$GITHUB_STEP_SUMMARY"
+          else
+            exit 1
+          fi
