@@ -43,9 +43,17 @@ qualification claims. `cage plan RECIPE --mono-foundation` exposes the
 exact runner and complete input lock without contacting a registry.
 
 `foundations/mono/inputs.json`, `open-inputs.json` and `nuget-lock.json`
-bind the source, toolchain and dependencies. Prepare the following
-supplied inputs from the pinned upstream checkouts and verified official
-Chocolatey 2.7.4 nupkg:
+bind the source, toolchain and dependencies. From an installed wheel,
+prepare the filtered source and helper inputs:
+
+```sh
+python3 -m foundations.mono.prepare_inputs "$PWD/vendor"
+```
+
+The helper checks the exact fetched revisions, excludes the proprietary
+generator and its notice, and checks all three generated archives against
+the installed lock. `--vendor-package` uses an already acquired official
+package. The equivalent manual preparation is:
 
 ```sh
 mkdir -p vendor
@@ -61,19 +69,17 @@ python3 - /path/to/chocolatey.2.7.4.nupkg <<'PY'
 import hashlib
 import sys
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_STORED, ZipFile
 
 original = Path(sys.argv[1])
 if hashlib.sha256(original.read_bytes()).hexdigest() != \
         "aec2dbd6ce91b7378eb4a0c21524e748d30332ea856e898404999f77328bd504":
     raise SystemExit("Unexpected Chocolatey nupkg")
-with ZipFile(original) as src, ZipFile(
-    "vendor/chocolatey.2.7.4-scoop-helpers.zip", "w", ZIP_DEFLATED, compresslevel=6,
-) as dst:
+with ZipFile(original) as src, ZipFile("vendor/chocolatey.2.7.4-scoop-helpers.zip", "w") as dst:
     for member in src.infolist():
         if (member.filename.startswith("tools/chocolateyInstall/")
                 and not member.filename.casefold().endswith(("/shimgen.exe", "/shimgen.license.txt"))):
-            dst.writestr(member, src.read(member))
+            dst.writestr(member, src.read(member), compress_type=ZIP_STORED)
 PY
 cage build RECIPE --mono-foundation --foundation-inputs "$PWD/vendor" \
   --foundation-cache-dir /path/to/private/cache
