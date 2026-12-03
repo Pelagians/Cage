@@ -76,15 +76,18 @@ def _podman(*args: str, timeout: int = 45) -> str:
     return result.stdout
 
 
-def ensure_runner_image(target: dict, *, offline: bool) -> None:
+def ensure_runner_image(target: dict, *, offline: bool) -> dict:
+    started = time.monotonic()
     if _podman("info", "--format", "{{.Host.Security.Rootless}}").strip() != "true":
         raise ValueError("local CFW construction requires an isolated rootless Podman store")
     image = target["image"]
+    pulled = False
     if not offline:
         try:
             _podman("image", "inspect", image)
         except ValueError:
             _podman("pull", "--platform=linux/amd64", image, timeout=1200)
+            pulled = True
     inspected, = json.loads(_podman("image", "inspect", image))
     config = inspected["Config"]["Labels"]
     if (inspected["Digest"] != image.split("@")[1] or inspected["Id"].removeprefix("sha256:") != target["configId"][7:]
@@ -94,6 +97,8 @@ def ensure_runner_image(target: dict, *, offline: bool) -> None:
                 config.get("io.cage.runtime.candidate") != target["candidateId"]
                 or config.get("org.opencontainers.image.revision") != target["sourceRevision"]))):
         raise ValueError("loaded image differs from the exact foundation manifest, config or runtime labels")
+    return {"seconds": round(time.monotonic() - started, 3), "pulled": pulled,
+            "imageBytes": inspected.get("Size")}
 
 
 def recover(stage: Path) -> None:
@@ -117,7 +122,7 @@ def recover(stage: Path) -> None:
 
 
 def _run_owned(stage: Path, options: tuple[str, ...], image: str, *command: str,
-               timeout: int = 180, private_display: bool = True) -> str:
+               timeout: int = 180, private_display: bool = True, metrics: dict | None = None) -> str:
     container = "cage-local-cfw-" + uuid.uuid4().hex
     owner = hashlib.sha256(os.fsencode(stage)).hexdigest()
     marker = stage / "producer-container"
@@ -130,12 +135,56 @@ done
 xvfb-run -a -s '-screen 0 1024x768x24 -nolisten tcp' /bin/bash -ec 'xset q >/dev/null; exec "$@"' cage-probe "$@"
 exit "$?"
 """
+    lifecycle = ("run", "--name", container, "--label", f"io.cage.foundation.workdir={owner}", *options)
+    if metrics is not None:
+        probe = r'''
+printf 'CAGE-PRODUCER-ENTRY %s\n' "$(date +%s%N)"
+if [[ "$1" == x11 ]]; then
+    shift
+    for tool in Xvfb xauth xvfb-run xset; do command -v "$tool" >/dev/null || exit 69; done
+    xvfb-run -a -s '-screen 0 1024x768x24 -nolisten tcp' /bin/bash -ec '
+        xset q >/dev/null
+        printf "CAGE-PRODUCER-DISPLAY %s\n" "$(date +%s%N)"
+        exec "$@"
+    ' cage-probe "$@"
+    exit "$?"
+fi
+shift
+exec "$@"
+'''
     try:
         entrypoint, arguments = ("/bin/bash", ("-ec", x11, "cage-foundation", *command)) if private_display else (
             command[0], command[1:])
-        return _podman("run", "--name", container, "--label", f"io.cage.foundation.workdir={owner}",
-                       *options, "--entrypoint", entrypoint, image, *arguments,
-                       timeout=timeout)
+        if metrics is None:
+            return _podman(*lifecycle, "--entrypoint", entrypoint, image, *arguments, timeout=timeout)
+        create_start = time.monotonic()
+        try:
+            container_id = _podman("create", *lifecycle[1:], "--entrypoint", "/bin/bash", image,
+                                   "-ec", probe, "cage-foundation", "x11" if private_display else "direct",
+                                   *command, timeout=min(timeout, 120)).strip()
+        except subprocess.TimeoutExpired as error:
+            raise ValueError(f"timed out creating the producer container for {command[0]}") from error
+        if not re.fullmatch(r"[0-9a-f]{64}", container_id):
+            raise ValueError("Podman did not return a producer container ID")
+        metrics["containerCreateSeconds"] = round(time.monotonic() - create_start, 3)
+        start = time.time_ns()
+        execution = time.monotonic()
+        try:
+            output = _podman("start", "--attach", container_id, timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            raise ValueError(f"producer stage timed out after {timeout}s: {' '.join(command)}") from error
+        metrics["containerExecutionSeconds"] = round(time.monotonic() - execution, 3)
+        entry, _, output = output.partition("\n")
+        if not entry.startswith("CAGE-PRODUCER-ENTRY "):
+            raise ValueError("producer container did not record entrypoint readiness")
+        entry_time = int(entry.split()[1])
+        metrics["containerStartSeconds"] = round((entry_time - start) / 1e9, 3)
+        if private_display:
+            display, _, output = output.partition("\n")
+            if not display.startswith("CAGE-PRODUCER-DISPLAY "):
+                raise ValueError("producer container did not record private display readiness")
+            metrics["displayReadySeconds"] = round((int(display.split()[1]) - entry_time) / 1e9, 3)
+        return output
     finally:
         recover(stage)
         marker.unlink()

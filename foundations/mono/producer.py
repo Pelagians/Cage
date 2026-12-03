@@ -129,9 +129,10 @@ def build_open_shim(stage: Path, definition: dict, *, timeout: int) -> Path:
     return work / "shimgen.exe"
 
 
-def build_cli(stage: Path, *, offline: bool, timeout: int, shim: Path | None) -> Path:
+def build_cli(stage: Path, *, offline: bool, timeout: int, shim: Path | None, metrics: dict) -> Path:
     sdk = record("inputs.json")["sdk"]
     image = sdk["image"]
+    started = time.monotonic()
     try:
         inspected = _podman("image", "inspect", image)
     except ValueError:
@@ -143,6 +144,7 @@ def build_cli(stage: Path, *, offline: bool, timeout: int, shim: Path | None) ->
     if (item["Digest"] != image.split("@")[1] or item["Id"].removeprefix("sha256:") != sdk["config"]
             or (item["Os"], item["Architecture"]) != ("linux", "amd64")):
         raise ValueError("Chocolatey SDK does not match its immutable manifest and config")
+    metrics["sdkImageSeconds"] = round(time.monotonic() - started, 3)
     source = stage / "source"
     if (source / "lib/PowerShell").exists():
         raise ValueError("Chocolatey source archive includes the excluded legacy runtime directory")
@@ -188,7 +190,7 @@ dotnet restore "$project" --source /inputs --packages /tmp/packages -p:NuGetAudi
         "--volume", f"{stage / 'dependencies'}:/inputs:ro,z", "--workdir", "/source",
     )
     stdout = _run_owned(stage, options, image, "/bin/bash", "-ec", script, "compile", sdk["version"],
-                        timeout=timeout, private_display=False)
+                        timeout=timeout, private_display=False, metrics=metrics.setdefault("sdkContainer", {}))
     (stage / "notices/chocolatey-build.log").write_text(stdout)
     expected = record("nuget-lock.json")
     for project, projectspec in expected.items():
@@ -207,7 +209,7 @@ def build(stage: Path, definition: dict, *, inputs: Path | None, authorization: 
     if legacy:
         require_shimgen_authorization(authorization, definition["constructionSha256"])
     target = definition["target"]
-    ensure_runner_image(target, offline=offline)
+    stages = {"runnerImage": ensure_runner_image(target, offline=offline)}
     (stage / "home").mkdir()
     (stage / "notices").mkdir()
     shutil.copyfile(identity.ASSETS / "identity.py", stage / "identity.py")
@@ -217,18 +219,22 @@ def build(stage: Path, definition: dict, *, inputs: Path | None, authorization: 
         "--tmpfs", "/tmp:rw,exec,mode=1777", "--env", "HOME=/work/home", "--workdir", "/work",
         "--volume", f"{stage}:/work:Z",
     )
-    observed = json.loads(_run_owned(stage, common, target["image"], "/usr/bin/python3", "/work/identity.py"))
+    observed = json.loads(_run_owned(stage, common, target["image"], "/usr/bin/python3", "/work/identity.py",
+                                     metrics=stages.setdefault("runnerPreflight", {})))
     identity.verify_observation(definition, observed)
     metrics = acquire(stage, definition, inputs, offline=offline)
+    started = time.monotonic()
     for key, destination in (("source", "source"), ("powershell", "powershell"), ("chocolatey", "vendor-chocolatey")):
         extract_archive(stage / "dependencies" / definition["dependencies"][key]["filename"], stage / destination)
+    stages["inputExtractionSeconds"] = round(time.monotonic() - started, 3)
     started = time.monotonic()
     if not legacy:
         for tree in ("source", "vendor-chocolatey"):
             if any(path.name.casefold() in {"shimgen.exe", "shimgen.license.txt"} for path in (stage / tree).rglob("*")):
                 raise ValueError(f"{tree} contains an excluded ShimGen payload")
     shim = None if legacy else build_open_shim(stage, definition, timeout=timeout)
-    output = build_cli(stage, offline=offline, timeout=timeout, shim=shim)
+    stages["shimConstructionSeconds"] = round(time.monotonic() - started, 3)
+    output = build_cli(stage, offline=offline, timeout=timeout, shim=shim, metrics=stages)
     generator_digest = identity.digest(output / "tools/shimgen.exe")
     if legacy:
         if generator_digest != record("contract.json")["shimgenSha256"]:
@@ -250,14 +256,20 @@ def build(stage: Path, definition: dict, *, inputs: Path | None, authorization: 
         mono = definition["monoRuntime"]
     references = "matched" if legacy else definition["monoReferences"]
     _run_owned(stage, common, target["image"], "/bin/bash", "/work/provision.sh", references,
-               mono["method"], mono["version"], mono["path"], mono["sha256"], timeout=timeout)
+               mono["method"], mono["version"], mono["path"], mono["sha256"], timeout=timeout,
+               metrics=stages.setdefault("provisioningContainer", {}))
+    stages["prefixProvisioning"] = {
+        name: {"wallSeconds": int(wall) / 1e9, "cpuMicros": int(cpu), "containerPeakBytes": int(peak)}
+        for name, wall, cpu, peak in (line.split() for line in (stage / "provision-stages.tsv").read_text().splitlines())
+    }
     _run_owned(stage, common, target["image"], "/bin/bash", "/work/qualify.sh",
-               "legacy" if legacy else "scoop", timeout=timeout)
-    for name in ("wineboot.log", "provision.log", "qualification.log", "mono-payload.sha256", "mono-installed.txt"):
+               "legacy" if legacy else "scoop", timeout=timeout, metrics=stages.setdefault("qualificationContainer", {}))
+    for name in ("wineboot.log", "provision.log", "provision-stages.tsv", "wineserver-ready.log",
+                 "qualification.log", "mono-payload.sha256", "mono-installed.txt"):
         shutil.copyfile(stage / name, stage / "proofs" / name)
     shutil.copyfile(stage / "notices/chocolatey-build.log", stage / "proofs/chocolatey-build.log")
     if not legacy:
         shutil.copyfile(stage / "notices/shim-build.log", stage / "proofs/shim-build.log")
     return observed, {**json.loads((stage / "proofs.json").read_bytes()), "wineIdentity": True}, {
-        **metrics, "workloadSeconds": round(time.monotonic() - started, 3),
+        **metrics, "stages": stages, "workloadSeconds": round(time.monotonic() - started, 3),
     }
