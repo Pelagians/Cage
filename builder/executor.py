@@ -349,7 +349,7 @@ _ODATA_DATA_NS = "http://schemas.microsoft.com/ado/2007/08/dataservices"
 
 
 def _resolve_public_chocolatey_package_receipt(
-    source_url: str, package_id: str, version: str | None = None
+    source_url: str, package_id: str, version: str | None = None, *, fetch_bytes=None,
 ) -> dict[str, str] | None:
     if source_url != "https://community.chocolatey.org/api/v2/":
         return None
@@ -363,10 +363,13 @@ def _resolve_public_chocolatey_package_receipt(
             },
         )
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:
-                payload = response.read(2_000_000)
+            if fetch_bytes is None:
+                with urllib.request.urlopen(request, timeout=120) as response:
+                    payload = response.read(2_000_000)
+            else:
+                payload = fetch_bytes(request)
             return ET.fromstring(payload)
-        except (OSError, ET.ParseError, ValueError):
+        except (OSError, ET.ParseError, ValueError, subprocess.SubprocessError):
             return None
 
     if version is not None:
@@ -534,7 +537,7 @@ def _safe_package_tree(lib: Path, package_id: str) -> bool:
         return False
 
 
-def _write_host_chocolatey_package_evidence(manifest: Manifest, bundle_path: Path) -> bool:
+def _write_host_chocolatey_package_evidence(manifest: Manifest, bundle_path: Path, verified_inputs: dict | None = None) -> bool:
     modules = [module for module in manifest.modules if getattr(module, "type", None) == "chocolatey"]
     if not modules:
         return True
@@ -586,13 +589,15 @@ def _write_host_chocolatey_package_evidence(manifest: Manifest, bundle_path: Pat
                 return False
             if version is not None and item["version"] != version:
                 return False
-            receipt = _resolve_public_chocolatey_package_receipt(
-                source_url, package, item["version"]
-            )
-            authority = "host-resolved-public-feed-receipt"
-            if receipt is None and checksum is not None and source_url != "https://community.chocolatey.org/api/v2/":
-                receipt = {"version": version, "packageHashAlgorithm": "SHA512", "packageHash": checksum}
-                authority = "recipe-pinned-sha512"
+            if verified_inputs is not None:
+                acquired = verified_inputs["packages"][package]
+                receipt, authority = acquired["receipt"], acquired["authority"]
+            else:
+                receipt = _resolve_public_chocolatey_package_receipt(source_url, package, item["version"])
+                authority = "host-resolved-public-feed-receipt"
+                if receipt is None and checksum is not None and source_url != "https://community.chocolatey.org/api/v2/":
+                    receipt = {"version": version, "packageHashAlgorithm": "SHA512", "packageHash": checksum}
+                    authority = "recipe-pinned-sha512"
             if receipt is None:
                 return False
             if checksum is not None and receipt["packageHash"] != checksum:
@@ -616,6 +621,8 @@ def _write_host_chocolatey_package_evidence(manifest: Manifest, bundle_path: Pat
             item["authority"] = authority
             if version is not None:
                 item["requestedVersion"] = version
+            if verified_inputs is not None:
+                item["verifiedBeforeExecution"] = True
         authorities = {item["authority"] for item in evidence["requested"]}
         evidence["authority"] = next(iter(authorities)) if len(authorities) == 1 else "per-package"
         if output.is_symlink() or _has_symlink_component(output.parent, bundle_path):
@@ -651,6 +658,7 @@ def execute_inside_container(
     foundation_cache_dir: Path | str | None = None,
     foundation_offline: bool = False,
     foundation_authorization: Path | None = None,
+    verified_chocolatey_inputs: bool = False,
 ) -> BuildResult:
     """Run the Cage build inside the runtime provider's Docker/Podman container.
 
@@ -664,6 +672,7 @@ def execute_inside_container(
         runner_cache_dir: Optional runner cache root for runtime.runner archives.
         module_cache_dir: Optional cache root for module payload archives.
         stop_before: Unsupported historical phase boundary; rejected explicitly.
+        verified_chocolatey_inputs: Verify exact nupkgs and stage a read-only feed before execution.
 
     Returns:
         BuildResult with success/failure and metadata.
@@ -861,13 +870,34 @@ def execute_inside_container(
     log_lines.append("")
 
     cancellation = None
+    verified_inputs = None
     try:
         for line in log_lines:
             print(line, file=sys.stderr, flush=True)
         with tempfile.TemporaryDirectory(prefix="cage-build-") as temporary:
             cidfile = Path(temporary) / "container-id"
+            build_cmd = cmd[:-1]
+            if verified_chocolatey_inputs:
+                from builder.chocolatey_inputs import MOUNT, acquire
+
+                feed = Path(temporary) / "feed"
+                try:
+                    verified_inputs = acquire(manifest, feed, _resolve_public_chocolatey_package_receipt,
+                                              timeout=min(timeout, 120))
+                except (OSError, ValueError) as exc:
+                    error = f"Chocolatey package acquisition failed before build execution: {exc}"
+                    update_bundle_execution_metadata(bundle_path, state="build-failed", runnable=False,
+                                                     materialized_prefix=False, error=error, log_excerpt=error)
+                    (bundle_path / "logs/build.log").write_text(error + "\n", encoding="utf-8")
+                    return BuildResult(success=False, bundle_path=str(host_bundle),
+                                       runtime_provider=manifest.runtime.provider, runtime_version=manifest.runtime.version,
+                                       image_ref=img, engine=engine, error=error, exit_code=1)
+                (bundle_path / "metadata/chocolatey-verified-inputs.json").write_text(
+                    json.dumps(verified_inputs, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                build_cmd = [*build_cmd, "-v", _volume_mount(feed, MOUNT, engine=engine, read_only=True),
+                             "-e", f"CAGE_CHOCOLATEY_VERIFIED_FEED={MOUNT}"]
             try:
-                result = _run_container_command([*cmd[:-1], "--cidfile", str(cidfile), cmd[-1]], timeout=timeout)
+                result = _run_container_command([*build_cmd, "--cidfile", str(cidfile), cmd[-1]], timeout=timeout)
             except (subprocess.TimeoutExpired, KeyboardInterrupt):
                 cancellation = cancel_container(engine, cidfile)
                 raise
@@ -901,8 +931,10 @@ def execute_inside_container(
                      else f"build task exited with code {task_exit_code}")
             materialized_prefix = False
         else:
-            host_evidence_ok = (task_exit_code is None
-                                or _write_host_chocolatey_package_evidence(manifest, bundle_path))
+            host_evidence_ok = (task_exit_code is None or
+                                (_write_host_chocolatey_package_evidence(manifest, bundle_path, verified_inputs)
+                                 if verified_inputs is not None
+                                 else _write_host_chocolatey_package_evidence(manifest, bundle_path)))
             prefix_verification = verify_prefix_materialization(bundle_path)
             checks = list(prefix_verification.get("checks") or [])
             has_default_launch = manifest.launch is not None

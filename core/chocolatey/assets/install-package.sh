@@ -47,11 +47,20 @@ unset LD_PRELOAD
 
 set +e
 if {{EXACT_INSTALL}}; then
-  install_packages() {
+  install_packages() (
     {{CHOCOLATEY_IDENTITY_CHECK}}
+    if [[ -n "${CAGE_CHOCOLATEY_VERIFIED_FEED:-}" ]]; then
+      drive="$wine_prefix/dosdevices/q:"
+      test ! -e "$drive" && test ! -L "$drive" && test ! -e "$drive:" && test ! -L "$drive:" || exit 78
+      ln -s -- "$CAGE_CHOCOLATEY_VERIFIED_FEED" "$drive" || exit "$?"
+      trap 'unlink -- "$drive"' EXIT
+      timeout "${CAGE_CHOCOLATEY_INSTALL_TIMEOUT:-1800s}" "${choco_launcher[@]}" install \
+        "$@" -y --use-system-powershell -s 'Q:\' "${unofficial[@]}"
+      exit "$?"
+    fi
     timeout "${CAGE_CHOCOLATEY_INSTALL_TIMEOUT:-1800s}" "${choco_launcher[@]}" install \
       "$@" -y --use-system-powershell{{SOURCE_ARG}} "${unofficial[@]}"
-  }
+  )
   install_rc=0
   while true; do
 {{EXACT_INSTALL_COMMANDS}}

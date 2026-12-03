@@ -67,7 +67,7 @@ def plan(definition: dict, *, legacy: bool = False, references: str = "none") ->
         sources["consumer/" + name] = asset_sha256(name)
     for package, members in {
         "artifact": ("storage.py",),
-        "builder": ("executor.py", "pipeline.py"),
+        "builder": ("chocolatey_inputs.py", "executor.py", "pipeline.py"),
         "core": ("media.py", "wine_prefix.py"),
         "core.modules": ("chocolatey.py",),
         "runtime": ("launcher.py", "providers.py", "receipts.py"),

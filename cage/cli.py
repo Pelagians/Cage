@@ -233,13 +233,14 @@ def cmd_build(args):
 
     construction = select(manifest, force=getattr(args, "local_foundation", False),
                           mono=getattr(args, "mono_foundation", False))
+    verified_inputs = getattr(args, "verified_chocolatey_inputs", False)
     if getattr(args, "target", "container") in {"flatpak", "appimage"}:
         from artifact.desktop import validate_desktop_recipe
         from builder.flatpak import build_flatpak_bundle
         if any(getattr(args, name, None) for name in (
             "engine", "runtime_image", "image_tag", "runner_cache_dir", "module_cache_dir", "requalify_cfw_runtime",
             "local_foundation", "mono_foundation", "foundation_inputs", "foundation_authorization",
-            "foundation_cache_dir", "foundation_offline"
+            "foundation_cache_dir", "foundation_offline", "verified_chocolatey_inputs",
         )):
             raise DesktopError("container runtime/cache options do not apply to desktop build targets")
         if construction:
@@ -253,6 +254,13 @@ def cmd_build(args):
                         timeout=min(args.build_timeout, 900))
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
+    if verified_inputs:
+        from builder.chocolatey_inputs import requests_for
+
+        try:
+            requests_for(manifest)
+        except ValueError as error:
+            raise ManifestError(str(error)) from error
     workspace = Path(args.workspace).resolve() if args.workspace else Path.cwd().resolve()
     foundation_metrics = None
     if construction:
@@ -262,6 +270,7 @@ def cmd_build(args):
             raise ManifestError("local CFW construction requires rootless Podman and its exact runner")
         if args.dry_run:
             print(json.dumps({"dryRun": True, "foundationConstruction": construction,
+                              **({"verifiedChocolateyInputs": True} if verified_inputs else {}),
                               "applicationBuild": "after foundation verification"}, indent=2, sort_keys=True))
             return 0
         from artifact.bundle import bundle_path_for
@@ -343,6 +352,7 @@ def cmd_build(args):
             "ociImage": oci["outputTag"],
             "ociMapping": oci,
             "status": "dry-run — no Wine commands executed",
+            **({"verifiedChocolateyInputs": True} if verified_inputs else {}),
         }
         print(json.dumps(result, indent=2))
         return 0
@@ -358,6 +368,8 @@ def cmd_build(args):
                               "foundation_offline": getattr(args, "foundation_offline", False)}
     if getattr(args, "foundation_authorization", None) is not None:
         foundation_options["foundation_authorization"] = args.foundation_authorization
+    if verified_inputs:
+        foundation_options["verified_chocolatey_inputs"] = True
     build_result = execute_inside_container(
         manifest,
         bundle_path,
@@ -939,6 +951,8 @@ def build_parser():
                     help="Test a prepared CFW prefix against an explicit universal candidate image")
     p.add_argument("--local-foundation", action="store_true", help="Construct locally instead of selecting the legacy Wine 11.0 profile")
     p.add_argument("--mono-foundation", action="store_true", help="Build or reuse the local Wine Mono Chocolatey foundation")
+    p.add_argument("--verified-chocolatey-inputs", action="store_true",
+                   help="Verify every exact nupkg before building and use a read-only local feed")
     p.add_argument("--foundation-cache-dir", type=Path, help="Private cache of verified local foundations")
     p.add_argument("--foundation-inputs", type=Path, help="Directory of original, hash-pinned vendor dependencies")
     p.add_argument("--foundation-authorization", type=Path, help="Local use authorization record for the exact construction")
