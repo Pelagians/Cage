@@ -266,19 +266,6 @@ jobs:
             "$candidate/qualification.json" >/dev/null; then
             echo 'passed=true' >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/upload-artifact@v4
-        if: steps.cfw.outputs.passed == 'true'
-        with:
-          name: cfw-consumer-verified-foundation-${{ matrix.family }}
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/candidate/evidence/cfw-producer/cfw-runtime-prefix.tar.gz
-            ${{ runner.temp }}/candidate/evidence/cfw-producer/cfw-runtime-prefix.tar.gz.sha256
-            ${{ runner.temp }}/candidate/evidence/cfw-producer/cfw-runtime-manifest.json
-            ${{ runner.temp }}/candidate/evidence/cfw-producer/runtime.json
-            ${{ runner.temp }}/candidate/evidence/cfw-receipt/receipt.json
       - name: Observe hosted graphics phases independently
         if: steps.preflight.outputs.ready == 'true'
         run: |
@@ -530,18 +517,6 @@ jobs:
           python3 -m runtime.release_report markdown "$candidate/qualification.json" > "$candidate/qualification.md"
           jq -e '.capabilities.cfw.status == "PASS" and .capabilities.cfwApplication.status == "PASS"' \
             "$candidate/qualification.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cfw-consumer-verified-foundation-wine-staging
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/staging/evidence/cfw-producer/cfw-runtime-prefix.tar.gz
-            ${{ runner.temp }}/staging/evidence/cfw-producer/cfw-runtime-prefix.tar.gz.sha256
-            ${{ runner.temp }}/staging/evidence/cfw-producer/cfw-runtime-manifest.json
-            ${{ runner.temp }}/staging/evidence/cfw-producer/runtime.json
-            ${{ runner.temp }}/staging/evidence/cfw-receipt/receipt.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
