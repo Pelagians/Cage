@@ -45,18 +45,24 @@ PY
 key="$(jq -er --arg family "$family" '.foundations[] | select(.target.family==$family) | .constructionSha256' \
     "$output/constructions.json")"
 if [[ -n "$previous" && -d "$previous" ]] &&
-    python3 -m foundations.mono.qualification_receipts check "$previous" "$family" "$key"; then
+    python3 -m foundations.mono.qualification_receipts check "$previous" "$family" "$key" &&
+    python3 -m foundations.mono.qualification_receipts check-producer \
+        "$output/constructions.json" "$cache" "$previous" "$family" "$key"; then
     jq -n --arg key "$key" '{constructionSha256:$key, status:"unchanged-qualified-inputs"}' \
         > "$output/selection.json"
     exit 0
 fi
 for app in 7zip jq; do
     /usr/bin/time -f '%e elapsed / %x exit' -o "$output/$app.time" \
-        cage build "$output/$app.json" --mono-foundation --engine podman \
+        cage build "$output/$app.json" --mono-foundation --verified-chocolatey-inputs --engine podman \
         "${acquisition[@]}" --foundation-inputs "$vendor" --foundation-cache-dir "$cache" \
         --build-timeout "$build_timeout" --output "$output/bundles" > "$output/$app.build.json" 2> "$output/$app.build.log"
     bundle="$(jq -er '.bundle | select(. != "")' "$output/$app.build.json")"
+    cp "$bundle/metadata/cfw-runtime-manifest.json" "$output/$app.foundation.json"
     cp "$bundle/metadata/chocolatey-package-evidence.json" "$output/$app.package.json"
+    jq -e '.status == "passed" and (.requested | length > 0 and all(.[]; .verifiedBeforeExecution == true))' \
+        "$output/$app.package.json" >/dev/null
+    cp "$bundle/metadata/chocolatey-verified-inputs.json" "$output/$app.inputs.json"
     mapfile -t receipt < "$output/$app.receipt"
     for trial in 1 2; do
         directory="$output/$app-run-$trial"
@@ -78,8 +84,10 @@ jq -e '.foundation.status == "cache-hit"' "$output/jq.build.json" >/dev/null
 seven_zip="$(jq -er .bundle "$output/7zip.build.json")"
 jq_app="$(jq -er .bundle "$output/jq.build.json")"
 cmp "$seven_zip/metadata/cfw-runtime-manifest.json" "$jq_app/metadata/cfw-runtime-manifest.json"
+python3 -m foundations.mono.qualification_receipts check-producer \
+    "$output/constructions.json" "$cache" "$output" "$family" "$key"
 test ! -e "$seven_zip/prefix/drive_c/ProgramData/chocolatey/lib/jq"
 test ! -e "$jq_app/prefix/drive_c/ProgramData/chocolatey/lib/7zip.install"
-jq -n --arg family "$family" --arg key "$(jq -r .constructionSha256 "$seven_zip/metadata/cfw-runtime-manifest.json")" \
+jq -n --arg family "$family" --arg key "$key" \
     '{family:$family, constructionSha256:$key, publicWorkloads:"PASS"}' > "$output/local-qualification.json"
 python3 -m foundations.mono.qualification_receipts write "$output"

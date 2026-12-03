@@ -13,6 +13,11 @@
           "install": {
             "packages": [
               {
+                "id": "chocolatey-core.extension",
+                "version": "1.3.3",
+                "sha512": "4fc5e2bc666330cdeeddc46423ada4bc67fea23afd61fc9dfb18d9df0ef6846413d61230422c6412d3daaec56e263807b6e539e69141899b4fa04ee3c3c0c590"
+              },
+              {
                 "id": "7zip.install",
                 "version": "26.6.0",
                 "sha512": "576003239c1c058d111bbc36a93ea1d23caaa08d63759b8d8646c98ef754646e43874b1aaf8be89d3448a5fd0d82cb2a2581a3c75713670c929bb330d11158f0"

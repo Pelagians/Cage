@@ -34,6 +34,24 @@ Use separate IDs across ordered Chocolatey modules. Versioned entries
 execute in recipe order; an ID-only module keeps its existing grouped
 install. A failed install or receipt prevents application registration.
 
+For pre-execution verification, add `--verified-chocolatey-inputs` to the
+container build. Declare an exact version for every package, including
+transitive dependencies, and use the same HTTPS v2 feed throughout the
+recipe. Cage resolves the public feed receipt, compares any recipe SHA-512,
+then downloads and checks each nupkg and its embedded ID and version before
+starting the application container. Custom feeds require a recipe SHA-512
+for each package. Keep recipe hashes to bind future builds to the same
+bytes independently of the public feed's current metadata.
+
+Cage records nuspec dependency ranges and rejects missing declarations.
+Chocolatey handles version ranges, framework selection, dependency
+ordering, and package validation against the read-only staged feed. The
+bundle records acquisition in `metadata/chocolatey-verified-inputs.json`
+and still checks the installed files and exact inventory. This does not
+verify network downloads made by installer scripts: for example jq's nupkg
+requires the checksummed external executable even when the nupkg is served
+locally. `--foundation-offline` governs the separate foundation producer.
+
 ## Build inputs and reproducibility
 
 List the supported construction **candidates** with
@@ -123,17 +141,24 @@ Chocolatey global level.
 The runtime workflow can run the Mono qualification lane on a dedicated
 private worker after a maintainer explicitly configures
 `CAGE_MONO_QUALIFICATION_ENABLED` and `CAGE_MONO_QUALIFICATION_STATE`.
-Restrict the worker group to trusted workflows. The worker needs isolated
+Restrict the `cage-mono-qualification` group to this repository and
+workflow on `main`, and protect the `mono-authorized-qualification`
+environment. The worker needs isolated
 rootless Podman, the digest-pinned OCI images (including the SDK), Python,
-`jq`, `7zz`, and a private state directory with the locked inputs under
-`vendor/`.
+`curl`, `jq`, `7zz`, and a mode-0700 state directory with the locked inputs
+under `vendor/` and an offline build/install wheelhouse under `wheelhouse/`.
 Private runner archives may be imported into that store
 beforehand; no aliases substitute for missing manifests.
 
-The job uses installed Cage and the exact public 7-Zip and jq workloads.
+The job uses installed Cage and pre-execution verification for the exact
+public 7-Zip and jq workloads. Allow the worker to reach the Community feed
+and its HTTPS redirect endpoints plus the exact upstream installer downloads.
+The controlled producer and app receipt launches run separately with
+network disabled.
 It keeps previous successful proofs locally and skips an unchanged key
-only when its saved receipt files still verify. The construction key
-includes the consumer assets and the application proof fixtures. For
+only when the application and lifecycle receipts, sealed producer cache,
+and locally loaded carrier manifest and config still verify. The construction
+key includes the consumer assets and the application proof fixtures. For
 manual qualification, set `CAGE_INCLUDE_EXPERIMENTAL=true` to include
 Soda Experimental. An independent foundation job does not gate the
 plain OCI candidate jobs. The workflow reports compact results and does
