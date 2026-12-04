@@ -16,14 +16,15 @@ cd "$choco_working_directory"
 # Selkies desktop interposers are native Linux session concerns and include
 # 64-bit-only libraries that must not be inherited by Wine's 32-bit children.
 unset LD_PRELOAD
+{{CHOCOLATEY_IDENTITY_CHECK}}
 
 set +e
 test -f "$choco_exe"; canonical_choco_rc="$?"
-timeout --kill-after=15s "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-300s}" "${choco_launcher[@]}" --version > "$probe_dir/choco-version.log" 2>&1; choco_version_rc="$?"
+timeout --kill-after=15s "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-300s}" "${choco_launcher[@]}" --version "${unofficial[@]}" > "$probe_dir/choco-version.log" 2>&1; choco_version_rc="$?"
 timeout --kill-after=10s "${CAGE_CHOCOLATEY_VERIFY_SETTLE_TIMEOUT:-120s}" wineserver -w >> "$probe_dir/choco-version.log" 2>&1; choco_version_settle_rc="$?"
-timeout --kill-after=15s "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-300s}" wine cmd /c "\"$choco_exe_win\" --version" > "$probe_dir/choco-version-cmd.log" 2>&1; choco_version_cmd_rc="$?"
+timeout --kill-after=15s "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-300s}" wine cmd /c "\"$choco_exe_win\" --version ${unofficial[*]}" > "$probe_dir/choco-version-cmd.log" 2>&1; choco_version_cmd_rc="$?"
 timeout --kill-after=10s "${CAGE_CHOCOLATEY_VERIFY_SETTLE_TIMEOUT:-120s}" wineserver -w >> "$probe_dir/choco-version-cmd.log" 2>&1; choco_version_cmd_settle_rc="$?"
-timeout --kill-after=15s "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-300s}" "${choco_launcher[@]}" source list > "$probe_dir/choco-source-list.log" 2>&1; choco_source_rc="$?"
+timeout --kill-after=15s "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-300s}" "${choco_launcher[@]}" source list "${unofficial[@]}" > "$probe_dir/choco-source-list.log" 2>&1; choco_source_rc="$?"
 timeout --kill-after=10s "${CAGE_CHOCOLATEY_VERIFY_SETTLE_TIMEOUT:-120s}" wineserver -w >> "$probe_dir/choco-source-list.log" 2>&1; choco_source_settle_rc="$?"
 set -e
 

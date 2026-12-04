@@ -1,0 +1,43 @@
+{
+  "schemaVersion": "cage.cfw-dependencies/v1",
+  "versions": {"frameworkRelease": 528049, "dotnet": "10.0.11", "powershell": "7.6.5", "synchro": "4.2.0", "chocolatey": "2.7.4"},
+  "inputs": {
+    "framework": {
+      "filename": "ndp48-x86-x64-allos-enu.exe",
+      "sha256": "95889d6de3f2070c07790ad6cf2000d33d9a1bdfc6a381725ab82ab1c314fd53",
+      "origin": "https://download.visualstudio.microsoft.com/download/pr/7afca223-55d2-470a-8edc-6a1739ae3252/abd170b4b0ec15ad0222a809b761a036/ndp48-x86-x64-allos-enu.exe",
+      "license": "LicenseRef-Microsoft-NetFramework48",
+      "acquisition": "authorized-local"
+    },
+    "powershell": {
+      "filename": "PowerShell-7.6.5-win-x64.msi",
+      "sha256": "3a87c24e044ec792047d734c841917ee4323a535e25f645ae6c33141a35fca8d",
+      "origin": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.5/PowerShell-7.6.5-win-x64.msi",
+      "license": "MIT with separate bundled component terms"
+    },
+    "dotnet": {
+      "filename": "dotnet-runtime-10.0.11-win-x64.zip",
+      "sha256": "04da57a13b191005730dfead6eb0a530616f53ed7011b36885a291e1d94e84b6",
+      "origin": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.11/dotnet-runtime-10.0.11-win-x64.zip",
+      "license": ".NET runtime distribution, including separate third-party notices"
+    },
+    "synchro32": {
+      "filename": "powershell32.exe",
+      "sha256": "ca76d774273ffa37053545f8e4ad63c8914461828f1d1eef7a1915c9656fed4c",
+      "origin": "https://codeberg.org/Synchro/powershell-wrapper-for-wine/releases/download/v4.2.0/powershell32.exe",
+      "license": "GPL-2.0 (see upstream notices)"
+    },
+    "synchro64": {
+      "filename": "powershell64.exe",
+      "sha256": "b1d594bd44abc01007b9dd2adea5248f09906fa8d4c6cea7f36a4279e2de91e0",
+      "origin": "https://codeberg.org/Synchro/powershell-wrapper-for-wine/releases/download/v4.2.0/powershell64.exe",
+      "license": "GPL-2.0 (see upstream notices)"
+    },
+    "chocolatey": {
+      "filename": "chocolatey.2.7.4.nupkg",
+      "sha256": "aec2dbd6ce91b7378eb4a0c21524e748d30332ea856e898404999f77328bd504",
+      "origin": "https://community.chocolatey.org/api/v2/package/chocolatey/2.7.4",
+      "license": "Apache-2.0 with separate bundled component terms"
+    }
+  }
+}

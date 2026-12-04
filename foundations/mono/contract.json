@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "cage.mono-chocolatey-contract/v1",
+  "implementation": "cage.mono-chocolatey/v1",
+  "publication": "local-only",
+  "shimgenSha256": "ab4b626415b1eaa9eec94fca82a40bd882e7e9213191daf07c847bfa383686f7",
+  "requiredProofs": ["wineIdentity", "wineMono", "pwsh", "synchroX86", "synchroX64", "featurePolicy",
+                     "chocolateyLifecycle", "shimgen", "noNativeFramework"],
+  "interfaces": {
+    "environment": {"WINEDLLOVERRIDES": ""},
+    "chocolatey": {
+      "windowsPath": "C:\\ProgramData\\chocolatey\\choco.exe",
+      "prefixRelativePath": "drive_c/ProgramData/chocolatey/choco.exe",
+      "queryLauncher": "wine",
+      "packageLauncher": "wineconsole"
+    }
+  }
+}

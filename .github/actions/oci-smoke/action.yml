@@ -1,0 +1,68 @@
+name: Qualify exact runtime carrier
+description: Run the Labwc and rootless Wine carrier probes
+inputs:
+  image:
+    description: Exact image to probe
+    required: true
+  provider:
+    description: Catalog provider
+    required: true
+  version:
+    description: Catalog version
+    required: true
+runs:
+  using: composite
+  steps:
+  - name: Smoke actual Labwc environment import
+    shell: bash
+    env:
+      PROVIDER: ${{ inputs.provider }}
+      VERSION: ${{ inputs.version }}
+      IMAGE: ${{ inputs.image }}
+    run: |
+      set -Eeuo pipefail
+      output="$RUNNER_TEMP/cage-labwc-$PROVIDER-$VERSION"
+      mkdir -p "$output"
+      script='test "${CAGE_LABWC_SESSION_SENTINEL:-}" = actual-s6-environment && printf "%s\n" "$CAGE_LABWC_SESSION_SENTINEL" > /exports/labwc-environment-imported'
+      encoded="$(printf '%s' "$script" | base64 -w0)"
+      timeout 120 docker run --rm \
+        --shm-size 2g \
+        -e PUID="$(id -u)" \
+        -e PGID="$(id -g)" \
+        -e CAGE_SESSION_MODE=selkies \
+        -e CAGE_WINE_GRAPHICS=xwayland \
+        -e CAGE_LAUNCH_SCRIPT_B64="$encoded" \
+        -e CAGE_LABWC_SESSION_SENTINEL=actual-s6-environment \
+        -e CAGE_EXIT_WHEN_DONE=true \
+        -v "$output:/exports" \
+        "$IMAGE"
+      test "$(<"$output/labwc-environment-imported")" = actual-s6-environment
+
+  - name: Qualify Wine window, geometry and core behavior with rootless Podman
+    if: inputs.provider != 'umu-proton-ge'
+    shell: bash
+    env:
+      PROVIDER: ${{ inputs.provider }}
+      VERSION: ${{ inputs.version }}
+      IMAGE: ${{ inputs.image }}
+    run: |
+      set -euo pipefail
+      sudo apt-get update
+      sudo apt-get install --yes podman uidmap slirp4netns fuse-overlayfs
+      test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+      podman_tag="localhost/cage-shell-smoke:${GITHUB_RUN_ID}"
+      docker tag "$IMAGE" "$podman_tag"
+      docker save "$podman_tag" | podman load
+      CONTAINER_ENGINE=podman tests/smoke-shell-runtime.sh "$podman_tag"
+      if [[ $PROVIDER == wine && $VERSION == 11.0 ]]; then
+        # A Docker archive can leave multiple manifest digests for one local
+        # tag. Bind the ordered proof to the imported image's config ID.
+        identities=$(podman image inspect --format '{{.Id}} {{json .RepoDigests}}' "$podman_tag")
+        read -r podman_id repo_digests <<< "$identities"
+        podman_id="sha256:${podman_id#sha256:}"
+        [[ "$podman_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+        printf 'Ordered runtime: config=%s repoDigests=%s\n' "$podman_id" "$repo_digests"
+        python3 -m pip install -e .
+        CONTAINER_ENGINE=podman tests/smoke-ordered-runtime.sh "$podman_id"
+        CONTAINER_ENGINE=podman bash tests/smoke-core-runtime.sh "$podman_tag"
+      fi

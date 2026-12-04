@@ -5,7 +5,6 @@ from dataclasses import dataclass
 import shlex
 
 from core.build_step import BuildStep
-from core.sources import container_source_path
 from .base import ModuleBase
 from .paths import build_input_path
 
@@ -34,12 +33,11 @@ class ExtractModule(ModuleBase):
         return result
 
     def build(self) -> list[BuildStep]:
-        source = build_input_path(self.source or "")
+        commands, source = build_input_path(self.source or "")
         kind = self.archive_format()
         backend = self.backend or ("python-zipfile" if kind == "zip" else "python-tarfile")
-        commands = []
         if self.sha256:
-            commands.append(f"echo {shlex.quote(self.sha256.lower() + '  ' + container_source_path(self.source or ''))} | sha256sum -c -")
+            commands.append(f"test \"$(sha256sum -- {source} | cut -d ' ' -f1)\" = {shlex.quote(self.sha256.lower())}")
         commands.append(f"python3 /opt/cage/build/media.py {source} {shlex.quote(self.target or '')} --max-bytes {self.max_bytes} --format {kind}"
                         + (f" --backend {backend}" if kind == "iso" else ""))
         return [BuildStep(commands, f"Extract {self.source} to {self.target}", kind="extract",

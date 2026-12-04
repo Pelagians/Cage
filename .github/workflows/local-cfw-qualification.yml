@@ -1,0 +1,134 @@
+name: Qualify Cage-owned CFW foundations
+
+on:
+  schedule:
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+    inputs:
+      include_experimental:
+        description: Also qualify the explicitly pinned Soda Experimental runner
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cage-local-cfw-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    # Never execute an arbitrary PR checkout on a worker that holds authorized media.
+    if: github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main' && vars.CAGE_CFW_PRIVATE_WORKERS == 'true'
+    runs-on:
+      group: cage-cfw-authorized
+      labels: [self-hosted, linux, x64]
+    environment: cfw-authorized-qualification
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        family: ${{ fromJSON(inputs.include_experimental && '["wine","wine-development","soda","soda-experimental","wine-staging"]' || '["wine","wine-development","soda","wine-staging"]') }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Cage and resolve the independent construction key
+        id: plan
+        env:
+          FAMILY: ${{ matrix.family }}
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "${RUNNER_TEMP}/local-cfw.XXXXXX")"
+          printf 'work=%s\n' "$work" >> "$GITHUB_OUTPUT"
+          python3 -m venv "$work/venv"
+          "$work/venv/bin/python" -m pip install .
+          (cd "$work" && venv/bin/cage foundations --include-experimental) > "$work/definitions.json"
+          key="$(jq -er --arg family "$FAMILY" '.foundations[] | select(.target.family == $family) | .constructionSha256' "$work/definitions.json")"
+          [[ "$key" =~ ^[0-9a-f]{64}$ ]]
+          qualification_key="$(
+            {
+              printf '%s\n' "$key"
+              git ls-tree -r "$GITHUB_SHA" -- artifact builder cage compat container core foundations runtime pyproject.toml \
+                tests/smoke-local-cfw.sh .github/workflows/local-cfw-qualification.yml
+            } | sha256sum | cut -d' ' -f1
+          )"
+          printf '%s\n' "$work/venv/bin" >> "$GITHUB_PATH"
+          printf 'key=%s\nqualification_key=%s\n' "$key" "$qualification_key" >> "$GITHUB_OUTPUT"
+      - name: Find a prior passing receipt for these exact inputs
+        id: prior
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAMILY: ${{ matrix.family }}
+          QUALIFICATION_KEY: ${{ steps.plan.outputs.qualification_key }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/Pelagians/Cage/actions/artifacts?name=cfw-local-pass-$QUALIFICATION_KEY"
+          runs="$(gh api --paginate "$endpoint" --jq '.artifacts[] |
+            select(.expired == false and .workflow_run.head_branch == "main" and
+              .workflow_run.repository_id == .workflow_run.head_repository_id) | .workflow_run.id')"
+          for run in $runs; do
+            if gh api "repos/Pelagians/Cage/actions/runs/$run" |
+                jq -e '.path == ".github/workflows/local-cfw-qualification.yml" and
+                       .head_repository.full_name == "Pelagians/Cage" and .head_branch == "main" and
+                       (.event == "schedule" or .event == "workflow_dispatch") and .status == "completed"' >/dev/null &&
+                gh api --paginate "repos/Pelagians/Cage/actions/runs/$run/jobs" --slurp |
+                jq -e --arg name "qualify ($FAMILY)" 'any(.[].jobs[]; .name == $name and .conclusion == "success")' >/dev/null; then
+              printf 'passed=true\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+      - name: Exercise installed Cage with locally approved originals
+        if: steps.prior.outputs.passed != 'true'
+        env:
+          INPUTS: ${{ vars.CAGE_CFW_AUTHORIZED_INPUTS_PATH }}
+          APPROVALS: ${{ vars.CAGE_CFW_AUTHORIZATION_RECORDS_PATH }}
+          CAGE_CFW_CARRIER_DIR: ${{ vars.CAGE_CFW_CARRIER_ARCHIVES_PATH }}
+          FAMILY: ${{ matrix.family }}
+          KEY: ${{ steps.plan.outputs.key }}
+          QUALIFICATION_KEY: ${{ steps.plan.outputs.qualification_key }}
+          REPORTS: ${{ steps.plan.outputs.work }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$INPUTS" || -z "$APPROVALS" || ! -f "$APPROVALS/$KEY.json" ]]; then
+            printf '### %s: blocked by missing local-use authorization\n' "$FAMILY" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          # A task-owned short runroot is required by Podman. The private store
+          # and prepared prefixes are never part of an Actions artifact or cache.
+          lab="$(mktemp -d /tmp/cf.XXXXXX)"
+          cleanup() {
+            if [[ -d "$lab/proof/graph" ]]; then
+              local remaining
+              remaining="$(podman --root "$lab/proof/graph" --runroot "$lab/proof/run" \
+                --storage-driver overlay ps -aq)" || return 1
+              if [[ -n "$remaining" ]]; then
+                printf 'Task store retained: active or stopped containers remain in %s\n' "$lab" >&2
+                return 1
+              fi
+            fi
+            podman unshare find "$lab" -xdev -depth -delete
+          }
+          trap cleanup EXIT
+          bash tests/smoke-local-cfw.sh "$FAMILY" "$INPUTS" "$APPROVALS/$KEY.json" "$lab/proof"
+          jq -e --arg key "$KEY" --arg qualification "$QUALIFICATION_KEY" \
+            'select(.constructionSha256 == $key and .producer == "PASS" and .consumer == "PASS") |
+             .qualificationSha256 = $qualification' "$lab/proof/qualification.json" > "$REPORTS/qualification.json"
+          cleanup
+          trap - EXIT
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.prior.outputs.passed != 'true'
+        with:
+          name: cfw-local-pass-${{ steps.plan.outputs.qualification_key }}
+          path: ${{ steps.plan.outputs.work }}/qualification.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Remove the temporary Cage installation and receipt
+        if: always() && steps.plan.outputs.work != ''
+        env:
+          WORK: ${{ steps.plan.outputs.work }}
+        run: find "$WORK" -depth -delete

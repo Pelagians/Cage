@@ -3,8 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import re
+import secrets
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 if TYPE_CHECKING:
     from core.manifest import Manifest
@@ -15,6 +19,22 @@ _SHA256_RE = re.compile(r"^[A-Fa-f0-9]{64}$")
 _REMOTE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
 
+def open_publisher_download(request: str | Request, *, timeout: int):
+    """Open the source URL; refresh a cached GitHub asset redirect at most once."""
+    try:
+        return urlopen(request, timeout=timeout)
+    except HTTPError as error:
+        source = urlsplit(request.full_url if isinstance(request, Request) else request)
+        if (error.code != 618 or source.scheme != "https" or source.netloc != "github.com"
+                or "/releases/download/" not in source.path):
+            raise
+        error.close()
+    query = "&".join(filter(None, (source.query, "cage_retry=" + secrets.token_hex(8))))
+    headers = dict(request.header_items()) if isinstance(request, Request) else {}
+    headers["Cache-Control"] = "no-cache"
+    return urlopen(Request(source._replace(query=query).geturl(), headers=headers), timeout=timeout)
+
+
 def prepare_portable_source(manifest, *, workspace=None, source_id=None, stage_name=None):
     """Explicit, repeatable acquisition/staging of one hash-pinned public archive.
 
@@ -23,8 +43,6 @@ def prepare_portable_source(manifest, *, workspace=None, source_id=None, stage_n
     """
     import os
     import tempfile
-    import urllib.request
-    from urllib.parse import urlsplit
     from core.media import MediaStageError, stage_media
     try:
         root = Path(workspace or Path.cwd()).resolve()
@@ -48,8 +66,8 @@ def prepare_portable_source(manifest, *, workspace=None, source_id=None, stage_n
                 raise MediaStageError('source preparation requires an HTTPS publisher URL')
             archive.parent.mkdir(parents=True, exist_ok=True)
             partial = archive.with_name(archive.name + '.partial')
-            request = urllib.request.Request(source.url, headers={'User-Agent': 'Mozilla/5.0 Cage-source-preparation'})
-            with urllib.request.urlopen(request, timeout=90) as response, partial.open('xb') as output:
+            request = Request(source.url, headers={'User-Agent': 'Mozilla/5.0 Cage-source-preparation'})
+            with open_publisher_download(request, timeout=90) as response, partial.open('xb') as output:
                 if urlsplit(response.geturl()).scheme != 'https':
                     raise MediaStageError('source redirect left HTTPS')
                 total = 0
@@ -230,6 +248,8 @@ def verify_manifest_sources(manifest: Manifest, *, workspace: Path | str | None 
     for index, module in enumerate(manifest.modules):
         if module.type == "files":
             for mapping_index, mapping in enumerate(module.mappings or []):
+                if "source" not in mapping:
+                    continue
                 add_item(
                     location=f"modules[{index}].mappings[{mapping_index}].source",
                     usage="module:files",
@@ -426,6 +446,8 @@ def audit_manifest_sources(manifest: Manifest, *, workspace: Path | str | None =
     for index, module in enumerate(manifest.modules):
         if module.type == "files":
             for mapping_index, mapping in enumerate(module.mappings or []):
+                if "source" not in mapping:
+                    continue
                 add_item(
                     location=f"modules[{index}].mappings[{mapping_index}].source",
                     usage="module:files",

@@ -72,18 +72,29 @@ class SuiteRunPlanTests(unittest.TestCase):
                 engine="docker",
                 entrypoint="sheet",
                 files=[doc],
-            allow_non_runnable=True,
+                allow_non_runnable=True,
             )
 
         self.assertEqual(plan["selectedEntrypoint"]["id"], "sheet")
         self.assertEqual(plan["launch"]["entrypoint"], "C:/Program Files/Acme Suite/Sheet.exe")
         self.assertIn("C:/Program Files/Acme Suite/Sheet.exe", plan["launchCommand"])
-        self.assertIn("Z:\\mnt\\cage-inputs\\0\\budget.xlsx", plan["launchCommand"])
+        self.assertIn("I:\\0\\budget.xlsx", plan["launchCommand"])
         self.assertEqual(plan["fileArguments"][0]["hostPath"], str(doc.resolve()))
         self.assertEqual(plan["fileArguments"][0]["containerPath"], "/mnt/cage-inputs/0/budget.xlsx")
-        self.assertEqual(plan["fileArguments"][0]["winePath"], "Z:\\mnt\\cage-inputs\\0\\budget.xlsx")
-        self.assertIn(f"{doc.parent.resolve()}:/mnt/cage-inputs/0:ro", plan["container"]["fileMounts"])
-        self.assertIn(f"{doc.parent.resolve()}:/mnt/cage-inputs/0:ro", plan["container"]["argv"])
+        self.assertEqual(plan["fileArguments"][0]["winePath"], "I:\\0\\budget.xlsx")
+        mount = f"{doc.resolve()}:/mnt/cage-inputs/0/budget.xlsx:ro"
+        self.assertIn(mount, plan["container"]["fileMounts"])
+        self.assertIn(mount, plan["container"]["argv"])
+        self.assertIn("input drive I: is already occupied", plan["container"]["script"])
+
+    @patch("runtime.launcher.normalize_engine", new=lambda engine: engine)
+    def test_working_directory_uses_the_shared_windows_resolver(self):
+        with tempfile.TemporaryDirectory() as temp:
+            manifest = Manifest.from_dict(suite_manifest_data())
+            bundle = create_bundle(manifest, Path(temp), dry_run=True)
+            plan = build_run_plan(bundle, engine="docker", entrypoint="writer", allow_non_runnable=True)
+        self.assertIn("windows_paths.py resolve 'C:/Program Files/Acme Suite'", plan["container"]["script"])
+        self.assertIn('cd -- "$cage_working_directory"', plan["container"]["script"])
 
     def test_run_plan_rejects_unknown_suite_entrypoint(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -124,7 +135,7 @@ class SuiteRunPlanTests(unittest.TestCase):
         payload = json.loads(proc.stdout)
         self.assertEqual(payload["selectedEntrypoint"]["id"], "writer")
         self.assertIn("--safe-mode", payload["launchCommand"])
-        self.assertIn("Z:\\mnt\\cage-inputs\\0\\notes.docx", payload["launchCommand"])
+        self.assertIn("I:\\0\\notes.docx", payload["launchCommand"])
     def test_cli_run_rejects_unknown_options(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)

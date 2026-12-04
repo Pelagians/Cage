@@ -1,0 +1,161 @@
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tarfile
+
+import pytest
+
+from builder.executor import _write_host_chocolatey_package_evidence
+from core.chocolatey.assets.runtime_artifact import MONO_CHOCOLATEY_FILES, extract_prepared_prefix
+from core.manifest import Manifest, ManifestError, load_manifest
+from core.modules.base import ModuleError
+from core.modules.chocolatey import ChocolateyModule, _identity_check
+from foundations.cfw.service import bind, select
+from foundations.cfw.producer import acquire
+from foundations.mono.producer import plan, record, require_shimgen_authorization, verify_open_shim
+from foundations.cfw.identity import definitions
+
+
+def test_explicit_version_preserves_order_and_does_not_change_confirmation():
+    module = ChocolateyModule(install={"packages": [
+        {"id": "7zip.install", "version": "26.6.0", "sha512": "a" * 128}, "jq",
+    ]})
+    assert module.package_requests() == [("7zip.install", "26.6.0", "a" * 128), ("jq", None, None)]
+    script = module.build()[0].commands[0]
+    assert script.index("install_packages 7zip.install --version 26.6.0") < script.index("install_packages jq")
+    assert '-y --use-system-powershell' in script
+    assert '--allow-unofficial-build' not in script
+
+
+@pytest.mark.parametrize("entry", [
+    {"id": "jq", "version": "[1.0.0,2.0.0)"},
+    {"id": "jq", "version": "1.0.0; exit"},
+    {"id": "jq", "version": "1.0.0", "sha512": None},
+    {"id": "jq", "version": "1.0.0", "sha512": "a" * 64},
+])
+def test_invalid_exact_spec_is_rejected(entry):
+    with pytest.raises(ModuleError):
+        ChocolateyModule(install={"packages": [entry]}).validate()
+
+
+def test_mono_is_opt_in_and_preserves_exact_runner(tmp_path: Path):
+    path = tmp_path / "recipe.json"
+    target = definitions()[0]["target"]
+    recipe = {"schemaVersion": "cage.app/v0", "name": "test", "version": "1",
+              "runtime": {"provider": "wine", "version": "11.0"},
+              "modules": [{"type": "chocolatey", "install": {"packages": ["jq"]}}]}
+    path.write_text(json.dumps(recipe))
+    manifest = load_manifest(path)
+    assert select(manifest) is None
+    assert select(manifest, mono=True)["target"] == target
+    assert select(manifest, mono=True)["constructionSha256"] != select(manifest, force=True)["constructionSha256"]
+    with pytest.raises(ManifestError):
+        select(manifest, mono=True, force=True)
+    recipe["runtime"]["image"] = target["image"].split("@")[0] + "@sha256:" + "a" * 64
+    path.write_text(json.dumps(recipe))
+    with pytest.raises(ManifestError):
+        select(load_manifest(path), mono=True)
+
+
+def test_mono_plan_does_not_request_a_native_runtime():
+    construction = plan(definitions()[0])
+    assert not {"framework", "dotnet"} & construction["dependencies"].keys()
+    assert "noNativeFramework" in construction["requiredProofs"]
+
+
+def test_shimgen_is_blocked_before_cache_or_podman_without_approval(tmp_path, monkeypatch):
+    construction = plan(definitions()[0], legacy=True)
+    monkeypatch.setattr("foundations.cfw.cache.ensure", lambda *_args, **_kwargs: pytest.fail("cache or Podman reached"))
+    with pytest.raises(ManifestError, match="written authorization"):
+        bind(None, construction, root=tmp_path / "cache", authorization=None, inputs=None, offline=True, timeout=1)
+    assert not (tmp_path / "cache").exists()
+
+
+def test_shimgen_grant_schema_binds_plan_and_binary_without_executing(tmp_path):
+    construction = plan(definitions()[0], legacy=True)
+    key = construction["constructionSha256"]
+    approved_sha = record("contract.json")["shimgenSha256"]
+    path = tmp_path / "mock-grant.json"
+    path.write_text(json.dumps({
+        "schemaVersion": "cage.mono-shimgen-authorization/v1",
+        "operation": "use-shimgen-with-unofficial-chocolatey",
+        "constructionSha256": key, "shimgenSha256": approved_sha,
+        "reviewReference": "Synthetic unit test record only",
+    }))
+    require_shimgen_authorization(path, key, shimgen_sha256=approved_sha)
+    with pytest.raises(ValueError, match="unmodified ShimGen"):
+        require_shimgen_authorization(path, key, shimgen_sha256="0" * 64)
+    with pytest.raises(ValueError, match="exact construction"):
+        require_shimgen_authorization(path, "0" * 64)
+
+
+def test_open_shim_cannot_claim_the_proprietary_binary():
+    open_plan = plan(definitions()[0])
+    legacy_plan = plan(definitions()[0], legacy=True)
+    assert open_plan["constructionSha256"] != legacy_plan["constructionSha256"]
+    assert open_plan["dependencies"]["chocolatey"] != legacy_plan["dependencies"]["chocolatey"]
+    verify_open_shim(record("open-contract.json")["shimgenSha256"])
+    with pytest.raises(ValueError, match="Scoop shim provider"):
+        verify_open_shim(record("contract.json")["shimgenSha256"])
+
+
+def test_offline_acquisition_reuses_verified_vendor_blob(tmp_path, monkeypatch):
+    payload = b"test-locked-vendor-bytes"
+    checksum = hashlib.sha256(payload).hexdigest()
+    directory = tmp_path / "vendor-inputs/blobs/sha256"
+    directory.mkdir(parents=True)
+    (directory / checksum).write_bytes(payload)
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    monkeypatch.setattr("foundations.cfw.producer.subprocess.run", lambda *_a, **_kw: pytest.fail("offline network"))
+    result = acquire(stage, {"dependencies": {"input": {"filename": "vendor.zip", "sha256": checksum}}},
+                     None, offline=True)
+    assert result["downloadedBytes"] == 0
+    assert (stage / "dependencies/vendor.zip").read_bytes() == payload
+
+
+def test_unofficial_argument_requires_all_local_hashes(tmp_path):
+    files = {name: hashlib.sha256(name.encode()).hexdigest() for name in MONO_CHOCOLATEY_FILES}
+    for name in files:
+        file = tmp_path / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(name)
+    script = _identity_check({"chocolateyFiles": files}) + '\nprintf "%s\\n" "${unofficial[@]}"'
+    command = ["bash", "-ec", script]
+    environment = {"CFW_CHOCOLATEY_PREFIX_PATH": str(tmp_path / "choco.exe")}
+    assert subprocess.check_output(command, env=environment, text=True).strip() == "--allow-unofficial-build"
+    (tmp_path / "tools/shimgen.exe").write_text("different")
+    rejected = subprocess.run(command, env=environment, capture_output=True)
+    assert rejected.returncode == 66 and not rejected.stdout
+
+
+def test_executable_digest_mismatch_keeps_existing_prefix(tmp_path):
+    source = tmp_path / "source"
+    drive = source / "drive_c"
+    drive.mkdir(parents=True)
+    (drive / "choco.exe").write_bytes(b"unverified")
+    archive = tmp_path / "prefix.tar.gz"
+    with tarfile.open(archive, "w:gz") as contents:
+        contents.add(drive, arcname="drive_c")
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    (prefix / "marker").touch()
+    with pytest.raises(ValueError, match="digest mismatch"):
+        extract_prepared_prefix(archive, prefix, file_digests={"drive_c/choco.exe": "a" * 64})
+    assert (prefix / "marker").is_file() and not (prefix / "drive_c").exists()
+
+
+def test_exact_package_receipt_rejects_wrong_version_even_with_matching_hash(tmp_path):
+    package = tmp_path / "prefix/drive_c/ProgramData/chocolatey/lib/jq"
+    package.mkdir(parents=True)
+    (package / "jq.nupkg").write_bytes(b"example package")
+    (package / "jq.nuspec").write_text("<package><metadata><id>jq</id><version>1.8.0</version></metadata></package>")
+    spec = {"schemaVersion": "cage.app/v0", "name": "exact", "version": "1",
+            "runtime": {"provider": "wine", "version": "11.0"},
+            "modules": [{"type": "chocolatey", "packageSource": "https://packages.example.org/",
+                         "install": {"packages": [{"id": "jq", "version": "1.8.1",
+                                                   "sha512": hashlib.sha512(b"example package").hexdigest()}]}}]}
+    assert not _write_host_chocolatey_package_evidence(Manifest.from_dict(spec), tmp_path)
+    (package / "jq.nuspec").write_text("<package><metadata><id>jq</id><version>1.8.1</version></metadata></package>")
+    assert _write_host_chocolatey_package_evidence(Manifest.from_dict(spec), tmp_path)

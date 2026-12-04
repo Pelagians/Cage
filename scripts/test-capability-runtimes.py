@@ -220,7 +220,7 @@ def config(app,kind,paths,active,case,port,abstract,device,host_process,shm,evid
     return linux,win,ready,ack
 
 
-def run_case(release,record,work,paths,case,port,abstract,device,host_process,shm,evidence,counter,*,launch=None,setup=True):
+def run_case(release,record,work,paths,case,port,abstract,device,host_process,shm,evidence,counter,*,launch=None,setup=True,compositor_log=None):
     app=release['manifest']['application']['id'];kind=release['entry']['format'];evidence.mkdir(parents=True)
     print(f'[runtime parity] launch {kind}/{case}',flush=True)
     assert host_process.poll() is None,'host process control exited'
@@ -236,6 +236,7 @@ def run_case(release,record,work,paths,case,port,abstract,device,host_process,sh
         **permissions.applicable_inputs(release['entry']['plan']['recipe'],permissions.local_bindings(app,kind)))
     devices_granted=any(x['grant'] and x['grant']['kind']=='device-class' for x in effective['requests'])
     linux_path,win_path,ready,ack=config(app,kind,paths,active,case,port,abstract,device,host_process,shm,evidence,counter,devices_granted)
+    compositor_offset = compositor_log.stat().st_size if compositor_log else 0
     observer={'window':False,'transition':False};errors=[];stop=threading.Event()
     def observe():
         try:
@@ -246,12 +247,16 @@ def run_case(release,record,work,paths,case,port,abstract,device,host_process,sh
             initial=json.loads(ready.read_text())['initialDeviceAccessible']
             if initial != devices_granted:raise AssertionError('initial device view differs from request')
             if release['entry']['plan']['recipe']['runtime'].get('wineGraphics')=='wayland':
-                # The actual Wine client must name and attach a buffer to its
-                # Wayland surface. No XWayland server or X11 mount is supplied.
+                # Observe the compositor's copy of the protocol independently
+                # from the Windows process and its client diagnostics.
+                assert compositor_log is not None
                 deadline=time.monotonic()+30
                 while time.monotonic()<deadline:
-                    log=(evidence/'launch.log').read_text(errors='replace') if (evidence/'launch.log').exists() else ''
+                    with compositor_log.open('rb') as source:
+                        source.seek(compositor_offset)
+                        log=source.read().decode(errors='replace')
                     if 'set_title("Cage Runtime Parity")' in log and re.search(r'wl_surface[@#][0-9]+\.attach\(wl_buffer',log):
+                        (evidence/'compositor-protocol.log').write_text(log)
                         observer['window']=True;break
                     if stop.wait(.1):break
             else:
@@ -369,6 +374,7 @@ def main():
             'testedCommit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
             'formats':{},'physicalUsbSynchronization':'unqualified','myHarmonyWorkflow':'not-qualified-by-probe-suite'}
     weston=None
+    compositor_log=None
     try:
         from importlib.util import spec_from_file_location,module_from_spec
         spec=spec_from_file_location('parity_linux_control',ROOT/'tests/probes/capability_probe.py');probe=module_from_spec(spec);spec.loader.exec_module(probe)
@@ -384,10 +390,11 @@ def main():
             if args.display=='wayland':
                 # Builds retain their existing disposable Xvfb path. Only
                 # payload execution uses Weston, without XWayland enabled.
-                weston_log=(evidence/'weston.log').open('w')
-                weston=subprocess.Popen(['weston','--no-config','--backend=headless-backend.so','--use-pixman',
-                    '--socket=cage-wayland','--idle-time=0','--width=1280','--height=900'],stdout=weston_log,stderr=subprocess.STDOUT)
-                weston_log.close()
+                compositor_log=evidence/'weston.log'
+                with compositor_log.open('w') as output:
+                    weston=subprocess.Popen(['weston','--no-config','--backend=headless-backend.so','--use-pixman',
+                        '--socket=cage-wayland','--idle-time=0','--width=1280','--height=900'],
+                        stdout=output,stderr=subprocess.STDOUT,env={**os.environ,'WAYLAND_DEBUG':'server'})
                 deadline=time.monotonic()+20
                 while not (Path(os.environ['XDG_RUNTIME_DIR'])/'cage-wayland').exists():
                     if weston.poll() is not None or time.monotonic()>deadline:raise RuntimeError('headless Weston unavailable; retain logs')
@@ -399,7 +406,7 @@ def main():
                 summary=[];snapshot=None;state_record=None
                 try:
                     for counter,case in enumerate(('shared-all','isolated','rebound'),1):
-                        case_result,linux,win=run_case(release,record,work,paths,case,port,'cage-parity-'+token,null,host_process,shm,folder/case,counter)
+                        case_result,linux,win=run_case(release,record,work,paths,case,port,'cage-parity-'+token,null,host_process,shm,folder/case,counter,compositor_log=compositor_log)
                         summary.append(case_result)
                         state_root=managed.state_root(record,release)
                         if counter==1:

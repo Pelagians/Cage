@@ -53,7 +53,7 @@ class ChocolateyModule(ModuleBase):
 
     type: str = "chocolatey"
     install: dict[str, Any] | None = None
-    packages: list[str] | None = None
+    packages: list[str | dict[str, str]] | None = None
     package_source: str | None = None
 
     def validate(self) -> None:
@@ -79,22 +79,37 @@ class ChocolateyModule(ModuleBase):
         }
 
     def _packages(self) -> list[str]:
+        return [package for package, _, _ in self.package_requests()]
+
+    def package_requests(self) -> list[tuple[str, str | None, str | None]]:
         packages = self.packages if self.packages is not None else (self.install or {}).get("packages")
         if not isinstance(packages, list):
             raise ModuleError("chocolatey module 'install.packages' must be a list")
-        if not all(isinstance(package, str) and package for package in packages):
-            raise ModuleError("chocolatey module 'install.packages' must be a list of non-empty strings")
-        for package in packages:
-            if not _PACKAGE_RE.fullmatch(package):
+        requests = []
+        for entry in packages:
+            version = checksum = None
+            if isinstance(entry, dict):
+                if set(entry) not in ({"id", "version"}, {"id", "version", "sha512"}):
+                    raise ModuleError("a versioned Chocolatey package requires id and version, with optional sha512")
+                package, version, checksum = entry["id"], entry["version"], entry.get("sha512")
+                if not isinstance(version, str) or not re.fullmatch(
+                    r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2,3}(?:-[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?", version, re.ASCII
+                ) or len(version) > 128:
+                    raise ModuleError("Chocolatey version must be an exact normalized NuGet version")
+                if "sha512" in entry and (not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{128}", checksum)):
+                    raise ModuleError("Chocolatey sha512 must be a complete lowercase digest")
+            else:
+                package = entry
+            if not isinstance(package, str) or not _PACKAGE_RE.fullmatch(package):
                 raise ModuleError(
-                    "chocolatey package names must begin with a letter or number and use "
-                    "letters, numbers, dots, underscores, plus, or dashes only: "
-                    f"{package}"
+                    "chocolatey install.packages names must begin with a letter or number and use "
+                    f"letters, numbers, dots, underscores, plus, or dashes only: {package!r}"
                 )
-        normalized_packages = [package.casefold() for package in packages]
+            requests.append((package, version, checksum))
+        normalized_packages = [package.casefold() for package, _, _ in requests]
         if len(normalized_packages) != len(set(normalized_packages)):
             raise ModuleError("chocolatey module 'install.packages' must not contain duplicates")
-        return packages
+        return requests
 
     def _runtime_artifact(self) -> dict[str, Any] | None:
         runtime = (self.install or {}).get("runtimeArtifact", DEFAULT_CFW_RUNTIME_ARTIFACT)
@@ -113,12 +128,15 @@ class ChocolateyModule(ModuleBase):
         self.validate()
         runtime = self._runtime_artifact()
         values = {
+            "CHOCOLATEY_IDENTITY_CHECK": _identity_check(runtime),
             "SMOKE_NUPKG_BASE64": base64.b64encode(
                 load_asset_bytes("cage-chocolatey-smoke.0.1.0.nupkg")
             ).decode("ascii"),
             "SMOKE_NUPKG_SHA256": asset_sha256("cage-chocolatey-smoke.0.1.0.nupkg"),
         }
         asset_names = (
+            "build-session.py",
+            "windows-environment.py",
             "fetch-verified.sh",
             "failure-diagnostics.sh",
             "seed-cfw-runtime.sh",
@@ -199,15 +217,27 @@ class ChocolateyModule(ModuleBase):
     def build(self) -> list[BuildStep]:
         """Only install packages at this module's declared position."""
         self.validate()
-        packages = self._packages()
+        requests = self.package_requests()
+        packages = [package for package, _, _ in requests]
         if not packages:
             return []
         runtime = self._runtime_artifact()
         source = self.package_source or DEFAULT_CHOCOLATEY_PACKAGE_SOURCE
+        exact = any(version is not None for _, version, _ in requests)
         values = {
+            "CHOCOLATEY_IDENTITY_CHECK": _identity_check(runtime),
             "PACKAGE_ARGS": " ".join(shlex.quote(package) for package in packages),
             "PACKAGE_SOURCE": source,
             "SOURCE_ARG": " -s '" + source + "'",
+            "EXACT_INSTALL_COMMANDS": "\n".join(
+                f"  install_packages {shlex.quote(package)}"
+                + (f" --version {shlex.quote(version)}" if version else "")
+                + " || { install_rc=$?; break; }"
+                for package, version, _ in requests
+            ) if exact else "",
+            "EXACT_INSTALL": "true" if exact else "false",
+            "EXACT_VERSIONS_JSON": json.dumps({package: version for package, version, _ in requests if version},
+                                              separators=(",", ":")),
             "REQUESTED_PACKAGES_JSON": json.dumps(packages, separators=(",", ":")),
             "PACKAGE_EVIDENCE_HELPER_BASE64": base64.b64encode(load_asset_bytes("package-evidence.py")).decode("ascii"),
         }
@@ -242,6 +272,20 @@ class ChocolateyModule(ModuleBase):
         if self.package_source is not None:
             result["packageSource"] = self.package_source
         return result
+
+
+def _identity_check(runtime: dict[str, Any] | None) -> str:
+    files = (runtime or {}).get("chocolateyFiles")
+    if not files:
+        return "unofficial=()"
+    checksum_file = "".join(
+        f'{digest}  {name}\n' for name, digest in sorted(files.items())
+    )
+    return (
+        '(cd "$(dirname "${CFW_CHOCOLATEY_PREFIX_PATH:?}")" && '
+        f"printf %s {shlex.quote(checksum_file)} | sha256sum --strict --status -c -) || exit 66\n"
+        "unofficial=(--allow-unofficial-build)"
+    )
 
 
 __all__ = [

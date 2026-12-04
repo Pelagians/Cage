@@ -1,53 +1,58 @@
 name: Tests
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'artifact/**'
-      - 'builder/**'
-      - 'cage/**'
-      - 'container/**'
-      - 'runtime/**'
-      - 'docs/**'
-      - 'recipes/**'
-      - 'core/**'
-      - 'tests/**'
-      - 'pyproject.toml'
-      - '.github/workflows/tests.yml'
-  pull_request:
-    paths:
-      - 'artifact/**'
-      - 'builder/**'
-      - 'cage/**'
-      - 'container/**'
-      - 'runtime/**'
-      - 'docs/**'
-      - 'recipes/**'
-      - 'core/**'
-      - 'tests/**'
-      - 'pyproject.toml'
-      - '.github/workflows/tests.yml'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  lint:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate workflows and shell sources
+        shell: bash
+        run: |
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck= -pyflakes=
+          while IFS= read -r -d '' script; do
+            bash -n "$script"
+          done < <(git ls-files -z -- '*.sh')
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
+          python-version: ${{ matrix.python }}
 
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install -e '.[dev]'
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/cage-wheel" .
+          python -m pip install "$RUNNER_TEMP"/cage-wheel/cage-*.whl pytest cryptography jsonschema
+
+      - name: Exercise installed Cage outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          cage --help
+          python -I -m cage --help
+          python -I -c 'from importlib.resources import files; assert files("runtime").joinpath("catalog.json").is_file(); assert files("core.chocolatey.assets").joinpath("smoke-lifecycle.sh").is_file()'
+          python -I -m foundations.cfw.qualification > "$RUNNER_TEMP/foundation-definitions.json"
+          jq -e '.foundations | length == 4 and all(.[]; .qualification.producer == "NOT TESTED")' \
+            "$RUNNER_TEMP/foundation-definitions.json"
 
       - name: Run tests
         shell: bash
@@ -59,7 +64,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pytest-${{ github.sha }}
+          name: pytest-${{ github.sha }}-python${{ matrix.python }}
           if-no-files-found: error
           retention-days: 14
           path: /tmp/cage-pytest.log

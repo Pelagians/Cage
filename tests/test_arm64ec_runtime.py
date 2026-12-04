@@ -236,10 +236,10 @@ class ARMRuntimeTests(unittest.TestCase):
     def test_podman_local_repository_and_bare_image_ids_are_frozen(self):
         digest = "a" * 64
         with patch("builder.executor.subprocess.run", return_value=subprocess.CompletedProcess([], 0,
-                   json.dumps(["localhost/cage/example@sha256:" + digest]), "")):
+                   json.dumps([{"RepoDigests": ["localhost/cage/example@sha256:" + digest]}]), "")):
             self.assertEqual(_immutable_image_ref("podman", "cage/example:test"), "localhost/cage/example@sha256:" + digest)
-        with patch("builder.executor.subprocess.run", side_effect=[
-                subprocess.CompletedProcess([], 0, "[]", ""), subprocess.CompletedProcess([], 0, digest, "")]):
+        with patch("builder.executor.subprocess.run", return_value=subprocess.CompletedProcess([], 0,
+                   json.dumps([{"RepoDigests": None, "Id": digest}]), "")):
             self.assertEqual(_immutable_image_ref("podman", "cage/example:test"), "sha256:" + digest)
 
     def test_cpio_rejects_traversal_links_and_setid_payload(self):

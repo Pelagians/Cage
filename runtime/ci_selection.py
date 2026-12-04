@@ -9,6 +9,12 @@ import subprocess
 from runtime.catalog import ci_matrix
 
 
+def production_inputs_changed(row: dict[str, str], paths: list[str]) -> bool:
+    return any(path == row["dockerfile"] or path == "runtime/pixelflux.py"
+               or path.startswith(("container/selkies/root/", "container/common/"))
+               for path in paths)
+
+
 def select(rows: list[dict[str, str]], paths: list[str]) -> list[dict[str, str]]:
     providers: set[str] = set()
     versions: set[tuple[str, str]] = set()
@@ -44,7 +50,8 @@ def main() -> None:
         paths = subprocess.check_output(
             ["git", "diff", "--name-only", f"{args.base}...{args.head}"], text=True,
         ).splitlines()
-        rows = select(rows, paths)
+        rows = [{**row, "production_inputs_changed": production_inputs_changed(row, paths)}
+                for row in select(rows, paths)]
     print(json.dumps({"include": rows}, separators=(",", ":")))
 
 

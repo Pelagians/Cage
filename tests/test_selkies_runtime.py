@@ -455,13 +455,14 @@ class SelkiesImageContractTests(unittest.TestCase):
             )
 
     def test_container_ci_smokes_actual_labwc_environment_import(self):
-        workflow = (ROOT / ".github/workflows/containers.yml").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("load: ${{ github.event_name == 'pull_request' }}", workflow)
-        self.assertIn("Smoke actual Labwc environment import", workflow)
-        self.assertIn("CAGE_LABWC_SESSION_SENTINEL=actual-s6-environment", workflow)
-        self.assertIn("labwc-environment-imported", workflow)
+        workflows = ROOT / ".github/workflows"
+        for filename in ("containers.yml", "oci-verification.yml"):
+            self.assertIn("uses: ./.github/actions/oci-smoke", (workflows / filename).read_text())
+        self.assertIn("load: true", (workflows / "oci-verification.yml").read_text())
+        probe = (ROOT / ".github/actions/oci-smoke/action.yml").read_text()
+        self.assertIn("Smoke actual Labwc environment import", probe)
+        self.assertIn("CAGE_LABWC_SESSION_SENTINEL=actual-s6-environment", probe)
+        self.assertIn("labwc-environment-imported", probe)
 
     def test_build_execution_is_a_native_s6_task_not_labwc_autostart(self):
         autostart = (ROOT / "container/selkies/root/usr/local/bin/pelagian-shell-consumer").read_text(

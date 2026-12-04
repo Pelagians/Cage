@@ -1,15 +1,14 @@
 name: v1 capability and actual runtime parity
 on:
+  workflow_call:
+    inputs:
+      runtime:
+        type: boolean
+      installed:
+        type: boolean
   workflow_dispatch:
-  push:
-    paths: ['artifact/**', 'core/**', 'runtime/**', 'cage/**', 'builder/**', 'tests/**', 'packaging/**', 'scripts/check-capability*', 'scripts/test-capability*', 'scripts/prepare-capability-ci.sh', '.github/workflows/capability-parity.yml']
-  pull_request:
-    paths: ['artifact/**', 'core/**', 'runtime/**', 'cage/**', 'builder/**', 'tests/**', 'packaging/**', 'scripts/check-capability*', 'scripts/test-capability*', 'scripts/prepare-capability-ci.sh', '.github/workflows/capability-parity.yml']
 permissions:
   contents: read
-concurrency:
-  group: capability-parity-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
 jobs:
   source-and-native-components:
     runs-on: ubuntu-24.04
@@ -19,15 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Install test prerequisites
         run: |
           bash scripts/prepare-capability-ci.sh bubblewrap libseccomp2 squashfs-tools patchelf flatpak gcc gcc-mingw-w64-x86-64 apparmor-utils
-          # The wheel-content regression deliberately disables build isolation;
-          # its backend must exist in this test interpreter as well.
           python -m pip install setuptools wheel -e '.[dev,releases]' jsonschema
       - name: Keep AppArmor enabled and grant a scoped test executable user namespaces
         run: |
@@ -43,9 +40,8 @@ jobs:
           cat /etc/os-release > dist/capability-evidence/os-release.txt
           sudo aa-status > dist/capability-evidence/apparmor.txt
           sysctl kernel.apparmor_restrict_unprivileged_userns > dist/capability-evidence/namespace-policy.txt
-      - name: Source suite and reference contract
+      - name: Validate reference contract and compile the Windows probe
         run: |
-          python -m pytest -q
           python scripts/check-capability-contract.py
           x86_64-w64-mingw32-gcc -Wall -Wextra -Werror -municode tests/probes/capability_probe.c -o dist/capability-evidence/windows-probe.exe -lws2_32 -lsetupapi -lhid
       - name: Observe actual native namespace component boundary
@@ -64,6 +60,7 @@ jobs:
           path: dist/capability-evidence
 
   runtime-parity:
+    if: github.workflow == 'v1 capability and actual runtime parity' || inputs.runtime
     needs: source-and-native-components
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -72,7 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -102,14 +99,6 @@ jobs:
         with:
           name: v1-source-and-component-evidence
           path: ${{ runner.temp }}/cage-parity-probe
-      - uses: actions/cache@v4
-        id: runtime-cache
-        with:
-          path: .cage/flatpak
-          key: capability-runtime-x86_64-${{ hashFiles('runtime/desktop-wine-11.0.json') }}
-          restore-keys: |
-            desktop-flatpak-X64-
-            appimage-native-x86_64-
       - name: Build actual exports and run Linux and Windows probes through all adapters
         run: |
           dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' bash -eu -o pipefail <<'SH'
@@ -129,19 +118,15 @@ jobs:
           test "$(cat /sys/module/apparmor/parameters/enabled)" = Y
           sysctl kernel.apparmor_restrict_unprivileged_userns > dist/runtime-parity/namespace-policy.txt
           sudo aa-status > dist/runtime-parity/apparmor.txt
-      - uses: actions/cache/save@v4
-        if: always() && steps.runtime-cache.outputs.cache-hit != 'true'
-        with:
-          path: .cage/flatpak
-          key: capability-runtime-x86_64-${{ hashFiles('runtime/desktop-wine-11.0.json') }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v1-actual-runtime-parity-${{ github.event.pull_request.head.sha || github.sha }}
+          name: v1-actual-runtime-parity-${{ github.sha }}
           path: dist/runtime-parity
           retention-days: 14
 
   runtime-wayland:
+    if: github.workflow == 'v1 capability and actual runtime parity' || inputs.runtime
     needs: source-and-native-components
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -150,7 +135,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -180,14 +165,6 @@ jobs:
         with:
           name: v1-source-and-component-evidence
           path: ${{ runner.temp }}/cage-parity-probe
-      - uses: actions/cache@v4
-        id: runtime-cache
-        with:
-          path: .cage/flatpak
-          key: capability-wayland-x86_64-${{ hashFiles('runtime/desktop-wine-11.0.json') }}
-          restore-keys: |
-            desktop-flatpak-X64-
-            appimage-native-x86_64-
       - name: Build actual exports and run Linux and Windows probes through all adapters
         run: |
           dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' bash -eu -o pipefail <<'SH'
@@ -207,19 +184,15 @@ jobs:
           test "$(cat /sys/module/apparmor/parameters/enabled)" = Y
           sysctl kernel.apparmor_restrict_unprivileged_userns > dist/wayland-parity/namespace-policy.txt
           sudo aa-status > dist/wayland-parity/apparmor.txt
-      - uses: actions/cache/save@v4
-        if: always() && steps.runtime-cache.outputs.cache-hit != 'true'
-        with:
-          path: .cage/flatpak
-          key: capability-wayland-x86_64-${{ hashFiles('runtime/desktop-wine-11.0.json') }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v1-actual-wayland-parity-${{ github.event.pull_request.head.sha || github.sha }}
+          name: v1-actual-wayland-parity-${{ github.sha }}
           path: dist/wayland-parity
           retention-days: 14
 
   installed-release-parity:
+    if: github.workflow == 'v1 capability and actual runtime parity' || inputs.installed
     name: Installed release parity (${{ matrix.format }})
     strategy:
       fail-fast: false
@@ -233,7 +206,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -265,14 +238,6 @@ jobs:
         with:
           name: v1-source-and-component-evidence
           path: ${{ runner.temp }}/cage-parity-probe
-      - uses: actions/cache@v4
-        id: runtime-cache
-        with:
-          path: .cage/flatpak
-          key: capability-runtime-${{ matrix.format }}-x86_64-${{ hashFiles('runtime/desktop-wine-11.0.json') }}
-          restore-keys: |
-            desktop-flatpak-X64-
-            appimage-native-x86_64-
       - name: Qualify the actual adapter and signed installed release lifecycle
         run: |
           dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' bash -eu -o pipefail <<'SH'
@@ -293,14 +258,9 @@ jobs:
           test "$(cat /sys/module/apparmor/parameters/enabled)" = Y
           sysctl kernel.apparmor_restrict_unprivileged_userns > dist/runtime-parity/namespace-policy.txt
           sudo aa-status > dist/runtime-parity/apparmor.txt
-      - uses: actions/cache/save@v4
-        if: always() && steps.runtime-cache.outputs.cache-hit != 'true'
-        with:
-          path: .cage/flatpak
-          key: capability-runtime-${{ matrix.format }}-x86_64-${{ hashFiles('runtime/desktop-wine-11.0.json') }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v1-installed-${{ matrix.format }}-${{ github.event.pull_request.head.sha || github.sha }}
+          name: v1-installed-${{ matrix.format }}-${{ github.sha }}
           path: dist/runtime-parity
           retention-days: 14
