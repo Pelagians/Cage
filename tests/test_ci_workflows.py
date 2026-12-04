@@ -68,7 +68,9 @@ class CiWorkflowTests(unittest.TestCase):
                     self.assertFalse(path.endswith((".AppImage", ".flatpak", "myharmony-x86_64/*")), path)
 
     def test_mixed_flatpak_stores_are_not_published_as_caches(self):
-        for name in ("application-onboarding", "export-updates", "runtime-migrations"):
+        for name in ("application-onboarding", "export-updates", "runtime-migrations",
+                     "appimage-exports", "desktop-exports", "arm64-runtime",
+                     "capability-parity", "myharmony-appimage"):
             with self.subTest(workflow=name):
                 text = (ROOT / f".github/workflows/{name}.yml").read_text()
                 self.assertNotIn("uses: actions/cache", text)
@@ -85,15 +87,28 @@ class CiWorkflowTests(unittest.TestCase):
         workflow = (root / ".github/workflows/tests.yml").read_text(encoding="utf-8")
 
         self.assertIn("name: Tests", workflow)
-        self.assertIn("core/**", workflow)
-        self.assertIn("tests/**", workflow)
-        self.assertIn("pyproject.toml", workflow)
+        self.assertIn("workflow_call:", workflow)
         self.assertIn("python: ['3.11', '3.12', '3.13']", workflow)
         self.assertIn("python-version: ${{ matrix.python }}", workflow)
         self.assertIn('python -m pip wheel --no-deps', workflow)
         self.assertIn('cage --help', workflow)
         self.assertIn('python -I -m cage --help', workflow)
         self.assertIn("python -m pytest tests/ -q", workflow)
+
+    def test_verification_has_one_regression_entry_and_no_publication_grant(self):
+        directory = ROOT / ".github/workflows"
+        full_suites = [path.name for path in directory.glob("*.yml")
+                       if "python -m pytest tests/ -q" in path.read_text()]
+        self.assertEqual(full_suites, ["tests.yml"])
+        workflow = yaml.safe_load((directory / "verification.yml").read_text())
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        for job in workflow["jobs"].values():
+            self.assertNotIn("secrets", job)
+            self.assertNotIn("write", job.get("permissions", {}).values())
+        oci = (directory / "oci-verification.yml").read_text()
+        self.assertIn("push: false", oci)
+        self.assertNotIn("packages: write", oci)
+        self.assertNotIn("actions/cache", oci)
 
 
 if __name__ == "__main__":

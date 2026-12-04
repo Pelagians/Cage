@@ -1,0 +1,141 @@
+"""Select verification lanes from both sides of a verified Git change."""
+
+import argparse
+import os
+import re
+import subprocess
+from pathlib import Path
+
+
+INTEGRATION = (
+    "oci", "flatpak", "appimage", "arm", "chocolatey", "capability",
+    "onboarding", "updates", "migration", "installed", "myharmony",
+)
+LANES = ("fast", *INTEGRATION, "fex-source")
+DESKTOP = ("flatpak", "appimage", "arm", "capability", "onboarding", "updates", "migration")
+STATE = ("capability", "onboarding", "updates", "migration", "installed")
+
+# Match exact paths, or directory prefixes ending in /. Multiple matches
+# add their dependents. Unknown paths deliberately have no default owner.
+DEPENDENCIES = (
+    (("README.md", "docs/"), ()),
+    (("tests/test_mono_chocolatey_foundation.py", "tests/test_mono_qualification_receipts.py",
+      "tests/qualify-mono-lifecycle.sh", "tests/probes/cage-mono-probe.cs"), ("fast",)),
+    (("foundations/mono/", "container/runtimes/wine/mono/"), ("fast",)),
+    (("foundations/cfw/", "core/chocolatey/", "core/modules/chocolatey.py",
+      "builder/chocolatey_inputs.py", "tests/fixtures/chocolatey-feed/",
+      "tests/fixtures/cage-cfw-7zip.cage.json", "tests/test_chocolatey_verified_inputs.py",
+      "tests/test_chocolatey_smoke.py"), ("chocolatey",)),
+    (("artifact/appimage.py", "runtime/appimage.py", "runtime/appimage_tools.py",
+      "runtime/appimage-tools.json", "scripts/appimage_consumer.py"), ("appimage", *STATE, "myharmony")),
+    (("builder/flatpak.py", "artifact/flatpak.py", "scripts/prepare-flatpak-poc.py",
+      "scripts/test-flatpak-poc.py"), ("flatpak", "appimage", "arm", *STATE, "myharmony")),
+    (("runtime/arm64ec.py", "runtime/wine-arm64ec-11.20-fex-2610.json",
+      "runtime/vendor/fex-2610-cage1/", "runtime/vendor/wine-11.20-exit1/", "runtime/patches/"),
+     ("arm", "appimage", "onboarding", "updates", "migration")),
+    (("runtime/wine-arm64ec-11.20-fex-2610.json", "runtime/patches/",
+      "runtime/vendor/fex-2610-cage1/", "scripts/rebuild-fex-shutdown.py"), ("arm", "fex-source")),
+    (("runtime/desktop-wine-11.0.json", "artifact/desktop.py", "runtime/desktop_launch.py",
+      "runtime/wayland.py", "scripts/test-wayland.py", "tests/test_wayland_permissions.py"),
+     ("oci", *DESKTOP, "installed", "myharmony")),
+    (("core/capabilities.py", "runtime/capability_guard.py", "artifact/capability_runtime.py",
+      "packaging/apparmor/", "scripts/check-capability-contract.py", "scripts/test-capability-runtimes.py"),
+     ("oci", *DESKTOP, "installed", "myharmony")),
+    (("runtime/catalog.json", "runtime/catalog.py", "runtime/providers.py",
+      "runtime/ci_selection.py"), INTEGRATION),
+    (("container/runtimes/wine/Dockerfile", "container/runtimes/umu-proton-ge/Dockerfile",
+      "container/common/", "container/selkies/", "container/manager.py", "container/build.sh",
+      "container/docker-compose.yml", "tests/smoke-shell-runtime.sh"), INTEGRATION),
+    (("artifact/oci.py", "runtime/container_init.py", "runtime/container_state.py"),
+     ("oci", "chocolatey", *STATE)),
+    (("artifact/storage.py", "artifact/releases.py", "scripts/prepare-runtime-migration-poc.py"),
+     ("oci", *DESKTOP, "installed", "myharmony")),
+    (("recipes/myharmony.cage.yaml", "scripts/prepare-myharmony.py",
+      "scripts/test-myharmony-appimage.py", "packaging/myharmony/"), ("myharmony",)),
+    ((".github/workflows/capability-parity.yml",), ("capability", "installed")),
+    ((".github/workflows/application-onboarding.yml",), ("onboarding",)),
+    ((".github/workflows/arm64-runtime.yml",), ("arm", "fex-source")),
+    ((".github/workflows/appimage-exports.yml",), ("appimage",)),
+    ((".github/workflows/desktop-exports.yml",), ("flatpak",)),
+    ((".github/workflows/export-updates.yml",), ("updates",)),
+    ((".github/workflows/runtime-migrations.yml",), ("migration",)),
+    ((".github/workflows/chocolatey-smoke.yml", ".github/workflows/chocolatey-public-package-proof.yml"), ("chocolatey",)),
+    (("core/manifest/", "artifact/graph.py", "artifact/managed_launch.py", "builder/pipeline.py",
+      "builder/executor.py", "runtime/launcher.py", "pyproject.toml", "uv.lock",
+      "tests/fixtures/"), INTEGRATION),
+)
+
+
+def changed_paths(base, head):
+    # GitHub may send a zero `before` or an object missing after a force push.
+    # Reject unexpected revisions rather than interpreting them as Git options.
+    if not all(re.fullmatch(r"[0-9a-f]{40}", rev) and int(rev, 16) for rev in (base, head)):
+        raise ValueError("missing or invalid change endpoints")
+    # The PR workflow checks out GitHub's tested merge commit; its base
+    # must be in that history. A stale base or rewritten push falls back.
+    subprocess.run(["git", "merge-base", "--is-ancestor", base, head], check=True)
+    data = subprocess.check_output(
+        ["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"]
+    )
+    return sorted(set(os.fsdecode(path) for path in data.split(b"\0") if path)), base
+
+
+def plan(paths, *, full=False):
+    if full or not paths:
+        reason = "explicit comprehensive qualification" if full else "change set unavailable or empty"
+        return dict.fromkeys(LANES, [reason])
+    reasons = {lane: [] for lane in LANES}
+    for path in sorted(set(paths)):
+        matches = [
+            lanes for patterns, lanes in DEPENDENCIES
+            if any(path.startswith(p) if p.endswith("/") else path == p for p in patterns)
+        ]
+        if not matches:
+            for lane in LANES:
+                reasons[lane].append(f"unclassified: {path}")
+        elif any(matches):
+            reasons["fast"].append(path)
+            for lane in set().union(*matches) - {"fast"}:
+                reasons[lane].append(path)
+    return reasons
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base", default="")
+    parser.add_argument("--head", required=True)
+    parser.add_argument("--full", action="store_true")
+    parser.add_argument("--source-only", action="store_true")
+    args = parser.parse_args()
+    base = args.base
+    try:
+        paths, base = ([], "") if args.full else changed_paths(base, args.head)
+    except (ValueError, subprocess.CalledProcessError):
+        paths = []
+        base = ""
+    reasons = plan(paths, full=args.full)
+    if args.source_only and not args.full:
+        reasons = {lane: matched if lane == "fast" else [] for lane, matched in reasons.items()}
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as outputs:
+        print(f"base={base if re.fullmatch(r'[0-9a-f]{40}', base) else ''}", file=outputs)
+        for lane, matched in reasons.items():
+            print(f"{lane}={'true' if matched else 'false'}", file=outputs)
+    with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
+        print("### Qualification plan\n\nLane | Decision | Reason\n--- | --- | ---", file=summary)
+        for lane, matched in reasons.items():
+            decision = "Selected" if matched else "Skipped as unaffected"
+            detail = ", ".join(matched[:3]) if matched else "No changed input mapped to this lane"
+            if args.source_only and not args.full and lane != "fast":
+                decision, detail = "Not qualified by this run", "Source-only event policy"
+            if len(matched) > 3:
+                detail += f" (+{len(matched) - 3} more)"
+            # Filenames are contributor-controlled. Keep them on one table row.
+            detail = detail.encode("ascii", "backslashreplace").decode().replace("\n", r"\n").replace("\r", r"\r")
+            for char, entity in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("|", "&#124;")):
+                detail = detail.replace(char, entity)
+            print(f"{lane} | {decision} | {detail}", file=summary)
+        print("\nSelection does not grant or reuse qualification; consult each selected job's result.", file=summary)
+
+
+if __name__ == "__main__":
+    main()

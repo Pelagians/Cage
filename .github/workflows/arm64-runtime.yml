@@ -1,42 +1,14 @@
 name: ARM64 Wine FEX proof
 
 on:
+  workflow_call:
+    inputs:
+      rebuild_fex:
+        type: boolean
   workflow_dispatch:
-  push:
-    paths:
-      - 'runtime/**'
-      - 'artifact/**'
-      - 'builder/**'
-      - 'container/**'
-      - 'core/**'
-      - 'cage/**'
-      - 'tests/**'
-      - 'scripts/*poc.py'
-      - 'recipes/notepadplusplus-portable-arm64.cage.yaml'
-      - 'pyproject.toml'
-      - '.dockerignore'
-      - '.github/workflows/arm64-runtime.yml'
-  pull_request:
-    paths:
-      - 'runtime/**'
-      - 'artifact/**'
-      - 'builder/**'
-      - 'container/**'
-      - 'core/**'
-      - 'cage/**'
-      - 'tests/**'
-      - 'scripts/*poc.py'
-      - 'recipes/notepadplusplus-portable-arm64.cage.yaml'
-      - 'pyproject.toml'
-      - '.dockerignore'
-      - '.github/workflows/arm64-runtime.yml'
 
 permissions:
   contents: read
-
-concurrency:
-  group: arm64-poc-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
 
 jobs:
   native-proof:
@@ -46,6 +18,8 @@ jobs:
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -53,7 +27,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y flatpak podman uidmap slirp4netns fuse-overlayfs rpm2cpio xvfb openbox xdotool scrot xdg-utils cmake ninja-build
-          python -m pip install PyYAML pytest setuptools wheel
+          python -m pip install PyYAML setuptools wheel
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           # The GUI proof creates a private D-Bus session, not a systemd user bus.
           # Keep rootless Podman independent of systemd activation on this runner.
@@ -61,15 +35,9 @@ jobs:
           printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > "$HOME/.config/containers/containers.conf"
           df -h .
           getconf PAGE_SIZE
-      - name: Preserve existing contracts
-        run: python -m pytest tests/ -q
       - name: Reproduce the pinned ARM64EC termination guard from source
+        if: github.workflow == 'ARM64 Wine FEX proof' || inputs.rebuild_fex
         run: python scripts/rebuild-fex-shutdown.py --work "$RUNNER_TEMP/cage-fex-rebuild" --jobs 2
-      - name: Cache native platform and pinned payload
-        uses: actions/cache@v4
-        with:
-          path: .cage/flatpak-arm64
-          key: arm64-wine-fex-${{ hashFiles('runtime/wine-arm64ec-11.20-fex-2610.json') }}
       - name: Prepare pinned Windows application and ARM runtime
         run: |
           python scripts/prepare-flatpak-poc.py
