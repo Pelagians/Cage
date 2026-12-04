@@ -97,15 +97,15 @@ jobs:
         with:
           path: .cage/flatpak
           key: desktop-flatpak-${{ runner.arch }}-${{ hashFiles('runtime/desktop-wine-11.0.json') }}
-      - name: Retain package and behavioral evidence
+      - name: Retain package metadata and behavioral evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: desktop-flatpak-poc-${{ github.sha }}
           if-no-files-found: warn
           retention-days: 14
+          # Generated packages have no distribution approval; retain evidence only.
           path: |
-            ${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && 'dist/*.flatpak' || '' }}
             dist/*.flatpak.json
             dist/desktop-evidence/**
             dist/desktop/notepadplusplus-portable-8.8.8/logs/*

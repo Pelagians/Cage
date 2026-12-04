@@ -28,6 +28,10 @@ authorized paths remain separate.
 ## Exact local matrix
 
 The qualified code tree is `2497d5d5ca6394859f47a1577cd532fca7575753`.
+The integration retains the publication and native-execution holds merged
+in [Cage #33](https://github.com/Pelagians/Cage/pull/33). Desktop proofs keep
+their generated packages job-local on every event. Public runner
+qualification does not invoke the standalone CFW producer.
 These are Linux/amd64 split-Unix carriers with a win64 prefix and
 PE32/AMD64 execution. Config and manifest columns contain full SHA-256
 digests, without the `sha256:` prefix.
@@ -174,9 +178,9 @@ retirement in this PR.**
 The remote prefix delivery proposals [Cage #30](https://github.com/Pelagians/Cage/pull/30)
 and [CFW #13](https://github.com/noahgiroux/CFW/pull/13) are superseded for
 new Mono adoption and remain historical records. [CFW #14](https://github.com/noahgiroux/CFW/pull/14)
-is the separate legacy publication hold. The proposed removal of the
-cross-repository producer from new qualification runs is separate at
-`deefbc6b784f4b29912ddc543eb86ba25be8faca` in local
-`cage/propose-standalone-cfw-cutover`. The upstream drafts for the external
+is the separate legacy publication hold. The earlier standalone cutover
+proposal (`deefbc6b784f4b29912ddc543eb86ba25be8faca`) remains historical;
+Cage #33 independently removed native producer calls from public CI.
+The upstream drafts for the external
 PowerShell host, shim provider, Synchro argument handling, Wine Mono and
 Wineconsole remain in the privately retained research record.

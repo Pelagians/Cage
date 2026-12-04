@@ -173,7 +173,10 @@ those exact carriers are unavailable in the registry. The worker needs
 space in its temporary filesystem for the carrier and both application builds.
 The worker remains disabled without those administrative prerequisites.
 
-Only then remove legacy cross-repository jobs or switch the Wine 11.0 default.
+The public cross-repository native producer jobs were removed by
+[Cage #33](https://github.com/Pelagians/Cage/pull/33). This does not
+authorize native use, change the Wine 11.0 default, or retire historical
+compatibility paths. Default changes require separate approval.
 After verified migration, the CFW repository can say:
 
 > Compatibility foundation development has moved to Pelagians/Cage. This
