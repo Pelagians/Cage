@@ -104,13 +104,28 @@ def ensure_target(target, store):
         references.append(("app", target["base"], target["baseBranch"], target["baseCommit"]))
     for kind, name, branch, commit in references:
         ref = f"{kind}/{name}/{target['architecture']}/{branch}"
+        transport = []
         try:
             installed = run_flatpak(["info", "--user", "--show-commit", ref], store=store)
         except DesktopError:
-            run_flatpak(["install", "--user", "--noninteractive", "--assumeyes", "--no-related", target["remote"], ref], store=store)
+            install = ["install", "--user", "--noninteractive", "--assumeyes", "--no-related", target["remote"], ref]
+            try:
+                run_flatpak(install, store=store)
+            except DesktopError as exc:
+                # Flathub can serve the ARM SDK commit and objects while its
+                # static delta returns 503. Change transport once, then still
+                # enforce the same remote signature and pinned commit below.
+                if (target["remote"] != "flathub"
+                        or ref != "runtime/org.freedesktop.Sdk/aarch64/26.08"
+                        or "Server returned HTTP 503" not in str(exc)):
+                    raise
+                print(f"[cage desktop] {exc}\nRetrying the ARM SDK install without static deltas", file=sys.stderr)
+                transport = ["--no-static-deltas"]
+                run_flatpak(["install", *transport, *install[1:]], store=store)
             installed = run_flatpak(["info", "--user", "--show-commit", ref], store=store)
         if installed != commit:
-            run_flatpak(["update", "--user", "--noninteractive", "--assumeyes", "--no-related", f"--commit={commit}", ref], store=store)
+            run_flatpak(["update", *transport, "--user", "--noninteractive", "--assumeyes", "--no-related",
+                         f"--commit={commit}", ref], store=store)
         actual = run_flatpak(["info", "--user", "--show-commit", ref], store=store)
         if actual != commit:
             raise DesktopError(f"runtime identity mismatch for {ref}")
