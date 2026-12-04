@@ -31,6 +31,7 @@ PREFIX_MATERIALIZATION_SCHEMA_VERSION = "cage.prefix-materialization/v0"
 
 
 def _native_mono_receipt(bundle):
+    from artifact.desktop import desktop_target
     from runtime.desktop_launch import digest_json
     try:
         path = bundle / "metadata/desktop-build.json"
@@ -41,11 +42,14 @@ def _native_mono_receipt(bundle):
         foundation = receipt["runtimeEvidence"]["foundation"]
         construction = dict(foundation["construction"])
         key = construction.pop("constructionSha256")
+        pinned = desktop_target()
+        wayland = {**pinned, "id": pinned["id"] + "-wayland", "graphics": "wayland"}
         if (
             construction["schemaVersion"] != "cage.desktop-mono-construction/v1"
+            or construction["publication"] != "local-only"
             or construction["format"] not in {"flatpak", "appimage"}
             or construction["target"] != receipt["target"]
-            or construction["target"]["architecture"] != "x86_64"
+            or construction["target"] not in (pinned, wayland)
             or key != digest_json(construction)
             or not re.fullmatch(r"[0-9a-f]{64}", foundation["seedDigest"])
             or foundation["feedSha256"] != hashlib.sha256(feed.read_bytes()).hexdigest()
@@ -53,7 +57,7 @@ def _native_mono_receipt(bundle):
             return None
         from foundations.mono.producer import record
         required = set(record("open-contract.json")["requiredProofs"])
-        if foundation["proofs"] != dict.fromkeys(required, True):
+        if set(foundation["proofs"]) != required or any(value is not True for value in foundation["proofs"].values()):
             return None
         return foundation
     except (OSError, TypeError, KeyError, ValueError):

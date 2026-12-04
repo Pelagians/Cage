@@ -1,13 +1,16 @@
 import hashlib
+import json
 import subprocess
 from zipfile import ZipFile
 
 import pytest
 
 from artifact.desktop import desktop_target, validate_desktop_recipe
+from artifact.inspection import _native_mono_receipt
 from builder.desktop_mono import native_plan, render, stage_feed
 from core.manifest import Manifest
 from foundations.desktop_mono import native_construction
+from foundations.mono.producer import record
 from runtime.desktop_launch import DesktopError, digest_json, plan_identity
 from tests.test_capability_contract import recipe
 
@@ -75,3 +78,29 @@ def test_managed_state_does_not_adopt_a_different_foundation():
     native = plan_identity({**plan, "foundation": {"construction": {"constructionSha256": "a" * 64}}})
     changed = plan_identity({**plan, "foundation": {"construction": {"constructionSha256": "b" * 64}}})
     assert len({entry["contractDigest"] for entry in (old, native, changed)}) == 3
+
+
+def test_native_proof_refuses_different_runtime_even_with_recomputed_digest(tmp_path):
+    metadata = tmp_path / "metadata"
+    metadata.mkdir()
+    feed = metadata / "chocolatey-verified-inputs.json"
+    feed.write_bytes(b"{}")
+    target = desktop_target()
+    construction = native_construction(target, "flatpak", {}, {})
+    proofs = dict.fromkeys(record("open-contract.json")["requiredProofs"], True)
+
+    def write_receipt():
+        foundation = {
+            "construction": {**construction, "constructionSha256": digest_json(construction)},
+            "proofs": proofs, "seedDigest": "b" * 64,
+            "feedSha256": hashlib.sha256(feed.read_bytes()).hexdigest(),
+        }
+        (metadata / "desktop-build.json").write_text(json.dumps({
+            "target": target, "runtimeEvidence": {"foundation": foundation},
+        }))
+
+    write_receipt()
+    assert _native_mono_receipt(tmp_path)
+    target["baseCommit"] = "a" * 64
+    write_receipt()
+    assert _native_mono_receipt(tmp_path) is None
