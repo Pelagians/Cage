@@ -19,17 +19,16 @@ Mono Chocolatey qualification for those identities.
 | Stable, `cage-wine:stable` | WineHQ `11.0.0.0~trixie-1` | `768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f` | `ad8f7516d97a393a7bbfe86289db3c2713d502f0be80f37362560b9c38d76e48` | Explicit exact candidate `3276881554b0b8ccc9036c731f990e0b5ebecdbc201ad887a5ee68da8c9a5fde`; not yet fully qualified |
 | Development, `cage-wine:qualified-development` | Wine `11.23`, `6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987` | `d63eafe6a221a748b2ee77a272b39dfb46a61ac489683ec4a232ee4e6eacfa9a` | `4c95313cc0a970f1ca1b4c70f11eb5127edbaea6b957c5e80b82dc1374e8f71a` | Explicit exact candidate `2558e91168e96bb410ad8d23f9348ca69bf36c18dcd0161be7549a02886e66ca`; not yet qualified |
 | Staging, `cage-wine-staging:staging-latest` | WineHQ `11.10~trixie-1` | `26440bf05a15dfbbf4898bbf522d7daf6a51e103e9e8c05bd34df9206792256d` | `d975d3c3e78286a21932671a30c4846ec99761fb478785981d80ca5a06739e83` | Matches RC key `1734744f74783c8f30ad8cb3a7d73f8f6743e648ee85a093ba1a3a1dd1088a9f` |
-| Soda, `cage-wine:qualified-soda` | Bottles `11.0-10`, `75ceacbc281484a46704131ed3c338fbd08d3d3c` | `342658ffc33dc9bb61f0b9e65912c6dce1b63903300c3e50f82c0306b3335541` | `d772a14ed089eeebeeb6d9d2a1b609bdd0488b98643ba81c08dcb8f4b9f38528` | Different RC manifest and config; no exact construction definition |
-| Experimental, `cage-wine:qualified-soda-experimental` | Bottles `11.0-39`, `dcb4e370d61aa17887903fcf61cad1a9859dd09d` | `f63db8e86ed843653146eade02d764c30af125ef98eea473685763acaeb4b37f` | `449256499284be67fbf0c084fed0e8c5efb2049c093a089b35364abd2bd5c5d4` | Different RC manifest and config; no exact construction definition; explicit opt-in |
+| Soda, `cage-wine:qualified-soda` | Bottles `11.0-10`, `75ceacbc281484a46704131ed3c338fbd08d3d3c` | `342658ffc33dc9bb61f0b9e65912c6dce1b63903300c3e50f82c0306b3335541` | `d772a14ed089eeebeeb6d9d2a1b609bdd0488b98643ba81c08dcb8f4b9f38528` | Exact candidate `a8da429aec05e8a7bde248e3ef80478071bb0fb321aecf99d7c043696624a2da`; not yet qualified |
+| Experimental, `cage-wine:qualified-soda-experimental` | Bottles `11.0-39`, `dcb4e370d61aa17887903fcf61cad1a9859dd09d` | `f63db8e86ed843653146eade02d764c30af125ef98eea473685763acaeb4b37f` | `449256499284be67fbf0c084fed0e8c5efb2049c093a089b35364abd2bd5c5d4` | Exact opt-in candidate `a3752053c6dc1cd0d55226382b8ac6ac02f28d6d67844d51426b0e69f0ea09c7`; not yet qualified |
 
 The four mismatches are more than an alias or tag-index change: their
 configs differ. The promoted Stable Wine/Wineserver and both PE/Unix ntdll
-pairs match the RC byte-for-byte. Stable and Development rootless
-observations match their old split-Unix loader inventories. Development
+pairs match the RC byte-for-byte. All five exact rootless carrier
+observations match their corresponding old split-Unix loader inventories. Development
 also contains the exact pinned 11.3.0 Mono MSI addon; its file SHA-256
 matches the lock. The different manifest/config pairs still require new
-producer and workload proofs. Metadata alone does not establish which
-files changed in the Soda carriers.
+producer and workload proofs.
 Inspect the exact loaded image and observe loader/PE modules before creating a
 new definition. A matching upstream tag or reference Mono profile is
 insufficient. All five carry the `cage.selkies-wayland/v1` session label.
@@ -43,7 +42,7 @@ Pass `--include-experimental` deliberately. It matches the full immutable
 image, config, version, family and session to an existing definition; it does
 not adopt proofs or modify runner bindings. `cage foundations --mono-foundation
 --exact-image IMAGE@sha256:DIGEST` shows one definition. The additional
-Stable and Development definitions are reachable only with an explicit digest/image and
+promoted definitions are reachable only with an explicit digest/image and
 `--mono-foundation`; the historical alias-based selection is unchanged.
 New definitions must record the
 observed Wine, Wineboot, Winepath, Wineserver, Wineconsole and PE/Unix loader

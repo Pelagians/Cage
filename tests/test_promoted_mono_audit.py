@@ -47,6 +47,16 @@ def test_same_family_with_different_exact_carrier_cannot_match(field):
     assert classify(plans, target["family"], *actual) == {"status": "no-exact-construction-definition"}
 
 
+def test_promoted_experimental_requires_explicit_cli_opt_in(capsys):
+    experimental = next(row["target"]["image"] for row in promoted_definitions()
+                        if row["target"]["family"] == "soda-experimental")
+    options = ["foundations", "--mono-foundation", "--exact-image", experimental]
+    assert main(options) != 0
+    assert "no unique reviewed Mono definition" in capsys.readouterr().err
+    assert main([*options, "--include-experimental"]) == 0
+    assert json.loads(capsys.readouterr().out)["foundations"][0]["target"]["image"] == experimental
+
+
 def test_worker_admission_combines_reservations_on_the_same_device(tmp_path, monkeypatch):
     state = tmp_path / "state"
     state.mkdir(mode=0o700)
