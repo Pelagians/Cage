@@ -43,6 +43,18 @@ def window(pattern):
     return handles[0]
 
 
+def application_modules(trace):
+    modules = {}
+    for pid, name in re.findall(
+        r'(?im)^([0-9a-f]+):[0-9a-f]+:trace:loaddll:build_module Loaded L"[^"\r\n]*\\([^"\\\r\n]+)"',
+        trace,
+    ):
+        modules.setdefault(pid, set()).add(name.lower())
+    applications = [loaded for loaded in modules.values() if "notepad++.exe" in loaded]
+    assert len(applications) == 1, "expected exactly one Notepad++ Wine process in the loader trace"
+    return applications[0]
+
+
 def session(gui, command, label, document, evidence, env, *, compositor=None, compositor_window=None):
     wayland = compositor is not None
     offset = compositor.stat().st_size if wayland else 0
@@ -80,10 +92,10 @@ def session(gui, command, label, document, evidence, env, *, compositor=None, co
                 # Clean up only this disposable launched process.
                 process.terminate()
                 process.wait(timeout=10)
-    trace = log.read_text(errors="replace")
-    loaded = set(re.findall(r'(?im)loaddll:.*Loaded .*\\(winewayland|winex11)\.drv', trace))
-    assert loaded == ({"winewayland"} if wayland else {"winex11"}), (label, loaded)
-    assert re.search(r"(?im)loaddll:.*Loaded .*\\libarm64ecfex\.dll", trace), label
+    modules = application_modules(log.read_text(errors="replace"))
+    loaded = modules & {"winewayland.drv", "winex11.drv"}
+    assert loaded == ({"winewayland.drv"} if wayland else {"winex11.drv"}), (label, loaded)
+    assert "libarm64ecfex.dll" in modules, label
     return {"backend": "wayland" if wayland else "x11", "loadedDrivers": sorted(loaded),
             "translationModule": "libarm64ecfex.dll", "savedSha256": sha256_file(document), "exitCode": 0}
 
@@ -110,7 +122,9 @@ def main():
     raw.get("compatibility", {}).pop("schemaVersion", None)
     app = raw["desktop"]["id"] + ".HostedWayland"
     raw["desktop"]["id"] = app
-    raw["launch"]["env"] = {"WINEDEBUG": "+loaddll"}
+    # Attribute drivers to the actual editor process. Wine startup helpers
+    # may probe and unload winex11 before the editor opens its native surface.
+    raw["launch"]["env"] = {"WINEDEBUG": "+pid,+loaddll"}
     raw["entrypoints"][0]["env"] = raw["launch"]["env"]
     write(evidence / "application-source.json",
           prepare_portable_source(manifest, workspace=work, stage_name="notepadplusplus-portable"))
