@@ -36,7 +36,6 @@ jobs:
       updates: ${{ steps.plan.outputs.updates }}
       migration: ${{ steps.plan.outputs.migration }}
       installed: ${{ steps.plan.outputs.installed }}
-      myharmony: ${{ steps.plan.outputs.myharmony }}
       fex-source: ${{ steps.plan.outputs.fex-source }}
     steps:
       - uses: actions/checkout@v4
@@ -119,8 +118,3 @@ jobs:
     needs: plan
     if: needs.plan.outputs.migration == 'true'
     uses: ./.github/workflows/runtime-migrations.yml
-
-  myharmony:
-    needs: plan
-    if: needs.plan.outputs.myharmony == 'true'
-    uses: ./.github/workflows/myharmony-appimage.yml

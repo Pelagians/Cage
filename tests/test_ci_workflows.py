@@ -54,7 +54,7 @@ class CiWorkflowTests(unittest.TestCase):
 
     def test_desktop_proofs_only_upload_evidence(self):
         for name in ("appimage-exports", "arm64-runtime", "desktop-exports",
-                     "export-updates", "myharmony-appimage", "application-onboarding",
+                     "export-updates", "application-onboarding",
                      "capability-parity"):
             with self.subTest(workflow=name):
                 workflow = yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())
@@ -66,12 +66,12 @@ class CiWorkflowTests(unittest.TestCase):
                 ]
                 self.assertTrue(paths)
                 for path in "\n".join(paths).splitlines():
-                    self.assertFalse(path.endswith((".AppImage", ".flatpak", "myharmony-x86_64/*")), path)
+                    self.assertFalse(path.endswith((".AppImage", ".flatpak")), path)
 
     def test_mixed_flatpak_stores_are_not_published_as_caches(self):
         for name in ("application-onboarding", "export-updates", "runtime-migrations",
                      "appimage-exports", "desktop-exports", "arm64-runtime",
-                     "capability-parity", "myharmony-appimage"):
+                     "capability-parity"):
             with self.subTest(workflow=name):
                 text = (ROOT / f".github/workflows/{name}.yml").read_text()
                 self.assertNotIn("uses: actions/cache", text)
@@ -103,6 +103,8 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertEqual(full_suites, ["tests.yml"])
         workflow = yaml.safe_load((directory / "verification.yml").read_text())
         self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertNotIn("myharmony", workflow["jobs"])
+        self.assertFalse((directory / "myharmony-appimage.yml").exists())
         for job in workflow["jobs"].values():
             self.assertNotIn("secrets", job)
             self.assertNotIn("write", job.get("permissions", {}).values())
