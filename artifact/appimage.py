@@ -13,11 +13,11 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-import urllib.request
 
 from artifact.desktop import create_desktop_export_plan, stage_desktop_fonts, stage_notices
 from artifact.flatpak import ICON
 from builder.flatpak import ensure_target, initialize_flatpak, run_flatpak
+from core.sources import open_publisher_download
 from runtime import desktop_launch
 from runtime.desktop_launch import DesktopError, digest_json, inventory_tree, verify_inventory
 from runtime.appimage_runtime import INTERPRETER_PLACEHOLDER, interpreter_slot
@@ -83,7 +83,7 @@ def checked_download(spec, cache):
     if not path.exists():
         fd, name = tempfile.mkstemp(prefix='.download-', dir=cache)
         try:
-            with os.fdopen(fd, 'wb') as output, urllib.request.urlopen(spec['url'], timeout=120) as response:
+            with os.fdopen(fd, 'wb') as output, open_publisher_download(spec['url'], timeout=120) as response:
                 total = 0
                 while chunk := response.read(1024 * 1024):
                     total += len(chunk)

@@ -1,0 +1,121 @@
+name: Qualify Cage Mono foundations
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'foundations/**'
+      - 'core/**'
+      - 'artifact/storage.py'
+      - 'builder/**'
+      - 'cage/**'
+      - 'runtime/**'
+      - 'pyproject.toml'
+      - 'tests/qualify-mono-lifecycle.sh'
+      - '.github/workflows/mono-foundations.yml'
+  schedule:
+    - cron: '19 7 * * *'
+  workflow_dispatch:
+    inputs:
+      include_experimental:
+        description: Include Soda Experimental
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cage-local-mono-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    # The private worker is opt-in, and never runs pull request code.
+    if: github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main' && vars.CAGE_MONO_QUALIFICATION_ENABLED == 'true'
+    runs-on:
+      group: cage-mono-qualification
+      labels: [self-hosted, linux, x64]
+    environment: mono-authorized-qualification
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        family: ${{ fromJSON(inputs.include_experimental && '["wine","wine-staging","wine-development","soda","soda-experimental"]' || '["wine","wine-staging","wine-development","soda"]') }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Qualify with installed Cage and retain receipts
+        env:
+          FAMILY: ${{ matrix.family }}
+          INCLUDE_EXPERIMENTAL: ${{ inputs.include_experimental }}
+          STATE: ${{ vars.CAGE_MONO_QUALIFICATION_STATE }}
+          CAGE_MONO_BUILD_TIMEOUT: 900
+          CAGE_MONO_LAUNCH_TIMEOUT: 600
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$STATE" && test "$(realpath -e "$STATE")" = "$STATE" && test -O "$STATE"
+          [[ "$(stat -c %a "$STATE")" == 700 ]]
+          test -d "$STATE/vendor"
+          test -d "$STATE/wheelhouse"
+          test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+          graph="$(podman info --format '{{.Store.GraphRoot}}')"
+          test -O "$graph"
+          # Conservative admission floors, not measured hosted throughput.
+          # Account for split stores as well as an installation sharing disks.
+          free_bytes() { df -B1 --output=avail "$1" | tail -1; }
+          test "$(free_bytes "$STATE")" -ge $((32 * 1024**3))
+          test "$(free_bytes "$graph")" -ge $((12 * 1024**3))
+          test "$(free_bytes "$RUNNER_TEMP")" -ge $((4 * 1024**3))
+          test "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" -ge $((16 * 1024**2))
+          test "$(nproc)" -ge 4
+          for tool in 7zz curl jq podman python3 xz; do command -v "$tool"; done
+          mkdir -p "$STATE/proofs/$FAMILY"
+          scratch="$(mktemp -d "$RUNNER_TEMP/cage-mono.XXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          python3 -m venv "$scratch/venv"
+          pip="$scratch/venv/bin/pip"
+          "$pip" wheel --no-index --find-links "$STATE/wheelhouse" \
+            --no-deps --wheel-dir "$scratch/wheel" "$GITHUB_WORKSPACE"
+          "$pip" install --no-index --find-links "$STATE/wheelhouse" "$scratch"/wheel/cage-*.whl
+          export PATH="$scratch/venv/bin:$PATH"
+          cd "$scratch"
+          export CAGE_INCLUDE_EXPERIMENTAL="$INCLUDE_EXPERIMENTAL"
+          digest="$(cage foundations --mono-foundation --include-experimental |
+            jq -er --arg family "$FAMILY" '.foundations[] | select(.target.family==$family) | .constructionSha256')"
+          selected="$STATE/proofs/$FAMILY/$digest"
+          lifecycle="$GITHUB_WORKSPACE/tests/qualify-mono-lifecycle.sh"
+          if bash "$lifecycle" "$selected" check; then
+            export CAGE_MONO_PREVIOUS_PROOF="$selected"
+          fi
+          attempt="$STATE/proofs/$FAMILY/$digest.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          {
+            date -u +%FT%TZ
+            df -B1 "$STATE" "$graph" "$RUNNER_TEMP" /dev/shm
+            grep -E '^Mem(Total|Available):' /proc/meminfo
+            nproc
+            podman info --format '{{.Store.GraphDriverName}} {{.Host.OCIRuntime.Name}}'
+          } > "$scratch/worker-capacity.txt"
+          bash "$GITHUB_WORKSPACE/foundations/mono/qualify-apps.sh" \
+            "$FAMILY" "$attempt" "$STATE/cache" "$STATE/vendor"
+          sha256sum "$scratch"/wheel/cage-*.whl > "$attempt/installed-wheel.sha256"
+          cp "$scratch/worker-capacity.txt" "$attempt/"
+          if python3 -m foundations.mono.qualification_receipts check "$attempt" "$FAMILY" "$digest"; then
+            bash "$lifecycle" "$attempt"
+            bash "$lifecycle" "$attempt" check
+            ln -s "$(basename "$attempt")" "$selected.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT.link"
+            mv -Tf "$selected.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT.link" "$selected"
+          else
+            jq -e --arg digest "$digest" '.status == "unchanged-qualified-inputs" and .constructionSha256 == $digest' \
+              "$attempt/selection.json" >/dev/null
+          fi
+          if python3 -m foundations.mono.qualification_receipts check "$selected" "$FAMILY" "$digest" &&
+             bash "$lifecycle" "$selected" check; then
+            cat "$selected/local-qualification.json" >> "$GITHUB_STEP_SUMMARY"
+          else
+            exit 1
+          fi

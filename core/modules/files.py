@@ -1,12 +1,15 @@
 """Copy and merge workspace files into a Wine prefix."""
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
+import hashlib
 import re
 import shlex
 from typing import Any
 
-from .base import ModuleBase, ModuleError, files_exclusions
+from core.windows_paths import WindowsPathError, split_path
+from .base import ModuleBase, ModuleError, files_exclusions, inline_file_bytes
 from ..build_step import BuildStep
 
 
@@ -21,43 +24,38 @@ class FilesModule(ModuleBase):
         from core.sources import container_source_path
 
         commands: list[str] = []
+        generated = []
         for mapping in self.mappings:
             source = mapping.get("source")
             target = mapping.get("target")
-            if not source or not target:
-                raise ModuleError("files module mapping requires 'source' and 'target'")
+            if not target or not (source or "content" in mapping):
+                raise ModuleError("files module mapping requires 'target' and either 'source' or 'content'")
             mode = mapping.get("mode", "copy")
             if mode not in {"copy", "merge"}:
                 raise ModuleError(f"unsupported files mapping mode: {mode}")
-            normalized = target.replace("\\", "/")
-            if not re.match(r"^[Cc]:/", normalized):
-                raise ModuleError("files target must be an absolute C:/ path")
-            parts = normalized[3:].split("/")
-            if not parts or any(part in {"", ".", ".."} for part in parts):
-                raise ModuleError(f"files target contains an unsafe path: {target}")
-            dest = '"$WINEPREFIX"/drive_c/' + shlex.quote('/'.join(parts))
-            src = shlex.quote(container_source_path(source))
-            commands.append(f"test -e {src}")
+            try:
+                drive, parts = split_path(target)
+            except WindowsPathError as error:
+                raise ModuleError(f"files target contains an unsafe path: {target}") from error
+            if drive != "C" or not parts:
+                raise ModuleError("files target must be a path below C:/")
+            helper = 'python3 "${CAGE_BUNDLE_MOUNT:-/opt/cage}/build/windows_paths.py" '
+            if "content" in mapping:
+                data = inline_file_bytes(mapping, "files mapping")
+                encoded = base64.b64encode(data).decode("ascii")
+                commands.append(helper + shlex.join(["write", target, encoded]))
+                generated.append({"target": target, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+                continue
+            args = ["copy", container_source_path(source), target]
             if mapping.get("sha256"):
                 expected = mapping["sha256"]
                 if not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
                     raise ModuleError("files mapping sha256 must be 64 hexadecimal characters")
-                commands.append(f"test -f {src} && test \"$(sha256sum -- {src} | cut -d ' ' -f1)\" = {shlex.quote(expected.lower())}")
-            if mode == "copy":
-                commands.extend([
-                    f"mkdir -p -- \"$(dirname -- {dest})\"",
-                    f"rm -rf -- {dest}",
-                    f"cp -a -- {src} {dest}",
-                ])
-            else:
-                commands.extend([
-                    f"test -d {src}",
-                    f"mkdir -p -- {dest}",
-                    f"cp -a -- {src}/. {dest}/",
-                ])
-            exclusions = files_exclusions(mapping)
-            if exclusions:
-                commands.append(f"test -d {dest}")
-                commands.extend(f"rm -rf -- {dest}/" + shlex.quote(name) for name in exclusions)
+                args.extend(["--sha256", expected.lower()])
+            if mode == "merge":
+                args.append("--merge")
+            args.extend("--exclude=" + name for name in files_exclusions(mapping))
+            commands.append(helper + shlex.join(args))
         return [BuildStep(commands=commands, description=f"Copy {len(self.mappings)} file(s)",
-                          kind="copy-tree", metadata={"mappings": self.mappings})]
+                          kind="copy-tree", metadata={"mappings": self.mappings,
+                          **({"generatedFiles": generated} if generated else {})})]

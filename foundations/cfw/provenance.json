@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "cage.source-provenance/v1",
+  "classification": {
+    "__init__.py": "original-cage",
+    "cache.py": "original-cage",
+    "construct.py": "original-cage-vendor-interfaces",
+    "contract.json": "existing-public-contract-and-behavioral-requirements",
+    "identity.py": "original-cage",
+    "inputs.json": "public-vendor-urls-and-hash-facts",
+    "ManagedReceipt.cs": "original-cage-vendor-interfaces",
+    "producer.py": "original-cage",
+    "provenance.json": "original-cage",
+    "qualification.py": "original-cage",
+    "runners.json": "historical-qualification-identity-facts",
+    "service.py": "original-cage"
+  },
+  "licenseReview": "GPL-3.0-or-later proposed; existing project terms retained pending contributor and third-party review"
+}

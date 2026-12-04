@@ -111,25 +111,14 @@ jobs:
           printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$HOME/.config/user-dirs.dirs"
       - name: Contracts and failure recovery
         run: python -m pytest tests/ -q
-      - uses: actions/cache@v4
-        id: desktop-cache
-        if: ${{ !inputs.appimage_cold_producer }}
-        with:
-          path: ${{ matrix.store }}
-          key: onboarding-${{ matrix.arch }}-${{ hashFiles('runtime/desktop-wine-11.0.json', 'runtime/wine-arm64ec-11.20-fex-2610.json') }}
-          restore-keys: |
-            onboarding-${{ matrix.arch }}-
-            update-proof-${{ matrix.arch }}-
-            appimage-native-${{ matrix.arch }}-
-      - name: Record and verify the producer-cache boundary
+      # Producer and installed application stores stay on this worker.
+      - name: Record the job-local producer boundary
         env:
           CAGE_TEST_COLD_PRODUCER: ${{ inputs.appimage_cold_producer && '1' || '0' }}
-          CAGE_TEST_CACHE_HIT: ${{ steps.desktop-cache.outputs.cache-hit }}
         run: |
           options=()
           if [ "$CAGE_TEST_COLD_PRODUCER" = 1 ]; then options=(--cold); fi
-          python scripts/record-onboarding-producer.py --store "${{ matrix.store }}" \
-            --cache-hit "$CAGE_TEST_CACHE_HIT" "${options[@]}" --output dist/onboarding-evidence/producer-context.json
+          python scripts/record-onboarding-producer.py --store "${{ matrix.store }}"             "${options[@]}" --output dist/onboarding-evidence/producer-context.json
       - name: Prepare pinned application sources
         run: python scripts/prepare-sumatrapdf-poc.py --runtime ${{ matrix.provider }}
       - name: Build shared recipes and Flatpak packages
@@ -223,20 +212,6 @@ jobs:
       - name: Collect records without following Wine drive links
         if: always()
         run: python scripts/collect-onboarding-evidence.py
-      - name: Retain exact diagnostic producer packages for replay
-        if: ${{ !cancelled() && (failure() || inputs.appimage_cold_producer) }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: onboarding-replay-${{ matrix.arch }}-${{ github.sha }}
-          compression-level: 0
-          retention-days: 14
-          path: |
-            dist/onboarding-3.6.AppImage
-            dist/onboarding-3.6.AppImage.json
-            dist/onboarding-3.6.1.AppImage
-            dist/onboarding-3.6.1.AppImage.json
-            dist/onboarding-legacy.AppImage
-            dist/onboarding-legacy.AppImage.json
       - name: Retain qualification evidence
         if: always()
         uses: actions/upload-artifact@v4

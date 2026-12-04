@@ -52,6 +52,34 @@ class CiWorkflowTests(unittest.TestCase):
             self.assertEqual(refused.returncode, 64)
             self.assertFalse(calls.exists())
 
+    def test_desktop_proofs_only_upload_evidence(self):
+        for name in ("appimage-exports", "arm64-runtime", "desktop-exports",
+                     "export-updates", "myharmony-appimage"):
+            with self.subTest(workflow=name):
+                workflow = yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())
+                paths = [
+                    step["with"]["path"]
+                    for job in workflow["jobs"].values()
+                    for step in job["steps"]
+                    if step.get("uses", "").startswith("actions/upload-artifact@")
+                ]
+                self.assertTrue(paths)
+                for path in "\n".join(paths).splitlines():
+                    self.assertFalse(path.endswith((".AppImage", ".flatpak", "myharmony-x86_64/*")), path)
+
+    def test_mixed_flatpak_stores_are_not_published_as_caches(self):
+        for name in ("application-onboarding", "export-updates", "runtime-migrations"):
+            with self.subTest(workflow=name):
+                text = (ROOT / f".github/workflows/{name}.yml").read_text()
+                self.assertNotIn("uses: actions/cache", text)
+
+    def test_public_runner_workflow_cannot_construct_native_cfw(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/containers.yml").read_text())
+        for job in workflow["jobs"].values():
+            for step in job["steps"]:
+                self.assertNotEqual(step.get("with", {}).get("repository"), "noahgiroux/CFW")
+                self.assertNotIn("qualify-cfw.sh", step.get("run", ""))
+
     def test_python_tests_workflow_runs_full_suite_for_core_changes(self):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github/workflows/tests.yml").read_text(encoding="utf-8")
@@ -60,8 +88,11 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("core/**", workflow)
         self.assertIn("tests/**", workflow)
         self.assertIn("pyproject.toml", workflow)
-        self.assertIn("python-version: '3.13'", workflow)
-        self.assertIn("python -m pip install -e '.[dev]'", workflow)
+        self.assertIn("python: ['3.11', '3.12', '3.13']", workflow)
+        self.assertIn("python-version: ${{ matrix.python }}", workflow)
+        self.assertIn('python -m pip wheel --no-deps', workflow)
+        self.assertIn('cage --help', workflow)
+        self.assertIn('python -I -m cage --help', workflow)
         self.assertIn("python -m pytest tests/ -q", workflow)
 
 
@@ -101,7 +132,7 @@ class UniversalCfwWorkflowTests(unittest.TestCase):
         )
         self.assertIn("validate_profile(DEFAULT_CFW_RUNTIME_ARTIFACT)", text)
         self.assertIn("sessionContract", text)
-        self.assertIn("docker build", text)
+        self.assertIn("podman build", text)
         self.assertIn("--runtime-image", text)
         self.assertIn("--runtime-image", text)
         self.assertIn("--requalify-cfw-runtime", text)

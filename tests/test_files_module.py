@@ -1,6 +1,7 @@
 """Tests for files module build() method."""
 import unittest
 import hashlib
+import shutil
 import os
 import subprocess
 import tempfile
@@ -127,17 +128,19 @@ class FilesModuleUnitTests(unittest.TestCase):
             for target in (copy_target, merge_target):
                 target.mkdir(parents=True)
                 (target / "old.txt").write_text("old")
+            (merge_target / "NEW.TXT").write_text("old version")
             module = FilesModule(mappings=[
-                {"source": "./source ' quoted", "target": "C:/App Copy", "mode": "copy"},
-                {"source": "./source ' quoted", "target": "C:/App Merge", "mode": "merge"},
+                {"source": "./source ' quoted", "target": "C:/app copy", "mode": "copy"},
+                {"source": "./source ' quoted", "target": "C:\\app merge", "mode": "merge"},
             ])
             with patch("core.sources.container_source_path", side_effect=lambda source: str(root / source)):
                 script = "set -e\n" + "\n".join(module.build()[0].commands)
-            subprocess.run(["bash", "-c", script], env={**os.environ, "WINEPREFIX": str(prefix)}, check=True)
+            subprocess.run(["bash", "-c", script], env=_build_env(root, prefix), check=True)
             self.assertFalse((copy_target / "old.txt").exists())
             self.assertTrue((copy_target / "new.txt").exists())
             self.assertTrue((merge_target / "old.txt").exists())
-            self.assertTrue((merge_target / "new.txt").exists())
+            self.assertEqual((merge_target / "NEW.TXT").read_text(), "new")
+            self.assertFalse((merge_target / "new.txt").exists())
 
     def test_mapping_hash_is_verified_and_bad_hash_blocks_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -157,7 +160,8 @@ class FilesModuleUnitTests(unittest.TestCase):
             self.assertFalse(verify_manifest_sources(manifest, workspace=root)["valid"])
             with patch("core.sources.container_source_path", return_value=str(source)):
                 script = "set -e\n" + "\n".join(manifest.modules[0].build()[0].commands)
-            result = subprocess.run(["bash", "-c", script], env={**os.environ, "WINEPREFIX": str(root / "prefix")})
+            (root / "prefix/drive_c").mkdir(parents=True)
+            result = subprocess.run(["bash", "-c", script], env=_build_env(root, root / "prefix"))
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((root / "prefix/drive_c/App/input.txt").exists())
 
@@ -193,6 +197,30 @@ class FilesModuleManifestTests(unittest.TestCase):
         # Test build() method
         steps = manifest.modules[0].build()
         self.assertGreater(len(steps), 0)
+
+    def test_inline_files_use_exact_bytes_and_build_metadata(self):
+        from builder.pipeline import build_plan
+
+        content = '<config name="Résumé $(exit 99)">\n</config>\n'
+        mapping = {"target": r"C:\SETUP\config.xml", "content": content}
+        data = {"schemaVersion": "cage.app/v0", "name": "inline", "version": "1",
+                "runtime": {"provider": "wine", "version": "11.0"},
+                "modules": [{"type": "files", "mappings": [mapping]}]}
+        manifest = Manifest.from_dict(data)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            prefix = root / "prefix"
+            (prefix / "drive_c/Setup").mkdir(parents=True)
+            self.assertTrue(verify_manifest_sources(manifest, workspace=root)["valid"])
+            plan = next(step for step in build_plan(manifest) if step.get("moduleType") == "files")
+            self.assertEqual(plan["inputs"], [])
+            self.assertEqual(plan["metadata"]["generatedFiles"][0]["sha256"], hashlib.sha256(content.encode()).hexdigest())
+            subprocess.run(["bash", "-eu", "-c", "\n".join(plan["commands"])],
+                           env=_build_env(root, prefix), check=True)
+            self.assertEqual((prefix / "drive_c/Setup/config.xml").read_bytes(), content.encode())
+        for extra in ({"source": "file.xml"}, {"mode": "merge"}, {"content": "x" * (64 * 1024 + 1)}):
+            with self.assertRaises(ModuleError):
+                parse_module({"type": "files", "mappings": [mapping | extra]})
 
     def test_build_script_leaves_dll_policy_for_launch(self):
         manifest = Manifest.from_dict({
@@ -234,8 +262,8 @@ class FilesExclusionTests(unittest.TestCase):
             with patch('core.sources.container_source_path', return_value=str(source)):
                 step = module.build()[0]
             prefix = root / 'prefix'
-            subprocess.run(['bash', '-eu', '-c', '\n'.join(step.commands)],
-                           env={**os.environ, 'WINEPREFIX': str(prefix)}, check=True)
+            (prefix / "drive_c").mkdir(parents=True)
+            subprocess.run(['bash', '-eu', '-c', '\n'.join(step.commands)], env=_build_env(root, prefix), check=True)
             self.assertTrue((prefix / 'drive_c/App/App.exe').is_file())
             self.assertFalse((prefix / 'drive_c/App/updater').exists())
             self.assertTrue((source / 'updater/GUP.exe').is_file())
@@ -247,7 +275,15 @@ class FilesExclusionTests(unittest.TestCase):
                     {'source': 'input', 'target': 'C:/App', 'exclude': [excluded]}]})
         module = parse_module({'type': 'files', 'mappings': [
             {'source': 'input', 'target': 'C:/App', 'exclude': ['*.exe']}]})
-        self.assertIn("'*.exe'", '\n'.join(module.build()[0].commands))
+        self.assertIn("'--exclude=*.exe'", '\n'.join(module.build()[0].commands))
+
+
+def _build_env(root, prefix):
+    from core import windows_paths
+
+    (root / "build").mkdir()
+    shutil.copyfile(windows_paths.__file__, root / "build/windows_paths.py")
+    return {**os.environ, "WINEPREFIX": str(prefix), "CAGE_BUNDLE_MOUNT": str(root)}
 
 
 if __name__ == "__main__":

@@ -4,10 +4,11 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
-from core.chocolatey.assets.runtime_artifact import profile_identity
+from core.chocolatey.assets.runtime_artifact import matches_runner_target, profile_identity
 
 from core.manifest import ManifestError, RuntimeSpec
 from runtime.catalog import (
+    is_release_candidate,
     list_catalog_providers,
     resolve_catalog_version,
 )
@@ -105,6 +106,15 @@ def resolve_runtime(spec: RuntimeSpec) -> RuntimeBinding:
     if spec.provider in _EXTRA_PROVIDERS:
         return _EXTRA_PROVIDERS[spec.provider].resolve(spec)
 
+    if is_release_candidate(spec.provider, spec.version, spec.channel, spec.image):
+        if spec.runner:
+            raise ManifestError("runtime.runner cannot replace the Wine inside a locked release candidate")
+        family = "wine-development" if spec.channel == "development" else spec.channel
+        return RuntimeBinding(provider=spec.provider, version=spec.version, launcher="wine",
+                              requested_version=spec.version, resolved_version=spec.version,
+                              family=family, channel=spec.channel, source=spec.source,
+                              digest=spec.digest, oci_image=spec.image, runtime_usable=True)
+
     entry = resolve_catalog_version(spec.provider, spec.version, spec.channel)
     if entry is None:
         known = set(list_catalog_providers())
@@ -176,6 +186,10 @@ def required_cfw_runtime_artifact(manifest) -> dict[str, Any] | None:
     for module in manifest.modules:
         if getattr(module, "type", None) != "chocolatey":
             continue
+        if ("runtimeArtifact" not in (module.install or {})
+                and (manifest.runtime.provider, manifest.runtime.version) != ("wine", "11.0")):
+            raise ManifestError("CFW prepared prefixes require local construction or an explicit runtimeArtifact "
+                                "matching the explicit runtime image and Wine version")
         resolver = getattr(module, "_runtime_artifact", None)
         artifact = resolver() if callable(resolver) else None
         if isinstance(artifact, dict):
@@ -202,6 +216,15 @@ def resolve_manifest_runtime(manifest) -> RuntimeBinding:
     if binding.architecture == "aarch64":
         raise ManifestError("CFW prepared prefixes are not qualified for ARM64EC; retain the producer's x86_64 runtime")
     image = artifact["wineImage"]
+    versions = artifact["wineVersions"]
+    target = artifact.get("runnerTarget")
+    if target is not None:
+        if not matches_runner_target(target, binding.provider, binding.channel, binding.version, manifest.runtime.image):
+            raise ManifestError("CFW foundation must match the explicit runner family, version and image")
+    elif binding.family in {"wine-development", "soda", "soda-experimental"} or versions != ["wine-11.0"]:
+        if (binding.family != "wine-development" or image != binding.oci_image
+                or versions != [f"wine-{binding.version}"]):
+            raise ManifestError("CFW candidate foundation must match the explicit runtime image and Wine version")
     return replace(
         binding,
         oci_image=image,

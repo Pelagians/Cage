@@ -15,13 +15,18 @@ import shlex
 import shutil
 import socket
 import subprocess
+import tempfile
+import uuid
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
 from artifact.inspection import verify_bundle
 from container.manager import normalize_engine
 from core.compatibility import compatibility_environment
+from core.windows_paths import split_path, validate_component
 from runtime.runner_cache import DEFAULT_CACHE_DIR, diagnose_runner
+from runtime.task_status import STATUS_MOUNT, cancel_container, read_status, wrap_script
 
 RUN_PLAN_SCHEMA_VERSION = "cage.run-plan/v0"
 RUN_RESULT_SCHEMA_VERSION = "cage.run-result/v0"
@@ -54,6 +59,10 @@ def build_run_plan(
     state_dir: Path | str | None = None,
     writable_files: bool = False,
     state_action: str | None = None,
+    bounded: bool = False,
+    receipt: str | None = None,
+    receipt_sha256: str | None = None,
+    receipt_output: Path | str | None = None,
 ) -> dict[str, Any]:
     """Return a deterministic container run plan for a verified bundle."""
     bundle = Path(bundle_path)
@@ -82,7 +91,6 @@ def build_run_plan(
     file_associations = list(graph.get("fileAssociations") or [])
     selected_entrypoint, launch = _select_launch(launch, suite_entrypoints, entrypoint)
     selected_engine = normalize_engine(engine) if engine else _find_engine()
-    file_arguments = _file_arguments(files or [], engine=selected_engine, writable=writable_files)
     graphics_contract = dict(graph.get("graphics") or {})
     compatibility_policy = dict((graph.get("compatibility") or {}).get("requestedPolicy") or {})
     compatibility_env = compatibility_environment(compatibility_policy)
@@ -105,6 +113,9 @@ def build_run_plan(
             f"(sessionContract={session_contract or 'missing'}); publish and pin one producer-owned "
             "image with sessionContract=cage.selkies-wayland/v1"
         )
+    disposable_wine = not state_dir and session_contract == "cage.selkies-wayland/v1" and runtime.get("launcher") == "wine"
+    file_arguments = _file_arguments(files or [], engine=selected_engine, writable=writable_files,
+                                     mapped_drive=disposable_wine)
 
     graph_network = runtime.get("network", "none")
     selected_network = network if network is not None else graph_network
@@ -128,18 +139,45 @@ def build_run_plan(
         if entrypoint is not None or (suite_entrypoints or file_associations) and not default_alias:
             raise RunError("ARM64EC initial runtime supports the default entrypoint only")
 
-    from artifact.linux_state import linux_state_identity
-    derived_identity = linux_state_identity(bundle, base_image)
+    from artifact.linux_state import declared_outputs, linux_state_identity
+    planned = not verification.get("runnable") and (verification.get("status") or {}).get("state") == "planned"
+    pending_linux_outputs = declared_outputs(bundle) if planned else []
+    derived_identity = None if planned else linux_state_identity(bundle, base_image)
     derived_image = (derived_identity + ("-selkies" if (graphics or str((graph.get("graphics") or {}).get("defaultMode") or "headless")) == "selkies" else "-headless")) if derived_identity else None
     image = derived_image or base_image
     launch_command = _launch_command(runtime, launch, [item["winePath"] for item in file_arguments])
     runner_cache = _runner_cache_plan(runtime, runner_cache_dir, require_runner=require_runner, engine=selected_engine)
+    windows_working_dir = launch.get("workingDirectory") if disposable_wine else None
+    if windows_working_dir:
+        try:
+            drive, _ = split_path(windows_working_dir)
+            if drive != "C":
+                raise ValueError("runtime working directory must be on the prefix's C: drive")
+        except ValueError as error:
+            raise RunError(str(error)) from error
+    receipt_plan = None
+    if any(value is not None for value in (receipt, receipt_sha256, receipt_output)):
+        from runtime.receipts import validate_path, validate_destination
+        if not receipt or not receipt_output or not re.fullmatch(r"[0-9a-f]{64}", receipt_sha256 or ""):
+            raise RunError("receipt, receipt-sha256 and receipt-output must be specified together")
+        if state_dir or mode == "desktop" or session_contract != "cage.selkies-wayland/v1":
+            raise RunError("receipt capture requires a disposable universal headless or Selkies prefix")
+        destination = Path(os.path.abspath(receipt_output))
+        try:
+            validate_path(receipt)
+            validate_destination(destination, bundle)
+        except ValueError as error:
+            raise RunError(str(error)) from error
+        receipt_plan = {"path": receipt, "sha256": receipt_sha256, "output": str(destination)}
     script = _launch_script(
         mode,
         launch,
         launch_command,
         compatibility_env,
         runner_enabled=bool(runner_cache and runner_cache.get("status") == "present"),
+        receipt=receipt_plan,
+        input_mapping=disposable_wine and bool(file_arguments),
+        windows_working_dir=windows_working_dir,
     )
     if session_contract == "cage.native-wine/v1" and verification.get("runnable"):
         from runtime.arm64ec import native_launch_script
@@ -173,6 +211,10 @@ def build_run_plan(
     if mode == "headless" and wine_graphics == "wayland":
         raise RunError("native Wine Wayland requires graphics selkies")
     environment = _container_environment(mode, wine_graphics, script)
+    if bounded or receipt_plan:
+        if mode == "desktop" or session_contract != "cage.selkies-wayland/v1":
+            raise RunError("explicit bounded tasks require a universal headless or Selkies runtime")
+        environment["CAGE_EXIT_WHEN_DONE"] = "true"
     if state_action:
         environment["CAGE_STATE_ACTION"] = state_action
     environment["PUID"] = str(os.getuid())
@@ -191,6 +233,18 @@ def build_run_plan(
         environment["PUID"] = str(os.getuid())
         environment["PGID"] = str(os.getgid())
     mounts = lifecycle_mounts + [item["mount"] for item in file_arguments] + ([runner_cache["mount"]] if runner_cache and runner_cache.get("status") == "present" else [])
+    if receipt_plan or windows_working_dir:
+        from core import windows_paths
+
+        mounts.append(_volume_mount(Path(windows_paths.__file__), "/opt/cage-task-helpers/windows_paths.py",
+                                    engine=selected_engine, read_only=True))
+    if receipt_plan:
+        from runtime import receipts, task_status
+        for helper in (receipts, task_status):
+            path = Path(helper.__file__)
+            mounts.append(_volume_mount(path, "/opt/cage-task-helpers/" + path.name,
+                                        engine=selected_engine, read_only=True))
+        mounts.append(_volume_mount(destination, receipts.RECEIPT_MOUNT, engine=selected_engine))
     if state_dir:
         state_path = Path(state_dir).absolute()
         if state_path.is_symlink() or (state_path.exists() and not state_path.is_dir()):
@@ -218,6 +272,7 @@ def build_run_plan(
         "verification": {
             "schemaVersion": verification.get("schemaVersion"),
             "valid": True,
+            "runnable": bool(verification.get("runnable")),
             "warnings": verification.get("warnings", []),
         },
         "application": graph.get("application", {}),
@@ -242,6 +297,7 @@ def build_run_plan(
             **({"executionTarget": runtime['executionTarget']} if runtime.get('executionTarget') else {}),
             "derivedRuntimeImage": derived_image,
             "linuxStateIdentity": derived_identity,
+            **({"pendingLinuxOutputs": pending_linux_outputs} if pending_linux_outputs else {}),
             "requiresExactRuntime": bool(
                 (graph.get("compatibility") or {}).get("requiresExactRuntime")
             ),
@@ -263,6 +319,7 @@ def build_run_plan(
         "fileArguments": file_arguments,
         "runnerCache": runner_cache,
         "launchCommand": launch_command,
+        **({"receipt": receipt_plan} if receipt_plan else {}),
         "container": {
             "engine": selected_engine,
             "image": image,
@@ -279,6 +336,8 @@ def build_run_plan(
 
 def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dict[str, Any]:
     """Execute a run plan and return a machine-readable process result."""
+    if plan.get("verification", {}).get("runnable") is False:
+        raise RunError("a plan for a non-runnable bundle cannot be executed")
     argv = plan.get("container", {}).get("argv")
     if not isinstance(argv, list) or not all(isinstance(item, str) for item in argv):
         raise RunError("run plan container.argv must be a list of strings")
@@ -308,15 +367,61 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
                                + str(result.get("error") or "OCI image build failed")
                                + ("\n" + detail[-6000:] if detail else ""))
 
+    container = plan["container"]
+    environment = container.get("environment", {})
+    encoded = environment.get("CAGE_LAUNCH_SCRIPT_B64")
+    bounded = (environment.get("CAGE_EXIT_WHEN_DONE") == "true" and bool(encoded)
+               and plan.get("runtime", {}).get("provider") != "wine-arm64ec")
+    execution_id = uuid.uuid4().hex if bounded else None
+    if execution_id and timeout is None:
+        timeout = 600
+    receipt = plan.get("receipt")
+    if receipt:
+        from runtime.receipts import application_streams, validate_destination, verify
+        if not execution_id:
+            raise RunError("receipt capture requires a bounded task")
+        output = Path(receipt["output"])
+        try:
+            validate_destination(output, Path(plan["bundle"]))
+            output.mkdir(mode=0o700)
+        except (OSError, ValueError) as error:
+            raise RunError(f"could not create receipt output: {error}") from error
+    task_code = None
+    cancellation = None
     try:
-        proc = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-        return {
+        with ExitStack() as stack:
+            actual_argv = argv
+            if execution_id:
+                directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="cage-task-")))
+                script_arg = f"CAGE_LAUNCH_SCRIPT_B64={encoded}"
+                actual_argv = list(argv)
+                actual_argv[actual_argv.index(script_arg)] = (
+                    f"CAGE_LAUNCH_SCRIPT_B64={wrap_script(encoded, execution_id)}"
+                )
+                cidfile = directory / "container-id"
+                status_directory = directory / "task"
+                status_directory.mkdir(mode=0o700)
+                actual_argv[2:2] = [
+                    "--cidfile", str(cidfile),
+                    "-v", _volume_mount(status_directory, STATUS_MOUNT, engine=container["engine"]),
+                ]
+            try:
+                proc = subprocess.run(actual_argv, capture_output=True, text=True, errors="replace",
+                                      timeout=timeout, check=False)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                if execution_id:
+                    try:
+                        task_code = read_status(status_directory, execution_id)
+                    except (OSError, ValueError):
+                        task_code = None
+                    cancellation = cancel_container(container["engine"], cidfile)
+                raise
+            if execution_id:
+                try:
+                    task_code = read_status(status_directory, execution_id)
+                except (OSError, ValueError):
+                    task_code = None
+        result = {
             "schemaVersion": RUN_RESULT_SCHEMA_VERSION,
             "success": proc.returncode == 0,
             "exitCode": proc.returncode,
@@ -326,6 +431,21 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
             "stdout": proc.stdout,
             "stderr": proc.stderr,
         }
+        if execution_id:
+            result.update(executionId=execution_id, containerExitCode=proc.returncode,
+                          taskExitCode=task_code, success=(proc.returncode == task_code == 0),
+                          exitCode=proc.returncode or (1 if task_code is None else task_code))
+            if task_code is None:
+                result["error"] = "container ended without a fresh valid Cage task status"
+        if receipt:
+            evidence = verify(output, receipt["path"], receipt["sha256"], execution_id, task_code)
+            result["receipt"] = evidence
+            result.update(application_streams(output))
+            if not evidence["independentlyVerified"]:
+                if result["success"]:
+                    result.update(success=False, exitCode=1)
+                result.setdefault("error", "receipt bytes or execution identity failed verification")
+        return result
     except FileNotFoundError as exc:
         raise RunError(
             f"container engine not found: {argv[0]}. Install Podman or Docker, "
@@ -344,6 +464,10 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
             "stdout": stdout,
             "stderr": stderr or f"cage run timed out after {timeout}s",
             "error": f"timed out after {timeout}s",
+            **({"executionId": execution_id, "containerExitCode": None, "taskExitCode": task_code}
+               if execution_id else {}),
+            **(application_streams(output) if receipt else {}),
+            **({"cancellation": cancellation} if cancellation else {}),
         }
 
 
@@ -522,6 +646,9 @@ def _launch_script(
     compatibility_env: dict[str, str] | None = None,
     *,
     runner_enabled: bool = False,
+    receipt: dict[str, str] | None = None,
+    input_mapping: bool = False,
+    windows_working_dir: str | None = None,
 ) -> str:
     lines = [
         "set -euo pipefail",
@@ -536,10 +663,26 @@ def _launch_script(
         "cp -a \"$CAGE_PREFIX_SOURCE\" \"$WINEPREFIX\"",
         "/usr/local/libexec/cage-select-wine-graphics",
     ]
+    if input_mapping:
+        lines.extend([
+            'test -d "$WINEPREFIX/dosdevices" && test ! -L "$WINEPREFIX/dosdevices"',
+            'for drive in i: I: i:: I::; do',
+            '  if [[ -e "$WINEPREFIX/dosdevices/$drive" || -L "$WINEPREFIX/dosdevices/$drive" ]]; then',
+            '    echo "[cage] input drive I: is already occupied" >&2; exit 78',
+            "  fi",
+            "done",
+            'ln -s -- /mnt/cage-inputs "$WINEPREFIX/dosdevices/i:"',
+        ])
 
     working_dir = launch.get("workingDirectory")
     if working_dir:
         lines.append(f"export CAGE_WORKING_DIRECTORY={shlex.quote(str(working_dir))}")
+    if windows_working_dir:
+        lines.extend([
+            'cage_working_directory="$(python3 /opt/cage-task-helpers/windows_paths.py resolve '
+            + shlex.quote(windows_working_dir) + ')"',
+            'cd -- "$cage_working_directory"',
+        ])
 
     for key, value in sorted((compatibility_env or {}).items()):
         if not _ENV_NAME.fullmatch(key):
@@ -551,7 +694,23 @@ def _launch_script(
             raise RunError(f"launch.env key {key!r} is not a valid POSIX environment name")
         lines.append(f"export {key}={shlex.quote(str(value))}")
 
-    lines.append("exec " + " ".join(shlex.quote(part) for part in command))
+    command_line = shlex.join(command)
+    if receipt:
+        from runtime.receipts import RECEIPT_MOUNT
+
+        lines.insert(1, "readonly CAGE_EXECUTION_ID")
+        helper = "python3 /opt/cage-task-helpers/receipts.py"
+        path = shlex.quote(receipt["path"])
+        digest = shlex.quote(receipt["sha256"])
+        lines.extend([
+            f"{helper} prepare {path}",
+            f"rc=0; {command_line} > {RECEIPT_MOUNT}/application.stdout "
+            f"2> {RECEIPT_MOUNT}/application.stderr || rc=$?",
+            f'{helper} capture {path} --sha256 {digest} --exit-code "$rc"',
+            'exit "$rc"',
+        ])
+    else:
+        lines.append("exec " + command_line)
     return "\n".join(lines) + "\n"
 
 
@@ -610,7 +769,9 @@ def _select_launch(
     raise RunError(f"unknown suite entrypoint: {requested}{suffix}")
 
 
-def _file_arguments(files: list[Path | str], *, engine: str, writable: bool = False) -> list[dict[str, str]]:
+def _file_arguments(
+    files: list[Path | str], *, engine: str, writable: bool = False, mapped_drive: bool = False,
+) -> list[dict[str, str]]:
     arguments: list[dict[str, str]] = []
     for index, raw in enumerate(files):
         host = Path(raw).expanduser().resolve()
@@ -618,14 +779,22 @@ def _file_arguments(files: list[Path | str], *, engine: str, writable: bool = Fa
             raise RunError(f"input file does not exist: {host}")
         if not host.is_file():
             raise RunError(f"input path must be a file: {host}")
+        try:
+            validate_component(host.name)
+        except ValueError as error:
+            raise RunError(str(error)) from error
+        if ":" in str(host):
+            raise RunError("container input paths cannot contain ':'")
         container_dir = f"{FILE_INPUT_MOUNT_ROOT}/{index}"
         container_path = f"{container_dir}/{host.name}"
-        wine_path = "Z:" + container_path.replace("/", "\\")
+        wine_path = (f"I:\\{index}\\{host.name}" if mapped_drive
+                     else "Z:" + container_path.replace("/", "\\"))
         arguments.append({
             "hostPath": str(host),
             "containerPath": container_path,
             "winePath": wine_path,
-            "mount": _volume_mount(host.parent, container_dir, engine=engine, read_only=not writable),
+            "mount": (_volume_mount(host.parent, container_dir, engine=engine) if writable else
+                      _volume_mount(host, container_path, engine=engine, read_only=True)),
         })
     return arguments
 

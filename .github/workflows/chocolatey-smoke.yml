@@ -72,7 +72,10 @@ jobs:
 
       - name: Build universal Wine 11 CFW candidate
         run: |
-          docker build \
+          sudo apt-get update -q
+          sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs
+          test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+          podman build \
             --file container/runtimes/wine/Dockerfile \
             --build-arg 'WINE_PACKAGE_VERSION=11.0.0.0~trixie-1' \
             --tag "$CAGE_RUNTIME_IMAGE" \
@@ -86,7 +89,7 @@ jobs:
           mkdir -p /tmp/cage-module-cache dist
           cage build tests/fixtures/chocolatey-bootstrap-smoke.cage.yaml \
             --output dist \
-            --engine docker \
+            --engine podman \
             --runtime-image "$CAGE_RUNTIME_IMAGE" \
             --requalify-cfw-runtime \
             --module-cache-dir /tmp/cage-module-cache \
@@ -133,19 +136,6 @@ jobs:
           fi
           exit "$rc"
 
-      - name: Package lifecycle evidence
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          bundle="$(find dist -mindepth 1 -maxdepth 1 -type d ! -name .cage -print -quit)"
-          if [ -n "$bundle" ]; then
-            # Wine device mappings deliberately use filenames such as c:. GitHub's
-            # ZIP artifact transport rejects those for cross-filesystem safety;
-            # a tarball retains the exact evidence without path reinterpretation.
-            tar -czf /tmp/cage-lifecycle-bundle.tar.gz -C "$(dirname "$bundle")" "$(basename "$bundle")"
-          fi
-
       - name: Upload lifecycle evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -154,7 +144,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
           path: |
-            /tmp/cage-lifecycle-bundle.tar.gz
+            dist/*/metadata/chocolatey-*.json
+            dist/*/metadata/cfw-runtime*.json
             /tmp/cage-chocolatey-smoke.log
             /tmp/cage-chocolatey-summary.log
             /tmp/cage-lifecycle-files.txt

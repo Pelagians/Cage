@@ -1,0 +1,46 @@
+{
+  "wine": {
+    "version": "11.0",
+    "manifest": "5515773f552f8f5a1f5d897c0f4caa9c4a1add745818eb26133d7c52c61dee18",
+    "config": "1faefc01c14ad08e30a3e5b2a1a3db68df96ee78bd226b09646ab71cca63651e",
+    "profile": "winehq",
+    "filesSha256": "ef8006f924195519f100b1cc757b9b3a82bfbea46fb8eb3363dce9c715e5b46c"
+  },
+  "wine-development": {
+    "version": "11.23",
+    "carrierArchiveSha256": "57bfbe2f763c04ead3edeee44b0b70c17a8a2adde531de032e4f3cb6e834c656",
+    "manifest": "a6dbacb9e9833b0bcce702696536bf7cb9786022fe913c1f3be52c0b999c5882",
+    "config": "6bf22ab8ad6d2130dd8f939f516860e15d02b52a40a624796529ae9275b18b55",
+    "profile": "winehq",
+    "candidateId": "2d5e245c133217be0935998620de6cb33f7f16e01e9f4cbadf902e3771d13fed",
+    "sourceRevision": "6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987",
+    "filesSha256": "b4ebc761d200c325e828ccc5decd0ebfd4f44374d9b2760560cb4b8b1433197a"
+  },
+  "soda": {
+    "version": "11.0-10",
+    "carrierArchiveSha256": "f39d1631572383bd1dc14d34b41f27a8416b5af06dd91f19f397608ff3f5e1dd",
+    "manifest": "cec15a850f8e3242d3418f6a2c7c8af8a9efaa3cbe554fab59e6e1ccf87243c5",
+    "config": "2b56c2f9a94fbfcccb80f05d72c1c9dc2eab9494f573cb33c42fe671be37d6a5",
+    "profile": "bottles",
+    "candidateId": "24fe06e108798a7e6f8d101d3d2c2d5f9b2ef01c0010fc06a6f5d0afa1aec59e",
+    "sourceRevision": "75ceacbc281484a46704131ed3c338fbd08d3d3c",
+    "filesSha256": "ccf99a5193754ac36dff0349fe7af18e8e84acf33fa826ce6417381aed1772a4"
+  },
+  "soda-experimental": {
+    "version": "11.0-39",
+    "carrierArchiveSha256": "301cd9f8aa0b9dfffbb5d9dc3e7881aba7f48913883dcdcae39b1eaefe366187",
+    "manifest": "4faca737bac7b46c22ef309a6b2b4934597c5f7475c40921abede0ae3e3edff2",
+    "config": "da82eae934042115ec3e44da5c5fd6bb16e76b3dba55d986982b6bb56ca83094",
+    "profile": "bottles",
+    "candidateId": "c0af09a8e6aee156b2b77766754647726cc22485fd23f04984e697b6c99f70d5",
+    "sourceRevision": "dcb4e370d61aa17887903fcf61cad1a9859dd09d",
+    "filesSha256": "94104bcba649cd2bc731fc5ffe0549d84a54c6370b6016ebb5e1800bb5ca47f8"
+  },
+  "wine-staging": {
+    "version": "11.10",
+    "manifest": "26440bf05a15dfbbf4898bbf522d7daf6a51e103e9e8c05bd34df9206792256d",
+    "config": "d975d3c3e78286a21932671a30c4846ec99761fb478785981d80ca5a06739e83",
+    "profile": "winehq-staging",
+    "filesSha256": "c48ffbfe19618dd71b20fa868ab2b98f40a83363d773aef704573ba8d6dbdbea"
+  }
+}

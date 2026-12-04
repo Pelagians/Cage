@@ -43,14 +43,15 @@ cd "$choco_working_directory"
 # Selkies desktop interposers are native Linux session concerns and include
 # 64-bit-only libraries that must not be inherited by Wine's 32-bit children.
 unset LD_PRELOAD
+{{CHOCOLATEY_IDENTITY_CHECK}}
 
 set +e
 timeout "${CAGE_CHOCOLATEY_SMOKE_TIMEOUT:-600s}" "${choco_package_launcher[@]}" uninstall \
   cage-chocolatey-smoke --source "$smoke_feed" --limit-output --no-progress \
-  --use-system-powershell -y > "$logs_dir/preclean-uninstall.log" 2>&1
+  --use-system-powershell -y "${unofficial[@]}" > "$logs_dir/preclean-uninstall.log" 2>&1
 rm -f "$sentinel" "$install_evidence" "$uninstall_proof"
 wine reg delete 'HKCU\Environment' /v CAGE_CHOCOLATEY_SMOKE /f > "$logs_dir/preclean-marker.log" 2>&1
-timeout "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-120s}" "${choco_query_launcher[@]}" list --exact cage-chocolatey-smoke --limit-output > "$logs_dir/package-state-before.log" 2>&1
+timeout "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-120s}" "${choco_query_launcher[@]}" list --exact cage-chocolatey-smoke --limit-output "${unofficial[@]}" > "$logs_dir/package-state-before.log" 2>&1
 preclean_list_rc="$?"
 grep -Eiq 'cage-chocolatey-smoke[| ]' "$logs_dir/package-state-before.log"
 preclean_package_present_rc="$?"
@@ -68,13 +69,13 @@ set -e
 set +e
 test -f "$choco_exe"
 canonical_exists_rc="$?"
-timeout "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-120s}" "${choco_query_launcher[@]}" --version > "$logs_dir/choco-version-before.log" 2>&1
+timeout "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-120s}" "${choco_query_launcher[@]}" --version "${unofficial[@]}" > "$logs_dir/choco-version-before.log" 2>&1
 version_before_rc="$?"
 test -f "$smoke_nupkg"
 local_source_rc="$?"
 timeout "${CAGE_CHOCOLATEY_SMOKE_TIMEOUT:-600s}" "${choco_package_launcher[@]}" install \
   cage-chocolatey-smoke --version 0.1.0 --source "$smoke_feed" --exact \
-  --limit-output --no-progress --use-system-powershell -y > "$logs_dir/install.log" 2>&1
+  --limit-output --no-progress --use-system-powershell -y "${unofficial[@]}" > "$logs_dir/install.log" 2>&1
 install_rc="$?"
 test -f "$sentinel"
 sentinel_created_rc="$?"
@@ -84,17 +85,17 @@ grep -Fq "$smoke_run_id" "$logs_dir/marker-installed.log"
 marker_run_id_rc="$?"
 test -f "$install_evidence"
 powershell_evidence_rc="$?"
-timeout "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-120s}" "${choco_query_launcher[@]}" list --exact cage-chocolatey-smoke --limit-output > "$logs_dir/package-state-installed.log" 2>&1
+timeout "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-120s}" "${choco_query_launcher[@]}" list --exact cage-chocolatey-smoke --limit-output "${unofficial[@]}" > "$logs_dir/package-state-installed.log" 2>&1
 package_state_rc="$?"
 grep -Eiq 'cage-chocolatey-smoke[| ]0\.1\.0' "$logs_dir/package-state-installed.log"
 package_version_rc="$?"
 timeout "${CAGE_CHOCOLATEY_SMOKE_TIMEOUT:-600s}" "${choco_package_launcher[@]}" uninstall \
   cage-chocolatey-smoke --source "$smoke_feed" --limit-output --no-progress \
-  --use-system-powershell -y > "$logs_dir/uninstall.log" 2>&1
+  --use-system-powershell -y "${unofficial[@]}" > "$logs_dir/uninstall.log" 2>&1
 uninstall_rc="$?"
 timeout --kill-after=10s "${CAGE_CHOCOLATEY_SMOKE_SETTLE_TIMEOUT:-120s}" wineserver -w >> "$logs_dir/uninstall.log" 2>&1
 uninstall_settle_rc="$?"
-timeout "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-120s}" "${choco_query_launcher[@]}" list --exact cage-chocolatey-smoke --limit-output > "$logs_dir/package-state-after.log" 2>&1
+timeout "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-120s}" "${choco_query_launcher[@]}" list --exact cage-chocolatey-smoke --limit-output "${unofficial[@]}" > "$logs_dir/package-state-after.log" 2>&1
 package_state_after_rc="$?"
 grep -Eiq 'cage-chocolatey-smoke[| ]' "$logs_dir/package-state-after.log"
 package_present_after_rc="$?"
@@ -107,7 +108,7 @@ if [ "$marker_query_after_rc" -eq 0 ]; then marker_removed_rc=1; else marker_rem
 test -f "$uninstall_proof"
 uninstall_proof_rc="$?"
 echo "[cage] Verify choco --version after uninstall"
-timeout "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-120s}" "${choco_query_launcher[@]}" --version > "$logs_dir/choco-version-after.log" 2>&1
+timeout "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-120s}" "${choco_query_launcher[@]}" --version "${unofficial[@]}" > "$logs_dir/choco-version-after.log" 2>&1
 version_after_rc="$?"
 set -e
 

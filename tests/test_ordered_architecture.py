@@ -73,19 +73,25 @@ class OrderedPlanTests(unittest.TestCase):
 
     def test_local_immutable_image_id_is_bound_for_oci_build(self):
         base = "sha256:" + "a" * 64
-        with tempfile.TemporaryDirectory() as temp:
-            containerfile = Path(temp) / "Containerfile"
-            containerfile.write_text(f"FROM {base}\nRUN true\n")
-            def engine(argv, **_):
-                if argv[1] == "tag":
-                    self.assertEqual(argv[2], base)
-                    return subprocess.CompletedProcess(argv, 0, "", "")
-                return subprocess.CompletedProcess(argv, 0, base + "\n", "")
-            with patch("artifact.oci.subprocess.run", side_effect=engine) as called:
-                tag = _stage_local_base_image("docker", base, containerfile)
-            self.assertEqual(called.call_count, 3)
-            self.assertEqual(tag, "cage-qualified-base:" + "a" * 64)
-            self.assertEqual(containerfile.read_text(), f"FROM {tag}\nRUN true\n")
+        for engine_name, inspected_id in (("docker", base), ("podman", base.removeprefix("sha256:"))):
+            with self.subTest(engine=engine_name), tempfile.TemporaryDirectory() as temp:
+                self._check_local_immutable_image_id(temp, engine_name, base, inspected_id)
+
+    def _check_local_immutable_image_id(self, temp, engine_name, base, inspected_id):
+        containerfile = Path(temp) / "Containerfile"
+        containerfile.write_text(f"FROM {base}\nRUN true\n")
+
+        def engine(argv, **_):
+            if argv[1] == "tag":
+                self.assertEqual(argv[2], base)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(argv, 0, inspected_id + "\n", "")
+
+        with patch("artifact.oci.subprocess.run", side_effect=engine) as called:
+            tag = _stage_local_base_image(engine_name, base, containerfile)
+        self.assertEqual(called.call_count, 3)
+        self.assertEqual(tag, "cage-qualified-base:" + "a" * 64)
+        self.assertEqual(containerfile.read_text(), f"FROM {tag}\nRUN true\n")
 
     def test_install_exit_codes_are_exhaustive(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -143,7 +149,7 @@ fi
             root = Path(temp)
             mounted = root / "disc"
             mounted.mkdir()
-            installer = mounted / "setup.exe"
+            installer = mounted / "Setup.EXE"
             installer.write_bytes(b"installer")
             digest = hashlib.sha256(installer.read_bytes()).hexdigest()
             fake = root / "wine"
@@ -159,7 +165,10 @@ fi
                 selected = [modules[0], {**modules[1], "sha256": expected}]
                 step = next(op for op in build_plan(manifest(selected)) if op.get("moduleType") == "install")
                 self.assertEqual(step["metadata"]["mediaPath"], "/workspace/disc/setup.exe")
-                commands = "\n".join(step["commands"]).replace("/workspace/disc/setup.exe", str(installer)).replace("/workspace/disc'", str(mounted) + "'")
+                from core import windows_paths
+                commands = "\n".join(step["commands"]).replace(
+                    '"${CAGE_BUNDLE_MOUNT:-/opt/cage}/build/windows_paths.py"', str(windows_paths.__file__)
+                ).replace("/workspace/disc", str(mounted))
                 return subprocess.run(["bash", "-c", "set -eu\n" + commands],
                     env={**os.environ, "PATH": temp + ":" + os.environ["PATH"], "WINE_CALLED": str(called),
                          "WINEPREFIX": str(prefix)},
@@ -179,7 +188,7 @@ fi
             (prefix / "dosdevices/d:").symlink_to(root)
             self.assertNotEqual(run(digest).returncode, 0)
             for source in ("D:/../setup.exe", "D:/sub/../../setup.exe"):
-                with self.assertRaisesRegex(Exception, "escapes its media root"):
+                with self.assertRaisesRegex(Exception, "unsafe Windows path component"):
                     build_plan(manifest(modules[:1] + [{"type": "install", "source": source, "installer": "exe"}]))
 
     def test_interleaved_modules_match_plan_graph_provenance_and_script(self):
@@ -235,7 +244,7 @@ fi
         self.assertIn("'two words'", step.commands[0])
         self.assertEqual((step.working_dir, step.timeout, step.environment), ("C:/App", 21, {"FOO": "bar"}))
         self.assertIn("0|42", "\n".join(step.commands))
-        self.assertIn('dosdevices/c:', "\n".join(step.to_shell_lines()))
+        self.assertIn('windows_paths.py" resolve C:/App', "\n".join(step.to_shell_lines()))
         self.assertEqual(manifest([{"type": "install", "source": "x.bin", "installer": "msi"}]).modules[0].mechanism(), "msi")
         for invalid in ({"type": "install", "source": "x.bin"}, {"type": "install", "source": "a.exe", "silentArgs": "/q"},
                         {"type": "install", "source": "a.exe", "timeout": 0},
@@ -303,18 +312,49 @@ fi
         with patch("builder.executor.subprocess.run", return_value=response) as inspected:
             _verify_root_build_capability("docker", "qualified@sha256:abc")
         self.assertIn("root-build-operations", inspected.call_args.args[0][-2])
+
         response.stdout = "<no value>\n"
         with patch("builder.executor.subprocess.run", return_value=response):
             with self.assertRaisesRegex(RuntimeError, "root-build-operations=v1"):
                 _verify_root_build_capability("docker", "old-runtime")
         digest = "ghcr.io/pelagians/cage-wine@sha256:" + "a" * 64
-        response.stdout = json.dumps([digest])
+        response.stdout = json.dumps([{"RepoDigests": [digest]}])
         with patch("builder.executor.subprocess.run", return_value=response):
             self.assertEqual(_immutable_image_ref("podman", "ghcr.io/pelagians/cage-wine:11.0"), digest)
-        response.stdout = "[]"
+        response.stdout = '[{"RepoDigests": []}]'
         with patch("builder.executor.subprocess.run", return_value=response):
             with self.assertRaisesRegex(RuntimeError, "immutable producer image digest"):
                 _immutable_image_ref("podman", "mutable:latest")
+
+    def test_freeze_loaded_podman_image_with_a_digest_for_a_different_repository(self):
+        image_id = "a" * 64
+        original = "ghcr.io/pelagians/cage-wine@sha256:" + "b" * 64
+        response = subprocess.CompletedProcess([], 0, json.dumps([{"Id": image_id, "RepoDigests": [original]}]))
+        with patch("builder.executor.subprocess.run", return_value=response) as inspect:
+            self.assertEqual(_immutable_image_ref("podman", "localhost/cage-shell-smoke:1"), "sha256:" + image_id)
+        inspect.assert_called_once()
+
+    def test_freeze_refuses_multiple_matching_repository_digests(self):
+        tag = "localhost/cage-shell-smoke:1"
+        repo_digests = ["localhost/cage-shell-smoke@sha256:" + char * 64 for char in ("b", "c")]
+        result = subprocess.CompletedProcess([], 0, json.dumps([{"Id": "a" * 64, "RepoDigests": repo_digests}]))
+        with patch("builder.executor.subprocess.run", return_value=result):
+            with self.assertRaisesRegex(RuntimeError, "immutable producer image digest"):
+                _immutable_image_ref("podman", tag)
+
+    def test_root_build_drops_privileges_without_passing_large_inline_payload_as_one_argument(self):
+        recipe = manifest([
+            {"type": "script", "run": "true", "outputs": ["/opt/vendor"]},
+            {"type": "files", "mappings": [
+                {"target": f"C:/proof-{index}.txt", "content": "a" * 65536}
+                for index in range(2)
+            ]},
+        ])
+        script = generate_build_script(recipe)
+        self.assertGreater(len(script), 128 * 1024)
+        self.assertTrue(all(len(line) < 128 * 1024 for line in script.splitlines()))
+        self.assertIn("s6-setuidgid abc bash -s <<'CAGE_APPLICATION_OPERATION'", script)
+        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
 
     def test_registry_dll_and_checks_are_ordered_with_evidence(self):
         modules = [{"type": "registry", "changes": [
@@ -440,6 +480,21 @@ class ArtifactAndSourceTests(unittest.TestCase):
                 archive.addfile(info, io.BytesIO(b"x"))
             with self.assertRaisesRegex(ValueError, "unsafe Linux layer member"):
                 linux_state_identity(bundle, base)
+
+    def test_planned_linux_outputs_need_no_archive_and_cannot_execute(self):
+        from runtime.launcher import RunError, execute_run_plan
+
+        recipe = manifest([{"type": "script", "run": "mkdir -p /etc/vendor", "outputs": ["/etc/vendor"]}])
+        with tempfile.TemporaryDirectory() as temp:
+            bundle = create_bundle(recipe, Path(temp), dry_run=True)
+            plan = build_run_plan(bundle, engine="docker", allow_non_runnable=True)
+            self.assertEqual(plan["runtime"]["pendingLinuxOutputs"], ["/etc/vendor"])
+            self.assertIsNone(plan["runtime"]["derivedRuntimeImage"])
+            with patch("runtime.launcher.subprocess.run") as run:
+                with self.assertRaisesRegex(RunError, "non-runnable"):
+                    execute_run_plan(plan)
+                run.assert_not_called()
+            self.assertFalse((bundle / "linux-state.tar").exists())
 
     def test_safe_extraction_zip_tar_and_traversal(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -73,7 +73,7 @@ jobs:
           cp packaging/myharmony/* dist/myharmony-x86_64/
           cd dist/myharmony-x86_64
           sha256sum MyHarmony-1.0.308-x86_64.AppImage >SHA256SUMS
-      - name: Retain package and evidence
+      - name: Retain package checksum and diagnostic evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -81,7 +81,7 @@ jobs:
           retention-days: 3
           if-no-files-found: warn
           path: |
-            dist/myharmony-x86_64/*
+            dist/myharmony-x86_64/SHA256SUMS
             dist/myharmony-evidence/*.json
             dist/myharmony-evidence/*.txt
             dist/myharmony-evidence/*.log

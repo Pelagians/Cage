@@ -55,8 +55,8 @@ class PublicChocolateyRecipeTests(unittest.TestCase):
 
         for package in ("7zip", "notepadplusplus"):
             self.assertIn(f"!dist-{package}/**/prefix/**", workflow)
-        self.assertIn("evidence/7zip-bundle.tar.gz", workflow)
-        self.assertIn("evidence/notepadplusplus-bundle.tar.gz", workflow)
+        self.assertNotIn("bundle.tar.gz", workflow)
+        self.assertNotIn("actions/cache@", workflow)
 
     def test_public_package_workflow_is_credentialless_and_truthfully_named(self):
         workflow = (ROOT / ".github/workflows/chocolatey-public-package-proof.yml").read_text(encoding="utf-8")

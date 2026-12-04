@@ -1,0 +1,181 @@
+from copy import deepcopy
+import json
+
+import pytest
+
+from artifact.bundle import create_bundle
+from artifact.inspection import verify_bundle
+from core.manifest import Manifest, ManifestError
+from core.modules.chocolatey import DEFAULT_CFW_RUNTIME_ARTIFACT
+from runtime.providers import resolve_manifest_runtime, resolve_runtime
+from runtime.release_candidate import LOCK_SCHEMA, capture_release_metadata, identity, select, write_json
+from runtime.release_cfw import stage_baseline
+from runtime.release_discovery import SCHEMA as DISCOVERY
+from runtime.release_publish import compare, gate, promote, version_key
+from runtime.release_report import CFW, REQUIRED, SCHEMA, markdown
+
+
+IMAGE = "ghcr.io/pelagians/cage-wine@sha256:" + "f" * 64
+REVISION = "c" * 40
+
+
+def recipe(**overrides):
+    runtime = {"provider": "wine", "version": "11.23", "channel": "development", "image": IMAGE}
+    return {"schemaVersion": "cage.app/v0", "name": "probe", "version": "1",
+            "runtime": {**runtime, **overrides}}
+
+
+def test_release_version_requires_an_explicit_digest_binding():
+    manifest = Manifest.from_dict(recipe())
+    binding = resolve_runtime(manifest.runtime)
+    assert (binding.version, binding.oci_image, binding.family) == ("11.23", IMAGE, "wine-development")
+    with pytest.raises(ManifestError, match="unsupported runtime version"):
+        Manifest.from_dict(recipe(image="ghcr.io/pelagians/cage-wine:qualified-development"))
+    with pytest.raises(ManifestError, match="unsupported runtime version"):
+        Manifest.from_dict(recipe(channel=None))
+
+
+def test_soda_uses_its_own_channel_and_numeric_release_order():
+    manifest = Manifest.from_dict(recipe(version="11.0-10", channel="soda"))
+    binding = resolve_runtime(manifest.runtime)
+    assert (binding.version, binding.oci_image, binding.family) == ("11.0-10", IMAGE, "soda")
+    assert version_key("11.0-10") > version_key("11.0-9")
+    with pytest.raises(ManifestError, match="unsupported runtime version"):
+        Manifest.from_dict(recipe(version="11.0-10", channel="development"))
+    experimental = Manifest.from_dict(recipe(version="11.0-39", channel="soda-experimental"))
+    assert resolve_runtime(experimental.runtime).family == "soda-experimental"
+
+
+def test_staging_foundation_baseline_does_not_claim_plain_runtime_proofs(tmp_path):
+    (tmp_path / "evidence").mkdir()
+    image = "ghcr.io/pelagians/cage-wine-staging@sha256:" + "1" * 64
+    config = "sha256:" + "2" * 64
+    target = {"family": "wine-staging", "version": "11.10", "platform": "linux/amd64",
+              "sourceRevision": None, "candidateId": None, "image": image, "configId": config}
+    selection = tmp_path / "target.json"
+    write_json(selection, target)
+    stage_baseline(tmp_path, selection, REVISION)
+    report = json.loads((tmp_path / "qualification.json").read_text())
+    assert (report["manifest"], report["configId"]) == (image.split("@")[1], config)
+    assert report["capabilities"]["coreExecution"]["status"] == "NOT TESTED"
+    assert report["capabilities"]["cfw"]["status"] == "NOT TESTED"
+    assert json.loads((tmp_path / "evidence/cfw-runner-target.json").read_text()) == target
+
+
+def test_existing_catalog_alias_does_not_follow_qualified_channels():
+    manifest = Manifest.from_dict(recipe(version="latest", image=None, channel=None))
+    binding = resolve_runtime(manifest.runtime)
+    assert binding.requested_version == "latest"
+    assert binding.version == "11.0"
+    assert binding.oci_image == "ghcr.io/pelagians/cage-wine:11.0"
+
+
+def test_compatibility_markdown_does_not_imply_untested_capabilities_passed():
+    report = {"source": {"family": "soda", "version": "11.0-10"}, "capabilities": {
+        "cfw": {"status": "UNSUPPORTED", "owner": "CFW", "detail": "No provider target"},
+        "graphicsInteraction": {"status": "NOT TESTED", "owner": "Cage | Shell", "detail": "No observation"},
+    }}
+    rendered = markdown(report)
+    assert "| cfw | UNSUPPORTED | CFW |" in rendered
+    assert r"| graphicsInteraction | NOT TESTED | Cage \| Shell |" in rendered
+
+
+def test_bottles_metadata_lookup_uses_the_selected_release_endpoint(tmp_path, monkeypatch):
+    tag = "soda-11.0-39-experimental"
+    source = {"tag": tag}
+    monkeypatch.setattr("runtime.release_candidate.select", lambda *args: (source, "selection-key"))
+
+    def gh_api(argv, *, timeout):
+        assert argv == ["gh", "api", f"repos/bottlesdevs/wine/releases/tags/{tag}"]
+        assert timeout == 30
+        return json.dumps({"tag_name": tag}).encode()
+
+    monkeypatch.setattr("runtime.release_candidate.subprocess.check_output", gh_api)
+    output = tmp_path / "release.json"
+    capture_release_metadata(tmp_path / "discovery.json", "soda-experimental", REVISION, output)
+    assert json.loads(output.read_text()) == {"tag_name": tag}
+    source["tag"] = "--hostname"
+    with pytest.raises(ValueError, match="invalid Soda release tag"):
+        capture_release_metadata(tmp_path / "discovery.json", "soda-experimental", REVISION, output)
+
+
+def test_development_cfw_requires_the_same_exact_wine_version_and_image(tmp_path):
+    definition = recipe()
+    definition["modules"] = [{"type": "chocolatey", "install": {"packages": []}}]
+    with pytest.raises(ManifestError, match="explicit runtime image and Wine version"):
+        resolve_manifest_runtime(Manifest.from_dict(definition))
+    definition["modules"][0]["install"]["runtimeArtifact"] = {
+        **DEFAULT_CFW_RUNTIME_ARTIFACT, "wineVersions": ["wine-11.23"], "wineImage": IMAGE,
+    }
+    assert resolve_manifest_runtime(Manifest.from_dict(definition)).oci_image == IMAGE
+    bundle = create_bundle(Manifest.from_dict(definition), tmp_path, dry_run=True)
+    result = verify_bundle(bundle)
+    assert result["valid"], result["errors"]
+    path = bundle / "manifest.cage.json"
+    serialized = json.loads(path.read_text())
+    serialized["modules"][0]["install"]["runtimeArtifact"]["wineVersions"] = ["wine-11.22"]
+    write_json(path, serialized)
+    checks = {check["id"]: check["ok"] for check in verify_bundle(bundle)["checks"]}
+    assert not checks["cfw-runtime-trust-root"]
+
+
+def test_selection_key_uses_source_identity_and_qualification_tree(tmp_path, monkeypatch):
+    monkeypatch.setattr("runtime.release_candidate.subprocess.check_output", lambda *args, **kwargs: "test-tree")
+    candidate = {
+        "family": "wine-development", "version": "11.23", "tag": "wine-11.23", "tagObject": "1" * 40,
+        "sourceRevision": "2" * 40, "repository": "https://gitlab.winehq.org/wine/wine.git",
+        "platform": "linux/amd64",
+    }
+    discovery = tmp_path / "discovery.json"
+    write_json(discovery, {"schemaVersion": DISCOVERY, "candidates": [candidate]})
+    _, key = select(discovery, "wine-development", REVISION)
+    assert select(discovery, "wine-development", "d" * 40)[1] == key
+    candidate["sourceRevision"] = "3" * 40
+    write_json(discovery, {"schemaVersion": DISCOVERY, "candidates": [candidate]})
+    assert select(discovery, "wine-development", REVISION)[1] != key
+
+
+def test_publish_requires_exact_qualified_manifest_but_cfw_failure_is_independent(tmp_path, monkeypatch):
+    source = {"family": "wine-development", "version": "11.23"}
+    inputs = {"schemaVersion": LOCK_SCHEMA, "source": source, "cageRevision": REVISION, "selectionKey": "7" * 64}
+    record = {**inputs, "schemaVersion": SCHEMA, "candidateId": identity(inputs),
+              "configId": "sha256:" + "0" * 64, "manifest": "sha256:" + "1" * 64,
+              "archiveSha256": "2" * 64,
+              "capabilities": {key: {"status": "PASS"} for key in (*REQUIRED, *CFW)}}
+    record["capabilities"]["cfw"]["status"] = "FAIL"
+    write_json(tmp_path / "candidate.json", {"id": identity(inputs), **inputs})
+    write_json(tmp_path / "qualification.json", record)
+    monkeypatch.setattr("runtime.release_publish.verify_archive", lambda *args, **kwargs:
+                        {"transportManifest": record["manifest"]})
+    assert gate(tmp_path, REVISION)[1]["manifest"] == record["manifest"]
+    previous = deepcopy(record)
+    previous["source"]["version"] = "11.9"
+    previous["capabilities"]["cfw"]["status"] = "PASS"
+    assert compare(record, previous) == {"previousCandidate": record["candidateId"], "olderVersion": False,
+                                         "regressions": [], "cfwRegressions": ["cfw"]}
+    failed_resolution = deepcopy(record)
+    failed_resolution["source"].pop("version")
+    failed_resolution["capabilities"]["build"]["status"] = "INFRASTRUCTURE FAILURE"
+    assert compare(failed_resolution, previous)["regressions"] == ["build"]
+    with pytest.raises(ValueError, match="checkout"):
+        gate(tmp_path, "a" * 40)
+    write_json(tmp_path / "acquisition.json", {
+        "candidateId": record["candidateId"], "manifest": "sha256:" + "a" * 64,
+        "configId": record["configId"], "status": "PASS",
+    })
+    with pytest.raises(ValueError, match="acquisition receipt"):
+        promote(tmp_path, REVISION)
+    tampered = json.loads((tmp_path / "qualification.json").read_text())
+    tampered["capabilities"]["pe32"]["status"] = "NOT TESTED"
+    write_json(tmp_path / "qualification.json", tampered)
+    with pytest.raises(ValueError, match="have not all passed"):
+        gate(tmp_path, REVISION)
+    for key in CFW:
+        tampered["capabilities"][key]["status"] = "NOT TESTED"
+    tampered["capabilities"]["pe32"]["status"] = "PASS"
+    write_json(tmp_path / "qualification.json", tampered)
+    assert gate(tmp_path, REVISION)[1]["manifest"] == record["manifest"]
+    tampered["capabilities"]["mono"]["status"] = "FAIL"
+    write_json(tmp_path / "qualification.json", tampered)
+    with pytest.raises(ValueError, match="have not all passed"):
+        gate(tmp_path, REVISION)

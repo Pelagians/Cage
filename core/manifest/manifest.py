@@ -6,7 +6,7 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any
 
-from core.chocolatey.assets.runtime_artifact import profile_identity
+from core.chocolatey.assets.runtime_artifact import matches_runner_target, profile_identity
 
 from .errors import ManifestError
 from .desktop import normalize_desktop
@@ -100,9 +100,12 @@ class RuntimeSpec:
                 "runtime.wineGraphics native Wayland is supported only by wine and staging providers"
             )
 
-        from runtime.catalog import list_catalog_providers, resolve_catalog_version
+        from runtime.catalog import is_release_candidate, list_catalog_providers, resolve_catalog_version
 
-        if resolve_catalog_version(provider, version, _optional_str(data, "channel")) is None:
+        channel = _optional_str(data, "channel")
+        image = _optional_str(data, "image")
+        if resolve_catalog_version(provider, version, channel) is None and not is_release_candidate(
+                provider, version, channel, image):
             known = set(list_catalog_providers())
             if provider not in known:
                 raise ManifestError(f"unsupported runtime provider: {provider}")
@@ -283,13 +286,22 @@ def _validate_cfw_boundary(
     chocolatey_modules = [module for module in modules if module.type == "chocolatey"]
     if not chocolatey_modules:
         return
-    if runtime.provider != "wine" or runtime.version != "11.0":
-        raise ManifestError("Chocolatey Phase 1 CFW prepared runtimes require Wine 11.0")
+    from runtime.catalog import is_release_candidate
+
+    legacy_default = (runtime.provider, runtime.version) == ("wine", "11.0")
+    legacy_runtime = legacy_default or is_release_candidate(runtime.provider, runtime.version, runtime.channel, runtime.image)
     identities: set[tuple[object, ...]] = set()
     for module in chocolatey_modules:
+        explicit = "runtimeArtifact" in (module.install or {})
         resolver = getattr(module, "_runtime_artifact", None)
         artifact = resolver() if callable(resolver) else None
-        if isinstance(artifact, dict):
+        target = artifact.get("runnerTarget") if isinstance(artifact, dict) else None
+        if target is not None:
+            if not matches_runner_target(target, runtime.provider, runtime.channel, runtime.version, runtime.image):
+                raise ManifestError("CFW foundation must match the explicit runner family, version and image")
+        elif explicit and not legacy_runtime:
+            raise ManifestError("Chocolatey Phase 1 CFW prepared runtimes require Wine 11.0")
+        if (explicit or legacy_default) and isinstance(artifact, dict):
             identities.add(profile_identity(artifact))
     if len(identities) > 1:
         raise ManifestError("Chocolatey modules declare conflicting CFW prepared runtimes")

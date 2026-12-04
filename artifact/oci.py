@@ -8,9 +8,11 @@ state and exports under dedicated paths.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -48,8 +50,11 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
     if not verification.get('runnable'):
         classification = verification.get('classification', 'non-runnable-artifact')
         state = (verification.get('status') or {}).get('state')
+        failures = [f"{check['id']}: {check['message']}"
+                    for check in verification.get('runnabilityChecks', []) if not check.get('ok')]
         raise OCIExportError(
             f'Cage bundle is not runnable: classification={classification}, state={state}'
+            + ('; ' + '; '.join(failures) if failures else '')
         )
 
     manifest = _load_json(bundle, 'manifest.cage.json')
@@ -121,6 +126,7 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
         'baseImage': base_image,
         'derivedRuntimeImage': derived_image,
         'linuxOutputs': linux_outputs,
+        'runtimeReadableBundle': runtime.get('sessionContract') == 'cage.selkies-wayland/v1' and not managed_state,
         'application': application,
         'runtime': _runtime_summary(runtime),
         'layout': {
@@ -163,13 +169,24 @@ def prepare_oci_build_context(
                 f'OCI build context already exists and is not empty: {context}'
             )
     else:
-        context.mkdir(parents=True)
+        context.mkdir(mode=0o700, parents=True)
 
     staged_bundle = context / 'bundle'
     shutil.copytree(bundle, staged_bundle, symlinks=True)
     if plan.get('linuxOutputs'):
         shutil.copyfile(bundle / 'linux-state.tar', context / 'linux-state.tar')
     _write_json(staged_bundle / 'metadata/artifact.json', plan['artifactMetadata'])
+    if plan.get('runtimeReadableBundle'):
+        # Normalize only the staged copy, before the engine imports it as one
+        # layer. A recursive chmod in the image copies up the entire prefix.
+        for directory, _, names in os.walk(staged_bundle):
+            folder = Path(directory)
+            folder.chmod(stat.S_IMODE(folder.stat().st_mode) | 0o555)
+            for name in names:
+                path = folder / name
+                mode = path.lstat().st_mode
+                if stat.S_ISREG(mode):
+                    path.chmod(stat.S_IMODE(mode) | (0o555 if mode & 0o111 else 0o444))
 
     containerfile = context / plan['containerfile']['path']
     containerfile.write_text(plan['containerfile']['content'], encoding='utf-8')
@@ -335,12 +352,12 @@ def _stage_local_base_image(engine: str, base_image: str, containerfile: Path) -
         [engine, 'image', 'inspect', '--format', '{{.Id}}', ref],
         capture_output=True, text=True, timeout=30, check=False)
     original = inspect(base_image)
-    if original.returncode != 0 or original.stdout.strip() != base_image:
+    if original.returncode != 0 or original.stdout.strip().removeprefix('sha256:') != base_image.removeprefix('sha256:'):
         raise OCIExportError('local base image ID no longer resolves to the recorded runtime')
     tagged = subprocess.run([engine, 'tag', base_image, local_tag],
                             capture_output=True, text=True, timeout=30, check=False)
     resolved = inspect(local_tag) if tagged.returncode == 0 else tagged
-    if tagged.returncode != 0 or resolved.returncode != 0 or resolved.stdout.strip() != base_image:
+    if tagged.returncode != 0 or resolved.returncode != 0 or resolved.stdout.strip().removeprefix('sha256:') != base_image.removeprefix('sha256:'):
         raise OCIExportError('could not bind local OCI build base to the recorded runtime image ID')
     content = containerfile.read_text(encoding='utf-8')
     expected = f'FROM {base_image}\n'
