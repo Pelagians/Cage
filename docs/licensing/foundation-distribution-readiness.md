@@ -29,7 +29,17 @@ Apache-2.0 `dotnet/xdt` source build at
 `d4d088b6a9c793525b1a27a119cb66ba4587bb39` produced an unsigned `0.0.0.0`
 assembly (`5d2f0f7d15d0c91c5f5af7b755260c8fdd390d23418f267ec4f0bfae716ca694`).
 Chocolatey currently references `Microsoft.Web.XmlTransform` version
-`3.0.0.34420`, token `b03f5f7f11d50a3a`. Treat a source-built replacement as a
+`3.0.0.34420`, token `b03f5f7f11d50a3a`. A separately compiled `net48`
+caller referencing the source-built DLL passed `Match`, `SetAttributes`,
+`Remove`, and `Insert` operations under the pinned SDK's managed runtime.
+The same probe compiled against the locked vendor DLL passed with that DLL
+and failed with `FileNotFoundException` when only the source-built DLL was
+present. That control used the exact `3.0.0.34420` assembly reference and
+confirms the unsigned assembly is not a drop-in substitute.
+The isolated Wine Mono runs did not produce a passing receipt (one crashed,
+two timed out). The successful test establishes behavior for a rebuilt
+caller under the SDK runtime; the locked Chocolatey caller and Wine Mono
+remain unqualified with this DLL. Treat a source-built replacement as a
 different dependency: use a distinct package and authentic assembly identity,
 rebuild Chocolatey against it, test actual XML transforms and package
 execution, and rerun affected foundation qualification with a new lock.
