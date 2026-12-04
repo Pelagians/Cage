@@ -170,3 +170,12 @@ def test_publish_requires_exact_qualified_manifest_but_cfw_failure_is_independen
     write_json(tmp_path / "qualification.json", tampered)
     with pytest.raises(ValueError, match="have not all passed"):
         gate(tmp_path, REVISION)
+    for key in CFW:
+        tampered["capabilities"][key]["status"] = "NOT TESTED"
+    tampered["capabilities"]["pe32"]["status"] = "PASS"
+    write_json(tmp_path / "qualification.json", tampered)
+    assert gate(tmp_path, REVISION)[1]["manifest"] == record["manifest"]
+    tampered["capabilities"]["mono"]["status"] = "FAIL"
+    write_json(tmp_path / "qualification.json", tampered)
+    with pytest.raises(ValueError, match="have not all passed"):
+        gate(tmp_path, REVISION)
