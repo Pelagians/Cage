@@ -66,9 +66,18 @@ Both target-specific bundles passed an initial run and restart of 7-Zip
 archive creation and extraction, jq JSON transformation, CMake/Ninja
 configure/build, and Notepad++ GUI edit/save/reopen in the pinned native
 Wine sandbox. The probes launched the four applications separately and
-regenerated the same receipt bytes. The AppImage export produced
-`d055a5e3eb3c095179ffb8ca40a71506f0ee073f25114b57ce31689cd7baa17a`;
-its managed consumer rejected the local host before launching Wine.
+regenerated the same receipt bytes. Both local exports completed:
+
+| Export | SHA-256 |
+| --- | --- |
+| `.flatpak` | `5970cb0082dd257faeb764fbf73b08d637c21b796acf08b2d37ce8f0f4fbcb0a` |
+| `.AppImage` | `d055a5e3eb3c095179ffb8ca40a71506f0ee073f25114b57ce31689cd7baa17a` |
+
+The Flatpak export uses OSTree commit
+`2e61b901a31840519a695ecc003c68da3fcda9d2ee1dbfd2e29707fc837b441f`.
+The Flatpak archive checksum and the AppImage's checksum and embedded
+desktop plan were verified. Both managed consumer checks refused the local
+host before deployment or launching Wine.
 
 The producer and application build results are separate from managed
 application launch, restart and rollback qualification. The managed v1
