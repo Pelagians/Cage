@@ -7,16 +7,9 @@ on:
     paths:
       - 'container/**'
       - 'tests/*shell*'
-      - 'runtime/catalog.json'
-      - 'runtime/catalog.py'
-      - 'runtime/release_discovery.py'
-      - 'runtime/providers.py'
-      - 'container/manager.py'
-      - '.github/workflows/containers.yml'
-  pull_request:
-    paths:
-      - 'container/**'
-      - 'tests/*shell*'
+      - 'tests/smoke-ordered-runtime.sh'
+      - 'tests/smoke-core-runtime.sh'
+      - '.github/actions/oci-smoke/**'
       - 'runtime/catalog.json'
       - 'runtime/catalog.py'
       - 'runtime/release_discovery.py'
@@ -475,18 +468,15 @@ jobs:
         id: catalog
         env:
           EVENT_NAME: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BASE: ${{ github.event.before }}
           CANDIDATE_PROVIDER: ${{ inputs.candidate_provider }}
           CANDIDATE_VERSION: ${{ inputs.candidate_version }}
         run: |
           set -euo pipefail
-          base=''
           if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
             MATRIX="$(python3 -m runtime.ci_selection --candidate-provider "$CANDIDATE_PROVIDER" --candidate-version "$CANDIDATE_VERSION")"
           else
-            if [[ "$EVENT_NAME" == pull_request ]]; then base="$PR_BASE"; else base="$PUSH_BASE"; fi
-            MATRIX="$(python3 -m runtime.ci_selection --base "$base")"
+            MATRIX="$(python3 -m runtime.ci_selection --base "$PUSH_BASE")"
           fi
           echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
           if [[ "$MATRIX" == '{"include":[]}' ]]; then echo 'any=false' >> "$GITHUB_OUTPUT"; else echo 'any=true' >> "$GITHUB_OUTPUT"; fi
@@ -509,7 +499,6 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -522,9 +511,8 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
-          push: ${{ github.event_name != 'pull_request' }}
-          load: ${{ github.event_name == 'pull_request' }}
-          tags: ${{ github.event_name == 'pull_request' && format('{0}/{1}:{2}-{3}', env.REGISTRY, matrix.image_name, github.event.pull_request.head.sha, matrix.tag) || format('{0}/{1}:candidate-{2}-{3}-{4}', env.REGISTRY, matrix.image_name, github.run_id, github.run_attempt, matrix.tag) }}
+          push: true
+          tags: ${{ format('{0}/{1}:candidate-{2}-{3}-{4}', env.REGISTRY, matrix.image_name, github.run_id, github.run_attempt, matrix.tag) }}
           build-args: |
             ${{ matrix.build_arg }}
             WINE_CHANNEL=${{ matrix.provider == 'staging' && 'staging' || 'stable' }}
@@ -532,64 +520,17 @@ jobs:
       - name: Select exact image under test
         id: image
         env:
-          LOCAL_TAG: ${{ env.REGISTRY }}/${{ matrix.image_name }}:${{ github.event.pull_request.head.sha }}-${{ matrix.tag }}
+          IMAGE: ${{ env.REGISTRY }}/${{ matrix.image_name }}@${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
-          if [[ '${{ github.event_name }}' == pull_request ]]; then
-            image="$LOCAL_TAG"
-          else
-            image='${{ env.REGISTRY }}/${{ matrix.image_name }}@${{ steps.build.outputs.digest }}'
-            docker pull "$image"
-          fi
-          echo "image=$image" >> "$GITHUB_OUTPUT"
+          docker pull "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
 
-      - name: Smoke actual Labwc environment import
-        env:
-          IMAGE: ${{ steps.image.outputs.image }}
-        run: |
-          set -Eeuo pipefail
-          output="$RUNNER_TEMP/cage-labwc-${{ matrix.provider }}-${{ matrix.version }}"
-          mkdir -p "$output"
-          script='test "${CAGE_LABWC_SESSION_SENTINEL:-}" = actual-s6-environment && printf "%s\n" "$CAGE_LABWC_SESSION_SENTINEL" > /exports/labwc-environment-imported'
-          encoded="$(printf '%s' "$script" | base64 -w0)"
-          timeout 120 docker run --rm \
-            --shm-size 2g \
-            -e PUID="$(id -u)" \
-            -e PGID="$(id -g)" \
-            -e CAGE_SESSION_MODE=selkies \
-            -e CAGE_WINE_GRAPHICS=xwayland \
-            -e CAGE_LAUNCH_SCRIPT_B64="$encoded" \
-            -e CAGE_LABWC_SESSION_SENTINEL=actual-s6-environment \
-            -e CAGE_EXIT_WHEN_DONE=true \
-            -v "$output:/exports" \
-            "$IMAGE"
-          test "$(<"$output/labwc-environment-imported")" = actual-s6-environment
-
-      - name: Qualify Wine window, geometry and core behavior with rootless Podman
-        if: matrix.provider != 'umu-proton-ge'
-        env:
-          IMAGE: ${{ steps.image.outputs.image }}
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install --yes podman uidmap slirp4netns fuse-overlayfs
-          test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
-          podman_tag="localhost/cage-shell-smoke:${GITHUB_RUN_ID}"
-          docker tag "$IMAGE" "$podman_tag"
-          docker save "$podman_tag" | podman load
-          CONTAINER_ENGINE=podman tests/smoke-shell-runtime.sh "$podman_tag"
-          if [[ '${{ matrix.provider }}' == wine && '${{ matrix.version }}' == 11.0 ]]; then
-            # A Docker archive can leave multiple manifest digests for one local
-            # tag. Bind the ordered proof to the imported image's config ID.
-            identities=$(podman image inspect --format '{{.Id}} {{json .RepoDigests}}' "$podman_tag")
-            read -r podman_id repo_digests <<< "$identities"
-            podman_id="sha256:${podman_id#sha256:}"
-            [[ "$podman_id" =~ ^sha256:[0-9a-f]{64}$ ]]
-            printf 'Ordered runtime: config=%s repoDigests=%s\n' "$podman_id" "$repo_digests"
-            python3 -m pip install -e .
-            CONTAINER_ENGINE=podman tests/smoke-ordered-runtime.sh "$podman_id"
-            CONTAINER_ENGINE=podman bash tests/smoke-core-runtime.sh "$podman_tag"
-          fi
+      - uses: ./.github/actions/oci-smoke
+        with:
+          image: ${{ steps.image.outputs.image }}
+          provider: ${{ matrix.provider }}
+          version: ${{ matrix.version }}
 
       - name: Promote qualified digest to release tags
         if: github.event_name == 'push' && matrix.production_inputs_changed == true

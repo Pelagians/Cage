@@ -1,33 +1,7 @@
 name: Chocolatey Lifecycle Smoke
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'artifact/**'
-      - 'builder/**'
-      - 'cage/**'
-      - 'core/chocolatey/**'
-      - 'core/modules/**'
-      - 'runtime/**'
-      - 'tests/fixtures/chocolatey-bootstrap-smoke.cage.yaml'
-      - 'tests/fixtures/chocolatey-feed/**'
-      - 'tests/test_chocolatey_*.py'
-      - 'pyproject.toml'
-      - '.github/workflows/chocolatey-smoke.yml'
-  pull_request:
-    paths:
-      - 'artifact/**'
-      - 'builder/**'
-      - 'cage/**'
-      - 'core/chocolatey/**'
-      - 'core/modules/**'
-      - 'runtime/**'
-      - 'tests/fixtures/chocolatey-bootstrap-smoke.cage.yaml'
-      - 'tests/fixtures/chocolatey-feed/**'
-      - 'tests/test_chocolatey_*.py'
-      - 'pyproject.toml'
-      - '.github/workflows/chocolatey-smoke.yml'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -48,6 +22,8 @@ jobs:
       CAGE_CHOCOLATEY_FEATURE_SETTLE_TIMEOUT: '30s'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5

@@ -1,18 +1,11 @@
 name: Export update and rollback proof
 
 on:
+  workflow_call:
   workflow_dispatch:
-  push:
-    paths: ['runtime/**', 'artifact/**', 'builder/**', 'core/**', 'cage/**', 'recipes/notepadplusplus*', 'pyproject.toml', 'scripts/*update*poc.py', 'scripts/test-onboarding-poc.py', 'scripts/collect-onboarding-evidence.py', 'scripts/application_workflows.py', 'tests/test_trusted_releases.py', 'scripts/*storage*poc.py', 'tests/test_*updates.py', 'tests/test_storage.py', 'tests/test_desktop_integration.py', '.github/workflows/export-updates.yml']
-  pull_request:
-    paths: ['runtime/**', 'artifact/**', 'builder/**', 'core/**', 'cage/**', 'recipes/notepadplusplus*', 'pyproject.toml', 'scripts/*update*poc.py', 'scripts/test-onboarding-poc.py', 'scripts/collect-onboarding-evidence.py', 'scripts/application_workflows.py', 'tests/test_trusted_releases.py', 'scripts/*storage*poc.py', 'tests/test_*updates.py', 'tests/test_storage.py', 'tests/test_desktop_integration.py', '.github/workflows/export-updates.yml']
 
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   desktop-updates:
@@ -37,6 +30,8 @@ jobs:
       CAGE_TEST_SOURCE_REVISION: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -44,12 +39,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y flatpak podman uidmap slirp4netns fuse-overlayfs rpm2cpio squashfs-tools binutils patchelf xvfb openbox xdotool scrot xdg-utils x11-xserver-utils xdg-desktop-portal xdg-desktop-portal-gtk desktop-file-utils
-          python -m pip install PyYAML pytest setuptools wheel 'cryptography>=43'
+          python -m pip install PyYAML setuptools wheel 'cryptography>=43'
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           mkdir -p "$HOME/.config/containers"
           printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > "$HOME/.config/containers/containers.conf"
-      - name: Existing contracts and update failure cases
-        run: python -m pytest tests/ -q
       # The test installs the generated application in this store. Keep it job-local.
       - name: Acquire both pinned releases
         run: |
@@ -140,6 +133,8 @@ jobs:
       CAGE_TEST_DISCARD_PREFIXES: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -147,7 +142,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs rpm2cpio gdb xvfb openbox xdotool scrot xdg-utils x11-xserver-utils
-          python -m pip install PyYAML pytest setuptools wheel 'cryptography>=43'
+          python -m pip install PyYAML setuptools wheel 'cryptography>=43'
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           mkdir -p "$HOME/.config/containers"
           printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > "$HOME/.config/containers/containers.conf"

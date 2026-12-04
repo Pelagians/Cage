@@ -2,6 +2,12 @@ name: Runtime migration and rollback proof
 run-name: Runtime proof (${{ inputs.capture_shutdown && 'native shutdown capture - NOT qualification' || github.event_name != 'workflow_dispatch' && 'guarded ARM rollback' || inputs.rollback_repair && 'repaired rollback' || 'exact original rollback diagnostic' }})
 
 on:
+  workflow_call:
+    inputs:
+      routine:
+        description: Qualify guarded ARM rollback without shutdown investigation
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       container_stress_relaunches:
@@ -26,17 +32,9 @@ on:
         description: 'NOT qualification: sample native stacks during owned ARM OCI shutdown'
         type: boolean
         default: false
-  push:
-    paths: ['runtime/**', 'container/**', 'artifact/**', 'builder/**', 'core/**', 'cage/**', 'scripts/*runtime-migration*', 'scripts/test-onboarding-poc.py', 'scripts/application_workflows.py', 'tests/**', '.github/workflows/runtime-migrations.yml']
-  pull_request:
-    paths: ['runtime/**', 'container/**', 'artifact/**', 'builder/**', 'core/**', 'cage/**', 'scripts/*runtime-migration*', 'scripts/test-onboarding-poc.py', 'scripts/application_workflows.py', 'tests/**', '.github/workflows/runtime-migrations.yml']
 
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.container_stress_relaunches || '0' }}-${{ inputs.original_oci_relaunches || '0' }}-${{ inputs.rollback_repair || false }}-${{ inputs.capture_shutdown || false }}
-  cancel-in-progress: false
 
 env:
   PYTHONDONTWRITEBYTECODE: '1'
@@ -47,7 +45,7 @@ env:
 
 jobs:
   desktop:
-    if: github.event_name != 'workflow_dispatch' || (!inputs.trace_shutdown && !inputs.capture_shutdown && inputs.container_stress_relaunches == '0' && inputs.original_oci_relaunches == '0')
+    if: inputs.routine || (!inputs.trace_shutdown && !inputs.capture_shutdown && inputs.container_stress_relaunches == '0' && inputs.original_oci_relaunches == '0')
     strategy:
       fail-fast: false
       matrix:
@@ -63,10 +61,12 @@ jobs:
     env:
       # Routine ARM recovery restores original settings with the identified
       # guard. Exact original-runtime rollback remains an explicit diagnostic.
-      CAGE_RUNTIME_PROOF_MODE: ${{ (inputs.rollback_repair || (github.event_name != 'workflow_dispatch' && matrix.arch == 'aarch64')) && 'rollback-repair' || 'runtime-migration' }}
-      CAGE_RUNTIME_PROPOSAL_FLAG: ${{ (inputs.rollback_repair || (github.event_name != 'workflow_dispatch' && matrix.arch == 'aarch64')) && '--rollback-repair' || '' }}
+      CAGE_RUNTIME_PROOF_MODE: ${{ (inputs.rollback_repair || (inputs.routine && matrix.arch == 'aarch64')) && 'rollback-repair' || 'runtime-migration' }}
+      CAGE_RUNTIME_PROPOSAL_FLAG: ${{ (inputs.rollback_repair || (inputs.routine && matrix.arch == 'aarch64')) && '--rollback-repair' || '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -74,14 +74,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y flatpak podman uidmap slirp4netns fuse-overlayfs rpm2cpio squashfs-tools binutils patchelf xvfb openbox xdotool scrot xdg-utils x11-xserver-utils desktop-file-utils
-          python -m pip install PyYAML pytest setuptools wheel 'cryptography>=43'
+          python -m pip install PyYAML setuptools wheel 'cryptography>=43'
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           mkdir -p "$HOME/.config/containers" "$HOME/.config" "$HOME/Documents" dist/onboarding-evidence
           printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > "$HOME/.config/containers/containers.conf"
           printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$HOME/.config/user-dirs.dirs"
           cp tests/fixtures/runtime-migration/desktop-baseline-x86_64.json "$RUNNER_TEMP/desktop-baseline-x86_64.json"
-      - name: Contracts and failure recovery
-        run: python -m pytest tests/ -q
       # The test installs the generated application in this store. Keep it job-local.
       - name: Fetch exact historical RPMs with bounded transport retries
         if: matrix.arch == 'aarch64'
@@ -239,8 +237,8 @@ jobs:
       CAGE_TEST_RELAUNCHES: ${{ matrix.arch == 'aarch64' && inputs.container_stress_relaunches || '0' }}
       CAGE_TEST_TRACE_SHUTDOWN: ${{ matrix.arch == 'aarch64' && (inputs.trace_shutdown || inputs.capture_shutdown) && '1' || '0' }}
       CAGE_TEST_CAPTURE_SIGKILL: ${{ matrix.arch == 'aarch64' && inputs.capture_shutdown && '1' || '0' }}
-      CAGE_RUNTIME_PROOF_MODE: ${{ (inputs.rollback_repair || (github.event_name != 'workflow_dispatch' && matrix.arch == 'aarch64')) && 'rollback-repair' || 'runtime-migration' }}
-      CAGE_RUNTIME_PROPOSAL_FLAG: ${{ (inputs.rollback_repair || (github.event_name != 'workflow_dispatch' && matrix.arch == 'aarch64')) && '--rollback-repair' || '' }}
+      CAGE_RUNTIME_PROOF_MODE: ${{ (inputs.rollback_repair || (inputs.routine && matrix.arch == 'aarch64')) && 'rollback-repair' || 'runtime-migration' }}
+      CAGE_RUNTIME_PROPOSAL_FLAG: ${{ (inputs.rollback_repair || (inputs.routine && matrix.arch == 'aarch64')) && '--rollback-repair' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -256,7 +254,7 @@ jobs:
             diagnostic_tools=(linux-tools-generic)
           fi
           sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs rpm2cpio strace gdb xvfb openbox xdotool scrot xdg-utils x11-xserver-utils "${diagnostic_tools[@]}"
-          python -m pip install PyYAML pytest setuptools wheel 'cryptography>=43'
+          python -m pip install PyYAML setuptools wheel 'cryptography>=43'
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           mkdir -p "$HOME/.config/containers" dist/onboarding-evidence dist/runtime-migration
           printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > "$HOME/.config/containers/containers.conf"

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+from tests.test_ci_impact import impact
 from pathlib import Path
 
 import yaml
@@ -69,14 +70,12 @@ class PublicChocolateyRecipeTests(unittest.TestCase):
         self.assertNotIn("launch-evidence.json", workflow)
 
     def test_public_package_workflow_covers_all_proof_affecting_sources(self):
-        workflow = (ROOT / ".github/workflows/chocolatey-public-package-proof.yml").read_text(encoding="utf-8")
-
         for path in (
-            "core/manifest/**", "core/build_step.py", "core/chocolatey/**",
-            "core/modules/**", "compat/**",
+            "core/manifest/manifest.py", "core/build_step.py", "core/chocolatey/assets/install-package.sh",
+            "core/modules/chocolatey.py", "core/modules/install.py", "compat/corpus/__init__.py",
         ):
             with self.subTest(path=path):
-                self.assertIn(f"- '{path}'", workflow)
+                self.assertTrue(impact.plan([path])["chocolatey"])
 
     def test_chocolatey_recipe_docs_state_exact_cfw_release_and_wine_version(self):
         expected = "CFW v1.0.3"
