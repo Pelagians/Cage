@@ -16,26 +16,36 @@ Mono Chocolatey qualification for those identities.
 
 | Runner and promoted alias | Upstream version or revision | Manifest | Configuration | Mono status |
 | --- | --- | --- | --- | --- |
-| Stable, `cage-wine:stable` | WineHQ `11.0.0.0~trixie-1` | `768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f` | `ad8f7516d97a393a7bbfe86289db3c2713d502f0be80f37362560b9c38d76e48` | Different RC manifest and config; no exact construction definition |
-| Development, `cage-wine:qualified-development` | Wine `11.23`, `6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987` | `d63eafe6a221a748b2ee77a272b39dfb46a61ac489683ec4a232ee4e6eacfa9a` | `4c95313cc0a970f1ca1b4c70f11eb5127edbaea6b957c5e80b82dc1374e8f71a` | Different RC manifest and config; no exact construction definition |
+| Stable, `cage-wine:stable` | WineHQ `11.0.0.0~trixie-1` | `768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f` | `ad8f7516d97a393a7bbfe86289db3c2713d502f0be80f37362560b9c38d76e48` | Explicit exact candidate `3276881554b0b8ccc9036c731f990e0b5ebecdbc201ad887a5ee68da8c9a5fde`; not yet fully qualified |
+| Development, `cage-wine:qualified-development` | Wine `11.23`, `6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987` | `d63eafe6a221a748b2ee77a272b39dfb46a61ac489683ec4a232ee4e6eacfa9a` | `4c95313cc0a970f1ca1b4c70f11eb5127edbaea6b957c5e80b82dc1374e8f71a` | Explicit exact candidate `2558e91168e96bb410ad8d23f9348ca69bf36c18dcd0161be7549a02886e66ca`; not yet qualified |
 | Staging, `cage-wine-staging:staging-latest` | WineHQ `11.10~trixie-1` | `26440bf05a15dfbbf4898bbf522d7daf6a51e103e9e8c05bd34df9206792256d` | `d975d3c3e78286a21932671a30c4846ec99761fb478785981d80ca5a06739e83` | Matches RC key `1734744f74783c8f30ad8cb3a7d73f8f6743e648ee85a093ba1a3a1dd1088a9f` |
 | Soda, `cage-wine:qualified-soda` | Bottles `11.0-10`, `75ceacbc281484a46704131ed3c338fbd08d3d3c` | `342658ffc33dc9bb61f0b9e65912c6dce1b63903300c3e50f82c0306b3335541` | `d772a14ed089eeebeeb6d9d2a1b609bdd0488b98643ba81c08dcb8f4b9f38528` | Different RC manifest and config; no exact construction definition |
 | Experimental, `cage-wine:qualified-soda-experimental` | Bottles `11.0-39`, `dcb4e370d61aa17887903fcf61cad1a9859dd09d` | `f63db8e86ed843653146eade02d764c30af125ef98eea473685763acaeb4b37f` | `449256499284be67fbf0c084fed0e8c5efb2049c093a089b35364abd2bd5c5d4` | Different RC manifest and config; no exact construction definition; explicit opt-in |
 
 The four mismatches are more than an alias or tag-index change: their
-configs differ. Metadata alone does not establish which loader files changed.
+configs differ. The promoted Stable Wine/Wineserver and both PE/Unix ntdll
+pairs match the RC byte-for-byte. Stable and Development rootless
+observations match their old split-Unix loader inventories. Development
+also contains the exact pinned 11.3.0 Mono MSI addon; its file SHA-256
+matches the lock. The different manifest/config pairs still require new
+producer and workload proofs. Metadata alone does not establish which
+files changed in the Soda carriers.
 Inspect the exact loaded image and observe loader/PE modules before creating a
 new definition. A matching upstream tag or reference Mono profile is
 insufficient. All five carry the `cage.selkies-wayland/v1` session label.
 The historical RC uses standalone Wine Mono 10.4.1 on Stable, Staging, Soda
 and Experimental; its Development carrier uses the pinned Wine Mono 11.3.0
-addon. Those latter profiles are candidates to validate for the unmatched
-carriers, not findings about their installed Mono.
+addon. The standalone profiles for unmatched Soda identities remain
+candidates to validate, not findings about their installed Mono.
 
 Run `scripts/audit-promoted-mono.py` with installed Cage, `skopeo` and `gh`.
 Pass `--include-experimental` deliberately. It matches the full immutable
 image, config, version, family and session to an existing definition; it does
-not adopt proofs or modify runner bindings. New definitions must record the
+not adopt proofs or modify runner bindings. `cage foundations --mono-foundation
+--exact-image IMAGE@sha256:DIGEST` shows one definition. The additional
+Stable and Development definitions are reachable only with an explicit digest/image and
+`--mono-foundation`; the historical alias-based selection is unchanged.
+New definitions must record the
 observed Wine, Wineboot, Winepath, Wineserver, Wineconsole and PE/Unix loader
 inventory, exact source, reviewed provisioning contract, and dependency
 closure, then run the cold producer and application/lifecycle matrix. Keep
@@ -86,7 +96,10 @@ No unattended upstream Mono event or hosted maintenance execution has been
 observed. Historic local timings were 324–334 seconds for the producer,
 110–131 seconds for the first 7-Zip build and 105–132 seconds for the warm jq
 build. Peak provisioning memory was 1.70–4.34 GB; preloaded inputs meant zero
-producer downloads in that cohort. The live missing-receipt reconstruction
+producer downloads in that cohort. Sealed archives ranged from 427 to
+883 MB. One retained OCI jq export took 151 seconds after its 137-second
+application build; the export context occupied 2.11 GB. The Stable warm
+jq build's cache verification took 2.9 seconds. The live missing-receipt reconstruction
 and independent lifecycle replay took 582.36 seconds. These different
 applications are two observations, not a controlled cold/warm speedup.
 

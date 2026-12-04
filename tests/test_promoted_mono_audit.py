@@ -1,15 +1,36 @@
 """Promoted OCI identities cannot inherit a different carrier's Mono key."""
 
+import json
 from pathlib import Path
 import runpy
+import subprocess
 
 import pytest
 
+from cage.cli import main
+from core.manifest import Manifest
+from foundations.cfw.service import select
 from foundations.mono.qualification import construction_index
+from foundations.runner_contracts import promoted_definitions
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/audit-promoted-mono.py"
 classify = runpy.run_path(str(SCRIPT))["classify"]
+
+
+def test_promoted_stable_requires_the_exact_opt_in_reference(capsys):
+    exact = promoted_definitions()[0]["target"]["image"]
+    recipe = {"schemaVersion": "cage.app/v0", "name": "test", "version": "1",
+              "runtime": {"provider": "wine", "version": "11.0", "image": exact},
+              "modules": [{"type": "chocolatey", "install": {"packages": ["jq"]}}]}
+    manifest = Manifest.from_dict(recipe)
+    assert select(manifest) is None
+    selected = select(manifest, mono=True)
+    assert selected["target"]["image"] == exact
+    assert main(["foundations", "--mono-foundation", "--exact-image", exact]) == 0
+    assert json.loads(capsys.readouterr().out)["foundations"] == [selected]
+    recipe["runtime"].pop("image")
+    assert select(Manifest.from_dict(recipe), mono=True)["target"]["image"] != exact
 
 
 @pytest.mark.parametrize("field", ["image", "configId", "version", "sessionContract"])
@@ -24,3 +45,35 @@ def test_same_family_with_different_exact_carrier_cannot_match(field):
     assert matched["constructionSha256"] == plan["constructionSha256"]
     actual[fields.index(field)] = target[field] + "-changed"
     assert classify(plans, target["family"], *actual) == {"status": "no-exact-construction-definition"}
+
+
+def test_worker_admission_combines_reservations_on_the_same_device(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    for name in ("vendor", "wheelhouse"):
+        (state / name).mkdir()
+    graph = tmp_path / "graph"
+    graph.mkdir()
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    commands = {
+        "uname": "echo 'Linux x86_64'",
+        "id": "echo 1000",
+        "7zz": "exit 0",
+        "podman": f'case "$*" in *Rootless*) echo true ;; *GraphRoot*) echo "{graph}" ;; esac',
+        "df": 'printf "Avail\\n%s\\n" "$AVAILABLE_BYTES"',
+        "awk": "echo 33554432",
+        "nproc": "echo 4",
+    }
+    for name, command in commands.items():
+        path = tools / name
+        path.write_text(f"#!/bin/bash\n{command}\n")
+        path.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tools}:/usr/bin:/bin")
+    script = SCRIPT.with_name("check-mono-worker.sh")
+    monkeypatch.setenv("AVAILABLE_BYTES", str(47 * 1024**3))
+    rejected = subprocess.run(["bash", script, state, tmp_path], capture_output=True, text=True)
+    assert rejected.returncode != 0
+    assert "48 GiB free for its combined reservations" in rejected.stderr
+    monkeypatch.setenv("AVAILABLE_BYTES", str(48 * 1024**3))
+    subprocess.run(["bash", script, state, tmp_path], check=True, capture_output=True, text=True)
