@@ -1,19 +1,17 @@
 name: MyHarmony x86_64 AppImage
 on:
+  workflow_call:
   workflow_dispatch:
-  push:
-    paths: ['recipes/myharmony*', 'scripts/prepare-myharmony.py', 'scripts/test-myharmony-appimage.py', 'scripts/appimage_consumer.py', 'artifact/appimage.py', 'runtime/appimage*', 'runtime/desktop_launch.py', 'packaging/myharmony/**', '.github/workflows/myharmony-appimage.yml']
 permissions:
   contents: read
-concurrency:
-  group: myharmony-${{ github.ref_name }}
-  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -25,13 +23,6 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           mkdir -p "$HOME/.config/containers"
           printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > "$HOME/.config/containers/containers.conf"
-      - uses: actions/cache@v4
-        with:
-          path: .cage/flatpak
-          key: appimage-native-x86_64-${{ hashFiles('runtime/desktop-wine-11.0.json', 'runtime/wine-arm64ec-11.20-fex-2610.json') }}
-          restore-keys: |
-            appimage-native-x86_64-
-            desktop-flatpak-X64-
       - name: Verify and stage official application
         run: |
           curl --fail --location --retry 3 --output /tmp/MyHarmony-App.msi https://app.myharmony.com/prod/win/1.0/MyHarmony-App.msi

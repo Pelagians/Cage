@@ -1,35 +1,7 @@
 name: Public Chocolatey Package Install and Launch-Plan Evidence
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'recipes/**/*.cage.yaml'
-      - 'core/chocolatey/**'
-      - 'core/modules/**'
-      - 'core/manifest/**'
-      - 'core/build_step.py'
-      - 'artifact/**'
-      - 'builder/**'
-      - 'compat/**'
-      - 'cage/**'
-      - 'runtime/**'
-      - 'pyproject.toml'
-      - '.github/workflows/chocolatey-public-package-proof.yml'
-  pull_request:
-    paths:
-      - 'recipes/**/*.cage.yaml'
-      - 'core/chocolatey/**'
-      - 'core/modules/**'
-      - 'core/manifest/**'
-      - 'core/build_step.py'
-      - 'artifact/**'
-      - 'builder/**'
-      - 'compat/**'
-      - 'cage/**'
-      - 'runtime/**'
-      - 'pyproject.toml'
-      - '.github/workflows/chocolatey-public-package-proof.yml'
+  workflow_call:
   workflow_dispatch:
 
 permissions:

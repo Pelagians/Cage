@@ -1,0 +1,69 @@
+name: Local OCI carrier verification
+
+on:
+  workflow_call:
+    inputs:
+      base:
+        type: string
+        description: Verified diff base; empty selects the full catalog
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  catalog:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.value }}
+      any: ${{ steps.matrix.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select catalog rows
+        id: matrix
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          set -euo pipefail
+          matrix="$(python3 -m runtime.ci_selection --base "$BASE")"
+          echo "value=$matrix" >> "$GITHUB_OUTPUT"
+          if [[ "$matrix" == '{"include":[]}' ]]; then
+            echo 'any=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'any=true' >> "$GITHUB_OUTPUT"
+          fi
+          {
+            echo '### Local OCI build rows'
+            jq -r '.include[] | "- \(.provider) \(.version)"' <<< "$matrix"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: catalog
+    if: needs.catalog.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.catalog.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build local ${{ matrix.provider }}:${{ matrix.version }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: false
+          load: true
+          tags: localhost/cage-verification:${{ matrix.tag }}
+          build-args: |
+            ${{ matrix.build_arg }}
+            WINE_CHANNEL=${{ matrix.provider == 'staging' && 'staging' || 'stable' }}
+      - uses: ./.github/actions/oci-smoke
+        with:
+          image: localhost/cage-verification:${{ matrix.tag }}
+          provider: ${{ matrix.provider }}
+          version: ${{ matrix.version }}

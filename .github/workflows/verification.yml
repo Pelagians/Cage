@@ -1,0 +1,126 @@
+name: Cage verification
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '27 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Qualify the full public matrix; false runs source verification only
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('cage-pr-{0}', github.event.pull_request.number) || format('cage-verification-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      base: ${{ steps.plan.outputs.base }}
+      fast: ${{ steps.plan.outputs.fast }}
+      oci: ${{ steps.plan.outputs.oci }}
+      flatpak: ${{ steps.plan.outputs.flatpak }}
+      appimage: ${{ steps.plan.outputs.appimage }}
+      arm: ${{ steps.plan.outputs.arm }}
+      chocolatey: ${{ steps.plan.outputs.chocolatey }}
+      capability: ${{ steps.plan.outputs.capability }}
+      onboarding: ${{ steps.plan.outputs.onboarding }}
+      updates: ${{ steps.plan.outputs.updates }}
+      migration: ${{ steps.plan.outputs.migration }}
+      installed: ${{ steps.plan.outputs.installed }}
+      myharmony: ${{ steps.plan.outputs.myharmony }}
+      fex-source: ${{ steps.plan.outputs.fex-source }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Plan verification from the checked-out revision
+        id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          FULL: ${{ github.event_name == 'schedule' || inputs.full }}
+          SOURCE_ONLY: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.full) }}
+        run: |
+          args=(--base "$BASE" --head "$GITHUB_SHA")
+          if [[ "$FULL" == true ]]; then args+=(--full); fi
+          if [[ "$SOURCE_ONLY" == true ]]; then args+=(--source-only); fi
+          python3 .github/ci/impact.py "${args[@]}"
+
+  fast:
+    needs: plan
+    if: needs.plan.outputs.fast == 'true'
+    uses: ./.github/workflows/tests.yml
+
+  capability:
+    needs: plan
+    if: needs.plan.outputs.fast == 'true'
+    uses: ./.github/workflows/capability-parity.yml
+    with:
+      runtime: ${{ needs.plan.outputs.capability == 'true' }}
+      installed: ${{ needs.plan.outputs.installed == 'true' }}
+
+  oci:
+    needs: plan
+    if: needs.plan.outputs.oci == 'true'
+    uses: ./.github/workflows/oci-verification.yml
+    with:
+      base: ${{ needs.plan.outputs.base }}
+
+  flatpak:
+    needs: plan
+    if: needs.plan.outputs.flatpak == 'true'
+    uses: ./.github/workflows/desktop-exports.yml
+
+  appimage:
+    needs: plan
+    if: needs.plan.outputs.appimage == 'true'
+    uses: ./.github/workflows/appimage-exports.yml
+
+  arm:
+    needs: plan
+    if: needs.plan.outputs.arm == 'true'
+    uses: ./.github/workflows/arm64-runtime.yml
+    with:
+      rebuild_fex: ${{ needs.plan.outputs.fex-source == 'true' }}
+
+  chocolatey-lifecycle:
+    needs: plan
+    if: needs.plan.outputs.chocolatey == 'true'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/chocolatey-smoke.yml
+
+  chocolatey-public:
+    needs: plan
+    if: needs.plan.outputs.chocolatey == 'true'
+    uses: ./.github/workflows/chocolatey-public-package-proof.yml
+
+  onboarding:
+    needs: plan
+    if: needs.plan.outputs.onboarding == 'true'
+    uses: ./.github/workflows/application-onboarding.yml
+
+  updates:
+    needs: plan
+    if: needs.plan.outputs.updates == 'true'
+    uses: ./.github/workflows/export-updates.yml
+
+  migration:
+    needs: plan
+    if: needs.plan.outputs.migration == 'true'
+    uses: ./.github/workflows/runtime-migrations.yml
+
+  myharmony:
+    needs: plan
+    if: needs.plan.outputs.myharmony == 'true'
+    uses: ./.github/workflows/myharmony-appimage.yml
