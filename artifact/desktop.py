@@ -71,18 +71,12 @@ def validate_desktop_recipe(manifest):
         raise DesktopError("the desktop target requires its pinned Wine provider/version")
     if manifest.runtime.runner or manifest.runtime.image or manifest.runtime.digest or manifest.runtime.source or manifest.runtime.channel:
         raise DesktopError("custom OCI images/runners cannot be substituted for a qualified desktop runtime")
-    wayland = manifest.runtime.wine_graphics == 'wayland'
+    wayland = manifest.schema_version == 'cage.app/v1' and manifest.runtime.wine_graphics == 'wayland'
     if wayland:
-        if manifest.schema_version == 'cage.app/v1':
-            displays = [r for r in manifest.to_dict()['permissions']['requests'] if r['kind'] == 'display']
-            allowed = (target['architecture']=='x86_64' and target['provider']=='wine' and target['version']=='11.0'
-                       and len(displays)==1 and displays[0]['backend']=='wayland' and displays[0]['required'])
-        else:
-            # Installed legacy ARM apps retain their existing state/profile ABI.
-            # This explicit candidate does not qualify ARM v1 permission parity.
-            allowed = target['architecture']=='aarch64' and target['provider']=='wine-arm64ec' and target['version']=='11.20'
-        if not allowed:
-            raise DesktopError('native Wayland requires its pinned desktop target and matching display selection')
+        displays = [r for r in manifest.to_dict()['permissions']['requests'] if r['kind'] == 'display']
+        if (target['architecture'] != 'x86_64' or target['provider'] != 'wine' or target['version'] != '11.0'
+                or len(displays) != 1 or displays[0]['backend'] != 'wayland' or not displays[0]['required']):
+            raise DesktopError('native Wayland initially requires pinned x86_64 Wine 11.0 and a required matching display request')
         target = {**target, 'id':target['id']+'-wayland', 'graphics':'wayland'}
     if (manifest.runtime.wine_graphics != "xwayland" and not wayland) or (manifest.schema_version != "cage.app/v1" and manifest.runtime.network != "none") or manifest.build.network != "none":
         raise DesktopError("the desktop POC supports X11/XWayland and offline build/run only")

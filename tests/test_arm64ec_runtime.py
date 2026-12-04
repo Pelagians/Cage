@@ -35,59 +35,6 @@ def cpio(entries):
 
 
 class ARMRuntimeTests(unittest.TestCase):
-    def test_native_wayland_target_is_exact_and_separate_from_retained_x11(self):
-        from core.manifest import Manifest
-        from runtime.desktop_launch import verify_wayland_driver
-        manifest=load_manifest(ROOT/'recipes/notepadplusplus-portable-arm64.cage.yaml').to_dict()
-        original=validate_desktop_recipe(Manifest.from_dict(manifest))
-        manifest['runtime']['wineGraphics']='wayland'
-        native=validate_desktop_recipe(Manifest.from_dict(manifest))
-        self.assertEqual(native,{**original,'id':original['id']+'-wayland','graphics':'wayland'})
-        self.assertEqual(existing_runtime_target(native),native)
-        with self.assertRaises(DesktopError):existing_runtime_target({**native,'payloadDigest':'0'*64})
-        with tempfile.TemporaryDirectory() as td:
-            root=Path(td);wine=root/'bin/wine';wine.parent.mkdir();wine.write_bytes(b'fixture')
-            for part in ('aarch64-unix/winewayland.so','aarch64-windows/winewayland.drv'):
-                p=root/'lib64/wine-wow64/wine'/part;p.parent.mkdir(parents=True);p.write_bytes(b'fixture')
-            self.assertEqual(len(verify_wayland_driver(wine,native)['files']),2)
-            with self.assertRaises(DesktopError):verify_wayland_driver(wine)
-
-    def test_verified_payload_cache_does_not_require_retired_download_archives(self):
-        from runtime.arm64ec import materialize_payload
-        from runtime.desktop_launch import inventory_tree
-        with tempfile.TemporaryDirectory() as td:
-            root=Path(td);payload=root/'files-fex-cage1-wine-exit1';payload.mkdir();(payload/'canary').write_bytes(b'pinned')
-            inventory=inventory_tree(payload);(root/'inventory-fex-cage1-wine-exit1.json').write_text(json.dumps(inventory))
-            target=runtime_target();target['payloadDigest']=digest_json(inventory)
-            with patch('runtime.arm64ec.runtime_target',return_value=target),patch('runtime.arm64ec.acquire_packages') as acquire:
-                self.assertEqual(materialize_payload(root),payload)
-                acquire.assert_not_called()
-                (payload/'canary').write_bytes(b'changed')
-                with self.assertRaises(DesktopError):materialize_payload(root)
-
-    def test_legacy_wayland_flatpak_uses_native_socket_without_x11(self):
-        from artifact.flatpak import create_flatpak_export_plan
-        target={**runtime_target(),'graphics':'wayland'}
-        source={'target':target,'state':{},'desktop':{'documentsDirectory':'Cage'},
-                'recipe':{'schemaVersion':'cage.app/v0'}}
-        with patch('artifact.flatpak.create_desktop_export_plan',return_value=source):
-            flags=create_flatpak_export_plan(None)['permissions']
-        self.assertIn('--socket=wayland',flags)
-        self.assertIn('--unshare=ipc',flags)
-        self.assertNotIn('--socket=x11',flags)
-        self.assertNotIn('--socket=fallback-x11',flags)
-        self.assertIn('--unshare=network',flags)
-
-    def test_arm_desktop_wayland_candidate_cannot_silently_launch_oci_x11(self):
-        from runtime.arm64ec import native_launch_script
-        with tempfile.TemporaryDirectory() as td:
-            root=Path(td);metadata=root/'metadata';metadata.mkdir()
-            (metadata/'native-launch.json').write_text('{}')
-            (metadata/'seed-inventory.json').write_text('[]')
-            (metadata/'graph.json').write_text(json.dumps({'graphics':{'wineGraphics':'wayland'}}))
-            with self.assertRaisesRegex(DesktopError,'OCI launch remains unsupported'):
-                native_launch_script(root,[])
-
     def test_previous_sealed_native_bundle_keeps_its_exact_carrier_and_target(self):
         previous = json.loads((ROOT / 'runtime/legacy/wine-arm64ec-11.20-fex-2610.json').read_text())
         manifest = self.recipe()

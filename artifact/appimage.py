@@ -41,14 +41,6 @@ def tools_lock():
     return json.loads((ROOT / 'runtime/appimage-tools.json').read_text())
 
 
-def appimage_target(source, lock):
-    return {**source, 'id': 'appimage-' + source['id'],
-        'format': 'appimage', 'sourceTargetDigest': digest_json(source),
-        'privateRuntime': lock['privateRuntime'], 'toolsDigest': digest_json(lock),
-        'excludedUnixModules': lock['excludedUnixModules'],
-        'wineDllDirectory': ('lib64/wine-wow64/wine' if source['provider'] == 'wine-arm64ec' else 'lib/wine')}
-
-
 def create_appimage_export_plan(bundle, *, allow_host_access=False):
     source = create_desktop_export_plan(bundle)
     managed = source.get('state', {}).get('managerVersion') == 2
@@ -56,7 +48,11 @@ def create_appimage_export_plan(bundle, *, allow_host_access=False):
         raise DesktopError('AppImage cannot enforce runtime.network: none or filesystem isolation; '
                            'export requires --allow-host-access to explicitly accept ordinary host-process access')
     lock = tools_lock()
-    target = appimage_target(source['target'], lock)
+    target = {**source['target'], 'id': 'appimage-' + source['target']['id'],
+        'format': 'appimage', 'sourceTargetDigest': digest_json(source['target']),
+        'privateRuntime': lock['privateRuntime'], 'toolsDigest': digest_json(lock),
+        'excludedUnixModules': lock['excludedUnixModules'],
+        'wineDllDirectory': ('lib64/wine-wow64/wine' if source['target']['provider'] == 'wine-arm64ec' else 'lib/wine')}
     plan = {**source, 'target': target, 'sourceTarget': source['target'], 'format': 'appimage',
         'layout': {'runtime': 'usr/wine'},
         'state': {**source['state'], 'namespace': 'cage/appimage',
@@ -66,8 +62,7 @@ def create_appimage_export_plan(bundle, *, allow_host_access=False):
         'permissions': {'isolation': 'none', 'network': 'host', 'filesystem': 'host-user',
                         'explicitHostAccessAccepted': True, 'recipeNetworkPolicyEnforced': False},
         'tools': lock, 'prerequisites': ['Linux ' + target['architecture'],
-             ('Wayland' if target['graphics']=='wayland' else 'X11/XWayland')
-             + '; FUSE or extraction fallback; executable temporary storage'],
+             'X11/XWayland; FUSE or extraction fallback; executable temporary storage'],
         'distribution': 'local unsigned proof; application compatibility is qualified separately'}
     if managed:
         from core.capabilities import compile_capabilities, require_supported

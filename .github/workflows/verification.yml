@@ -37,7 +37,6 @@ jobs:
       migration: ${{ steps.plan.outputs.migration }}
       installed: ${{ steps.plan.outputs.installed }}
       fex-source: ${{ steps.plan.outputs.fex-source }}
-      arm-wayland: ${{ steps.plan.outputs.arm-wayland }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -91,11 +90,6 @@ jobs:
     uses: ./.github/workflows/arm64-runtime.yml
     with:
       rebuild_fex: ${{ needs.plan.outputs.fex-source == 'true' }}
-
-  arm-wayland:
-    needs: plan
-    if: needs.plan.outputs.arm-wayland == 'true'
-    uses: ./.github/workflows/arm-wayland-desktop.yml
 
   chocolatey-lifecycle:
     needs: plan

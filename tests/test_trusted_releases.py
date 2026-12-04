@@ -303,42 +303,6 @@ class TrustedReleaseTests(unittest.TestCase):
         info = delivery.operate('org.example.Proof', self.key, 'appimage', action='info', cache=self.cache)
         self.assertEqual((info['activeVersion'], info['highWater']), ('1', 2))
 
-    def test_display_migration_requires_actual_native_window_evidence(self):
-        migrated = self.release('runtime-wayland', 2, runtime='wayland', migrate_from=self.old)
-        entry = r.parse(migrated.read_bytes())['artifacts'][0]
-        proof = json.loads((migrated.parent / 'result.json').read_text())
-        entry['plan']['desktop']['updates']['runtimeMigrations'][0]['displayBackend'] = 'wayland'
-        entry['plan']['target']['graphics'] = 'wayland'
-        evidence = {'backend': 'wayland', 'status': 'passed', 'nativeDriverLoaded': True,
-                    'x11DriverLoaded': False, 'windowRendered': True}
-        # Keep identities bound to the altered producer plan in every session.
-        old = entry['identity']; entry['identity'] = plan_identity(entry['plan'])
-        entry['plan']['desktop']['updates']['runtimeMigrations'][0]['toRuntimeDigest'] = entry['identity']['runtimeDigest']
-        entry['identity'] = plan_identity(entry['plan'])
-        for session in proof['sessions']:
-            if session['identity'] == old: session['identity'] = entry['identity']
-        proof['runtimeMigrations'][0]['to'] = entry['identity']
-        proof['displayQualification'] = evidence
-        r.verify_evidence(entry, proof)
-        for key in evidence:
-            with self.subTest(missing=key):
-                bad = json.loads(json.dumps(proof)); bad['displayQualification'].pop(key)
-                with self.assertRaisesRegex(r.ReleaseError, 'native Wayland'):
-                    r.verify_evidence(entry, bad)
-        bad = json.loads(json.dumps(proof)); bad['displayQualification']['x11DriverLoaded'] = True
-        with self.assertRaisesRegex(r.ReleaseError, 'native Wayland'):
-            r.verify_evidence(entry, bad)
-        # A fresh legacy Wayland package cannot reuse generic X11 evidence
-        # merely by omitting the migration edge.
-        entry['plan']['desktop']['updates']['runtimeMigrations'] = []
-        old = entry['identity']; entry['identity'] = plan_identity(entry['plan'])
-        for session in proof['sessions']:
-            if session['identity'] == old: session['identity'] = entry['identity']
-        r.verify_evidence(entry, proof)
-        del proof['displayQualification']
-        with self.assertRaisesRegex(r.ReleaseError, 'native Wayland'):
-            r.verify_evidence(entry, proof)
-
     def test_signed_repair_is_explicit_and_retained_reuse_never_rewinds_sequence(self):
         self.fake_runtime();self.install_run()
         repair=self.release('runtime-repair',2,runtime='guarded',repair_from=self.old)

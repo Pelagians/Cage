@@ -9,11 +9,11 @@ from pathlib import Path
 
 INTEGRATION = (
     "oci", "flatpak", "appimage", "arm", "chocolatey", "capability",
-    "onboarding", "updates", "migration", "installed", "arm-wayland",
+    "onboarding", "updates", "migration", "installed",
 )
 LANES = ("fast", *INTEGRATION, "fex-source")
-DESKTOP = ("flatpak", "appimage", "arm", "capability", "onboarding", "updates", "migration", "arm-wayland")
-STATE = ("capability", "onboarding", "updates", "migration", "installed", "arm-wayland")
+DESKTOP = ("flatpak", "appimage", "arm", "capability", "onboarding", "updates", "migration")
+STATE = ("capability", "onboarding", "updates", "migration", "installed")
 
 # Match exact paths, or directory prefixes ending in /. Multiple matches
 # add their dependents. Unknown paths deliberately have no default owner.
@@ -34,7 +34,7 @@ DEPENDENCIES = (
       "scripts/test-flatpak-poc.py"), ("flatpak", "appimage", "arm", *STATE)),
     (("runtime/arm64ec.py", "runtime/wine-arm64ec-11.20-fex-2610.json",
       "runtime/vendor/fex-2610-cage1/", "runtime/vendor/wine-11.20-exit1/", "runtime/patches/"),
-     ("arm", "appimage", "onboarding", "updates", "migration", "arm-wayland")),
+     ("arm", "appimage", "onboarding", "updates", "migration")),
     (("runtime/wine-arm64ec-11.20-fex-2610.json", "runtime/patches/",
       "runtime/vendor/fex-2610-cage1/", "scripts/rebuild-fex-shutdown.py"), ("arm", "fex-source")),
     (("runtime/desktop-wine-11.0.json", "artifact/desktop.py", "runtime/desktop_launch.py",
@@ -57,7 +57,6 @@ DEPENDENCIES = (
     ((".github/workflows/capability-parity.yml",), ("capability", "installed")),
     ((".github/workflows/application-onboarding.yml",), ("onboarding",)),
     ((".github/workflows/arm64-runtime.yml",), ("arm", "fex-source")),
-    ((".github/workflows/arm-wayland-desktop.yml", "scripts/test-arm-wayland-desktop.py"), ("arm-wayland",)),
     ((".github/workflows/appimage-exports.yml",), ("appimage",)),
     ((".github/workflows/desktop-exports.yml",), ("flatpak",)),
     ((".github/workflows/export-updates.yml",), ("updates",)),

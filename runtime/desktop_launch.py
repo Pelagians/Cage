@@ -86,17 +86,14 @@ def display_preferences(root):
     return value
 
 
-def verify_wayland_driver(wine, target=None):
+def verify_wayland_driver(wine):
     """Inspect modules in the exact native runtime before touching a prefix."""
     executable=Path(shutil.which(str(wine)) or wine).resolve()
     root=executable.parent.parent
-    arm = target is not None and target.get('architecture')=='aarch64' and target.get('provider')=='wine-arm64ec'
-    architecture = 'aarch64' if arm else 'x86_64'
-    directories = ('lib64/wine-wow64/wine',) if arm else ('lib/wine','lib64/wine')
     files=[]
-    for suffix in (architecture+'-windows/winewayland.drv',architecture+'-unix/winewayland.so'):
-        matches=list({(root/base/suffix).resolve():root/base/suffix for base in directories
-                      if (root/base/suffix).is_file() and (root/base/suffix).stat().st_size>0}.values())
+    for suffix in ('x86_64-windows/winewayland.drv','x86_64-unix/winewayland.so'):
+        matches=list({(root/base/'wine'/suffix).resolve():root/base/'wine'/suffix for base in ('lib','lib64')
+                      if (root/base/'wine'/suffix).is_file() and (root/base/'wine'/suffix).stat().st_size>0}.values())
         if len(matches)!=1:
             raise DesktopError('selected runtime lacks an unambiguous native Wayland driver: '+suffix)
         path=matches[0]
@@ -468,9 +465,7 @@ def validate_update_policy(policy):
             raise DesktopError(key + " requires 1 to 16 explicit runtime transitions")
         seen = set()
         for migration in migrations:
-            if (not isinstance(migration, dict) or not {"from", "toRuntimeDigest"} <= set(migration)
-                    or set(migration)-{"from", "toRuntimeDigest", "displayBackend"}
-                    or ('displayBackend' in migration and (key!='runtimeMigrations' or migration['displayBackend']!='wayland'))):
+            if not isinstance(migration, dict) or set(migration) != {"from", "toRuntimeDigest"}:
                 raise DesktopError("runtime migration requires from identity and toRuntimeDigest")
             previous = migration["from"]
             if (not isinstance(previous, dict) or set(previous) != {"schemaVersion", "seedDigest", "runtimeDigest", "contractDigest"}
@@ -481,10 +476,10 @@ def validate_update_policy(policy):
                     or not re.fullmatch(r"[a-f0-9]{64}", migration["toRuntimeDigest"])
                     or previous["runtimeDigest"] == migration["toRuntimeDigest"]):
                 raise DesktopError("runtime migration requires exact, different managed runtime identities")
-            edge = digest_json({k:migration[k] for k in ('from','toRuntimeDigest')})
-            if edge in seen:
+            key = digest_json(migration)
+            if key in seen:
                 raise DesktopError("duplicate runtime migration")
-            seen.add(edge)
+            seen.add(key)
     return policy
 
 
@@ -499,19 +494,13 @@ def runtime_migration(previous, identity, plan, *, repair=False):
         return None
     policy = validate_update_policy(plan.get('desktop', {}).get('updates'))
     application = plan.get('application', {})
-    edge = {'from': previous['identity'], 'toRuntimeDigest': identity.get('runtimeDigest')}
-    match = next((rule for rule in policy.get('rollbackRepairs' if repair else 'runtimeMigrations', [])
-                  if all(rule.get(k)==v for k,v in edge.items())), None)
-    if (match is None
+    match = {'from': previous['identity'], 'toRuntimeDigest': identity.get('runtimeDigest')}
+    if (match not in policy.get('rollbackRepairs' if repair else 'runtimeMigrations', [])
             or identity.get('schemaVersion') != 'cage.desktop-state/v1'
             or previous.get('profile') != policy['profile']
             or not application.get('name') or not application.get('version')
             or previous.get('application') != application):
         raise DesktopError('runtime changes require an exact qualified runtime migration and the same application version; all state retained')
-    target = plan.get('target', {})
-    if (target.get('graphics') == 'wayland') != (match.get('displayBackend') == 'wayland'):
-        raise DesktopError('runtime migration cannot change architecture, adapter or data policy '
-                           'without an exact explicit Wayland display edge; all state retained')
     return match
 
 
@@ -528,18 +517,12 @@ def validate_runtime_update(previous_plan, plan, *, repair=False):
     if repair and transition is None:
         raise DesktopError('repaired rollback requires a different, explicitly qualified runtime')
     if transition:
-        display_change = previous_plan['target'].get('graphics') != plan['target'].get('graphics')
-        explicit_wayland = (transition.get('displayBackend')=='wayland'
-                            and previous_plan['target'].get('graphics')=='x11'
-                            and plan['target'].get('graphics')=='wayland')
-        if display_change != explicit_wayland or ('displayBackend' in transition and not explicit_wayland):
-            raise DesktopError('runtime migration cannot change architecture, adapter or data policy without an exact explicit Wayland display edge; no deployment changed')
         # A runtime-only transition cannot also change its adapter, application
         # identity, user-data selection or a declared architecture/graphics ABI.
         if (previous_plan['desktop']['id'] != plan['desktop']['id']
                 or previous_plan.get('format') != plan.get('format')
                 or any(previous_plan['target'].get(k) != plan['target'].get(k)
-                       for k in ('architecture', 'windowsArchitecture', 'prefixArchitecture', 'provider'))
+                       for k in ('architecture', 'windowsArchitecture', 'prefixArchitecture', 'provider', 'graphics'))
                 or any(previous_plan['target'].get('runtime', {}).get(k) != plan['target'].get('runtime', {}).get(k)
                        for k in ('architecture', 'provider', 'launcher', 'sessionContract'))
                 or any(old_policy[k] != plan['desktop']['updates'][k] for k in ('settings', 'documents'))):
@@ -547,10 +530,9 @@ def validate_runtime_update(previous_plan, plan, *, repair=False):
     return transition
 
 
-def runtime_migration_rule(previous_plan, plan, *, repair=False, display_backend=None):
+def runtime_migration_rule(previous_plan, plan, *, repair=False):
     """Producer proposal only; signing additionally requires a completed proof."""
     rule = {'from': plan_identity(previous_plan), 'toRuntimeDigest': digest_json(plan['target'])}
-    if display_backend is not None:rule['displayBackend']=display_backend
     candidate = json.loads(json.dumps(plan))
     candidate['desktop']['updates']['rollbackRepairs' if repair else 'runtimeMigrations'] = [rule]
     validate_update_policy(candidate['desktop']['updates'])
@@ -974,7 +956,7 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
         environment.pop("WAYLAND_DISPLAY", None)
         environment.pop("WAYLAND_SOCKET", None)
     elif plan['target']['graphics'] == 'wayland':
-        verify_wayland_driver(wine, plan['target'])
+        verify_wayland_driver(wine)
         environment.pop('DISPLAY', None)
         environment.pop('XAUTHORITY', None)
         environment.pop('WAYLAND_SOCKET', None)

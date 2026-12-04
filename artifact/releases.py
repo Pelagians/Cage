@@ -318,11 +318,6 @@ def verify_evidence(entry, proof):
     if proof.get('pageSize') not in entry['testedPageSizes']:raise ReleaseError('qualification page size differs from signed evidence')
     if entry['plan'].get('state',{}).get('managerVersion') == 2:
         verify_capability_evidence(entry,proof)
-    elif entry['plan']['target'].get('graphics') == 'wayland':
-        display=proof.get('displayQualification',{})
-        if display!={'backend':'wayland','status':'passed','nativeDriverLoaded':True,
-                     'x11DriverLoaded':False,'windowRendered':True}:
-            raise ReleaseError('release lacks actual native Wayland driver/window qualification')
     repairs = entry['plan']['desktop'].get('updates', {}).get('rollbackRepairs', [])
     if proof.get('qualificationKind')=='rollback-repair' and not any(
             rule['toRuntimeDigest']==entry['identity']['runtimeDigest'] for rule in repairs):
@@ -367,12 +362,6 @@ def verify_evidence(entry, proof):
     for migration in entry['plan']['desktop'].get('updates', {}).get('runtimeMigrations', []):
         if migration['toRuntimeDigest'] != entry['identity']['runtimeDigest']:
             continue  # Shared recipes may describe other format/architecture pins.
-        if migration.get('displayBackend'):
-            display=proof.get('displayQualification',{})
-            if (entry['plan']['target'].get('graphics')!='wayland'
-                    or display!={'backend':'wayland','status':'passed','nativeDriverLoaded':True,
-                                 'x11DriverLoaded':False,'windowRendered':True}):
-                raise ReleaseError('display migration lacks actual native Wayland driver/window qualification')
         expected = {'from': migration['from'], 'to': entry['identity']}
         sessions = proof.get('sessions', [])
         hashes = proof.get('sourceExecutableHashes', {})
