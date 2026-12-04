@@ -94,6 +94,19 @@ def ensure_target(target, store):
         raise DesktopError(f"desktop target requires {target['os']}; this host is {platform.system()}")
     if platform.machine() != target["architecture"]:
         raise DesktopError(f"desktop target requires {target['architecture']}; this host is {platform.machine()}; use an appropriate build runner")
+    commits = ensure_flatpak_refs(target, store)
+    if target.get("base"):
+        actual_runtime = run_flatpak(["info", "--user", "--show-runtime", target["base"]], store=store)
+        if actual_runtime != f"{target['platform']}/{target['architecture']}/{target['branch']}":
+            raise DesktopError("Wine base uses a different Freedesktop platform")
+    else:
+        from runtime.arm64ec import materialize_payload
+        materialize_payload(Path(store) / "arm64ec")
+    return commits
+
+
+def ensure_flatpak_refs(target, store):
+    """Acquire the pinned Flatpak refs without preparing a Wine payload."""
     run_flatpak(["remote-add", "--user", "--if-not-exists", target["remote"], target["remoteUrl"]], store=store)
     commits = {}
     references = [
@@ -104,24 +117,32 @@ def ensure_target(target, store):
         references.append(("app", target["base"], target["baseBranch"], target["baseCommit"]))
     for kind, name, branch, commit in references:
         ref = f"{kind}/{name}/{target['architecture']}/{branch}"
+        transport = []
         try:
             installed = run_flatpak(["info", "--user", "--show-commit", ref], store=store)
         except DesktopError:
-            run_flatpak(["install", "--user", "--noninteractive", "--assumeyes", "--no-related", target["remote"], ref], store=store)
+            install = ["install", "--user", "--noninteractive", "--assumeyes", "--no-related", target["remote"], ref]
+            try:
+                run_flatpak(install, store=store)
+            except DesktopError as exc:
+                # Flathub can serve the ARM SDK commit and objects while its
+                # static delta returns 503. Change transport once, then still
+                # enforce the same remote signature and pinned commit below.
+                if (target["remote"] != "flathub"
+                        or ref != "runtime/org.freedesktop.Sdk/aarch64/26.08"
+                        or "Server returned HTTP 503" not in str(exc)):
+                    raise
+                print(f"[cage desktop] {exc}\nRetrying the ARM SDK install without static deltas", file=sys.stderr)
+                transport = ["--no-static-deltas"]
+                run_flatpak(["install", *transport, *install[1:]], store=store)
             installed = run_flatpak(["info", "--user", "--show-commit", ref], store=store)
         if installed != commit:
-            run_flatpak(["update", "--user", "--noninteractive", "--assumeyes", "--no-related", f"--commit={commit}", ref], store=store)
+            run_flatpak(["update", *transport, "--user", "--noninteractive", "--assumeyes", "--no-related",
+                         f"--commit={commit}", ref], store=store)
         actual = run_flatpak(["info", "--user", "--show-commit", ref], store=store)
         if actual != commit:
             raise DesktopError(f"runtime identity mismatch for {ref}")
         commits[ref] = actual
-    if target.get("base"):
-        actual_runtime = run_flatpak(["info", "--user", "--show-runtime", target["base"]], store=store)
-        if actual_runtime != f"{target['platform']}/{target['architecture']}/{target['branch']}":
-            raise DesktopError("Wine base uses a different Freedesktop platform")
-    else:
-        from runtime.arm64ec import materialize_payload
-        materialize_payload(Path(store) / "arm64ec")
     return commits
 
 
@@ -159,6 +180,9 @@ def build_flatpak_bundle(manifest, output, *, workspace, store, timeout=900):
     try:
         inputs = snapshot_sources(manifest, workspace, bundle / "build/inputs")
         initialize_flatpak(build_dir, manifest.desktop["id"], target, store)
+        if target['graphics'] == 'wayland':
+            from runtime.desktop_launch import verify_wayland_driver
+            verify_wayland_driver(build_dir/'files/bin/wine')
     except (DesktopError, OSError, ValueError) as exc:
         update_bundle_execution_metadata(bundle, state="build-failed", runnable=False,
                                          has_default_launch=True, error=str(exc), log_excerpt=str(exc))

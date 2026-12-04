@@ -100,6 +100,17 @@ jobs:
                   print('Pinned RPM transport failed; retrying download only:',type(exc).__name__,flush=True)
                   time.sleep(3)
           PY
+      - name: Stage pinned historical ARM Flatpak dependencies in the job-local store
+        if: matrix.arch == 'aarch64'
+        run: |
+          python - <<'PY' > dist/onboarding-evidence/baseline-flatpak-dependencies.json
+          import json
+          from pathlib import Path
+          from builder.flatpak import ensure_flatpak_refs
+
+          target = json.loads(Path('runtime/legacy/wine-arm64ec-11.20-fex-2610.json').read_text())
+          print(json.dumps(ensure_flatpak_refs(target, '.cage/flatpak-migration'), sort_keys=True))
+          PY
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.BASELINE_SOURCE }}
@@ -108,6 +119,20 @@ jobs:
         run: |
           if [ '${{ matrix.arch }}' = x86_64 ]; then
             cp "$RUNNER_TEMP/desktop-baseline-x86_64.json" runtime/desktop-wine-11.0.json
+          else
+            python - <<'PY'
+          import json
+          from pathlib import Path
+          from artifact.desktop import desktop_target
+
+          target = desktop_target('wine-arm64ec')
+          prepared = json.loads(Path('dist/onboarding-evidence/baseline-flatpak-dependencies.json').read_text())
+          expected = {
+              f"runtime/{target[name]}/{target['architecture']}/{target['branch']}": target[name + 'Commit']
+              for name in ('platform', 'sdk')
+          }
+          assert prepared == expected, 'prefetched dependencies differ from the historical checkout'
+          PY
           fi
           python scripts/prepare-sumatrapdf-poc.py --runtime ${{ matrix.provider }}
           mkdir -p dist/runtime-migration
