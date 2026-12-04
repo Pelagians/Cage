@@ -102,7 +102,7 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
           path: |
-            dist/*.AppImage
+            ${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && 'dist/*.AppImage' || '' }}
             dist/*.AppImage.json
             dist/appimage-evidence/*.json
             dist/appimage-evidence/*.log

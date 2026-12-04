@@ -110,7 +110,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
           path: |
-            dist/*.flatpak
+            ${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && 'dist/*.flatpak' || '' }}
             dist/*.flatpak.json
             dist/arm64-evidence/**
             dist/arm-container/notepadplusplus-portable-arm64-8.8.8/metadata/*.json

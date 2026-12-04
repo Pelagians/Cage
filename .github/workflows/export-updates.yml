@@ -119,9 +119,9 @@ jobs:
           name: desktop-updates-${{ matrix.arch }}-${{ github.sha }}
           retention-days: 14
           path: |
-            dist/update-*.AppImage
+            ${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && 'dist/update-*.AppImage' || '' }}
             dist/update-*.AppImage.json
-            dist/update-*.flatpak
+            ${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && 'dist/update-*.flatpak' || '' }}
             dist/update-*.flatpak.json
             dist/update-ci-evidence/
 
