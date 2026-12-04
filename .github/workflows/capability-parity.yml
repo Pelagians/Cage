@@ -9,9 +9,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: capability-parity-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
 jobs:
   source-and-native-components:
     runs-on: ubuntu-24.04
