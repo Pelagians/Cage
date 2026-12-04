@@ -98,12 +98,6 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs
           test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
-      - name: Restore shared Chocolatey module cache
-        uses: actions/cache@v4
-        with:
-          path: .cage-module-cache
-          key: cage-chocolatey-modules-${{ runner.os }}-${{ hashFiles('core/chocolatey/assets/**', 'core/modules/chocolatey.py') }}
-          restore-keys: cage-chocolatey-modules-${{ runner.os }}-
       - name: Inspect recipe before building
         run: |
           set -euo pipefail
@@ -147,7 +141,6 @@ jobs:
               --entrypoint 'C:/Program Files/7-Zip/7z.exe' --timeout 180 \
               > "evidence/7zip-headless-run.json"
           fi
-          tar -czf "evidence/${{ matrix.package }}-bundle.tar.gz" -C "$(dirname "$bundle")" "$(basename "$bundle")"
       - name: Upload package proof evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -157,8 +150,6 @@ jobs:
           retention-days: 14
           path: |
             evidence/**
-            evidence/7zip-bundle.tar.gz
-            evidence/notepadplusplus-bundle.tar.gz
             logs/**
             dist-${{ matrix.package }}/**/logs/**
             dist-${{ matrix.package }}/**/metadata/**

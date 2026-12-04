@@ -109,8 +109,8 @@ jobs:
           name: arm64-wine-fex-${{ github.sha }}
           if-no-files-found: warn
           retention-days: 14
+          # Generated packages have no distribution approval; retain evidence only.
           path: |
-            dist/*.flatpak
             dist/*.flatpak.json
             dist/arm64-evidence/**
             dist/arm-container/notepadplusplus-portable-arm64-8.8.8/metadata/*.json

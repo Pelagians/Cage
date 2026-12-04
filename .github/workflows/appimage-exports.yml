@@ -101,8 +101,8 @@ jobs:
           name: appimage-${{ matrix.arch }}-${{ github.sha }}
           retention-days: 14
           if-no-files-found: warn
+          # Generated packages have no distribution approval; retain evidence only.
           path: |
-            dist/*.AppImage
             dist/*.AppImage.json
             dist/appimage-evidence/*.json
             dist/appimage-evidence/*.log
