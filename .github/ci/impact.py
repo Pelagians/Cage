@@ -9,7 +9,7 @@ from pathlib import Path
 
 INTEGRATION = (
     "oci", "flatpak", "appimage", "arm", "chocolatey", "capability",
-    "onboarding", "updates", "migration", "installed", "myharmony", "arm-wayland",
+    "onboarding", "updates", "migration", "installed", "arm-wayland",
 )
 LANES = ("fast", *INTEGRATION, "fex-source")
 DESKTOP = ("flatpak", "appimage", "arm", "capability", "onboarding", "updates", "migration", "arm-wayland")
@@ -29,9 +29,9 @@ DEPENDENCIES = (
       "tests/fixtures/cage-cfw-7zip.cage.json", "tests/test_chocolatey_verified_inputs.py",
       "tests/test_chocolatey_smoke.py"), ("chocolatey",)),
     (("artifact/appimage.py", "runtime/appimage.py", "runtime/appimage_tools.py",
-      "runtime/appimage-tools.json", "scripts/appimage_consumer.py"), ("appimage", *STATE, "myharmony")),
+      "runtime/appimage-tools.json", "scripts/appimage_consumer.py"), ("appimage", *STATE)),
     (("builder/flatpak.py", "artifact/flatpak.py", "scripts/prepare-flatpak-poc.py",
-      "scripts/test-flatpak-poc.py"), ("flatpak", "appimage", "arm", *STATE, "myharmony")),
+      "scripts/test-flatpak-poc.py"), ("flatpak", "appimage", "arm", *STATE)),
     (("runtime/arm64ec.py", "runtime/wine-arm64ec-11.20-fex-2610.json",
       "runtime/vendor/fex-2610-cage1/", "runtime/vendor/wine-11.20-exit1/", "runtime/patches/"),
      ("arm", "appimage", "onboarding", "updates", "migration", "arm-wayland")),
@@ -39,10 +39,10 @@ DEPENDENCIES = (
       "runtime/vendor/fex-2610-cage1/", "scripts/rebuild-fex-shutdown.py"), ("arm", "fex-source")),
     (("runtime/desktop-wine-11.0.json", "artifact/desktop.py", "runtime/desktop_launch.py",
       "runtime/wayland.py", "scripts/test-wayland.py", "tests/test_wayland_permissions.py"),
-     ("oci", *DESKTOP, "installed", "myharmony")),
+     ("oci", *DESKTOP, "installed")),
     (("core/capabilities.py", "runtime/capability_guard.py", "artifact/capability_runtime.py",
       "packaging/apparmor/", "scripts/check-capability-contract.py", "scripts/test-capability-runtimes.py"),
-     ("oci", *DESKTOP, "installed", "myharmony")),
+     ("oci", *DESKTOP, "installed")),
     (("runtime/catalog.json", "runtime/catalog.py", "runtime/providers.py",
       "runtime/ci_selection.py"), INTEGRATION),
     (("container/runtimes/wine/Dockerfile", "container/runtimes/umu-proton-ge/Dockerfile",
@@ -51,9 +51,9 @@ DEPENDENCIES = (
     (("artifact/oci.py", "runtime/container_init.py", "runtime/container_state.py"),
      ("oci", "chocolatey", *STATE)),
     (("artifact/storage.py", "artifact/releases.py", "scripts/prepare-runtime-migration-poc.py"),
-     ("oci", *DESKTOP, "installed", "myharmony")),
+     ("oci", *DESKTOP, "installed")),
     (("recipes/myharmony.cage.yaml", "scripts/prepare-myharmony.py",
-      "scripts/test-myharmony-appimage.py", "packaging/myharmony/"), ("myharmony",)),
+      "scripts/test-myharmony-appimage.py", "packaging/myharmony/"), ("fast",)),
     ((".github/workflows/capability-parity.yml",), ("capability", "installed")),
     ((".github/workflows/application-onboarding.yml",), ("onboarding",)),
     ((".github/workflows/arm64-runtime.yml",), ("arm", "fex-source")),

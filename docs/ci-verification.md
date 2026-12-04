@@ -36,8 +36,8 @@ revisions. If the planner itself crashes, its workflow fails.
 | Documentation | Planner only |
 | Chocolatey shim, verified package acquisition or CFW compatibility input | Source/native components and Chocolatey lifecycle and public package proofs |
 | Mono producer | Source/native components; private Mono proof is separate |
-| AppImage adapter | Source, AppImage, capabilities, onboarding, updates, migration, installed lifecycle and MyHarmony |
-| Flatpak producer | Source, Flatpak and downstream AppImage/ARM, capability, state, installed and MyHarmony lanes |
+| AppImage adapter | Source, AppImage, capabilities, onboarding, updates, migration and installed lifecycle |
+| Flatpak producer | Source, Flatpak and downstream AppImage/ARM, capability, state and installed lanes |
 | ARM runtime adapter | Source, ARM, AppImage, onboarding, updates and migration; pinned FEX source inputs also rebuild the guard |
 | Native compositor, permission policy or application storage | Source, affected native/container/desktop adapters and installed/state proofs |
 | Shared manifest, recipe/build contract or catalog | All functional lanes; exact Dockerfile changes can narrow carrier rows |
@@ -71,13 +71,11 @@ charges. Runner labels were `ubuntu-latest`, `ubuntu-24.04`, and
 | Flatpak, AppImage, ARM Wine/FEX | PR + branch push + dispatch | Change-driven or full plan; direct dispatch retained |
 | Chocolatey lifecycle and public packages | PR + main push + dispatch | Change-driven or full plan; direct dispatch retained |
 | Onboarding, export updates and runtime migration | PR + branch push + dispatch | Change-driven or full plan; historical stress/capture inputs remain direct dispatches |
-| MyHarmony | Branch push + dispatch | Targeted affected PR or comprehensive verification; direct dispatch retained |
+| MyHarmony application workload | Branch push + dispatch | Local proof script only; no hosted workload |
 | Private native CFW and Mono | Restricted maintenance schedules/dispatch and existing Mono main trigger | Existing independent gates |
 
-There are 16 definitions, up from 14, including reusable workloads. Only one
-workflow starts for an ordinary PR revision. A comprehensive cohort has up to
-41 executed jobs before Wayland additions (including the planner, workflow
-lint and MyHarmony). The previous #32 PR executed 14 full Python suites;
+Only one workflow starts for an ordinary PR revision. The previous #32 PR
+executed 14 full Python suites;
 the new cohort executes three, once per supported interpreter.
 
 Release and migration proofs remain expensive: they independently construct
