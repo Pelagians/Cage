@@ -4,9 +4,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: myharmony-${{ github.ref_name }}
-  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-24.04
