@@ -34,15 +34,19 @@ caller referencing the source-built DLL passed `Match`, `SetAttributes`,
 `Remove`, and `Insert` operations under the pinned SDK's managed runtime.
 The same probe compiled against the locked vendor DLL passed with that DLL
 and failed with `FileNotFoundException` when only the source-built DLL was
-present. That control used the exact `3.0.0.34420` assembly reference and
-confirms the unsigned assembly is not a drop-in substitute.
-The isolated Wine Mono runs did not produce a passing receipt (one crashed,
-two timed out). The successful test establishes behavior for a rebuilt
-caller under the SDK runtime; the locked Chocolatey caller and Wine Mono
-remain unqualified with this DLL. Treat a source-built replacement as a
-different dependency: use a distinct package and authentic assembly identity,
-rebuild Chocolatey against it, test actual XML transforms and package
-execution, and rerun affected foundation qualification with a new lock.
+present in the SDK runtime. The pinned native Wine 11.0/Wine Mono 10.4.1
+clone passed both reference controls and also loaded the unsigned DLL in the
+vendor-referenced caller. The probe reported the loaded assembly identity
+in each case. Earlier OCI Wine attempts crashed or timed out and did not
+establish an OCI compatibility result. The different binding behavior
+during substitution rules out a runtime-independent compatibility claim.
+The unchanged Chocolatey CLI also installed private `.install.xdt` fixture
+packages and wrote the expected XML using each DLL in the disposable
+native Wine Mono clone. Those tests cover exact known XML operations on
+one runtime; the source-built DLL remains a separate dependency. A
+replacement must use a distinct package and authentic assembly identity,
+rebuild Chocolatey against it, and rerun affected foundation qualification
+with a new lock.
 Compilation by itself establishes neither behavioral equivalence nor terms
 for the original binary. No replacement is approved by this review.
 
