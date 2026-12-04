@@ -8,9 +8,11 @@ state and exports under dedicated paths.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -124,6 +126,7 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
         'baseImage': base_image,
         'derivedRuntimeImage': derived_image,
         'linuxOutputs': linux_outputs,
+        'runtimeReadableBundle': runtime.get('sessionContract') == 'cage.selkies-wayland/v1' and not managed_state,
         'application': application,
         'runtime': _runtime_summary(runtime),
         'layout': {
@@ -166,13 +169,24 @@ def prepare_oci_build_context(
                 f'OCI build context already exists and is not empty: {context}'
             )
     else:
-        context.mkdir(parents=True)
+        context.mkdir(mode=0o700, parents=True)
 
     staged_bundle = context / 'bundle'
     shutil.copytree(bundle, staged_bundle, symlinks=True)
     if plan.get('linuxOutputs'):
         shutil.copyfile(bundle / 'linux-state.tar', context / 'linux-state.tar')
     _write_json(staged_bundle / 'metadata/artifact.json', plan['artifactMetadata'])
+    if plan.get('runtimeReadableBundle'):
+        # Normalize only the staged copy, before the engine imports it as one
+        # layer. A recursive chmod in the image copies up the entire prefix.
+        for directory, _, names in os.walk(staged_bundle):
+            folder = Path(directory)
+            folder.chmod(stat.S_IMODE(folder.stat().st_mode) | 0o555)
+            for name in names:
+                path = folder / name
+                mode = path.lstat().st_mode
+                if stat.S_ISREG(mode):
+                    path.chmod(stat.S_IMODE(mode) | (0o555 if mode & 0o111 else 0o444))
 
     containerfile = context / plan['containerfile']['path']
     containerfile.write_text(plan['containerfile']['content'], encoding='utf-8')

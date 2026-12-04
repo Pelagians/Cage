@@ -65,7 +65,7 @@ def lock_path(path):
 
 
 @contextmanager
-def build_lock(path, *, create=True):
+def build_lock(path, *, create=True, wait_seconds=0):
     """Stable adjacent lock: neither context pruning nor cache pruning unlinks it."""
     lock = lock_path(path)
     if create:
@@ -75,10 +75,16 @@ def build_lock(path, *, create=True):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise StorageError('storage lock is not a regular file')
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise StorageError('build/cache is busy; nothing removed: ' + str(path)) from exc
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise StorageError('build/cache is busy; nothing removed: ' + str(path)) from exc
+                time.sleep(min(0.25, remaining))
         yield
     finally:
         os.close(fd)

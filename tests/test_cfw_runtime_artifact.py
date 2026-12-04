@@ -141,8 +141,10 @@ class CfwRuntimeArtifactTests(unittest.TestCase):
                   "runtime": {"provider": "staging", "version": "11.10", "image": image},
                   "modules": [{"type": "chocolatey", "install": {"packages": []}}],
                   "launch": {"entrypoint": "C:/test.exe"}}
-        with self.assertRaisesRegex(ValueError, "require Wine 11.0"):
-            Manifest.from_dict(recipe)
+        from foundations.cfw.service import select
+
+        with self.assertRaisesRegex(ValueError, "No local CFW construction definition matches"):
+            select(Manifest.from_dict(recipe))
         recipe["modules"][0]["install"]["runtimeArtifact"] = {
             **profile, "wineImage": image, "wineVersions": ["wine-11.10 (Staging)"],
             "sessionContract": session, "runnerTarget": target, "runnerBindingSha256": "6" * 64,

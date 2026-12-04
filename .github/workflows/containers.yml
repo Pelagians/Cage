@@ -59,6 +59,28 @@ env:
   REGISTRY: ghcr.io/pelagians
 
 jobs:
+  local-cfw-definitions:
+    if: github.event_name == 'schedule' || inputs.qualify_upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record independent local CFW construction identities
+        env:
+          INCLUDE_EXPERIMENTAL: ${{ inputs.include_experimental }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$INCLUDE_EXPERIMENTAL" == true ]]; then args+=(--include-experimental); fi
+          python3 -m foundations.cfw.qualification "${args[@]}" > "$RUNNER_TEMP/cfw-constructions.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cfw-construction-definitions
+          path: ${{ runner.temp }}/cfw-constructions.json
+          if-no-files-found: error
+
   discover:
     if: github.event_name == 'schedule' || inputs.qualify_upstream
     runs-on: ubuntu-latest

@@ -72,14 +72,34 @@ def cmd_storage(args):
 
 def cmd_inspect(args):
     manifest = load_manifest(Path(args.manifest))
+    from foundations.cfw.service import select
+
+    construction = select(manifest)
     payload = manifest.to_dict()
-    payload["resolvedRuntime"] = resolve_manifest_runtime(manifest).to_dict()
+    if construction:
+        for module in payload["modules"]:
+            if module["type"] == "chocolatey":
+                module["install"].pop("runtimeArtifact", None)
+        payload["foundationConstruction"] = construction
+        payload["resolvedRuntime"] = resolve_runtime(manifest.runtime).to_dict()
+        payload["resolvedRuntime"]["ociImage"] = construction["target"]["image"]
+    else:
+        payload["resolvedRuntime"] = resolve_manifest_runtime(manifest).to_dict()
     print(json.dumps(payload, indent=2, sort_keys=True))
     return 0
 
 
 def cmd_plan(args):
     manifest = load_manifest(Path(args.manifest))
+    from foundations.cfw.service import select
+
+    construction = select(manifest, force=getattr(args, "local_foundation", False),
+                          mono=getattr(args, "mono_foundation", False))
+    if construction:
+        print(json.dumps({"manifest": manifest.name, "version": manifest.version,
+                          "foundationConstruction": construction, "applicationBuild": "after foundation verification"},
+                         indent=2, sort_keys=True))
+        return 0
     binding = resolve_manifest_runtime(manifest)
     result = {
         "manifest": manifest.name,
@@ -103,6 +123,16 @@ def cmd_plan(args):
         "phases": build_plan(manifest),
     }
     print(json.dumps(result, indent=2))
+    return 0
+
+
+def cmd_foundations(args):
+    if args.mono_foundation:
+        from foundations.mono.qualification import construction_index
+    else:
+        from foundations.cfw.qualification import construction_index
+
+    print(json.dumps(construction_index(include_experimental=args.include_experimental), indent=2, sort_keys=True))
     return 0
 
 
@@ -199,13 +229,22 @@ def cmd_compat_corpus(args):
 
 def cmd_build(args):
     manifest = load_manifest(Path(args.manifest))
+    from foundations.cfw.service import bind, select
+
+    construction = select(manifest, force=getattr(args, "local_foundation", False),
+                          mono=getattr(args, "mono_foundation", False))
+    verified_inputs = getattr(args, "verified_chocolatey_inputs", False)
     if getattr(args, "target", "container") in {"flatpak", "appimage"}:
         from artifact.desktop import validate_desktop_recipe
         from builder.flatpak import build_flatpak_bundle
         if any(getattr(args, name, None) for name in (
-            "engine", "runtime_image", "image_tag", "runner_cache_dir", "module_cache_dir", "requalify_cfw_runtime"
+            "engine", "runtime_image", "image_tag", "runner_cache_dir", "module_cache_dir", "requalify_cfw_runtime",
+            "local_foundation", "mono_foundation", "foundation_inputs", "foundation_authorization",
+            "foundation_cache_dir", "foundation_offline", "verified_chocolatey_inputs",
         )):
             raise DesktopError("container runtime/cache options do not apply to desktop build targets")
+        if construction:
+            raise DesktopError("local CFW construction requires a container build target")
         if args.dry_run:
             result = {"schemaVersion": "cage.desktop-build-plan/v0", "target": validate_desktop_recipe(manifest),
                       "phases": build_plan(manifest), "dryRun": True}
@@ -215,10 +254,39 @@ def cmd_build(args):
                         timeout=min(args.build_timeout, 900))
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
+    if verified_inputs:
+        from builder.chocolatey_inputs import requests_for
+
+        try:
+            requests_for(manifest)
+        except ValueError as error:
+            raise ManifestError(str(error)) from error
+    workspace = Path(args.workspace).resolve() if args.workspace else Path.cwd().resolve()
+    foundation_metrics = None
+    if construction:
+        if getattr(args, "runtime_image", None) not in (None, construction["target"]["image"]):
+            raise ManifestError("--runtime-image cannot replace the local foundation runner")
+        if getattr(args, "requalify_cfw_runtime", False) or getattr(args, "engine", None) not in (None, "podman"):
+            raise ManifestError("local CFW construction requires rootless Podman and its exact runner")
+        if args.dry_run:
+            print(json.dumps({"dryRun": True, "foundationConstruction": construction,
+                              **({"verifiedChocolateyInputs": True} if verified_inputs else {}),
+                              "applicationBuild": "after foundation verification"}, indent=2, sort_keys=True))
+            return 0
+        from artifact.bundle import bundle_path_for
+
+        destination = bundle_path_for(manifest, Path(args.output))
+        if destination.exists():
+            raise FileExistsError(destination)
+        manifest, foundation_metrics = bind(
+            manifest, construction, root=getattr(args, "foundation_cache_dir", None),
+            authorization=getattr(args, "foundation_authorization", None), inputs=getattr(args, "foundation_inputs", None),
+            offline=getattr(args, "foundation_offline", False), timeout=args.build_timeout,
+        )
+        args.engine = "podman"
     bundle_path = create_bundle(
         manifest, Path(args.output), dry_run=args.dry_run,
     )
-    workspace = Path(args.workspace).resolve() if args.workspace else Path.cwd().resolve()
 
     if not args.dry_run:
         integrity = verify_manifest_sources(manifest, workspace=workspace)
@@ -258,7 +326,7 @@ def cmd_build(args):
     base_image = getattr(args, "runtime_image", None) or binding.oci_image or get_image_ref(
         manifest.runtime.provider, manifest.runtime.version)
     if ((manifest.desktop.get('updates') or manifest.schema_version=='cage.app/v1') and manifest.runtime.provider in {'wine', 'staging'}
-            and not manifest.runtime.runner and not args.dry_run and not args.runtime_image):
+            and binding.environment is None and not manifest.runtime.runner and not args.dry_run and not args.runtime_image):
         from builder.executor import _find_engine, _resolve_image_ref
         base_image = _resolve_image_ref(manifest, _find_engine(args.engine)) or base_image
     if manifest.runtime.provider == "wine-arm64ec" and not args.dry_run and not args.runtime_image:
@@ -284,6 +352,7 @@ def cmd_build(args):
             "ociImage": oci["outputTag"],
             "ociMapping": oci,
             "status": "dry-run — no Wine commands executed",
+            **({"verifiedChocolateyInputs": True} if verified_inputs else {}),
         }
         print(json.dumps(result, indent=2))
         return 0
@@ -293,6 +362,14 @@ def cmd_build(args):
           file=sys.stderr)
     sys.stderr.flush()
 
+    foundation_options = {}
+    if foundation_metrics or getattr(args, "foundation_cache_dir", None) or getattr(args, "foundation_offline", False):
+        foundation_options = {"foundation_cache_dir": getattr(args, "foundation_cache_dir", None),
+                              "foundation_offline": getattr(args, "foundation_offline", False)}
+    if getattr(args, "foundation_authorization", None) is not None:
+        foundation_options["foundation_authorization"] = args.foundation_authorization
+    if verified_inputs:
+        foundation_options["verified_chocolatey_inputs"] = True
     build_result = execute_inside_container(
         manifest,
         bundle_path,
@@ -303,6 +380,7 @@ def cmd_build(args):
         runner_cache_dir=Path(args.runner_cache_dir) if args.runner_cache_dir else None,
         module_cache_dir=Path(args.module_cache_dir) if args.module_cache_dir else None,
         requalify_cfw_runtime=getattr(args, "requalify_cfw_runtime", False),
+        **foundation_options,
     )
 
     # Write build result to bundle metadata
@@ -332,6 +410,8 @@ def cmd_build(args):
         "ociMapping": oci,
         "execution": build_result.to_dict(),
     }
+    if foundation_metrics is not None:
+        result["foundation"] = foundation_metrics
     if not build_result.success:
         result["failureAnalysis"] = analyze_failure_path(bundle_path, write=True)
 
@@ -816,6 +896,8 @@ def build_parser():
     p = sub.add_parser("plan", help="Print deterministic builder phases "
                                     "with OCI image reference")
     p.add_argument("manifest")
+    p.add_argument("--local-foundation", action="store_true", help="Plan local construction for the legacy Wine 11.0 default")
+    p.add_argument("--mono-foundation", action="store_true", help="Plan the local Wine Mono Chocolatey foundation")
     p.set_defaults(func=cmd_plan)
 
     p = sub.add_parser("prefix", help="Inspect a Wine prefix's Windows filesystem")
@@ -833,6 +915,11 @@ def build_parser():
             target.add_argument("--dry-run", action="store_true")
             target.add_argument("--output", help="Create a new normalized drive_c tree at this path")
         p.set_defaults(func=cmd_prefix_audit)
+
+    p = sub.add_parser("foundations", help="List exact local CFW construction definitions offline")
+    p.add_argument("--mono-foundation", action="store_true", help="List local Wine Mono candidates instead")
+    p.add_argument("--include-experimental", action="store_true", help="Include the Soda Experimental definition")
+    p.set_defaults(func=cmd_foundations)
 
     # build
     p = sub.add_parser("build", help="Create an immutable execution bundle "
@@ -861,7 +948,15 @@ def build_parser():
     p.add_argument("--module-cache-dir",
                    help="Module payload cache directory for downloads used during builds")
     p.add_argument("--requalify-cfw-runtime", action="store_true",
-                   help="Test a prepared CFW prefix against an explicit universal candidate image")
+                    help="Test a prepared CFW prefix against an explicit universal candidate image")
+    p.add_argument("--local-foundation", action="store_true", help="Construct locally instead of selecting the legacy Wine 11.0 profile")
+    p.add_argument("--mono-foundation", action="store_true", help="Build or reuse the local Wine Mono Chocolatey foundation")
+    p.add_argument("--verified-chocolatey-inputs", action="store_true",
+                   help="Verify every exact nupkg before building and use a read-only local feed")
+    p.add_argument("--foundation-cache-dir", type=Path, help="Private cache of verified local foundations")
+    p.add_argument("--foundation-inputs", type=Path, help="Directory of original, hash-pinned vendor dependencies")
+    p.add_argument("--foundation-authorization", type=Path, help="Local use authorization record for the exact construction")
+    p.add_argument("--foundation-offline", action="store_true", help="Do not pull a runner or fetch dependencies for foundation construction")
     p.set_defaults(func=cmd_build)
 
     # run

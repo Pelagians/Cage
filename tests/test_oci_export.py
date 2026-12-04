@@ -126,6 +126,27 @@ class OCIExportPlanTests(unittest.TestCase):
 
             self.assertEqual((context / "do-not-delete.txt").read_text(encoding="utf-8"), "keep me")
 
+    def test_legacy_selkies_image_exposes_private_seed_to_the_runtime_user(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = _bundle(tmp)
+            bundle.chmod(0o700)
+            graph = bundle / "metadata/graph.json"
+            self.assertEqual(json.loads(graph.read_text())["runnerRuntime"]["sessionContract"],
+                             "cage.selkies-wayland/v1")
+            graph.chmod(0o600)
+            target = Path(tmp) / "private-target"
+            target.touch(mode=0o600)
+            (bundle / "prefix/test-link").symlink_to(target)
+            plan = create_oci_export_plan(bundle, tag="localhost/private:1")
+            context = prepare_oci_build_context(bundle, plan, Path(tmp) / "oci-context")
+            self.assertNotIn("RUN chmod -R", (context / "Containerfile").read_text())
+            self.assertEqual(stat.S_IMODE(context.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE((context / "bundle").stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE((context / "bundle/metadata/graph.json").stat().st_mode), 0o644)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(bundle.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(graph.stat().st_mode), 0o600)
+
     def test_cli_export_oci_dry_run_returns_plan(self):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:

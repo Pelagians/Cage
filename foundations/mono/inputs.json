@@ -1,0 +1,178 @@
+{
+  "inputs": {
+    "chocolatey": {
+      "filename": "chocolatey.2.7.4.nupkg",
+      "license": "Apache-2.0 with separate bundled component terms",
+      "origin": "https://community.chocolatey.org/api/v2/package/chocolatey/2.7.4",
+      "sha256": "aec2dbd6ce91b7378eb4a0c21524e748d30332ea856e898404999f77328bd504"
+    },
+    "mono": {
+      "filename": "wine-mono-10.4.1-x86.msi",
+      "license": "Wine Mono component terms (see notices)",
+      "origin": "https://github.com/wine-mono/wine-mono/releases/download/wine-mono-10.4.1/wine-mono-10.4.1-x86.msi",
+      "sha256": "071f4b2887e1c97a11d791ff3d65be9429eed6dec4c2708888bfd546ba358e23"
+    },
+    "nuget:alphafs/2.2.6": {
+      "filename": "alphafs.2.2.6.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/alphafs/2.2.6/alphafs.2.2.6.nupkg",
+      "sha256": "b0bce04a0b64d97c1865534833feab0543c65f88bc6892c6ff19614af48ecfdd"
+    },
+    "nuget:chocolatey.nuget.commands/3.5.0": {
+      "filename": "chocolatey.nuget.commands.3.5.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/chocolatey.nuget.commands/3.5.0/chocolatey.nuget.commands.3.5.0.nupkg",
+      "sha256": "89380b9d22e608068322a06c9c10b0f197d91315cd588f3cee4add836f06064e"
+    },
+    "nuget:chocolatey.nuget.common/3.5.0": {
+      "filename": "chocolatey.nuget.common.3.5.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/chocolatey.nuget.common/3.5.0/chocolatey.nuget.common.3.5.0.nupkg",
+      "sha256": "77e08fc27779e43a325492cc3e9516cde5bfcb7440e5bad3923777c870a44246"
+    },
+    "nuget:chocolatey.nuget.configuration/3.5.0": {
+      "filename": "chocolatey.nuget.configuration.3.5.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/chocolatey.nuget.configuration/3.5.0/chocolatey.nuget.configuration.3.5.0.nupkg",
+      "sha256": "837cd27746e238cc9b9bbd8a72684cf5e1071b124a9123c13e19e6d14d73ca80"
+    },
+    "nuget:chocolatey.nuget.credentials/3.5.0": {
+      "filename": "chocolatey.nuget.credentials.3.5.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/chocolatey.nuget.credentials/3.5.0/chocolatey.nuget.credentials.3.5.0.nupkg",
+      "sha256": "a04652e924ae3c25ced04f28c5ae65efceb23d6a03c2c8c9751597c317518cc9"
+    },
+    "nuget:chocolatey.nuget.dependencyresolver.core/3.5.0": {
+      "filename": "chocolatey.nuget.dependencyresolver.core.3.5.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/chocolatey.nuget.dependencyresolver.core/3.5.0/chocolatey.nuget.dependencyresolver.core.3.5.0.nupkg",
+      "sha256": "4b05fd05a50af33c72bf1b5fc05ce3f1cb91f40b9938a8342e4a0776f6823df5"
+    },
+    "nuget:chocolatey.nuget.frameworks/3.5.0": {
+      "filename": "chocolatey.nuget.frameworks.3.5.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/chocolatey.nuget.frameworks/3.5.0/chocolatey.nuget.frameworks.3.5.0.nupkg",
+      "sha256": "3b9370f308354e95d38539b6cd13091212136397954c62c1c1b9b94cb1358b95"
+    },
+    "nuget:chocolatey.nuget.librarymodel/3.5.0": {
+      "filename": "chocolatey.nuget.librarymodel.3.5.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/chocolatey.nuget.librarymodel/3.5.0/chocolatey.nuget.librarymodel.3.5.0.nupkg",
+      "sha256": "fd67f7dcd7c1570ddddec41d662f92019de85843e3fb3d6a9b57c31688b7d4fe"
+    },
+    "nuget:chocolatey.nuget.packagemanagement/3.5.0": {
+      "filename": "chocolatey.nuget.packagemanagement.3.5.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/chocolatey.nuget.packagemanagement/3.5.0/chocolatey.nuget.packagemanagement.3.5.0.nupkg",
+      "sha256": "8a6e2988e2a81c5a7ac85071b79a491991cf6db75f5ba976c6f5a3431858251a"
+    },
+    "nuget:chocolatey.nuget.packaging/3.5.0": {
+      "filename": "chocolatey.nuget.packaging.3.5.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/chocolatey.nuget.packaging/3.5.0/chocolatey.nuget.packaging.3.5.0.nupkg",
+      "sha256": "62ff5553120e9b199e450b64c61f3db36ea0331063ecf90408d8f2e5ae971b6c"
+    },
+    "nuget:chocolatey.nuget.projectmodel/3.5.0": {
+      "filename": "chocolatey.nuget.projectmodel.3.5.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/chocolatey.nuget.projectmodel/3.5.0/chocolatey.nuget.projectmodel.3.5.0.nupkg",
+      "sha256": "3dc386c09f9839b52994bf0ba21e21db53e89e52ee331816c54469784ffe3636"
+    },
+    "nuget:chocolatey.nuget.protocol/3.5.0": {
+      "filename": "chocolatey.nuget.protocol.3.5.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/chocolatey.nuget.protocol/3.5.0/chocolatey.nuget.protocol.3.5.0.nupkg",
+      "sha256": "3397336c9d383ec2531f8e32bfcef90859e3e64e356b2839f8e591476c146e9c"
+    },
+    "nuget:chocolatey.nuget.resolver/3.5.0": {
+      "filename": "chocolatey.nuget.resolver.3.5.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/chocolatey.nuget.resolver/3.5.0/chocolatey.nuget.resolver.3.5.0.nupkg",
+      "sha256": "b28793ae75203750aac045623779fca1331bf821a1135cac413a3a4fdb39663f"
+    },
+    "nuget:chocolatey.nuget.versioning/3.5.0": {
+      "filename": "chocolatey.nuget.versioning.3.5.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/chocolatey.nuget.versioning/3.5.0/chocolatey.nuget.versioning.3.5.0.nupkg",
+      "sha256": "022a378957493d1c6fdce357cc718e480ccce45bf1fd8209c7f84a2ec771cd7c"
+    },
+    "nuget:log4net/3.3.1": {
+      "filename": "log4net.3.3.1.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/log4net/3.3.1/log4net.3.3.1.nupkg",
+      "sha256": "8e588ff24ea9f855cab84225eee47b256e30e1969518f4b6436c56378ba2e702"
+    },
+    "nuget:microsoft.bcl.hashcode/6.0.0": {
+      "filename": "microsoft.bcl.hashcode.6.0.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/microsoft.bcl.hashcode/6.0.0/microsoft.bcl.hashcode.6.0.0.nupkg",
+      "sha256": "f3b9b2bab0bf8cc717d5fdf6d7aee3ec54e36d9e85bd41347acae161319cbd6b"
+    },
+    "nuget:microsoft.codeanalysis.bannedapianalyzers/3.3.4": {
+      "filename": "microsoft.codeanalysis.bannedapianalyzers.3.3.4.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/microsoft.codeanalysis.bannedapianalyzers/3.3.4/microsoft.codeanalysis.bannedapianalyzers.3.3.4.nupkg",
+      "sha256": "60f4c74d9f3144f30b00375c55844efdeab73bdb998ec0fe3ac191644fb4f9ef"
+    },
+    "nuget:microsoft.csharp/4.3.0": {
+      "filename": "microsoft.csharp.4.3.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/microsoft.csharp/4.3.0/microsoft.csharp.4.3.0.nupkg",
+      "sha256": "6b774088f695ba4cb4c297079a94d5b40409346676bfdd7fa00ac0f9da49823f"
+    },
+    "nuget:microsoft.netframework.referenceassemblies.net48/1.0.3": {
+      "filename": "microsoft.netframework.referenceassemblies.net48.1.0.3.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/microsoft.netframework.referenceassemblies.net48/1.0.3/microsoft.netframework.referenceassemblies.net48.1.0.3.nupkg",
+      "sha256": "8a7e348538e7eb91351696911689f49e3d4f63f8bab517432bbe159b8b1104a2"
+    },
+    "nuget:microsoft.netframework.referenceassemblies/1.0.3": {
+      "filename": "microsoft.netframework.referenceassemblies.1.0.3.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/microsoft.netframework.referenceassemblies/1.0.3/microsoft.netframework.referenceassemblies.1.0.3.nupkg",
+      "sha256": "141a093f90c7645d101ccd312e6f727781c965540eb92a52280f95411a698441"
+    },
+    "nuget:microsoft.web.xdt/3.0.0": {
+      "filename": "microsoft.web.xdt.3.0.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/microsoft.web.xdt/3.0.0/microsoft.web.xdt.3.0.0.nupkg",
+      "sha256": "161152cd56e0b6d602b6ba9470854537654a184cf52790c8f08cd107817371a1"
+    },
+    "nuget:newtonsoft.json/13.0.1": {
+      "filename": "newtonsoft.json.13.0.1.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/newtonsoft.json/13.0.1/newtonsoft.json.13.0.1.nupkg",
+      "sha256": "2b6b52556e27e1b7913f33eedeb95568110c746bd64afff74357f1683878323a"
+    },
+    "nuget:simpleinjector/5.5.0": {
+      "filename": "simpleinjector.5.5.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/simpleinjector/5.5.0/simpleinjector.5.5.0.nupkg",
+      "sha256": "54d539cb3850a3ab82465a0d29f49e2b6c87491f1ee48703da54b546a0b057f9"
+    },
+    "nuget:system.reactive/6.1.0": {
+      "filename": "system.reactive.6.1.0.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/system.reactive/6.1.0/system.reactive.6.1.0.nupkg",
+      "sha256": "cc0098a1998ac47a34a8a63c14e55aee322cc3b74ded68dd5dd45157de6a6366"
+    },
+    "nuget:system.runtime.compilerservices.unsafe/4.5.3": {
+      "filename": "system.runtime.compilerservices.unsafe.4.5.3.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/system.runtime.compilerservices.unsafe/4.5.3/system.runtime.compilerservices.unsafe.4.5.3.nupkg",
+      "sha256": "96764c52a44ee1161151e48ef07489f72047a851cb55b99e9f01d6908536d1a9"
+    },
+    "nuget:system.threading.tasks.extensions/4.5.4": {
+      "filename": "system.threading.tasks.extensions.4.5.4.nupkg",
+      "origin": "https://api.nuget.org/v3-flatcontainer/system.threading.tasks.extensions/4.5.4/system.threading.tasks.extensions.4.5.4.nupkg",
+      "sha256": "a304a963cc0796c5179f9c6b7d8022bbce3b2fa7c029eb6196f631f7b462d678"
+    },
+    "powershell": {
+      "filename": "PowerShell-7.6.5-win-x64.zip",
+      "license": "MIT; bundled runtime and third-party terms",
+      "origin": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.5/PowerShell-7.6.5-win-x64.zip",
+      "sha256": "32eb8f6cdce08f86e987d625a2733e54ac3e289ae7e1621b14c0b5bcec2434ea"
+    },
+    "source": {
+      "acquisition": "supplied",
+      "filename": "chocolatey-37541d3-source.tar.gz",
+      "license": "Apache-2.0; some bundled tools have separate terms",
+      "origin": "https://github.com/chocolatey/choco",
+      "sha256": "cc344bfa56d93569d3ee3f421a5ff49a2387de955f1d53980e401628decb71bc"
+    },
+    "synchro32": {
+      "filename": "powershell32.exe",
+      "license": "GPL-2.0 (see upstream notices)",
+      "origin": "https://codeberg.org/Synchro/powershell-wrapper-for-wine/releases/download/v4.2.0/powershell32.exe",
+      "sha256": "ca76d774273ffa37053545f8e4ad63c8914461828f1d1eef7a1915c9656fed4c"
+    },
+    "synchro64": {
+      "filename": "powershell64.exe",
+      "license": "GPL-2.0 (see upstream notices)",
+      "origin": "https://codeberg.org/Synchro/powershell-wrapper-for-wine/releases/download/v4.2.0/powershell64.exe",
+      "sha256": "b1d594bd44abc01007b9dd2adea5248f09906fa8d4c6cea7f36a4279e2de91e0"
+    }
+  },
+  "schemaVersion": "cage.mono-chocolatey-dependencies/v1",
+  "sdk": {
+    "config": "3386778a73b501d3918c3dc26685bd284aa632ca06f2f99e6bf642a3b325334b",
+    "image": "mcr.microsoft.com/dotnet/sdk@sha256:32ac63f80a3dfe48cf91ec1de80b0f394e37e353ee367c7fa87991c2111d22f4",
+    "version": "10.0.403"
+  },
+  "sourceRevision": "37541d3b7e7b3079d69e70a0bfd70f302b808e4d"
+}
