@@ -30,6 +30,9 @@ def existing_runtime_target(target):
     """
     if target == runtime_target():
         return target
+    current = runtime_target()
+    if target == {**current, 'id': current['id']+'-wayland', 'graphics': 'wayland'}:
+        return target
     for name in ('wine-arm64ec-11.20-fex-2610.json', 'wine-arm64ec-11.20-fex-2610-cage1.json'):
         previous = json.loads((LOCK.parent / 'legacy' / name).read_text())
         if target == previous:return target
@@ -253,7 +256,6 @@ def materialize_payload(cache):
 def _materialize_payload(cache):
     from runtime.desktop_launch import digest_json
     cache = Path(cache).resolve()
-    packages = acquire_packages(cache / "packages")
     # Retain the original immutable cache: old export contexts may still use it.
     payload, receipt = cache / "files-fex-cage1-wine-exit1", cache / "inventory-fex-cage1-wine-exit1.json"
     if payload.exists():
@@ -262,6 +264,7 @@ def _materialize_payload(cache):
             raise DesktopError("ARM runtime inventory does not match pinned payload identity")
         verify_inventory(payload, inventory)
         return payload
+    packages = acquire_packages(cache / "packages")
     if not shutil.which("rpm2cpio"):
         raise DesktopError("ARM runtime preparation requires rpm2cpio (build dependency only)")
     with tempfile.TemporaryDirectory(dir=cache) as td:
@@ -355,6 +358,8 @@ def native_launch_script(bundle, file_arguments, state_action=None):
     plan = json.loads((bundle / "metadata/native-launch.json").read_text())
     inventory = json.loads((bundle / "metadata/seed-inventory.json").read_text())
     graph = json.loads((bundle / "metadata/graph.json").read_text())
+    if graph.get('graphics', {}).get('wineGraphics') == 'wayland':
+        raise DesktopError('native ARM Wayland is limited to desktop adapters; OCI launch remains unsupported')
     target = existing_runtime_target(graph['runnerRuntime'].get('executionTarget'))
     if (plan["target"] != {**target, "carrierImage": graph["runnerRuntime"]["image"]}
             or plan["seedDigest"] != digest_json(inventory)

@@ -19,6 +19,25 @@ prepare = runpy.run_path(str(ROOT / 'scripts/prepare-runtime-migration-poc.py'))
 
 
 class RuntimeRecipeTests(unittest.TestCase):
+    def test_display_change_requires_exact_explicit_edge_and_retains_other_abi_checks(self):
+        from runtime.desktop_launch import runtime_migration_rule,validate_runtime_update
+        previous={'format':'flatpak','desktop':{'id':'io.test.Editor','updates':{
+            'profile':'editor/v1','settings':['drive_c/users/*/AppData/Roaming/Editor'],
+            'documents':['drive_c/users/*/Documents']}},'state':{'managerVersion':1},
+            'application':{'name':'editor','version':'1'},'seedDigest':'a'*64,
+            'target':{'architecture':'aarch64','provider':'wine-arm64ec','graphics':'x11'}}
+        candidate=json.loads(json.dumps(previous));candidate['target']['graphics']='wayland'
+        with self.assertRaises(DesktopError):runtime_migration_rule(previous,candidate)
+        rule=runtime_migration_rule(previous,candidate,display_backend='wayland')
+        candidate['desktop']['updates']['runtimeMigrations']=[rule]
+        self.assertEqual(validate_runtime_update(previous,candidate),rule)
+        wrong=json.loads(json.dumps(previous));wrong['target']['architecture']='x86_64'
+        with self.assertRaises(DesktopError):runtime_migration_rule(wrong,candidate,display_backend='wayland')
+        foreign=json.loads(json.dumps(previous));foreign['desktop']['id']='io.other.Editor'
+        with self.assertRaises(DesktopError):runtime_migration_rule(foreign,candidate,display_backend='wayland')
+        unchanged=json.loads(json.dumps(previous));unchanged['target']['revision']='next'
+        with self.assertRaises(DesktopError):runtime_migration_rule(previous,unchanged,display_backend='wayland')
+
     def test_one_recipe_binds_multiple_adapters_without_claiming_qualification(self):
         recipe = ROOT / 'recipes/sumatrapdf-portable.cage.yaml'
         manifest = load_manifest(recipe)
