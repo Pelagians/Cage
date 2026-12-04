@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths:
       - 'container/**'
+      - '!container/runtimes/wine/mono/**'
+      - '!container/runtimes/candidate/**'
       - 'tests/*shell*'
       - 'tests/smoke-ordered-runtime.sh'
       - 'tests/smoke-core-runtime.sh'
