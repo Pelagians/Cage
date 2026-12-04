@@ -47,7 +47,20 @@ The pinned runtime passed the native producer probes for PE32 and AMD64
 Mono, PowerShell, Synchro, Chocolatey feature policy and local package
 lifecycle, and Scoop shims. The first integrated application attempt found
 that the shared smoke step needs a build-only Wine drive mapping to resolve
-its generated feed; the seed remains clean and the app builder now creates
-that mapping only inside the offline sandbox. The producer result is
-separate from desktop application, export, launch, restart and rollback
-qualification.
+its generated feed; the app builder creates that mapping only inside the
+offline sandbox and strips it from the output.
+
+Both format-specific application builds passed bundle verification after
+the offline installation of the six-package closure. The public 7-Zip,
+CMake, Ninja and Notepad++ packages retained their original checksums.
+jq used a separate local nupkg with the checksum-verified upstream 1.8.1
+executable because the public nupkg downloads that executable during
+installation. No public package receipt was assigned to the local fixture.
+
+| Format | Producer construction key | Result |
+| --- | --- | --- |
+| Flatpak | `3f62db8133906115e5e6a2161df869d351f45540adcc32e2293e8494d6b086b4` | Producer, offline package install, verified application bundle |
+| AppImage | `8f1fa1222fc6d20c1bf3efae4f9e58492465fdd3ca79458e760c0a3843049128` | Producer, offline package install, verified application bundle |
+
+The producer and application build results are separate from exported
+application launch, restart and rollback qualification.
