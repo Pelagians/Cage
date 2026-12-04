@@ -12,6 +12,7 @@ on:
       - 'runtime/**'
       - 'pyproject.toml'
       - 'tests/qualify-mono-lifecycle.sh'
+      - 'scripts/check-mono-worker.sh'
       - '.github/workflows/mono-foundations.yml'
   schedule:
     - cron: '19 7 * * *'
@@ -58,22 +59,14 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          test -n "$STATE" && test "$(realpath -e "$STATE")" = "$STATE" && test -O "$STATE"
-          [[ "$(stat -c %a "$STATE")" == 700 ]]
-          test -d "$STATE/vendor"
-          test -d "$STATE/wheelhouse"
-          test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+          # Lock admission to the whole private state, including proof selection
+          # and cache adoption. Per-key cache locks still protect other callers.
+          [[ -n "$STATE" && -d "$STATE" && -O "$STATE" && "$(realpath -e "$STATE")" == "$STATE" ]] ||
+            { echo 'Invalid private Mono qualification state' >&2; exit 1; }
+          exec 9<"$STATE"
+          flock -n 9 || { echo 'Mono qualification state already in use' >&2; exit 1; }
+          bash "$GITHUB_WORKSPACE/scripts/check-mono-worker.sh" "$STATE" "$RUNNER_TEMP"
           graph="$(podman info --format '{{.Store.GraphRoot}}')"
-          test -O "$graph"
-          # Conservative admission floors, not measured hosted throughput.
-          # Account for split stores as well as an installation sharing disks.
-          free_bytes() { df -B1 --output=avail "$1" | tail -1; }
-          test "$(free_bytes "$STATE")" -ge $((32 * 1024**3))
-          test "$(free_bytes "$graph")" -ge $((12 * 1024**3))
-          test "$(free_bytes "$RUNNER_TEMP")" -ge $((4 * 1024**3))
-          test "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" -ge $((16 * 1024**2))
-          test "$(nproc)" -ge 4
-          for tool in 7zz curl jq podman python3 xz; do command -v "$tool"; done
           mkdir -p "$STATE/proofs/$FAMILY"
           scratch="$(mktemp -d "$RUNNER_TEMP/cage-mono.XXXXXX")"
           trap 'rm -rf -- "$scratch"' EXIT
