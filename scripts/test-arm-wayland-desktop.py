@@ -43,7 +43,7 @@ def window(pattern):
     return handles[0]
 
 
-def session(gui, command, label, document, evidence, env, *, compositor=None):
+def session(gui, command, label, document, evidence, env, *, compositor=None, compositor_window=None):
     wayland = compositor is not None
     offset = compositor.stat().st_size if wayland else 0
     expected = document.read_text() + label.replace("-", " ") + "\n"
@@ -62,7 +62,7 @@ def session(gui, command, label, document, evidence, env, *, compositor=None):
                 if (re.search(r'\.set_title\("[^"]*' + re.escape(document.name) + r'[^"]*Notepad\+\+', observations)
                         and re.search(r"wl_surface[@#]\d+\.attach\(wl_buffer", observations)):
                     (evidence / (label + "-compositor.log")).write_text(observations)
-                    return window("^Weston Compositor")
+                    return compositor_window
                 return None
 
             handle = gui.wait_for(rendered, label + " application window", seconds=180)
@@ -179,6 +179,11 @@ def main():
     try:
         socket = runtime_dir / "cage-arm"
         gui.wait_for(socket.is_socket, "isolated Weston socket", seconds=25)
+        # Weston reports its exact X11 output window. Xvfb does not reliably
+        # expose Weston's _NET_WM_NAME through xdotool's name search.
+        output = re.search(r"x11 output \d+x\d+, window id (\d+)", compositor.read_text())
+        assert output, "Weston did not report an X11 output window"
+        compositor_window = output[1]
         info = socket.stat()
         assert info.st_uid == os.getuid() and stat.S_IMODE(runtime_dir.stat().st_mode) == 0o700
         result["compositorSocket"] = {"device": info.st_dev, "inode": info.st_ino, "owner": info.st_uid}
@@ -217,7 +222,8 @@ def main():
                                          capture_output=True, timeout=60)
                 assert refused.returncode and "different seed/runtime" in refused.stderr, refused.stderr
                 assert ledger.read_bytes() == before
-            sessions["update"] = session(gui, update, kind + "-update", document, evidence, wayland, compositor=compositor)
+            sessions["update"] = session(gui, update, kind + "-update", document, evidence, wayland,
+                                         compositor=compositor, compositor_window=compositor_window)
             assert digest_json(inventory_tree(original, state_snapshot=True)) == original_digest
             migrated = json.loads(ledger.read_text())
             active = next(row for row in migrated["generations"] if row["prefix"] == migrated["active"])
@@ -230,7 +236,8 @@ def main():
                 parser.read_string(permissions)
                 assert set(parser["Context"]["sockets"].strip(";").split(";")) == {"wayland"}
                 assert "network" not in parser["Context"].get("shared", "").split(";")
-            sessions["relaunch"] = session(gui, relaunch, kind + "-relaunch", document, evidence, wayland, compositor=compositor)
+            sessions["relaunch"] = session(gui, relaunch, kind + "-relaunch", document, evidence, wayland,
+                                           compositor=compositor, compositor_window=compositor_window)
             assert json.loads(ledger.read_text()) == migrated
             sessions["rollback"] = session(gui, rollback, kind + "-rollback", document, evidence, env)
             rolled_back = json.loads(ledger.read_text())
