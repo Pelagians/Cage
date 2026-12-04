@@ -54,7 +54,8 @@ class CiWorkflowTests(unittest.TestCase):
 
     def test_desktop_proofs_only_upload_evidence(self):
         for name in ("appimage-exports", "arm64-runtime", "desktop-exports",
-                     "export-updates", "myharmony-appimage"):
+                     "export-updates", "myharmony-appimage", "application-onboarding",
+                     "capability-parity"):
             with self.subTest(workflow=name):
                 workflow = yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())
                 paths = [

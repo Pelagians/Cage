@@ -25,21 +25,18 @@ seed; they did not reproduce that original package. These differences do not
 establish a faulty seed, cache or settings callback. In particular, the repeated
 close/quit messages and settings reloads also occur in successful sessions.
 
-The next bounded run sets `appimage_cold_producer=true` with
-`appimage_fresh_installs=10`. It skips the cache action entirely and refuses an
-existing store without removing it. It then follows the same ordinary and
+An explicit repeat can set `appimage_cold_producer=true` with
+`appimage_fresh_installs=10`. It requires an absent job-local producer store
+and refuses an existing store without removing it. It follows the same ordinary and
 trusted onboarding proofs before the independent first launches. A producer
 context records the actual cache boundary, runner/kernel/CPU data; both produced
 seed inventories are retained for later comparison. Existing pins, signing
 qualification, exit/idle deadlines and failure-stop behavior stay unchanged.
 
-Cold diagnostic runs and failed desktop jobs retain the exact baseline,
-candidate and legacy producer AppImages plus receipts in a separate
-`onboarding-replay-*` artifact for 14 days. These are disposable CI producer
-packages, not post-launch prefixes or user documents. Future replay can check
-their exact package/seed identity instead of rebuilding another seed. The
-bounded record downloader must continue skipping these large binaries on the
-low-space local host. No original package or recovery data is replaced.
+Historical cold diagnostic runs retained `onboarding-replay-*` package artifacts.
+Current public diagnostics retain producer identities, receipts and failure
+observations only. Exact package replay needs independently retained,
+authorized local bytes. No original package or recovery data is replaced.
 
 ## Fresh-install reproduction and capture verification
 
