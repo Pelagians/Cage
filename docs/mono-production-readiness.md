@@ -1,0 +1,125 @@
+# Mono production qualification readiness
+
+Baseline: Cage `18abab8296e488bd9897dfc6dd052a9ce284f765` includes the native
+x86_64 Wayland integration and the #36 ARM desktop follow-through. CFW
+`20ca3d27e4ac7f0bb033492acd49ee3127ec0c3c` retains the native construction
+and publication holds. Neither plain carrier promotion nor historical
+native CFW resolution depends on passing a Mono compatibility proof.
+
+## Promoted carriers
+
+This is a point-in-time Linux amd64 inventory. The OCI manifest column is
+the runnable manifest, not a multi-platform tag's index. Digests omit the
+common `sha256:` prefix. The three rolling releases have plain qualification
+records tied to their exact manifest and configuration. They do not have
+Mono Chocolatey qualification for those identities.
+
+| Runner and promoted alias | Upstream version or revision | Manifest | Configuration | Mono status |
+| --- | --- | --- | --- | --- |
+| Stable, `cage-wine:stable` | WineHQ `11.0.0.0~trixie-1` | `768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f` | `ad8f7516d97a393a7bbfe86289db3c2713d502f0be80f37362560b9c38d76e48` | Different RC manifest and config; no exact construction definition |
+| Development, `cage-wine:qualified-development` | Wine `11.23`, `6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987` | `d63eafe6a221a748b2ee77a272b39dfb46a61ac489683ec4a232ee4e6eacfa9a` | `4c95313cc0a970f1ca1b4c70f11eb5127edbaea6b957c5e80b82dc1374e8f71a` | Different RC manifest and config; no exact construction definition |
+| Staging, `cage-wine-staging:staging-latest` | WineHQ `11.10~trixie-1` | `26440bf05a15dfbbf4898bbf522d7daf6a51e103e9e8c05bd34df9206792256d` | `d975d3c3e78286a21932671a30c4846ec99761fb478785981d80ca5a06739e83` | Matches RC key `1734744f74783c8f30ad8cb3a7d73f8f6743e648ee85a093ba1a3a1dd1088a9f` |
+| Soda, `cage-wine:qualified-soda` | Bottles `11.0-10`, `75ceacbc281484a46704131ed3c338fbd08d3d3c` | `342658ffc33dc9bb61f0b9e65912c6dce1b63903300c3e50f82c0306b3335541` | `d772a14ed089eeebeeb6d9d2a1b609bdd0488b98643ba81c08dcb8f4b9f38528` | Different RC manifest and config; no exact construction definition |
+| Experimental, `cage-wine:qualified-soda-experimental` | Bottles `11.0-39`, `dcb4e370d61aa17887903fcf61cad1a9859dd09d` | `f63db8e86ed843653146eade02d764c30af125ef98eea473685763acaeb4b37f` | `449256499284be67fbf0c084fed0e8c5efb2049c093a089b35364abd2bd5c5d4` | Different RC manifest and config; no exact construction definition; explicit opt-in |
+
+The four mismatches are more than an alias or tag-index change: their
+configs differ. Metadata alone does not establish which loader files changed.
+Inspect the exact loaded image and observe loader/PE modules before creating a
+new definition. A matching upstream tag or reference Mono profile is
+insufficient. All five carry the `cage.selkies-wayland/v1` session label.
+The historical RC uses standalone Wine Mono 10.4.1 on Stable, Staging, Soda
+and Experimental; its Development carrier uses the pinned Wine Mono 11.3.0
+addon. Those latter profiles are candidates to validate for the unmatched
+carriers, not findings about their installed Mono.
+
+Run `scripts/audit-promoted-mono.py` with installed Cage, `skopeo` and `gh`.
+Pass `--include-experimental` deliberately. It matches the full immutable
+image, config, version, family and session to an existing definition; it does
+not adopt proofs or modify runner bindings. New definitions must record the
+observed Wine, Wineboot, Winepath, Wineserver, Wineconsole and PE/Unix loader
+inventory, exact source, reviewed provisioning contract, and dependency
+closure, then run the cold producer and application/lifecycle matrix. Keep
+historical bindings addressable. Selection of a new plain digest must not
+input a mutable alias into a sealed foundation or infer a native profile
+from version alone.
+
+## Worker and maintenance
+
+The private GitHub job remains disabled. The repository currently reports
+zero self-hosted runners, zero Actions variables, and zero environments.
+The owner must authorize a dedicated x86_64 Linux worker, restrict runner
+group `cage-mono-qualification` to this repository and the trusted workflow,
+create protected environment `mono-authorized-qualification` for `main`, and
+set `CAGE_MONO_QUALIFICATION_STATE` to a private canonical worker-owned
+0700 path. Set `CAGE_MONO_QUALIFICATION_ENABLED=true` only after those
+controls and the rights for the exact inputs have been approved. Native CFW
+authorization and proprietary ShimGen authorization remain separate.
+
+Prepare immutable carrier and SDK images in an owned rootless Podman graph,
+the pinned private `vendor` inputs, and an offline `wheelhouse`. The producer
+uses private executable container scratch; the app lanes also require adequate
+disk-backed container scratch. Reproduce the qualified rootless ownership and
+verify writable binds, exec and container shutdown under the worker's existing
+security policy. Do not relax confinement or reuse a consumer's graph.
+Package acquisition reaches only the approved publisher feeds and declared
+installer sources; the authorized worker's egress must accommodate that.
+The run keeps sealed cache and proof directories private, uses one capacity
+slot, and retains unique attempts. Cleanup of an interrupted producer must
+honor the exact workdir label and retain ambiguous state for review.
+
+The admission check requires four available CPUs, 16 GiB available RAM, and
+32/12/4 GiB free for qualification state, Podman graph and runner scratch,
+respectively. Shared filesystems must meet the summed reservation. These are
+admission floors, not performance guarantees. Verify actual capacity before
+dispatch and keep persistent headroom for retained attempts.
+
+| Maintenance case | Evidence |
+| --- | --- |
+| No prior proof; cold construction | Five prior local RC lanes completed with exact old inputs |
+| Unchanged | Verified local no-op required producer, workload and lifecycle evidence |
+| Missing or damaged | Missing producer receipt rebuilt and requalified in a disposable cache; changed app/producer receipts rejected |
+| Changed identity or input | Controlled changed-key and lock checks reject old evidence; the four promoted mismatches need their own new runtime proofs |
+| Failure or interruption | Cache regressions retain prior state, refuse unsealed work, release a killed writer's lock and recover only its owned stage |
+| Recovery | Retained RC maintenance rebuild produced independent workload and lifecycle receipts and preserved the prior attempt |
+
+No unattended upstream Mono event or hosted maintenance execution has been
+observed. Historic local timings were 324–334 seconds for the producer,
+110–131 seconds for the first 7-Zip build and 105–132 seconds for the warm jq
+build. Peak provisioning memory was 1.70–4.34 GB; preloaded inputs meant zero
+producer downloads in that cohort. The live missing-receipt reconstruction
+and independent lifecycle replay took 582.36 seconds. These different
+applications are two observations, not a controlled cold/warm speedup.
+
+## Native desktop boundary
+
+The initial target is native x86_64 Wine 11.0: Wine base
+`2b7feee9cd37329c1fecd0c45960b0634cd0e684a3f1fd895df8771612ed2865`,
+Freedesktop platform `92659297ffdb4f9f14dd1562bd919b48160b0dc42c99653dcfc0688096af41df`
+and SDK `b2da32d6f352e92514b58f9c57076dbd1a28b94d0d87c13d030f74fbba7aa9e1`.
+This is a new construction target. The desktop build validates its own Wine
+runtime and currently rejects both OCI `runtimeArtifact` substitution and a
+Chocolatey module in the native graph. The existing producer itself expects
+an OCI mount layout, Wine loader observation and `/work` provisioning scripts.
+Its archive and session contract cannot be used to seed a desktop build.
+
+A native producer should share the locked host-side Chocolatey source build,
+PowerShell ZIP, Synchro, Scoop adapter, nuspec/SHA-512 dependency validation,
+read-only feed staging and independent receipt formats. The native Wine
+execution adapter must qualify exact loaders, Mono method, executable/library
+closure, platform/SDK and prefix seal independently. Route verified package
+acquisition through the host before execution and bind the read-only feed to
+the builder, without opening the installed application's network. Package
+scripts can still acquire separate installers; an nupkg hash does not freeze
+that payload. Record the installer hashes where independently available.
+
+The missing pieces are native Mono provisioning and qualified Chocolatey
+execution from a sealed native seed, followed by exporter and lifecycle
+evidence. No desktop foundation artifact is currently qualified. Require
+7-Zip archive/restart and clone uninstall, jq shim/upgrade cleanup, CMake and
+Ninja compilation and uninstall, and Notepad++ save/relaunch and close.
+Keep X11/XWayland default and explicit native Wayland distinct. Flatpak must
+retain its sandbox and AppImage its explicit host-access contract; neither
+consumer may depend on Podman. Require fresh graphics, state isolation,
+tamper, update and rollback proofs for both exported formats before
+declaring native support. The existing ordinary desktop and ARM paths are
+separate and unchanged.
