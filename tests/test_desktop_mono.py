@@ -8,7 +8,7 @@ from artifact.desktop import desktop_target, validate_desktop_recipe
 from builder.desktop_mono import native_plan, render, stage_feed
 from core.manifest import Manifest
 from foundations.desktop_mono import native_construction
-from runtime.desktop_launch import DesktopError, digest_json
+from runtime.desktop_launch import DesktopError, digest_json, plan_identity
 from tests.test_capability_contract import recipe
 
 
@@ -61,3 +61,17 @@ def test_foundation_identity_distinguishes_export_formats():
     assert digest_json(flatpak) != digest_json(appimage)
     with pytest.raises(DesktopError, match="pinned x86_64"):
         native_construction({**target, "sdkCommit": "x"}, "flatpak", {}, {})
+
+
+def test_managed_state_does_not_adopt_a_different_foundation():
+    plan = {
+        "state": {"managerVersion": 2},
+        "desktop": {"id": "io.github.Pelagians.Cage.Mono"},
+        "target": desktop_target(),
+        "launch": {"entrypoint": "C:/app.exe"},
+        "seedDigest": "c" * 64,
+    }
+    old = plan_identity(plan)
+    native = plan_identity({**plan, "foundation": {"construction": {"constructionSha256": "a" * 64}}})
+    changed = plan_identity({**plan, "foundation": {"construction": {"constructionSha256": "b" * 64}}})
+    assert len({entry["contractDigest"] for entry in (old, native, changed)}) == 3

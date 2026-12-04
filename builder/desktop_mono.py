@@ -104,8 +104,9 @@ def render(plan):
 
 def stage_seed(work, receipt, destination):
     prefix = work / "producer/prefix"
-    verify_inventory(prefix, receipt["inventory"])
-    shutil.copytree(prefix, destination, symlinks=True)
+    # Both paths are in one job-private staging tree. Move the sealed seed
+    # into the readonly /app tree rather than duplicating a multi-GB prefix.
+    prefix.rename(destination)
     verify_inventory(destination, receipt["inventory"])
     directory = "drive_c/ProgramData/chocolatey/"
     files = {entry["path"].removeprefix(directory): entry["sha256"]
