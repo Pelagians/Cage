@@ -95,10 +95,13 @@ dispatch and keep persistent headroom for retained attempts.
 | No prior proof; cold construction | Five prior local RC lanes completed with exact old inputs |
 | Unchanged | Verified local no-op required producer, workload and lifecycle evidence |
 | Missing or damaged | Missing producer receipt rebuilt and requalified in a disposable cache; changed app/producer receipts rejected |
-| Changed identity or input | Controlled changed-key and lock checks reject old evidence; the four promoted mismatches need their own new runtime proofs |
+| Changed identity or input | Controlled changed-key and lock checks reject old evidence; the four promoted mismatches passed independent local proofs at their own keys |
 | Failure or interruption | Cache regressions retain prior state, refuse unsealed work, release a killed writer's lock and recover only its owned stage |
 | Recovery | Retained RC maintenance rebuild produced independent workload and lifecycle receipts and preserved the prior attempt |
 
+The 26 local admission, receipt and cache controls passed at the review
+head. They exercised stale, missing and damaged evidence, an interrupted
+writer, locked state, and recovery of an owned staging directory.
 No unattended upstream Mono event or hosted maintenance execution has been
 observed. Historic local timings were 324–334 seconds for the producer,
 110–131 seconds for the first 7-Zip build and 105–132 seconds for the warm jq
@@ -123,6 +126,12 @@ historical family index. A new carrier requires a reviewed immutable
 definition, an explicit image-qualified run and receipt validation before
 including it in scheduled maintenance. The alias audit alone never
 updates the schedule or grants a proof.
+
+The installed qualification job uses rootless Podman and
+requires private X11 tools inside the exact carrier. A successful
+admission probe shows capacity and access for the worker; its first
+approved manual dispatch must still produce the full producer, app and
+lifecycle receipts before enabling unattended maintenance.
 
 ## Native desktop boundary
 
