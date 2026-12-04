@@ -54,6 +54,18 @@ does not qualify a signed installed release.
 
 ## Evidence boundaries
 
+The current ARM hosted workflow, `arm-wayland-desktop.yml`, prepares a
+job-local store and tests the pinned Notepad++ 8.8.8 x64 archive on the pinned
+Wine ARM64EC 11.20/FEX target. It uses a software-rendered Weston compositor
+nested inside the worker's Xvfb display for scripted editor interaction.
+Only Weston and the test controller use that outer display during native
+Wayland sessions. The Flatpak is sandboxed; the v0 AppImage intentionally uses
+the existing explicit host-access contract. The session records include actual
+driver load traces, compositor-side title and buffer operations, document
+hashes, launch/exit results, exact export receipts, migration and rollback
+identities, and warm-cache/tamper results. An absent, failed or incomplete job
+does not qualify any of those behaviors or replace physical Asahi evidence.
+
 The `runtime-wayland` x86_64 CI job builds real OCI, Flatpak and AppImage exports,
 then runs the existing filesystem/network/device-denial/rebinding and prefix
 preservation probes using headless Weston with its software renderer. Build-time

@@ -499,15 +499,19 @@ def runtime_migration(previous, identity, plan, *, repair=False):
         return None
     policy = validate_update_policy(plan.get('desktop', {}).get('updates'))
     application = plan.get('application', {})
-    match = {'from': previous['identity'], 'toRuntimeDigest': identity.get('runtimeDigest')}
+    edge = {'from': previous['identity'], 'toRuntimeDigest': identity.get('runtimeDigest')}
     match = next((rule for rule in policy.get('rollbackRepairs' if repair else 'runtimeMigrations', [])
-                  if all(rule.get(k)==v for k,v in match.items())), None)
+                  if all(rule.get(k)==v for k,v in edge.items())), None)
     if (match is None
             or identity.get('schemaVersion') != 'cage.desktop-state/v1'
             or previous.get('profile') != policy['profile']
             or not application.get('name') or not application.get('version')
             or previous.get('application') != application):
         raise DesktopError('runtime changes require an exact qualified runtime migration and the same application version; all state retained')
+    target = plan.get('target', {})
+    if (target.get('graphics') == 'wayland') != (match.get('displayBackend') == 'wayland'):
+        raise DesktopError('runtime migration cannot change architecture, adapter or data policy '
+                           'without an exact explicit Wayland display edge; all state retained')
     return match
 
 
