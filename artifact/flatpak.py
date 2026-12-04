@@ -26,7 +26,9 @@ def create_flatpak_export_plan(bundle):
         plan['capabilities'] = capabilities
         permissions = flatpak_permissions(capabilities)
     else:
-        permissions = ["--unshare=network", "--share=ipc", "--socket=x11",
+        wayland = plan['target']['graphics']=='wayland'
+        permissions = ["--unshare=network", "--unshare=ipc" if wayland else "--share=ipc",
+                       "--socket=wayland" if wayland else "--socket=x11",
                        "--filesystem=xdg-documents/" + plan["desktop"]["documentsDirectory"] + ":create"]
     return {**plan, "format": "flatpak", "branch": "stable",
             "state": {**plan["state"], "packagerSha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()},
