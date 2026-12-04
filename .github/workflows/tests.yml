@@ -53,6 +53,10 @@ jobs:
           python -I -m foundations.cfw.qualification > "$RUNNER_TEMP/foundation-definitions.json"
           jq -e '.foundations | length == 4 and all(.[]; .qualification.producer == "NOT TESTED")' \
             "$RUNNER_TEMP/foundation-definitions.json"
+          python -I -m foundations.mono.qualification --include-experimental > "$RUNNER_TEMP/mono-constructions.json"
+          jq -e '(.foundations | length == 5) and
+            ([.foundations[].constructionSha256] | unique | length == 5)' \
+            "$RUNNER_TEMP/mono-constructions.json"
 
       - name: Run tests
         shell: bash

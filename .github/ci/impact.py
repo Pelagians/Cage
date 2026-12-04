@@ -18,7 +18,9 @@ STATE = ("capability", "onboarding", "updates", "migration", "installed", "arm-w
 # Match exact paths, or directory prefixes ending in /. Multiple matches
 # add their dependents. Unknown paths deliberately have no default owner.
 DEPENDENCIES = (
-    (("README.md", "docs/"), ()),
+    (("README.md",), ()),
+    (("docs/proposals/capability-parity/recipe-extension.schema.json",
+      "docs/proposals/capability-parity/examples/"), ("capability", "installed")),
     (("tests/test_mono_chocolatey_foundation.py", "tests/test_mono_qualification_receipts.py",
       "tests/qualify-mono-lifecycle.sh", "tests/probes/cage-mono-probe.cs"), ("fast",)),
     (("foundations/mono/", "container/runtimes/wine/mono/"), ("fast",)),
@@ -87,6 +89,8 @@ def plan(paths, *, full=False):
         return dict.fromkeys(LANES, [reason])
     reasons = {lane: [] for lane in LANES}
     for path in sorted(set(paths)):
+        if path.startswith("docs/") and path.endswith((".md", ".txt", ".tsv")):
+            continue
         matches = [
             lanes for patterns, lanes in DEPENDENCIES
             if any(path.startswith(p) if p.endswith("/") else path == p for p in patterns)

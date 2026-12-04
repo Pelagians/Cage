@@ -15,6 +15,8 @@ SPEC.loader.exec_module(impact)
 
 @pytest.mark.parametrize(("path", "expected"), [
     ("docs/usage.md", ""),
+    ("docs/proposals/capability-parity/recipe-extension.schema.json", "fast capability installed"),
+    ("docs/new-schema.json", None),
     ("core/chocolatey/assets/verify-chocolatey.sh", "fast chocolatey"),
     ("foundations/mono/build-shim.sh", "fast"),
     ("artifact/appimage.py", "fast appimage capability onboarding updates migration installed myharmony arm-wayland"),
