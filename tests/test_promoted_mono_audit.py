@@ -8,7 +8,7 @@ import subprocess
 import pytest
 
 from cage.cli import main
-from core.manifest import Manifest
+from core.manifest import Manifest, ManifestError
 from foundations.cfw.service import select
 from foundations.mono.qualification import construction_index
 from foundations.runner_contracts import promoted_definitions
@@ -31,6 +31,11 @@ def test_promoted_stable_requires_the_exact_opt_in_reference(capsys):
     assert json.loads(capsys.readouterr().out)["foundations"] == [selected]
     recipe["runtime"].pop("image")
     assert select(Manifest.from_dict(recipe), mono=True)["target"]["image"] != exact
+    recipe["runtime"]["digest"] = exact.split("@", 1)[1]
+    assert select(Manifest.from_dict(recipe), mono=True) == selected
+    recipe["runtime"]["digest"] = "sha256:" + "a" * 64
+    with pytest.raises(ManifestError, match="No local CFW construction definition"):
+        select(Manifest.from_dict(recipe), mono=True)
 
 
 @pytest.mark.parametrize("field", ["image", "configId", "version", "sessionContract"])
