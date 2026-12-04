@@ -62,5 +62,19 @@ installation. No public package receipt was assigned to the local fixture.
 | Flatpak | `3f62db8133906115e5e6a2161df869d351f45540adcc32e2293e8494d6b086b4` | Producer, offline package install, verified application bundle |
 | AppImage | `8f1fa1222fc6d20c1bf3efae4f9e58492465fdd3ca79458e760c0a3843049128` | Producer, offline package install, verified application bundle |
 
-The producer and application build results are separate from exported
-application launch, restart and rollback qualification.
+Both target-specific bundles passed an initial run and restart of 7-Zip
+archive creation and extraction, jq JSON transformation, CMake/Ninja
+configure/build, and Notepad++ GUI edit/save/reopen in the pinned native
+Wine sandbox. The probes launched the four applications separately and
+regenerated the same receipt bytes. The AppImage export produced
+`d055a5e3eb3c095179ffb8ca40a71506f0ee073f25114b57ce31689cd7baa17a`;
+its managed consumer rejected the local host before launching Wine.
+
+The producer and application build results are separate from managed
+application launch, restart and rollback qualification. The managed v1
+consumer still requires its existing Ubuntu 24.04/AppArmor host. The
+local Fedora host exercised that refusal; it does not qualify the
+consumer, and a private builder-sandbox workload probe is recorded
+separately. Explicit Wayland target selection and mismatched-display
+refusal passed offline planning; a native Wayland launch using this
+foundation still requires its own proof.
