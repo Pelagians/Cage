@@ -94,6 +94,19 @@ def ensure_target(target, store):
         raise DesktopError(f"desktop target requires {target['os']}; this host is {platform.system()}")
     if platform.machine() != target["architecture"]:
         raise DesktopError(f"desktop target requires {target['architecture']}; this host is {platform.machine()}; use an appropriate build runner")
+    commits = ensure_flatpak_refs(target, store)
+    if target.get("base"):
+        actual_runtime = run_flatpak(["info", "--user", "--show-runtime", target["base"]], store=store)
+        if actual_runtime != f"{target['platform']}/{target['architecture']}/{target['branch']}":
+            raise DesktopError("Wine base uses a different Freedesktop platform")
+    else:
+        from runtime.arm64ec import materialize_payload
+        materialize_payload(Path(store) / "arm64ec")
+    return commits
+
+
+def ensure_flatpak_refs(target, store):
+    """Acquire the pinned Flatpak refs without preparing a Wine payload."""
     run_flatpak(["remote-add", "--user", "--if-not-exists", target["remote"], target["remoteUrl"]], store=store)
     commits = {}
     references = [
@@ -130,13 +143,6 @@ def ensure_target(target, store):
         if actual != commit:
             raise DesktopError(f"runtime identity mismatch for {ref}")
         commits[ref] = actual
-    if target.get("base"):
-        actual_runtime = run_flatpak(["info", "--user", "--show-runtime", target["base"]], store=store)
-        if actual_runtime != f"{target['platform']}/{target['architecture']}/{target['branch']}":
-            raise DesktopError("Wine base uses a different Freedesktop platform")
-    else:
-        from runtime.arm64ec import materialize_payload
-        materialize_payload(Path(store) / "arm64ec")
     return commits
 
 
