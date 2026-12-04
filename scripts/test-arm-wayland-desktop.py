@@ -80,10 +80,12 @@ def session(gui, command, label, document, evidence, env, *, compositor=None):
                 # Clean up only this disposable launched process.
                 process.terminate()
                 process.wait(timeout=10)
-    loaded = set(re.findall(r'(?im)loaddll:.*Loaded .*\\(winewayland|winex11)\.drv', log.read_text(errors="replace")))
+    trace = log.read_text(errors="replace")
+    loaded = set(re.findall(r'(?im)loaddll:.*Loaded .*\\(winewayland|winex11)\.drv', trace))
     assert loaded == ({"winewayland"} if wayland else {"winex11"}), (label, loaded)
+    assert re.search(r"(?im)loaddll:.*Loaded .*\\libarm64ecfex\.dll", trace), label
     return {"backend": "wayland" if wayland else "x11", "loadedDrivers": sorted(loaded),
-            "savedSha256": sha256_file(document), "exitCode": 0}
+            "translationModule": "libarm64ecfex.dll", "savedSha256": sha256_file(document), "exitCode": 0}
 
 
 def main():
@@ -237,6 +239,10 @@ def main():
             assert digest_json(inventory_tree(original, state_snapshot=True)) == original_digest
             write(evidence / (kind + "-rollback-state.json"), rolled_back)
             write(evidence / "result.json", result)
+    except BaseException:
+        result["status"] = "failed"
+        write(evidence / "result.json", result)
+        raise
     finally:
         weston.terminate()
         weston.wait(timeout=10)

@@ -43,4 +43,5 @@ jobs:
           path: |
             dist/arm-wayland-evidence/*.json
             dist/arm-wayland-evidence/*.log
+            dist/arm-wayland-evidence/*.txt
             dist/arm-wayland-openbox.log
