@@ -16,11 +16,19 @@ Mono Chocolatey qualification for those identities.
 
 | Runner and promoted alias | Upstream version or revision | Manifest | Configuration | Mono status |
 | --- | --- | --- | --- | --- |
-| Stable, `cage-wine:stable` | WineHQ `11.0.0.0~trixie-1` | `768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f` | `ad8f7516d97a393a7bbfe86289db3c2713d502f0be80f37362560b9c38d76e48` | Explicit exact candidate `3276881554b0b8ccc9036c731f990e0b5ebecdbc201ad887a5ee68da8c9a5fde`; not yet fully qualified |
-| Development, `cage-wine:qualified-development` | Wine `11.23`, `6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987` | `d63eafe6a221a748b2ee77a272b39dfb46a61ac489683ec4a232ee4e6eacfa9a` | `4c95313cc0a970f1ca1b4c70f11eb5127edbaea6b957c5e80b82dc1374e8f71a` | Explicit exact candidate `2558e91168e96bb410ad8d23f9348ca69bf36c18dcd0161be7549a02886e66ca`; not yet qualified |
+| Stable, `cage-wine:stable` | WineHQ `11.0.0.0~trixie-1` | `768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f` | `ad8f7516d97a393a7bbfe86289db3c2713d502f0be80f37362560b9c38d76e48` | Explicit exact candidate `3276881554b0b8ccc9036c731f990e0b5ebecdbc201ad887a5ee68da8c9a5fde`; local proof passed |
+| Development, `cage-wine:qualified-development` | Wine `11.23`, `6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987` | `d63eafe6a221a748b2ee77a272b39dfb46a61ac489683ec4a232ee4e6eacfa9a` | `4c95313cc0a970f1ca1b4c70f11eb5127edbaea6b957c5e80b82dc1374e8f71a` | Explicit exact candidate `2558e91168e96bb410ad8d23f9348ca69bf36c18dcd0161be7549a02886e66ca`; local proof passed |
 | Staging, `cage-wine-staging:staging-latest` | WineHQ `11.10~trixie-1` | `26440bf05a15dfbbf4898bbf522d7daf6a51e103e9e8c05bd34df9206792256d` | `d975d3c3e78286a21932671a30c4846ec99761fb478785981d80ca5a06739e83` | Matches RC key `1734744f74783c8f30ad8cb3a7d73f8f6743e648ee85a093ba1a3a1dd1088a9f` |
-| Soda, `cage-wine:qualified-soda` | Bottles `11.0-10`, `75ceacbc281484a46704131ed3c338fbd08d3d3c` | `342658ffc33dc9bb61f0b9e65912c6dce1b63903300c3e50f82c0306b3335541` | `d772a14ed089eeebeeb6d9d2a1b609bdd0488b98643ba81c08dcb8f4b9f38528` | Exact candidate `a8da429aec05e8a7bde248e3ef80478071bb0fb321aecf99d7c043696624a2da`; not yet qualified |
-| Experimental, `cage-wine:qualified-soda-experimental` | Bottles `11.0-39`, `dcb4e370d61aa17887903fcf61cad1a9859dd09d` | `f63db8e86ed843653146eade02d764c30af125ef98eea473685763acaeb4b37f` | `449256499284be67fbf0c084fed0e8c5efb2049c093a089b35364abd2bd5c5d4` | Exact opt-in candidate `a3752053c6dc1cd0d55226382b8ac6ac02f28d6d67844d51426b0e69f0ea09c7`; not yet qualified |
+| Soda, `cage-wine:qualified-soda` | Bottles `11.0-10`, `75ceacbc281484a46704131ed3c338fbd08d3d3c` | `342658ffc33dc9bb61f0b9e65912c6dce1b63903300c3e50f82c0306b3335541` | `d772a14ed089eeebeeb6d9d2a1b609bdd0488b98643ba81c08dcb8f4b9f38528` | Exact candidate `a8da429aec05e8a7bde248e3ef80478071bb0fb321aecf99d7c043696624a2da`; local proof passed |
+| Experimental, `cage-wine:qualified-soda-experimental` | Bottles `11.0-39`, `dcb4e370d61aa17887903fcf61cad1a9859dd09d` | `f63db8e86ed843653146eade02d764c30af125ef98eea473685763acaeb4b37f` | `449256499284be67fbf0c084fed0e8c5efb2049c093a089b35364abd2bd5c5d4` | Exact opt-in candidate `a3752053c6dc1cd0d55226382b8ac6ac02f28d6d67844d51426b0e69f0ea09c7`; local proof passed |
+
+All five rows now have local producer, app and lifecycle evidence. Staging
+reused independently reverified exact RC evidence; each other row passed
+fresh workload qualification with installed Cage at its new key. The
+Stable initial cold PE32 probe returned 137, and Soda's initial second
+7-Zip run returned task 1, container 0, without a verified receipt. The
+retries passed (Soda reused its verified sealed producer). Both failed
+attempts remain evidence, and neither cause was established.
 
 The four mismatches are more than an alias or tag-index change: their
 configs differ. The promoted Stable Wine/Wineserver and both PE/Unix ntdll
@@ -101,6 +109,20 @@ application build; the export context occupied 2.11 GB. The Stable warm
 jq build's cache verification took 2.9 seconds. The live missing-receipt reconstruction
 and independent lifecycle replay took 582.36 seconds. These different
 applications are two observations, not a controlled cold/warm speedup.
+
+Before authorized dispatch, run `bash scripts/check-mono-worker.sh
+STATE JOB_SCRATCH` as the dedicated account. Verify that an offline wheel
+build and installed import work outside the checkout, that the exact SDK and
+runner digests are present in the worker's private graph, and that only this
+trusted workflow is allowed to target the group. Restrict the environment
+to `main`, separate worker enrollment from environment approval, and retain
+attempt logs, capacity records and the selected proof pointer privately.
+Stage the expressly approved `vendor` and `wheelhouse` directories before
+setting the enable variable. The existing scheduled job works through the
+historical family index. A new carrier requires a reviewed immutable
+definition, an explicit image-qualified run and receipt validation before
+including it in scheduled maintenance. The alias audit alone never
+updates the schedule or grants a proof.
 
 ## Native desktop boundary
 
