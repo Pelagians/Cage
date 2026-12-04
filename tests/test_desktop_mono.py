@@ -1,0 +1,63 @@
+import hashlib
+import subprocess
+from zipfile import ZipFile
+
+import pytest
+
+from artifact.desktop import desktop_target, validate_desktop_recipe
+from builder.desktop_mono import native_plan, render, stage_feed
+from core.manifest import Manifest
+from foundations.desktop_mono import native_construction
+from runtime.desktop_launch import DesktopError, digest_json
+from tests.test_capability_contract import recipe
+
+
+def desktop_mono_recipe(version="1.2.3", pin="a" * 128):
+    raw = recipe()
+    raw.pop("sources")
+    raw["desktop"].pop("updates", None)
+    raw["modules"] = [{"type": "chocolatey", "install": {
+        "runtimeArtifact": None, "packages": [{"id": "test", "version": version, "sha512": pin}],
+    }}]
+    return raw
+
+
+def test_native_mono_opt_in_compiles_no_oci_seed_operation():
+    manifest = Manifest.from_dict(desktop_mono_recipe())
+    with pytest.raises(DesktopError, match="cannot qualify module chocolatey"):
+        validate_desktop_recipe(manifest)
+    assert validate_desktop_recipe(manifest, mono=True) == desktop_target()
+    plan = native_plan(manifest, files={"choco.exe": "0" * 64})
+    assert not any(op["phase"] == "prefix-seed" for op in plan)
+    script = render(plan)
+    assert "Adopt verified native Mono prefix once" in script
+    assert "--allow-unofficial-build" in script
+    assert "CAGE_CHOCOLATEY_VERIFIED_FEED" in script
+    subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+
+
+def test_offline_feed_rejects_missing_or_changed_packages(tmp_path):
+    supplied = tmp_path / "supplied"
+    supplied.mkdir()
+    package = supplied / "test.1.2.3.nupkg"
+    with ZipFile(package, "w") as archive:
+        archive.writestr("test.nuspec", "<package><metadata><id>test</id><version>1.2.3</version></metadata></package>")
+    checksum = hashlib.sha512(package.read_bytes()).hexdigest()
+    manifest = Manifest.from_dict(desktop_mono_recipe(pin=checksum))
+    receipt = stage_feed(manifest, supplied, tmp_path / "verified")
+    assert receipt["packages"]["test"]["receipt"]["packageHash"] == checksum
+    package.write_bytes(b"changed")
+    with pytest.raises(DesktopError, match="SHA-512 mismatch"):
+        stage_feed(manifest, supplied, tmp_path / "changed")
+    package.unlink()
+    with pytest.raises(DesktopError, match="No such file"):
+        stage_feed(manifest, supplied, tmp_path / "missing")
+
+
+def test_foundation_identity_distinguishes_export_formats():
+    target = desktop_target()
+    flatpak = native_construction(target, "flatpak", {}, {})
+    appimage = native_construction(target, "appimage", {}, {})
+    assert digest_json(flatpak) != digest_json(appimage)
+    with pytest.raises(DesktopError, match="pinned x86_64"):
+        native_construction({**target, "sdkCommit": "x"}, "flatpak", {}, {})

@@ -210,6 +210,8 @@ def plan_identity(plan):
                   'lifecycleABI': 'cage.desktop-generations/v1',
                   'closure': plan.get('runtimeClosureDigest'),
                   'materializerABI': plan.get('materializerABI')}
+        if "foundation" in plan:
+            inputs["foundation"] = plan["foundation"]
         return {'schemaVersion': 'cage.desktop-state/v2', 'seedDigest': plan['seedDigest'],
                 'runtimeDigest': digest_json({'target': target, 'closure': inputs['closure'],
                                               'materializerABI': inputs['materializerABI']}),
