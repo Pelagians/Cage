@@ -50,14 +50,7 @@ jobs:
           printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > "$HOME/.config/containers/containers.conf"
       - name: Existing contracts and update failure cases
         run: python -m pytest tests/ -q
-      - uses: actions/cache@v4
-        with:
-          path: ${{ matrix.store }}
-          key: update-proof-${{ matrix.arch }}-${{ hashFiles('runtime/desktop-wine-11.0.json', 'runtime/wine-arm64ec-11.20-fex-2610.json') }}
-          restore-keys: |
-            appimage-native-${{ matrix.arch }}-
-            arm64-wine-fex-
-            desktop-flatpak-${{ runner.arch }}-
+      # The test installs the generated application in this store. Keep it job-local.
       - name: Acquire both pinned releases
         run: |
           python scripts/prepare-flatpak-poc.py
@@ -118,10 +111,9 @@ jobs:
         with:
           name: desktop-updates-${{ matrix.arch }}-${{ github.sha }}
           retention-days: 14
+          # Generated packages have no distribution approval; retain evidence only.
           path: |
-            dist/update-*.AppImage
             dist/update-*.AppImage.json
-            dist/update-*.flatpak
             dist/update-*.flatpak.json
             dist/update-ci-evidence/
 

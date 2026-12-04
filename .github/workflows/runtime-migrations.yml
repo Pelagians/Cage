@@ -82,12 +82,7 @@ jobs:
           cp tests/fixtures/runtime-migration/desktop-baseline-x86_64.json "$RUNNER_TEMP/desktop-baseline-x86_64.json"
       - name: Contracts and failure recovery
         run: python -m pytest tests/ -q
-      - uses: actions/cache@v4
-        with:
-          path: .cage/flatpak-migration
-          key: runtime-migration-${{ matrix.arch }}-${{ hashFiles('runtime/desktop-wine-11.0.json', 'runtime/wine-arm64ec-11.20-fex-2610.json') }}
-          restore-keys: |
-            runtime-migration-${{ matrix.arch }}-
+      # The test installs the generated application in this store. Keep it job-local.
       - name: Fetch exact historical RPMs with bounded transport retries
         if: matrix.arch == 'aarch64'
         run: |

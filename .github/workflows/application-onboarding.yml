@@ -57,14 +57,7 @@ jobs:
           printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$HOME/.config/user-dirs.dirs"
       - name: Contracts and failure recovery
         run: python -m pytest tests/ -q
-      - uses: actions/cache@v4
-        with:
-          path: ${{ matrix.store }}
-          key: onboarding-${{ matrix.arch }}-${{ hashFiles('runtime/desktop-wine-11.0.json', 'runtime/wine-arm64ec-11.20-fex-2610.json') }}
-          restore-keys: |
-            onboarding-${{ matrix.arch }}-
-            update-proof-${{ matrix.arch }}-
-            appimage-native-${{ matrix.arch }}-
+      # The test installs the generated application in this store. Keep it job-local.
       - name: Prepare pinned application sources
         run: python scripts/prepare-sumatrapdf-poc.py --runtime ${{ matrix.provider }}
       - name: Build shared recipes and Flatpak packages
