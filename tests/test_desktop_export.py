@@ -15,13 +15,15 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+import pytest
+
 from artifact.bundle import create_bundle
 from artifact.inspection import verify_bundle
 from artifact.desktop import create_desktop_export_plan, desktop_target, seal_desktop_bundle, validate_desktop_recipe
 from artifact.flatpak import create_flatpak_export_plan, prepare_flatpak_context
 from artifact.oci import create_oci_export_plan, OCIExportError
 from artifact.kube import create_kube_export_plan, KubeExportError
-from builder.flatpak import snapshot_sources
+from builder.flatpak import ensure_target, snapshot_sources
 from core.manifest import Manifest, ManifestError, load_manifest
 from core.media import stage_media
 from runtime.desktop_launch import DesktopError, digest_json, initialize_state, inventory_tree, verify_inventory, windows_path, _run_application
@@ -29,6 +31,39 @@ from runtime.launcher import build_run_plan, RunError
 from tests.bundle_fixtures import materialize_runnable_prefix
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize(("error", "expected_fallback"), [
+    ("Server returned HTTP 503", True),
+    ("Invalid signature", False),
+])
+def test_arm_sdk_delta_fallback_preserves_commit_verification(error, expected_fallback):
+    target = desktop_target("wine-arm64ec")
+    installs = []
+
+    def flatpak(arguments, *, store):
+        operation, ref = arguments[0], arguments[-1]
+        if operation == "info":
+            if "org.freedesktop.Platform/" in ref:
+                return target["platformCommit"]
+            if not installs:
+                raise DesktopError("SDK not installed")
+            return "0" * 64
+        if operation == "install":
+            installs.append(arguments)
+            if "--no-static-deltas" not in arguments:
+                raise DesktopError(error)
+        if operation == "update":
+            assert f"--commit={target['sdkCommit']}" in arguments
+            assert "--no-static-deltas" in arguments
+
+    with patch("builder.flatpak.platform.machine", return_value="aarch64"), \
+            patch("builder.flatpak.run_flatpak", side_effect=flatpak):
+        result = "runtime identity mismatch" if expected_fallback else error
+        with pytest.raises(DesktopError, match=result):
+            ensure_target(target, ".unused")
+    assert len(installs) == (2 if expected_fallback else 1)
+    assert ("--no-static-deltas" in installs[-1]) is expected_fallback
 
 
 def app():
