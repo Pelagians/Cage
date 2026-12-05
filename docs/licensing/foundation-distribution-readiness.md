@@ -50,6 +50,39 @@ with a new lock.
 Compilation by itself establishes neither behavioral equivalence nor terms
 for the original binary. No replacement is approved by this review.
 
+The next isolated research build packaged upstream XDT as
+`Cage.Source.Xdt` `3.0.0-source.d4d088b`. The deterministic build uses
+the pinned .NET 10.0.403 SDK, the two locked offline `net48` reference
+packages, the upstream Apache-2.0 notice, unsigned output and a source
+path map. Package SHA-256:
+`85f4ddeb2d0b9afe923c3850f47a899f4fe677d05640b5692d7f55a3277595c8`;
+assembly SHA-256:
+`1b7f3668874d2dbbea34b42b6544a45ab0a8f26db748ce0fe88952c8507ca189`.
+The authentic assembly is `Microsoft.Web.XmlTransform`, version
+`0.0.0.0`, with no public key token. See `scripts/build-source-xdt.py`.
+
+`scripts/probe-chocolatey-source-xdt.py` rebuilt the reviewed external-host
+Chocolatey research source tree against that assembly in the pinned
+SDK. The generated research restore record is keyed
+`cf2ed9fbd54cdad7829c8c5ab863a6edaa741a367cb1a265e972af776992aceb`.
+PE metadata independently confirmed that `chocolatey.dll` references
+the unsigned `0.0.0.0` assembly. In an isolated native Wine Mono clone,
+the rebuilt CLI transformed two matching XML elements, removed and
+inserted elements as expected, preserved the XML on an invalid
+transformation, and left a missing target absent.
+
+The replacement remains blocked by `Chocolatey.NuGet.PackageManagement`
+3.5.0 (the nupkg records source revision
+`d08e5cc246b384fd424e99371168d7cf4534723e`). Its dependency metadata
+still requests the vendor XDT package at restore, and its compiled DLL
+still references `3.0.0.34420` with token `b03f5f7f11d50a3a`. The
+research variant suppresses vendor compile/runtime assets, but cannot
+remove that compiled reference or claim a vendor-free restore.
+Rebuild and qualify that intermediary from reviewed source and a
+complete separate lock before proposing a replacement foundation.
+The historical vendor-dependent foundations and distribution restrictions
+remain in force.
+
 ## Output eligibility
 
 | Output | Local use | Public distribution decision |
