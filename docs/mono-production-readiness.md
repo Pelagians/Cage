@@ -122,17 +122,36 @@ trusted workflow is allowed to target the group. Restrict the environment
 to `main`, separate worker enrollment from environment approval, and retain
 attempt logs, capacity records and the selected proof pointer privately.
 Stage the expressly approved `vendor` and `wheelhouse` directories before
-setting the enable variable. The existing scheduled job works through the
-historical family index. A new carrier requires a reviewed immutable
-definition, an explicit image-qualified run and receipt validation before
-including it in scheduled maintenance. The alias audit alone never
-updates the schedule or grants a proof.
+setting the enable variable. Scheduled maintenance checks the current
+amd64 promoted manifest/config with `skopeo` and `gh`, then requires
+exact equality with a reviewed definition and its installed construction
+key. A moved alias or mismatched lock blocks maintenance until reviewed.
+Prior proofs are retained and checked independently. Historical-index
+maintenance is an explicit manual option, never a fallback. Experimental
+still requires its explicit dispatch input.
 
 The installed qualification job uses rootless Podman and
 requires private X11 tools inside the exact carrier. A successful
 admission probe shows capacity and access for the worker; its first
 approved manual dispatch must still produce the full producer, app and
 lifecycle receipts before enabling unattended maintenance.
+
+## Ordinary Chocolatey CI transition
+
+The existing public jobs consume released CFW bindings and publish
+evidence only. They remain active pending the private comparison.
+`replay_ordinary_chocolatey` adds an opt-in replay on the protected
+promoted Stable worker: the original two-module local smoke, verified
+public package installation, package receipts, launch plans, and a 7-Zip
+headless execution. The Notepad++ comparison pins `notepadplusplus.install`
+and its helper rather than treating the floating `notepadplusplus`
+metapackage as interchangeable. Its exact public inputs or a separately
+pinned matching metapackage must be reviewed before replacing public jobs.
+
+Native Framework-specific behavior and historical CFW exact-binding
+validation remain distinct. A passing Mono replay does not replace
+that coverage or authorize changing defaults, migrating installed
+applications, or rebuilding native CFW in public CI.
 
 ## Native desktop boundary
 
