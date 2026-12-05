@@ -41,6 +41,64 @@ apps retain their format-specific capability enforcement and explicit
 state transitions. Local proofs do not grant publication or authorize
 migration of a consumer prefix.
 
+## V2 trust and private cache
+
+Use `--foundation-cache-dir "$private_cache"` to keep an expanded sealed
+foundation between applications. The directory must be owned by the
+builder and mode `0700`. Each exact key has an adjacent lock. A failed or
+interrupted stage is retained under a distinct name before retry; a
+damaged sealed entry is refused. The cache has no public archive or
+restore path.
+
+The verifier reconstructs the approved definition from the pinned
+Flatpak commits, expected loader records, managed SDK, full component
+and restore locks, implementation hashes, open shim contract, format,
+and graphics profile. AppImage also binds the tools lock. Actual producer
+observations are compared independently. Cache reads and application
+staging rehash the full foundation seed; bundle verification checks the
+producer receipt, feed, build script, installed package evidence and
+installed application seed. These checks provide integrity under a
+trusted local builder, not an external signature or publication approval.
+
+The V1 exports below retain their original identities and can be inspected
+with the previously installed Cage wheel. The tightened V2 verifier
+does not promote V1 receipts or reuse their seeds as V2 cache entries.
+The managed state, permissions and rollback boundaries are unchanged.
+
+The V2 Flatpak cache constructed and sealed in 243.15 s and 4.97 s
+respectively. A separate application rebuilt from it with 4.14 s cache
+verification (137.23 s total). Its expanded seed held 948,488,932
+logical bytes across 6,219 inventory entries; there is no native cache
+archive. Tests on a disposable copy refused a missing seal, damaged
+producer proof, changed seed and cross-format or cross-graphics use,
+then reverified the original cache.
+
+The V2 X11 Flatpak key is
+`27495b34001195ac25a594e3a389e8389ceea5650192008b4cd692347050cda5`.
+The separate X11 AppImage key is
+`415278e913d7fe6fc158bd39bd9cc15e3c016c49386eb2bb3445a9cf889cc12e`.
+After a killed lock holder left an incomplete stage, and an initial
+retry hit the scratch quota, two concurrent AppImage requests produced
+one construction (244.71 s, 5.04 s seal) and one verified cache hit
+(4.20 s after the lock wait). The incomplete stage and original
+quota failure remain recorded. The valid Flatpak seed survived both.
+
+## Public package installer payloads
+
+The original public `jq` 1.8.1 nupkg passed a separate offline probe
+with both publisher EXEs obtained over bounded HTTPS and checked
+against the package's SHA-256 values. Chocolatey's existing
+`ChocolateyUrlOverride` and `ChocolateyUrl64bitOverride` resolved to
+the read-only local copies. The unchanged package performed its own
+checksum checks, installed the expected AMD64 EXE, and its shim
+processed JSON. This does not change the local fixture's identity.
+
+The overrides are process-wide, so the builder does not expose them
+as generic recipe or environment options. Integration requires
+verified package-scoped staging and one-operation overrides; packages
+that do not use the supported Chocolatey helper still need an embedded
+offline payload or a different package.
+
 ## Qualification status
 
 The pinned runtime passed the native producer probes for PE32 and AMD64

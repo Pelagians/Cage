@@ -238,7 +238,7 @@ def cmd_build(args):
         mono = args.mono_foundation
         if any(getattr(args, name, None) for name in (
             "engine", "runtime_image", "image_tag", "runner_cache_dir", "module_cache_dir", "requalify_cfw_runtime",
-            "local_foundation", "foundation_authorization", "foundation_cache_dir",
+            "local_foundation", "foundation_authorization",
         )):
             raise DesktopError("container runtime/cache options do not apply to desktop build targets")
         if mono:
@@ -246,7 +246,7 @@ def cmd_build(args):
                 raise DesktopError("native Mono requires --verified-chocolatey-inputs and --foundation-offline")
             if not args.dry_run and (args.foundation_inputs is None or args.chocolatey_feed_dir is None):
                 raise DesktopError("native Mono requires --foundation-inputs and --chocolatey-feed-dir")
-        elif verified_inputs or args.foundation_offline or args.foundation_inputs or args.chocolatey_feed_dir:
+        elif verified_inputs or args.foundation_offline or args.foundation_inputs or args.chocolatey_feed_dir or args.foundation_cache_dir:
             raise DesktopError("desktop foundation inputs require --mono-foundation")
         if args.dry_run:
             target = validate_desktop_recipe(manifest, mono=mono)
@@ -257,7 +257,7 @@ def cmd_build(args):
             result = build_flatpak_bundle(manifest, Path(args.output),
                         workspace=Path(args.workspace or Path.cwd()), store=args.flatpak_store,
                         timeout=min(args.build_timeout, 900), mono_inputs=args.foundation_inputs,
-                        mono_feed=args.chocolatey_feed_dir, format=args.target)
+                        mono_feed=args.chocolatey_feed_dir, format=args.target, foundation_cache=args.foundation_cache_dir)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     if args.chocolatey_feed_dir:

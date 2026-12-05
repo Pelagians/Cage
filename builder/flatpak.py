@@ -170,9 +170,9 @@ def initialize_flatpak(build_dir, app_id, target, store):
 
 
 def build_flatpak_bundle(manifest, output, *, workspace, store, timeout=900, mono_inputs=None,
-                         mono_feed=None, format="flatpak"):
+                         mono_feed=None, format="flatpak", foundation_cache=None):
     options = dict(workspace=workspace, store=store, timeout=timeout, mono_inputs=mono_inputs,
-                   mono_feed=mono_feed, format=format)
+                   mono_feed=mono_feed, format=format, foundation_cache=foundation_cache)
     if mono_inputs is None:
         return _build_flatpak_bundle(manifest, output, **options)
     output = Path(output).resolve()
@@ -183,7 +183,7 @@ def build_flatpak_bundle(manifest, output, *, workspace, store, timeout=900, mon
 
 
 def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_inputs, mono_feed,
-                          format, private=None):
+                          format, foundation_cache, private=None):
     mono = mono_inputs is not None
     target = validate_desktop_recipe(manifest, mono=mono)
     integrity = verify_manifest_sources(manifest, workspace=workspace)
@@ -220,22 +220,15 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         evidence = {"commits": commits}
         if mono:
             from builder.desktop_mono import native_plan, render, stage_feed, stage_seed
-            from foundations.desktop_mono import construct
+            from foundations.desktop_cache import ensure
+            from foundations.desktop_mono import native_construction
             material = build_dir / "files/share/cage-build-inputs"
             material.mkdir(parents=True)
             verified = stage_feed(manifest, mono_feed, material / "feed")
-            work = private / "construction"
-            try:
-                foundation = construct(work, store, mono_inputs, offline=True, timeout=timeout,
-                                       target=target, format=format, commits=commits)
-            finally:
-                for relative in ("construction.json", "runtime-observation.txt",
-                                 "producer/provision.log", "producer/provision-stages.tsv",
-                                 "producer/qualification.log", "producer/proofs.json"):
-                    source = work / relative
-                    if source.is_file() and not source.is_symlink():
-                        shutil.copyfile(source, bundle / "logs" / f"mono-{source.name}")
-            files = stage_seed(work, foundation, material / "seed")
+            seed, foundation, cache_metrics = ensure(foundation_cache or private / "foundation-cache",
+                                                    target, format, store=store, inputs=mono_inputs,
+                                                    commits=commits, timeout=timeout)
+            files = stage_seed(seed, foundation, material / "seed")
             plan = native_plan(manifest, files=files, seed="/app/share/cage-build-inputs/seed",
                                feed="/app/share/cage-build-inputs/feed")
             script = render(plan)
@@ -246,10 +239,13 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
             )
             feed_receipt = bundle / "metadata/chocolatey-verified-inputs.json"
             feed_receipt.write_text(json.dumps(verified, indent=2) + "\n")
+            seed_receipt = bundle / "metadata/native-mono-seed.json"
+            seed_receipt.write_text(json.dumps(foundation, sort_keys=True) + "\n")
             evidence["foundation"] = {
-                "construction": json.loads((work / "construction.json").read_text()),
+                "construction": {**native_construction(target, format),
+                                 "constructionSha256": foundation["constructionSha256"]},
                 "seedDigest": foundation["seedDigest"],
-                "proofs": foundation["proofs"],
+                "producerReceiptSha256": hashlib.sha256(seed_receipt.read_bytes()).hexdigest(),
                 "feedSha256": hashlib.sha256(feed_receipt.read_bytes()).hexdigest(),
             }
             args.extend(["--readonly", "--env=PATH=/app/bin:/usr/bin"])
@@ -266,6 +262,8 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
             from builder.executor import _write_host_chocolatey_package_evidence
             if not _write_host_chocolatey_package_evidence(manifest, bundle, verified):
                 raise DesktopError("native Mono package evidence does not match the verified offline feed")
+            evidence["foundation"]["packageEvidenceSha256"] = hashlib.sha256(
+                (bundle / "metadata/chocolatey-package-evidence.json").read_bytes()).hexdigest()
         (bundle / "logs/build.log").write_text(log + "\n")
         # Confirm the base identity did not change while build-init copied its files.
         if mono:
@@ -290,4 +288,7 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         update_bundle_execution_metadata(bundle, state="build-failed", runnable=False,
                                          has_default_launch=True, error=str(exc), log_excerpt=str(exc))
         raise
-    return {"schemaVersion": "cage.desktop-build-result/v0", "success": True, "bundle": str(bundle), "target": target}
+    result = {"schemaVersion": "cage.desktop-build-result/v0", "success": True, "bundle": str(bundle), "target": target}
+    if mono:
+        result["foundation"] = cache_metrics
+    return result

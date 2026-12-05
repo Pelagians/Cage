@@ -237,7 +237,7 @@ def create_desktop_export_plan(bundle, *, format=None):
             "state": {"schemaVersion": "cage.desktop-state/v0", "managerVersion": 1, "launcherSha256": launcher_hash, "upgradePolicy": "explicit-qualified-generations" if manifest.desktop.get("updates") else "refuse-mismatch-retain-data"},
             "qualification": receipt["qualification"]}
     if foundation:
-        plan["foundation"] = {key: foundation[key] for key in ("construction", "seedDigest", "feedSha256")}
+        plan["foundation"] = foundation
     if manifest.schema_version == 'cage.app/v1':
         if target.get('architecture') != 'x86_64' or manifest.runtime.provider != 'wine' or manifest.runtime.version != '11.0':
             raise DesktopError('managed v1 desktop exports initially require native x86_64 Wine 11.0')

@@ -31,36 +31,51 @@ PREFIX_MATERIALIZATION_SCHEMA_VERSION = "cage.prefix-materialization/v0"
 
 
 def _native_mono_receipt(bundle):
-    from artifact.desktop import desktop_target
-    from runtime.desktop_launch import digest_json
+    from artifact.desktop import validate_desktop_recipe
+    from builder.desktop_mono import validate_requests
+    from core.manifest import Manifest
+    from foundations.desktop_mono import verify_construction, verify_seed_receipt
     try:
         path = bundle / "metadata/desktop-build.json"
         feed = bundle / "metadata/chocolatey-verified-inputs.json"
-        if not all(_is_contained_regular_file(item, bundle / "metadata") for item in (path, feed)):
+        seed = bundle / "metadata/native-mono-seed.json"
+        packages = bundle / "metadata/chocolatey-package-evidence.json"
+        if not all(_is_contained_regular_file(item, bundle / "metadata") for item in (path, feed, seed, packages)):
             return None
         receipt = json.loads(path.read_bytes())
         foundation = receipt["runtimeEvidence"]["foundation"]
-        construction = dict(foundation["construction"])
-        key = construction.pop("constructionSha256")
-        pinned = desktop_target()
-        wayland = {**pinned, "id": pinned["id"] + "-wayland", "graphics": "wayland"}
-        if (
-            construction["schemaVersion"] != "cage.desktop-mono-construction/v1"
-            or construction["publication"] != "local-only"
-            or construction["format"] not in {"flatpak", "appimage"}
-            or construction["target"] != receipt["target"]
-            or construction["target"] not in (pinned, wayland)
-            or key != digest_json(construction)
-            or not re.fullmatch(r"[0-9a-f]{64}", foundation["seedDigest"])
-            or foundation["feedSha256"] != hashlib.sha256(feed.read_bytes()).hexdigest()
-        ):
+        manifest = _load_json(bundle, "manifest.cage.json")
+        if "compatibility" in manifest:
+            manifest["compatibility"].pop("schemaVersion", None)
+        recipe = Manifest.from_dict(manifest)
+        target = validate_desktop_recipe(recipe, mono=True)
+        construction = foundation["construction"]
+        definition = verify_construction(construction, target, construction["format"])
+        if (receipt["target"] != target or receipt["runtimeEvidence"]["commits"] != definition["targetCommits"]
+                or receipt["runtimeEvidence"]["wineVersion"] != target["wineVersionOutput"]):
             return None
-        from foundations.mono.producer import record
-        required = set(record("open-contract.json")["requiredProofs"])
-        if set(foundation["proofs"]) != required or any(value is not True for value in foundation["proofs"].values()):
+        for file, field in ((feed, "feedSha256"), (seed, "producerReceiptSha256"),
+                            (packages, "packageEvidenceSha256"), (bundle / "build/run.sh", None)):
+            expected = foundation[field] if field else receipt["buildScriptSha256"]
+            if not _is_contained_regular_file(file, bundle) or hashlib.sha256(file.read_bytes()).hexdigest() != expected:
+                return None
+        seed_receipt = json.loads(seed.read_bytes())
+        verify_seed_receipt(seed_receipt, definition)
+        source, requests = validate_requests(recipe)
+        feed_record = json.loads(feed.read_bytes())
+        if (seed_receipt["seedDigest"] != foundation["seedDigest"]
+                or feed_record["schemaVersion"] != "cage.chocolatey-verified-inputs/v1"
+                or feed_record["source"] != source
+                or set(feed_record["packages"]) != {name for name, _, _ in requests}):
             return None
+        for name, version, checksum in requests:
+            package = feed_record["packages"][name]
+            if (package["authority"] != "recipe-pinned-sha512"
+                    or package["filename"] != f"{name.casefold()}.{version}.nupkg"
+                    or package["receipt"] != {"version": version, "packageHashAlgorithm": "SHA512", "packageHash": checksum}):
+                return None
         return foundation
-    except (OSError, TypeError, KeyError, ValueError):
+    except (OSError, TypeError, KeyError, ValueError, AttributeError):
         return None
 SUPPORTED_NETWORK_MODES = {"none", "bridge", "host"}
 STATUS_STATES = {
