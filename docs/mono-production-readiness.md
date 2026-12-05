@@ -1,6 +1,6 @@
 # Mono production qualification readiness
 
-Baseline: Cage `18abab8296e488bd9897dfc6dd052a9ce284f765` includes the native
+Baseline: Cage `dc512f3` includes the #38 distribution-readiness record, native
 x86_64 Wayland integration and the #36 ARM desktop follow-through. CFW
 `20ca3d27e4ac7f0bb033492acd49ee3127ec0c3c` retains the native construction
 and publication holds. Neither plain carrier promotion nor historical
@@ -11,8 +11,9 @@ native CFW resolution depends on passing a Mono compatibility proof.
 This is a point-in-time Linux amd64 inventory. The OCI manifest column is
 the runnable manifest, not a multi-platform tag's index. Digests omit the
 common `sha256:` prefix. The three rolling releases have plain qualification
-records tied to their exact manifest and configuration. They do not have
-Mono Chocolatey qualification for those identities.
+records tied to their exact manifest and configuration, plus independent
+local Mono Chocolatey qualification. These receipts confer neither hosted
+qualification nor eligibility to distribute prepared outputs.
 
 | Runner and promoted alias | Upstream version or revision | Manifest | Configuration | Mono status |
 | --- | --- | --- | --- | --- |
@@ -35,15 +36,15 @@ configs differ. The promoted Stable Wine/Wineserver and both PE/Unix ntdll
 pairs match the RC byte-for-byte. All five exact rootless carrier
 observations match their corresponding old split-Unix loader inventories. Development
 also contains the exact pinned 11.3.0 Mono MSI addon; its file SHA-256
-matches the lock. The different manifest/config pairs still require new
-producer and workload proofs.
+matches the lock. Each different manifest/config pair has its own local
+producer and workload proof.
 Inspect the exact loaded image and observe loader/PE modules before creating a
 new definition. A matching upstream tag or reference Mono profile is
 insufficient. All five carry the `cage.selkies-wayland/v1` session label.
 The historical RC uses standalone Wine Mono 10.4.1 on Stable, Staging, Soda
 and Experimental; its Development carrier uses the pinned Wine Mono 11.3.0
-addon. The standalone profiles for unmatched Soda identities remain
-candidates to validate, not findings about their installed Mono.
+addon. The new Soda and Experimental constructions also passed the locked
+standalone-MSI provisioning profile.
 
 Run `scripts/audit-promoted-mono.py` with installed Cage, `skopeo` and `gh`.
 Pass `--include-experimental` deliberately. It matches the full immutable
@@ -139,9 +140,8 @@ The initial target is native x86_64 Wine 11.0: Wine base
 `2b7feee9cd37329c1fecd0c45960b0634cd0e684a3f1fd895df8771612ed2865`,
 Freedesktop platform `92659297ffdb4f9f14dd1562bd919b48160b0dc42c99653dcfc0688096af41df`
 and SDK `b2da32d6f352e92514b58f9c57076dbd1a28b94d0d87c13d030f74fbba7aa9e1`.
-This is a new construction target. The desktop build validates its own Wine
-runtime and currently rejects both OCI `runtimeArtifact` substitution and a
-Chocolatey module in the native graph. The existing producer itself expects
+This is a separate construction target. The desktop build validates its own
+Wine runtime and refuses OCI `runtimeArtifact` substitution. The OCI producer expects
 an OCI mount layout, Wine loader observation and `/work` provisioning scripts.
 Its archive and session contract cannot be used to seed a desktop build.
 
@@ -155,9 +155,9 @@ the builder, without opening the installed application's network. Package
 scripts can still acquire separate installers; an nupkg hash does not freeze
 that payload. Record the installer hashes where independently available.
 
-The missing pieces are native Mono provisioning and qualified Chocolatey
-execution from a sealed native seed, followed by exporter and lifecycle
-evidence. No desktop foundation artifact is currently qualified. Require
+The independent [native implementation review #39](https://github.com/Pelagians/Cage/pull/39)
+records native producer, offline application, and local export evidence.
+Managed consumer qualification remains outstanding. Require
 7-Zip archive/restart and clone uninstall, jq shim/upgrade cleanup, CMake and
 Ninja compilation and uninstall, and Notepad++ save/relaunch and close.
 Keep X11/XWayland default and explicit native Wayland distinct. Flatpak must
