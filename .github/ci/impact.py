@@ -24,6 +24,7 @@ DEPENDENCIES = (
     (("tests/test_mono_chocolatey_foundation.py", "tests/test_mono_qualification_receipts.py",
       "tests/qualify-mono-lifecycle.sh", "tests/probes/cage-mono-probe.cs"), ("fast",)),
     (("foundations/mono/", "container/runtimes/wine/mono/"), ("fast",)),
+    (("scripts/build-source-xdt.py", "scripts/probe-chocolatey-source-xdt.py"), ("fast",)),
     (("foundations/cfw/", "core/chocolatey/", "core/modules/chocolatey.py",
       "builder/chocolatey_inputs.py", "tests/fixtures/chocolatey-feed/",
       "tests/fixtures/cage-cfw-7zip.cage.json", "tests/test_chocolatey_verified_inputs.py",
