@@ -19,7 +19,7 @@ ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox
 
 
 def create_flatpak_export_plan(bundle):
-    plan = create_desktop_export_plan(bundle)
+    plan = create_desktop_export_plan(bundle, format="flatpak")
     if plan.get('recipe', {}).get('schemaVersion') == 'cage.app/v1':
         from core.capabilities import compile_capabilities, flatpak_permissions
         capabilities = compile_capabilities(plan['recipe'], 'flatpak')

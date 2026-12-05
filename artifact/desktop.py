@@ -63,7 +63,7 @@ def desktop_target(provider="wine"):
     return json.loads((Path(__file__).resolve().parents[1] / "runtime/desktop-wine-11.0.json").read_text())
 
 
-def validate_desktop_recipe(manifest):
+def validate_desktop_recipe(manifest, *, mono=False):
     target = desktop_target(manifest.runtime.provider)
     if not manifest.desktop or not manifest.launch:
         raise DesktopError("desktop export requires desktop metadata and a default launch")
@@ -100,8 +100,13 @@ def validate_desktop_recipe(manifest):
                                                for mime in association['mime']):
             raise DesktopError("desktop associations require explicit valid MIME types")
     for module in manifest.modules:
+        if module.type == "chocolatey" and mono and target["architecture"] == "x86_64":
+            continue
         if module.type not in {"files", "registry", "check"} or (module.type == "check" and module.command):
             raise DesktopError(f"desktop POC cannot qualify module {module.type}; CFW and Linux-state workflows remain container-only")
+    if mono:
+        from builder.desktop_mono import validate_requests
+        validate_requests(manifest)
     policy = manifest.compatibility
     if policy.get("arch", "win64") != "win64" or policy.get("graphics", {}).get("backend", "wined3d") not in {"wined3d", "none", "auto"}:
         raise DesktopError("desktop POC supports win64 prefixes and builtin Wine graphics only")
@@ -165,7 +170,7 @@ def seal_desktop_bundle(bundle, target, runtime_evidence):
     return receipt
 
 
-def create_desktop_export_plan(bundle):
+def create_desktop_export_plan(bundle, *, format=None):
     bundle = Path(bundle).resolve()
     verification = verify_bundle(bundle)
     if not verification.get("valid") or not verification.get("runnable"):
@@ -176,13 +181,20 @@ def create_desktop_export_plan(bundle):
     if "compatibility" in parse_payload:
         parse_payload["compatibility"] = {k: v for k, v in parse_payload["compatibility"].items() if k != "schemaVersion"}
     manifest = Manifest.from_dict(parse_payload)
-    target = validate_desktop_recipe(manifest)
     if declared_outputs(bundle):
         raise DesktopError("absolute Linux-state outputs are not portable desktop assets")
     path = bundle / "metadata/desktop-build.json"
     if path.is_symlink() or not path.is_file():
         raise DesktopError("bundle has no qualified desktop build; rebuild with cage build --target flatpak")
     receipt = json.loads(path.read_text())
+    foundation = receipt.get("runtimeEvidence", {}).get("foundation")
+    if foundation and format is not None and foundation["construction"]["format"] != format:
+        raise DesktopError(f"native Mono requires a separate {format} application build")
+    if foundation and foundation["construction"]["format"] == "appimage":
+        from artifact.appimage import tools_lock
+        if foundation["construction"]["appimageToolsSha256"] != digest_json(tools_lock()):
+            raise DesktopError("AppImage tools changed since native Mono construction")
+    target = validate_desktop_recipe(manifest, mono="foundation" in receipt.get("runtimeEvidence", {}))
     target_path = bundle / "metadata/execution-target.json"
     if target_path.is_symlink() or not target_path.is_file() or json.loads(target_path.read_text()) != target:
         raise DesktopError("desktop execution target receipt is missing or inconsistent")
@@ -224,6 +236,8 @@ def create_desktop_export_plan(bundle):
             "sourceManifestDigest": receipt["manifestDigest"],
             "state": {"schemaVersion": "cage.desktop-state/v0", "managerVersion": 1, "launcherSha256": launcher_hash, "upgradePolicy": "explicit-qualified-generations" if manifest.desktop.get("updates") else "refuse-mismatch-retain-data"},
             "qualification": receipt["qualification"]}
+    if foundation:
+        plan["foundation"] = foundation
     if manifest.schema_version == 'cage.app/v1':
         if target.get('architecture') != 'x86_64' or manifest.runtime.provider != 'wine' or manifest.runtime.version != '11.0':
             raise DesktopError('managed v1 desktop exports initially require native x86_64 Wine 11.0')

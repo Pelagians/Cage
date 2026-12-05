@@ -231,29 +231,39 @@ def cmd_build(args):
     manifest = load_manifest(Path(args.manifest))
     from foundations.cfw.service import bind, select
 
-    construction = select(manifest, force=getattr(args, "local_foundation", False),
-                          mono=getattr(args, "mono_foundation", False))
     verified_inputs = getattr(args, "verified_chocolatey_inputs", False)
     if getattr(args, "target", "container") in {"flatpak", "appimage"}:
         from artifact.desktop import validate_desktop_recipe
         from builder.flatpak import build_flatpak_bundle
+        mono = args.mono_foundation
         if any(getattr(args, name, None) for name in (
             "engine", "runtime_image", "image_tag", "runner_cache_dir", "module_cache_dir", "requalify_cfw_runtime",
-            "local_foundation", "mono_foundation", "foundation_inputs", "foundation_authorization",
-            "foundation_cache_dir", "foundation_offline", "verified_chocolatey_inputs",
+            "local_foundation", "foundation_authorization",
         )):
             raise DesktopError("container runtime/cache options do not apply to desktop build targets")
-        if construction:
-            raise DesktopError("local CFW construction requires a container build target")
+        if mono:
+            if not verified_inputs or not args.foundation_offline:
+                raise DesktopError("native Mono requires --verified-chocolatey-inputs and --foundation-offline")
+            if not args.dry_run and (args.foundation_inputs is None or args.chocolatey_feed_dir is None):
+                raise DesktopError("native Mono requires --foundation-inputs and --chocolatey-feed-dir")
+        elif verified_inputs or args.foundation_offline or args.foundation_inputs or args.chocolatey_feed_dir or args.foundation_cache_dir:
+            raise DesktopError("desktop foundation inputs require --mono-foundation")
         if args.dry_run:
-            result = {"schemaVersion": "cage.desktop-build-plan/v0", "target": validate_desktop_recipe(manifest),
-                      "phases": build_plan(manifest), "dryRun": True}
+            target = validate_desktop_recipe(manifest, mono=mono)
+            from builder.desktop_mono import native_plan
+            result = {"schemaVersion": "cage.desktop-build-plan/v0", "target": target,
+                      "phases": native_plan(manifest) if mono else build_plan(manifest), "dryRun": True}
         else:
             result = build_flatpak_bundle(manifest, Path(args.output),
                         workspace=Path(args.workspace or Path.cwd()), store=args.flatpak_store,
-                        timeout=min(args.build_timeout, 900))
+                        timeout=min(args.build_timeout, 900), mono_inputs=args.foundation_inputs,
+                        mono_feed=args.chocolatey_feed_dir, format=args.target, foundation_cache=args.foundation_cache_dir)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
+    if args.chocolatey_feed_dir:
+        raise ManifestError("--chocolatey-feed-dir requires a native desktop target")
+    construction = select(manifest, force=getattr(args, "local_foundation", False),
+                          mono=getattr(args, "mono_foundation", False))
     if verified_inputs:
         from builder.chocolatey_inputs import requests_for
 
@@ -955,6 +965,7 @@ def build_parser():
                    help="Verify every exact nupkg before building and use a read-only local feed")
     p.add_argument("--foundation-cache-dir", type=Path, help="Private cache of verified local foundations")
     p.add_argument("--foundation-inputs", type=Path, help="Directory of original, hash-pinned vendor dependencies")
+    p.add_argument("--chocolatey-feed-dir", type=Path, help="Local, recipe-pinned nupkg closure for desktop Mono")
     p.add_argument("--foundation-authorization", type=Path, help="Local use authorization record for the exact construction")
     p.add_argument("--foundation-offline", action="store_true", help="Do not pull a runner or fetch dependencies for foundation construction")
     p.set_defaults(func=cmd_build)
