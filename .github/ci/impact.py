@@ -31,7 +31,7 @@ DEPENDENCIES = (
       "tests/test_mono_maintenance_selection.py"), ("fast",)),
     (("scripts/build-source-xdt.py", "scripts/probe-chocolatey-source-xdt.py",
       "scripts/rebuild-source-xdt-chain.py", "scripts/source-xdt-chain-lock.json",
-      "scripts/inspect-source-xdt-closure.cs"), ("fast",)),
+      "scripts/inspect-source-xdt-closure.cs", "scripts/qualify-source-xdt-native.sh"), ("fast",)),
     (("foundations/cfw/", "core/chocolatey/", "core/modules/chocolatey.py",
       "builder/chocolatey_inputs.py", "tests/fixtures/chocolatey-feed/",
       "tests/fixtures/cage-cfw-7zip.cage.json", "tests/test_chocolatey_verified_inputs.py",
