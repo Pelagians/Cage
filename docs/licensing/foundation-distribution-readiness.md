@@ -71,17 +71,81 @@ the rebuilt CLI transformed two matching XML elements, removed and
 inserted elements as expected, preserved the XML on an invalid
 transformation, and left a missing target absent.
 
-The replacement remains blocked by `Chocolatey.NuGet.PackageManagement`
+The first research variant was blocked by `Chocolatey.NuGet.PackageManagement`
 3.5.0 (the nupkg records source revision
 `d08e5cc246b384fd424e99371168d7cf4534723e`). Its dependency metadata
 still requests the vendor XDT package at restore, and its compiled DLL
 still references `3.0.0.34420` with token `b03f5f7f11d50a3a`. The
 research variant suppresses vendor compile/runtime assets, but cannot
 remove that compiled reference or claim a vendor-free restore.
-Rebuild and qualify that intermediary from reviewed source and a
-complete separate lock before proposing a replacement foundation.
+The source-chain follow-up below replaces the intermediary for research.
 The historical vendor-dependent foundations and distribution restrictions
 remain in force.
+
+### Offline source-chain rebuild
+
+The separate [source-chain lock](../../scripts/source-xdt-chain-lock.json)
+records 20 package archives by SHA-256 and NuGet content hash, 16 resolved
+project lock identities, the pinned SDK, the filtered Chocolatey and Scoop
+source archives, and the NuGet.Client revision and all three submodule
+archives. `scripts/rebuild-source-xdt-chain.py` stages only those inputs.
+It regenerates the project locks offline, compares all identities, then
+restores again in locked mode. The feed contains neither `Microsoft.Web.Xdt`
+nor the published Chocolatey NuGet packages.
+
+The rebuild uses the actual Chocolatey `NuGet.PackageManagement` project
+and its 12 sibling projects, retargeted together to `net48`. It retains the
+upstream Framework API baselines at that target and uses an explicit
+source-XDT package reference. Chocolatey uses a project reference to this
+graph and explicitly references the Framework compression, HTTP and
+security assemblies it consumes. The research assemblies are unsigned;
+no publisher key is imitated. The build retains the external PowerShell
+patch, the exact open shim and its Scoop notice. The private replay
+successfully compiled the full chain in the pinned network-disabled SDK.
+PE inspection found exactly one unsigned XDT assembly at `0.0.0.0`.
+Both `chocolatey.dll` and `Chocolatey.NuGet.PackageManagement.dll`
+reference that identity. The replacement intermediary's SHA-256 is
+`02e2bb84b7a8e5735c778dc6c3ace969036f2947c5d45b3c2a95ab2ad4e53bc4`.
+
+In a pinned native Wine Mono sandbox, real `.install.xdt` packages
+matched the authorized vendor-dependent control: both matching
+elements changed, the requested element was removed and another was
+inserted, invalid and malformed transforms left the XML intact, and a
+missing target stayed absent. Chocolatey passed exit code zero to the
+caller in all four cases for both variants. The loader log confirms the
+new CLI requested and loaded the source `0.0.0.0` assembly from its
+private Chocolatey directory. Neither exit behavior nor that sandbox
+comparison qualifies a complete new foundation or managed consumer.
+The rebuilt CLI also refused enabling the in-process PowerShell host,
+used the pinned external PowerShell 7.6.5 process for a package install,
+ran the exact verified public jq AMD64 payload through a newly generated
+open shim, and removed both the shim and package sentinel on uninstall.
+
+```sh
+# Run outside the checkout with installed Cage and a private, prepared rootless graph.
+"$CAGE_VENV/bin/python" "$SOURCE/scripts/rebuild-source-xdt-chain.py" \
+  "$LOCKED_INPUTS" "$REVIEWED_OPEN_SHIM" "$PRIVATE_OUTPUT/new-source-xdt-build"
+```
+
+Hash the produced assemblies and inspect references with
+`scripts/inspect-source-xdt-closure.cs` as `Program.cs` in a `net10.0`
+console project using the pinned SDK. Restore the inspector with an empty
+local feed and use the installed SDK reference packs. Keep the
+source/archive attestations, upstream licenses and notices, restored
+project locks and CLI binary hashes. The new offline research lock does
+not alter any historical foundation definition. The build emits an exact,
+local-only Stable OCI construction candidate linked to the reproduced
+CLI output and the reviewed Stable definition. It can be reviewed
+independently of the existing compatibility bindings; a candidate record
+is not an installed foundation. Do not apply its result
+to an OCI or native construction without an explicit separately keyed
+producer profile and actual workload, lifecycle and cache evidence.
+
+XDT source licensing and binary provenance, removal of a vendor package
+from a particular closure, and satisfaction of redistribution obligations
+are separate determinations. The new lock does not clear notices or
+unrelated third-party inputs for redistribution. Cage remains MIT and
+the prepared-binary publication holds remain in force.
 
 ## Output eligibility
 
