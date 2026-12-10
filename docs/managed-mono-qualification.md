@@ -91,12 +91,13 @@ on failure; use a fresh work directory and Flatpak store for a corrected run.
 
 - **AppImage FUSE:** the production Cage managed AppImage path intentionally
   extracts with the trusted host tool and then runs in Bubblewrap. There is
-  no managed FUSE adapter. An explicit standalone `.AppImage` invocation is
-  a different native path. Test it separately in a disposable guest: unset
-  `APPIMAGE_EXTRACT_AND_RUN`, capture `/proc/<pid>/mountinfo` for the
-  AppImage's live FUSE mount, run the same receipts, and check teardown and
-  normal exit. A fallback/extraction result does not count for FUSE, and
-  neither standalone result counts as managed launch.
+  no managed FUSE adapter. For a separate archive-mount diagnostic, unset
+  `APPIMAGE_EXTRACT_AND_RUN`, run the exact archive with `--appimage-mount`
+  in the disposable guest, and record the mount, embedded seed and
+  teardown without invoking `AppRun`. The retained V2 archive's guard
+  requires the trusted host Cage launch path and refuses standalone
+  workload execution. A FUSE-backed managed workload needs an explicitly
+  supported adapter; a mount-only result does not qualify it.
 - **Positive lifecycle:** Cage currently refuses a V2 transition that
   changes its state identity. The retained exact V2 pair contains no
   qualified compatible version pair per format. Prepare two separately
