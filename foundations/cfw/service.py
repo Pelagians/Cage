@@ -32,7 +32,13 @@ def select(manifest, *, force: bool = False, mono: bool = False) -> dict | None:
     if not force and not mono and (runtime.provider, binding.version) == ("wine", "11.0"):
         # Existing recipes and historical bundle pins retain the qualified foundation.
         return None
-    for definition in identity.definitions():
+    definitions = identity.definitions()
+    if mono and (runtime.image or runtime.digest):
+        from foundations.runner_contracts import promoted_definitions
+        definitions += [row for row in promoted_definitions()
+                        if row["target"]["family"] != "soda-experimental"
+                        or binding.channel == "soda-experimental"]
+    for definition in definitions:
         target = definition["target"]
         # Catalog aliases may select a reviewed construction pin, but an
         # explicit manifest or digest is never substituted.
