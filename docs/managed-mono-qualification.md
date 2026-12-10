@@ -108,11 +108,15 @@ on failure; use a fresh work directory and Flatpak store for a corrected run.
   hashes and application exit. Interrupt a trial without discarding its
   generation; prove recovery via the normal CLI and test an incompatible
   seed separately. The existing refusal is a negative control.
-- **Wayland:** build separately with each native `*-wayland` target and
-  its own verified foundation receipt. Run without `DISPLAY`, `XAUTHORITY`,
-  or an X11 socket grant; set the reviewed `WAYLAND_DISPLAY` on an owned
-  private runtime directory. Use the compositor-side observer pattern in
-  `scripts/test-capability-runtimes.py` (`WAYLAND_DEBUG=server`); require
+- **Wayland:** use the same `--target flatpak` / `--target appimage` options
+  as for X11, but set the recipe's `runtime.wineGraphics: wayland` and
+  require a single `display` request with `backend: wayland`. Verify the
+  resulting format-specific Wayland foundation receipt before export.
+  Run without `DISPLAY`, `XAUTHORITY`, or an X11 socket grant. In an owned,
+  mode-0700 `XDG_RUNTIME_DIR`, run `WAYLAND_DEBUG=server weston --no-config
+  --backend=headless-backend.so --use-pixman --socket=cage-mono --idle-time=0`
+  and set `WAYLAND_DISPLAY=cage-mono` for the managed launch. Capture the
+  compositor log independently, following `scripts/test-capability-runtimes.py`; require
   Notepad++'s own surface and buffer activity and stable document bytes on
   relaunch. A reviewed diagnostic export must independently log
   `winewayland.drv` and the absence of `winex11.drv`; keep those results tied
