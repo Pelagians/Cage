@@ -13,11 +13,25 @@ on:
       - 'pyproject.toml'
       - 'tests/qualify-mono-lifecycle.sh'
       - 'scripts/check-mono-worker.sh'
+      - 'scripts/audit-promoted-mono.py'
+      - 'scripts/mono-maintenance-selection.py'
+      - 'scripts/prepare-mono-maintenance-cache.py'
+      - 'scripts/qualify-ordinary-mono.py'
       - '.github/workflows/mono-foundations.yml'
   schedule:
     - cron: '19 7 * * *'
   workflow_dispatch:
     inputs:
+      replay_ordinary_chocolatey:
+        description: Replay ordinary Chocolatey CI privately against exact promoted Stable
+        required: false
+        default: false
+        type: boolean
+      historical_definition:
+        description: Maintain the retained historical carrier instead of the exact current promoted carrier
+        required: false
+        default: false
+        type: boolean
       include_experimental:
         description: Include Soda Experimental
         required: false
@@ -34,7 +48,7 @@ concurrency:
 jobs:
   qualify:
     # The private worker is opt-in, and never runs pull request code.
-    if: github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main' && vars.CAGE_MONO_QUALIFICATION_ENABLED == 'true'
+    if: github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main' && vars.CAGE_MONO_QUALIFICATION_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' || vars.CAGE_MONO_QUALIFICATION_AUTOMATIC == 'true')
     runs-on:
       group: cage-mono-qualification
       labels: [self-hosted, linux, x64]
@@ -53,6 +67,9 @@ jobs:
         env:
           FAMILY: ${{ matrix.family }}
           INCLUDE_EXPERIMENTAL: ${{ inputs.include_experimental }}
+          HISTORICAL: ${{ inputs.historical_definition }}
+          REPLAY_ORDINARY: ${{ inputs.replay_ordinary_chocolatey }}
+          CAGE_AUDIT_TOKEN: ${{ github.token }}
           STATE: ${{ vars.CAGE_MONO_QUALIFICATION_STATE }}
           CAGE_MONO_BUILD_TIMEOUT: 900
           CAGE_MONO_LAUNCH_TIMEOUT: 600
@@ -78,14 +95,48 @@ jobs:
           export PATH="$scratch/venv/bin:$PATH"
           cd "$scratch"
           export CAGE_INCLUDE_EXPERIMENTAL="$INCLUDE_EXPERIMENTAL"
-          digest="$(cage foundations --mono-foundation --include-experimental |
-            jq -er --arg family "$FAMILY" '.foundations[] | select(.target.family==$family) | .constructionSha256')"
+          selection_options=()
+          if [[ "$INCLUDE_EXPERIMENTAL" == true ]]; then selection_options+=(--include-experimental); fi
+          if [[ "$HISTORICAL" == true ]]; then
+            selection_options+=(--historical)
+          else
+            command -v skopeo
+            command -v gh
+            GH_TOKEN="$CAGE_AUDIT_TOKEN" python3 "$GITHUB_WORKSPACE/scripts/audit-promoted-mono.py" --family "$FAMILY" \
+              "${selection_options[@]}" > "$scratch/carrier-audit.json"
+            selection_options+=(--audit "$scratch/carrier-audit.json")
+          fi
+          unset CAGE_AUDIT_TOKEN
+          python3 "$GITHUB_WORKSPACE/scripts/mono-maintenance-selection.py" "$FAMILY" \
+            "${selection_options[@]}" > "$scratch/maintenance-selection.json"
+          digest="$(jq -er .constructionSha256 "$scratch/maintenance-selection.json")"
+          export CAGE_MAINTENANCE_IMAGE="$(jq -er .image "$scratch/maintenance-selection.json")"
+          export CAGE_MAINTENANCE_CLI="$scratch/venv/bin/cage"
+          qualification_options=()
+          if [[ "$INCLUDE_EXPERIMENTAL" == true ]]; then qualification_options+=(--include-experimental); fi
+          "$CAGE_MAINTENANCE_CLI" foundations --mono-foundation --exact-image "$CAGE_MAINTENANCE_IMAGE" \
+            "${qualification_options[@]}" > "$scratch/construction.json"
+          python3 "$GITHUB_WORKSPACE/scripts/prepare-mono-maintenance-cache.py" \
+            "$scratch/construction.json" "$STATE/cache" "$digest" > "$scratch/cache-preflight.json"
+          mkdir "$scratch/bin"
+          # The existing hash-bound workload harness asks for `foundations`
+          # without a pin. Scope this adapter to this one private invocation.
+          cat > "$scratch/bin/cage" <<'EOF'
+          #!/bin/bash
+          if [[ "${1:-}" == foundations ]]; then
+            exec "$CAGE_MAINTENANCE_CLI" "$@" --exact-image "$CAGE_MAINTENANCE_IMAGE"
+          fi
+          exec "$CAGE_MAINTENANCE_CLI" "$@"
+          EOF
+          chmod 700 "$scratch/bin/cage"
+          export PATH="$scratch/bin:$PATH"
           selected="$STATE/proofs/$FAMILY/$digest"
           lifecycle="$GITHUB_WORKSPACE/tests/qualify-mono-lifecycle.sh"
           if bash "$lifecycle" "$selected" check; then
             export CAGE_MONO_PREVIOUS_PROOF="$selected"
           fi
           attempt="$STATE/proofs/$FAMILY/$digest.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          [[ ! -e "$attempt" && ! -L "$attempt" ]] || { echo 'Qualification attempt already exists; retained' >&2; exit 1; }
           {
             date -u +%FT%TZ
             df -B1 "$STATE" "$graph" "$RUNNER_TEMP" /dev/shm
@@ -93,10 +144,15 @@ jobs:
             nproc
             podman info --format '{{.Store.GraphDriverName}} {{.Host.OCIRuntime.Name}}'
           } > "$scratch/worker-capacity.txt"
+          qualification_exit=0
           bash "$GITHUB_WORKSPACE/foundations/mono/qualify-apps.sh" \
-            "$FAMILY" "$attempt" "$STATE/cache" "$STATE/vendor"
+            "$FAMILY" "$attempt" "$STATE/cache" "$STATE/vendor" || qualification_exit=$?
           sha256sum "$scratch"/wheel/cage-*.whl > "$attempt/installed-wheel.sha256"
           cp "$scratch/worker-capacity.txt" "$attempt/"
+          cp "$scratch/maintenance-selection.json" "$attempt/"
+          cp "$scratch/cache-preflight.json" "$attempt/"
+          printf '%s\n' "$qualification_exit" > "$attempt/workload-exit.txt"
+          if (( qualification_exit != 0 )); then exit "$qualification_exit"; fi
           if python3 -m foundations.mono.qualification_receipts check "$attempt" "$FAMILY" "$digest"; then
             bash "$lifecycle" "$attempt"
             bash "$lifecycle" "$attempt" check
@@ -111,4 +167,8 @@ jobs:
             cat "$selected/local-qualification.json" >> "$GITHUB_STEP_SUMMARY"
           else
             exit 1
+          fi
+          if [[ "$REPLAY_ORDINARY" == true && "$FAMILY" == wine && "$HISTORICAL" != true ]]; then
+            python3 "$GITHUB_WORKSPACE/scripts/qualify-ordinary-mono.py" "$scratch/maintenance-selection.json" \
+              "$STATE/cache" "$STATE/vendor" "$attempt/ordinary-ci"
           fi
