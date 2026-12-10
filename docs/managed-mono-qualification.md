@@ -89,25 +89,48 @@ on failure; use a fresh work directory and Flatpak store for a corrected run.
 
 ### Separate gates
 
-- **AppImage FUSE:** the production Cage managed AppImage path intentionally
-  extracts with the trusted host tool and then runs in Bubblewrap. There is
-  no managed FUSE adapter. For a separate archive-mount diagnostic, unset
-  `APPIMAGE_EXTRACT_AND_RUN`, run the exact archive with `--appimage-mount`
-  in the disposable guest, and record the mount, embedded seed and
-  teardown without invoking `AppRun`. The retained V2 archive's guard
-  requires the trusted host Cage launch path and refuses standalone
-  workload execution. A FUSE-backed managed workload needs an explicitly
-  supported adapter; a mount-only result does not qualify it.
-- **Positive lifecycle:** Cage currently refuses a V2 transition that
-  changes its state identity. The retained exact V2 pair contains no
-  qualified compatible version pair per format. Prepare two separately
-  verified, signed local releases and an explicitly reviewed V2 state
-  transition before attempting the normal `cage release install`, `run`,
-  `update`, `rollback`, and `recover` flow in a disposable ledger. Capture
-  each artifact/commit, active/previous generation, document and settings
-  hashes and application exit. Interrupt a trial without discarding its
-  generation; prove recovery via the normal CLI and test an incompatible
-  seed separately. The existing refusal is a negative control.
+- **AppImage FUSE:** install the guest distribution's `squashfuse` built
+  with libfuse3, `fusermount3`, and confirm `/dev/fuse` is accessible to
+  the consumer. Repeat the exact AppImage command above with
+  `--appimage-mode fuse` and a fresh `--work`. For a signed managed
+  deployment use `cage release run APP_ID --format appimage --key KEY
+  --appimage-mode fuse`. Cage mounts the verified archive read-only using
+  a host tool, independently verifies the runtime closure and passes it
+  through the same Bubblewrap policy. It never uses package mount code
+  and never falls back to extraction when FUSE fails. Extraction remains
+  the default. Record a separate mount-only check, then actual workload
+  receipts. Interrupt a mounted run with SIGTERM and with process death;
+  confirm no FUSE mount remains and repeat normal start. Keep an
+  unavailable-prerequisite test and a modified-archive refusal. Do not
+  loosen AppArmor, make the mount visible to other users or grant FUSE
+  access to the application.
+- **Positive lifecycle:** build a distinct version pair **per format**
+  with the same foundation construction/producer receipt, actual
+  runtime/graphics, permissions and migration profile. Both must declare
+  the same settings and document paths. The successor declares the
+  predecessor's full compatibility identity under
+  `desktop.updates.nativeFoundationUpdateFrom`. Use exact package
+  hashes, a private static qualification of the precursor and candidate
+  exports, and unsigned-adapter trials in disposable state to obtain
+  signing evidence before testing the signed flow. For the signed pair:
+
+  ```sh
+  python scripts/qualify-native-v2-lifecycle.py "$PREVIOUS_RELEASE" "$NEXT_RELEASE" \
+    --key "$PRIVATE_TEST_PUBLIC_KEY" --format appimage --work "$EVIDENCE/lifecycle" \
+    --settings 'drive_c/users/cage/AppData/Roaming/CageDemo/settings.json' \
+    --document 'drive_c/users/cage/Documents/probe.txt'
+  ```
+
+  Substitute the fixture's actual Wine username and paths. Repeat with
+  `--format flatpak` and its own pair and state. Capture an interrupted
+  trial (use the fixture's wait-for-close stage) and recover with
+  `cage release recover`. Whichever prefix committed determines which
+  signed release recovers. Probe concurrent launch and incompatible
+  foundation/seed refusal on separate runs. Exact rollback reselects the
+  old generation; writes from the newer generation stay in that retained
+  generation. Runtime, graphics and foundation changes still require a
+  separate qualification contract. The earlier retained X11 versions
+  lack this policy and remain refusal controls.
 - **Wayland:** use the same `--target flatpak` / `--target appimage` options
   as for X11, but set the recipe's `runtime.wineGraphics: wayland` and
   require a single `display` request with `backend: wayland`. Verify the

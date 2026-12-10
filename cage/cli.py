@@ -529,7 +529,8 @@ def cmd_release(args):
                             accepted=args.accept_permissions, adopt=args.adopt_existing)
         else:
             result = operate(args.application, args.key, args.format, action=operation,
-                             cache=args.cache_dir, files=getattr(args, 'files', ()))
+                             cache=args.cache_dir, files=getattr(args, 'files', ()),
+                             appimage_mode=getattr(args, 'appimage_mode', 'extract'))
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
 
@@ -1063,6 +1064,9 @@ def build_parser():
         rp.add_argument('--key', required=True, help='Publisher public key obtained through a trusted channel')
         rp.add_argument('--format', required=True, choices=['flatpak', 'appimage', 'oci'])
         rp.add_argument('--cache-dir', help='Private retained release cache and installation ledger')
+        if operation == 'run':
+            rp.add_argument('--appimage-mode', choices=('extract', 'fuse'), default='extract',
+                            help='Explicit managed AppImage execution adapter (default: extract)')
         if operation in ('install', 'update', 'rollback-repair'):
             rp.add_argument('--engine', default='podman')
             rp.add_argument('--state-dir', help='OCI persistent state parent, fixed at installation')

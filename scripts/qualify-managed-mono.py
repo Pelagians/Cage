@@ -84,7 +84,7 @@ def workload_receipts(prefix):
     return {str(path.relative_to(drive)): releases.hash_file(path) for path in paths}
 
 
-def exercise_instance(release, work, selector, accepted):
+def exercise_instance(release, work, selector, accepted, mode):
     sandbox = work / selector
     sandbox.mkdir(mode=0o700)
     home = sandbox / "home"
@@ -108,7 +108,8 @@ def exercise_instance(release, work, selector, accepted):
             saved = Path(observations[0]["prefix"]) / "drive_c/CageEditor/document.txt"
             require(releases.hash_file(saved) == observations[0]["receipts"]["CageEditorReceipts/proof.txt"],
                     "previously saved document did not persist to restart")
-        managed_launch.launch({}, release, work / "adapter", sandbox / "ledger", accepted=accepted)
+        managed_launch.launch({}, release, work / "adapter", sandbox / "ledger", accepted=accepted,
+                              appimage_mode=mode)
         info = state_info(root, identity)["state"]
         require(info is not None, "state was not materialized")
         active = next(row for row in info["generations"] if row["prefix"] == info["active"])
@@ -137,6 +138,7 @@ def qualify(args, release):
     plan = entry["plan"]
     app = plan["desktop"]["id"]
     kind = plan["format"]
+    require(args.appimage_mode == "extract" or kind == "appimage", "FUSE requires an AppImage input")
     accepted = plan["capabilities"]["contractDigest"]
     if kind == "flatpak":
         require(args.flatpak_store and args.flatpak_store.is_dir(), "provide a dedicated prepared Flatpak store")
@@ -157,7 +159,8 @@ def qualify(args, release):
         tree = checkout / "usr/share/cage" / app
     verify_checkout(tree, plan)
     before = digest_json(inventory_tree(checkout))
-    results = [exercise_instance(release, work, name, accepted) for name in ("first-instance", "isolated-instance")]
+    results = [exercise_instance(release, work, name, accepted, args.appimage_mode)
+               for name in ("first-instance", "isolated-instance")]
     require(before == digest_json(inventory_tree(checkout)), "installed payload changed")
     verify_checkout(tree, plan)
     require(releases.hash_file(args.package) == args.sha256, "archive changed")
@@ -169,16 +172,22 @@ def qualify(args, release):
         with Path(damaged).open("r+b") as handle:
             handle.write(b"\0")
         try:
-            managed_launch.import_appimage({**release, "directory": str(folder)}, work / "adapter")
+            tampered = {**release, "directory": str(folder)}
+            if args.appimage_mode == "fuse":
+                with managed_launch.mount_appimage(tampered):
+                    pass
+            else:
+                managed_launch.import_appimage(tampered, work / "adapter")
         except releases.ReleaseError as exc:
             require(str(exc) == "AppImage package changed", "unexpected tamper refusal")
             tamper_refused = str(exc)
         else:
             raise ValueError("managed import accepted changed archive bytes")
     return {"archiveSha256": args.sha256, "receiptSha256": args.receipt_sha256, "format": kind,
+            "appImageMode": args.appimage_mode if kind == "appimage" else None,
             "foundation": plan["foundation"]["construction"]["constructionSha256"],
             "stateIdentity": plan_identity(plan), "instances": results, "tamperRefused": tamper_refused,
-            "scope": "managed local exact archive; AppImage extraction only; no signed lifecycle, FUSE or Wayland observer proof"}
+            "scope": "managed local exact archive; no signed lifecycle or Wayland observer proof"}
 
 
 def main():
@@ -189,6 +198,7 @@ def main():
     parser.add_argument("--receipt-sha256", required=True)
     parser.add_argument("--work", required=True, type=lambda name: Path(name).resolve())
     parser.add_argument("--flatpak-store", type=lambda name: Path(name).resolve(strict=True))
+    parser.add_argument("--appimage-mode", choices=("extract", "fuse"), default="extract")
     parser.add_argument("--check-inputs", action="store_true", help="Only validate archive/receipt identity; no host or execution credit")
     args = parser.parse_args()
     try:

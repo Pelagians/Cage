@@ -3,15 +3,21 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
+import stat
 import struct
 import subprocess
+import sys
 import tempfile
+import time
+from uuid import uuid4
 
 from artifact import releases as r
 from artifact import capability_runtime as policy
@@ -64,9 +70,28 @@ def squash_offset(package):
     return offsets[0]
 
 
+def _appimage_package(release):
+    return Path(release['directory']) / release['entry']['package']['name']
+
+
+def _appimage_metadata(release, appdir):
+    entry = release['entry']
+    metadata = appdir / 'usr/share/cage' / entry['plan']['desktop']['id']
+    if r.parse(r.small(metadata/'desktop.json')) != entry['plan']:
+        raise r.ReleaseError('imported AppImage plan differs from signed release')
+    if digest_json(r.parse(r.small(metadata/'manifest.cage.json'))) != entry['recipeDigest']:
+        raise r.ReleaseError('imported recipe differs from signed release')
+    closure = r.parse(r.small(metadata/'native-dependencies.json'))
+    private = r.parse(r.small(appdir/'usr/libexec/private-runtime.json'))
+    if (private != closure['privateRuntime'] or digest_json({'privateRuntime':private,'libraries':closure['libraries']}) != entry['plan']['runtimeClosureDigest']):
+        raise r.ReleaseError('private runtime closure identity differs')
+    verify_inventory(appdir/'usr/lib/cage-native', closure['libraries'])
+    return private
+
+
 def import_appimage(release, folder):
-    """Use patched host SquashFS tools; never AppRun, --appimage-extract or FUSE."""
-    entry=release['entry'];app=entry['plan']['desktop']['id'];source=Path(release['directory'])/entry['package']['name']
+    """Use patched host SquashFS tools; never execute the artifact's mount code."""
+    entry=release['entry'];source=_appimage_package(release)
     if r.hash_file(r.regular(source)) != entry['package']['sha256']:raise r.ReleaseError('AppImage package changed')
     destination=Path(folder)/'imports'/release['digest'];ready=destination/'inventory.json';appdir=destination/'app'
     if ready.exists():
@@ -84,17 +109,120 @@ def import_appimage(release, folder):
     subprocess.run([extractor,'-no-progress','-no-xattrs','-processors','1','-o',str(offset),'-d',str(appdir),str(source)],
                    check=True,capture_output=True,text=True)
     inventory=inventory_tree(appdir)
-    metadata=appdir/'usr/share/cage'/app
-    if r.parse(r.small(metadata/'desktop.json')) != entry['plan']:raise r.ReleaseError('imported AppImage plan differs from signed release')
-    if digest_json(r.parse(r.small(metadata/'manifest.cage.json'))) != entry['recipeDigest']:
-        raise r.ReleaseError('imported recipe differs from signed release')
-    closure=r.parse(r.small(metadata/'native-dependencies.json'))
-    private=r.parse(r.small(appdir/'usr/libexec/private-runtime.json'))
-    if (private != closure['privateRuntime'] or digest_json({'privateRuntime':private,'libraries':closure['libraries']}) != entry['plan']['runtimeClosureDigest']):
-        raise r.ReleaseError('private runtime closure identity differs')
-    verify_inventory(appdir/'usr/lib/cage-native',closure['libraries'])
+    _appimage_metadata(release, appdir)
     _write(ready,inventory)
     return appdir
+
+
+def _mount_snapshot(mountpoint, mountinfo):
+    # The kernel escapes whitespace and backslashes in path fields.
+    encoded = re.sub(r'[ \t\n\\]', lambda match: '\\%03o' % ord(match[0]), str(mountpoint))
+    matches = []
+    for line in mountinfo.splitlines():
+        mount, separator, filesystem = line.partition(' - ')
+        fields, details = mount.split(), filesystem.split()
+        if separator and len(fields) >= 6 and len(details) == 3 and fields[4] == encoded:
+            matches.append((fields[0], fields[3], set(fields[5].split(',')), *details))
+    if len(matches) > 1:
+        raise r.ReleaseError('stacked AppImage mounts refused')
+    return matches[0] if matches else None
+
+
+def _owned_fuse(snapshot, name):
+    if snapshot is None:
+        return False
+    _, root, _, kind, source, superblock = snapshot
+    return (root == '/' and kind == 'fuse.squashfuse' and source == name
+            and f'user_id={os.getuid()}' in superblock.split(','))
+
+
+@contextmanager
+def mount_appimage(release):
+    """Mount only verified SquashFS bytes using a foreground host-owned daemon."""
+    mount_tool, unmount_tool = _tool('squashfuse'), _tool('fusermount3')
+    if not Path('/dev/fuse').is_char_device() or not os.access('/dev/fuse', os.R_OK | os.W_OK):
+        raise r.ReleaseError('managed AppImage FUSE requires accessible /dev/fuse')
+    source = _appimage_package(release)
+    mountinfo = Path('/proc/self/mountinfo')
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as archive:
+        descriptor = archive.fileno()
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise r.ReleaseError('managed AppImage must be a regular archive')
+        if hashlib.file_digest(archive, 'sha256').hexdigest() != release['entry']['package']['sha256']:
+            raise r.ReleaseError('AppImage package changed')
+        snapshot = os.fstat(descriptor)
+        fd_path = Path(f'/proc/self/fd/{descriptor}')
+        offset = squash_offset(fd_path)
+        # Use explicit cleanup: TemporaryDirectory must never recurse into a
+        # mounted image, even when mounting or unmounting fails.
+        mountpoint = Path(tempfile.mkdtemp(prefix='cage-appimage-fuse-'))
+        name = 'cage-' + uuid4().hex
+        daemon = None
+        mounted_id = None
+        try:
+            options = f'ro,nosuid,nodev,auto_unmount,subtype=squashfuse,fsname={name},offset={offset}'
+            # libfuse's unmount helper follows the daemon. Bind the foreground
+            # daemon to this launcher even when Python cannot run finally.
+            guardian = (
+                'import ctypes, os, signal, sys\n'
+                'if ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0) or os.getppid() != int(sys.argv[1]):\n'
+                '    raise SystemExit(1)\n'
+                'os.execv(sys.argv[2], sys.argv[2:])\n'
+            )
+            daemon = subprocess.Popen([sys.executable, '-I', '-c', guardian, str(os.getpid()),
+                                       mount_tool, '-f', '-o', options, str(fd_path), str(mountpoint)],
+                                      pass_fds=(descriptor,), stdin=subprocess.DEVNULL, start_new_session=True)
+            deadline = time.monotonic() + 15
+            while True:
+                if daemon.poll() is not None:
+                    raise r.ReleaseError('squashfuse exited before managed mount readiness')
+                current = _mount_snapshot(mountpoint, mountinfo.read_text())
+                if current is not None:
+                    if (not _owned_fuse(current, name) or not {'ro', 'nosuid', 'nodev'} <= current[2]
+                            or {'allow_other', 'allow_root'} & set(current[5].split(','))):
+                        raise r.ReleaseError('unexpected AppImage FUSE mount identity or permissions')
+                    mounted_id = current[0]
+                    break
+                if time.monotonic() >= deadline:
+                    raise r.ReleaseError('squashfuse did not mount the AppImage')
+                time.sleep(0.05)
+            private = _appimage_metadata(release, mountpoint)
+            archive.seek(0)
+            if (hashlib.file_digest(archive, 'sha256').hexdigest() != release['entry']['package']['sha256']
+                    or os.fstat(descriptor).st_ctime_ns != snapshot.st_ctime_ns):
+                raise r.ReleaseError('AppImage package changed during mount')
+            yield mountpoint, private
+        finally:
+            try:
+                current = _mount_snapshot(mountpoint, mountinfo.read_text())
+                if _owned_fuse(current, name) and mounted_id in (None, current[0]):
+                    unmount = subprocess.run([unmount_tool, '-u', str(mountpoint)], timeout=10)
+                    if unmount.returncode and _mount_snapshot(mountpoint, mountinfo.read_text()) == current:
+                        r.command([unmount_tool, '-uz', str(mountpoint)], timeout=10)
+            finally:
+                if daemon is not None and daemon.poll() is None:
+                    daemon.terminate()
+                    try:
+                        daemon.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        daemon.kill()
+                        daemon.wait()
+                if _mount_snapshot(mountpoint, mountinfo.read_text()) is not None:
+                    raise r.ReleaseError('AppImage mount retained at ' + str(mountpoint))
+                mountpoint.rmdir()
+
+
+@contextmanager
+def _managed_sigterm():
+    """Unwind the mount after the confined command stops on SIGTERM."""
+    def interrupt(signum, frame):
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def _write(path, value):
@@ -243,7 +371,9 @@ def container_args(record, release, effective, files=(), action=None, *, seccomp
     return args+['--',*map(str,files)]
 
 
-def launch(record, release, folder, root, *, files=(), action=None, accepted=None):
+def launch(record, release, folder, root, *, files=(), action=None, accepted=None, appimage_mode='extract'):
+    if appimage_mode != 'extract' and (appimage_mode != 'fuse' or release['entry']['format'] != 'appimage'):
+        raise r.ReleaseError('managed FUSE selection requires an AppImage')
     effective=policy.prepare(release,root,accepted=accepted,create=True)
     kind=release['entry']['format'];app=release['manifest']['application']['id']
     for name in files:
@@ -269,12 +399,16 @@ def launch(record, release, folder, root, *, files=(), action=None, accepted=Non
         with tempfile.TemporaryDirectory(prefix='cage-seccomp-') as directory:
             profile=Path(directory)/'profile.json';profile.write_text(json.dumps(oci_seccomp(),sort_keys=True))
             return r.command(container_args(record,release,effective,files,action,seccomp_profile=profile),stdin=subprocess.DEVNULL)
-    appdir=import_appimage(release,folder)
     if release['entry']['plan'].get('materializerABI')!=MATERIALIZER_ABI:raise r.ReleaseError('unsupported materializer ABI')
-    private=r.parse(r.small(appdir/'usr/libexec/private-runtime.json'))
-    state=state_root(record,release);state.mkdir(mode=0o700,parents=True,exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='cage-native-') as temporary, seccomp_fd() as filter_file:
+    if appimage_mode == 'fuse':
+        payload = mount_appimage(release)
+    else:
+        appdir = import_appimage(release, folder)
+        payload = nullcontext((appdir, _appimage_metadata(release, appdir)))
+    with (_managed_sigterm() if appimage_mode == 'fuse' else nullcontext()), payload as (appdir, private), \
+            tempfile.TemporaryDirectory(prefix='cage-native-') as temporary, seccomp_fd() as filter_file:
         prepared=Path(temporary)
         materialize(appdir,prepared,private,namespace_root='/app')
         verify_transform(appdir,prepared,private)
+        state=state_root(record,release);state.mkdir(mode=0o700,parents=True,exist_ok=True)
         return r.command(bubblewrap_args(release,appdir,prepared,state,effective,filter_file.fileno(),files,action),pass_fds=(filter_file.fileno(),),stdin=subprocess.DEVNULL)
