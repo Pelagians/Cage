@@ -99,7 +99,33 @@ verified package-scoped staging and one-operation overrides; packages
 that do not use the supported Chocolatey helper still need an embedded
 offline payload or a different package.
 
-## Qualification status
+## V2 application, export and state evidence
+
+Both X11 V2 applications passed private offline builds and repeated
+7-Zip, jq, CMake/Ninja and Notepad++ workloads in the pinned Wine sandbox.
+The V2 AppImage warm build verified its seed in 4.23 s. The 628,632,056-byte
+AppImage (`00016e8380f24938ae9ea5dcc3d3303f14038a3bae21fee64e5eb9e28301cbb1`)
+passed static trusted extraction and seed verification. Offline checks
+verified all 740 entries in the private ELF transform manifest. Its
+runtime closure is
+`b036e9fe0cdf565af6d8cd6c3d1308e09fbc9cf4df12929a65942c01b7862388`.
+
+The first V2 Flatpak (`e0385dfa1cdc1bb0ad9c02cbe28af7a874775150d0c2efed049f49ca7bb5abbe`,
+OSTree `47d4577e6829d6d6e4a33e8464cd561209e6e1149e175fa7d7b3c5c373bfbc05`)
+passed archive import and OSTree integrity but failed exact seed verification:
+803 file and directory modes changed during serialization. Native Mono
+Flatpak export now stages an inventory with Flatpak's serialized modes
+and records its distinct seed digest alongside the source bundle seed digest.
+
+Separate local state-manager controls using each verified application seed
+materialized writable state, reopened the same state, retained a simulated
+incomplete candidate and refused a mismatched foundation transition and
+unqualified rollback. They independently reverified the unchanged seed.
+These controls did not deploy or launch a managed consumer. Compatible
+managed application updates, rollback, and Mono-specific Wayland launch
+are still unqualified on this host.
+
+## Retained V1 qualification
 
 The pinned runtime passed the native producer probes for PE32 and AMD64
 Mono, PowerShell, Synchro, Chocolatey feature policy and local package

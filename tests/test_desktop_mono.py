@@ -66,6 +66,21 @@ def test_foundation_identity_distinguishes_export_formats():
         native_construction({**target, "sdkCommit": "x"}, "flatpak")
 
 
+def test_reviewed_lock_change_selects_a_new_key(monkeypatch):
+    from foundations import desktop_mono
+
+    target = desktop_target()
+    before = native_construction(target, "flatpak")
+    changed = desktop_mono._components()
+    changed["dependencies"]["mono"] = {**changed["dependencies"]["mono"], "sha256": "a" * 64}
+    changed["dependencyLockSha256"] = "b" * 64
+    monkeypatch.setattr(desktop_mono, "_components", lambda: changed)
+    after = native_construction(target, "flatpak")
+    assert digest_json(before) != digest_json(after)
+    with pytest.raises(DesktopError, match="not an approved exact definition"):
+        verify_construction({**before, "constructionSha256": digest_json(before)}, target, "flatpak")
+
+
 def test_managed_state_does_not_adopt_a_different_foundation():
     plan = {
         "state": {"managerVersion": 2},
@@ -110,7 +125,7 @@ def test_native_definition_rejects_recomputed_unapproved_inputs(fault):
         verify_construction({**value, "constructionSha256": digest_json(value)}, target, "flatpak")
 
 
-@pytest.mark.parametrize("fault", ["inventory", "proof", "feed", "package"])
+@pytest.mark.parametrize("fault", ["inventory", "escaped-path", "proof", "feed", "package"])
 def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
     metadata = tmp_path / "metadata"
     metadata.mkdir()
@@ -132,7 +147,13 @@ def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
     construction = native_construction(target, "flatpak")
     contract = construction["componentLocks"]["openShimContract"]
     proofs = dict.fromkeys(contract["requiredProofs"], True)
-    inventory = [{"path": "drive_c/ProgramData/chocolatey/" + name, "type": "file", "sha256": sha}
+    inventory = [{"path": path, "type": "directory", "mode": 0o755} for path in (
+        "drive_c", "drive_c/ProgramData", "drive_c/ProgramData/chocolatey", "drive_c/ProgramData/chocolatey/tools", "dosdevices",
+    )]
+    inventory += [{"path": "dosdevices/c:", "type": "symlink", "mode": 0o777, "target": "../drive_c"}]
+    inventory += [{"path": f"{name}.reg", "type": "file", "mode": 0o644, "bytes": 1, "sha256": "a" * 64}
+                  for name in ("system", "user")]
+    inventory += [{"path": "drive_c/ProgramData/chocolatey/" + name, "type": "file", "sha256": sha, "mode": 0o644, "bytes": 1}
                  for name, sha in (("choco.exe", "a" * 64), ("chocolatey.dll", "a" * 64),
                                    ("tools/shimgen.exe", contract["shimgenSha256"]))]
     producer = {"schemaVersion": "cage.desktop-mono-seed/v2", "status": "producer-passed",
@@ -161,6 +182,9 @@ def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
     assert _native_mono_receipt(tmp_path)
     if fault == "inventory":
         inventory.pop()
+    elif fault == "escaped-path":
+        inventory.append({"path": "../outside", "type": "file", "sha256": "a" * 64, "mode": 0o644, "bytes": 1})
+        producer["seedDigest"] = digest_json(inventory)
     elif fault == "proof":
         proofs.pop("wineIdentity")
     elif fault == "package":

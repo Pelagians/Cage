@@ -9,7 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import posixpath
 import re
 import stat
 from typing import Any, cast
@@ -28,6 +29,42 @@ VERIFICATION_SCHEMA_VERSION = "cage.bundle-verification/v0"
 STATUS_SCHEMA_VERSION = "cage.bundle-status/v0"
 STEP_EVIDENCE_SCHEMA_VERSION = "cage.step-evidence/v0"
 PREFIX_MATERIALIZATION_SCHEMA_VERSION = "cage.prefix-materialization/v0"
+
+
+def _valid_foundation_inventory(inventory):
+    fields = {
+        "directory": {"path", "mode", "type"},
+        "file": {"path", "mode", "type", "bytes", "sha256"},
+        "symlink": {"path", "mode", "type", "target"},
+    }
+    members = {}
+    for row in inventory:
+        kind = row["type"]
+        if set(row) != fields.get(kind):
+            return False
+        path = PurePosixPath(row["path"])
+        mode = row["mode"]
+        if (path.is_absolute() or not path.parts or ".." in path.parts or path.as_posix() != row["path"]
+                or "\0" in row["path"] or path in members or type(mode) is not int or not 0 <= mode <= 0o1777):
+            return False
+        if kind == "file":
+            if (type(row["bytes"]) is not int or row["bytes"] < 0
+                    or not re.fullmatch(r"[0-9a-f]{64}", row["sha256"])):
+                return False
+        elif kind == "symlink":
+            target = PurePosixPath(row["target"])
+            resolved = PurePosixPath(posixpath.normpath(path.parent / target))
+            if target.is_absolute() or not row["target"] or "\0" in row["target"] or not resolved.parts or ".." in resolved.parts:
+                return False
+            if path == PurePosixPath("dosdevices/c:") and row["target"] != "../drive_c":
+                return False
+        members[path] = kind
+    if any(path.parent.parts and members.get(path.parent) != "directory" for path in members):
+        return False
+    return all(members.get(PurePosixPath(name)) == kind for name, kind in (
+        ("drive_c", "directory"), ("dosdevices", "directory"), ("dosdevices/c:", "symlink"),
+        ("system.reg", "file"), ("user.reg", "file"),
+    ))
 
 
 def _native_mono_receipt(bundle):
@@ -64,6 +101,7 @@ def _native_mono_receipt(bundle):
         source, requests = validate_requests(recipe)
         feed_record = json.loads(feed.read_bytes())
         if (seed_receipt["seedDigest"] != foundation["seedDigest"]
+                or not _valid_foundation_inventory(seed_receipt["inventory"])
                 or feed_record["schemaVersion"] != "cage.chocolatey-verified-inputs/v1"
                 or feed_record["source"] != source
                 or set(feed_record["packages"]) != {name for name, _, _ in requests}):
