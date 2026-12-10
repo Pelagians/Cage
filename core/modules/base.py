@@ -55,7 +55,7 @@ class ModuleBase:
 
 MODULE_FIELDS: dict[str, set[str]] = {
     "chocolatey": {"type", "defaults", "install", "packages", "packageSource"},
-    "install": {"type", "defaults", "source", "installer", "sha256", "args", "workingDirectory", "environment", "timeout", "expectedExitCodes"},
+    "install": {"type", "defaults", "source", "installer", "sha256", "args", "workingDirectory", "environment", "timeout", "expectedExitCodes", "settleWine"},
     "registry": {"type", "defaults", "file", "changes", "sha256", "view", "user"},
     "extract": {"type", "defaults", "source", "target", "sha256", "maxBytes", "backend"},
     "check": {"type", "defaults", "file", "command"},
@@ -179,6 +179,8 @@ def _validate_common_module_data(module_type: str, data: dict[str, Any], index: 
             raise ModuleError(f"{location}.expectedExitCodes must be a non-empty list of exit codes 0..255")
         if data.get("timeout") and set(codes) & {124, 137}:
             raise ModuleError(f"{location}.expectedExitCodes cannot accept timeout exit codes 124 or 137")
+        if "settleWine" in data and type(data["settleWine"]) is not bool:
+            raise ModuleError(f"{location}.settleWine must be a boolean")
     elif module_type == "iso":
         import re
         action = data.get("action", "mount")
@@ -400,7 +402,7 @@ def parse_module(data: dict[str, Any], index: int = 0) -> ModuleBase:
             sha256=merged_data.get("sha256"), args=merged_data.get("args"),
             working_directory=merged_data.get("workingDirectory"),
             environment=merged_data.get("environment"), timeout=merged_data.get("timeout"),
-            expected_exit_codes=merged_data.get("expectedExitCodes"))
+            expected_exit_codes=merged_data.get("expectedExitCodes"), settle_wine=merged_data.get("settleWine"))
         module.mechanism()
         return module
     elif module_type == "registry":

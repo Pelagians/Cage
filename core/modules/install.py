@@ -23,13 +23,14 @@ class InstallModule(ModuleBase):
     environment: dict[str, str] | None = None
     timeout: int | None = None
     expected_exit_codes: list[int] | None = None
+    settle_wine: bool | None = None
 
     def to_dict(self) -> dict[str, object]:
         values: dict[str, object] = {"type": self.type, "source": self.source or ""}
         for key, value in (("installer", self.installer), ("sha256", self.sha256),
                            ("args", self.args), ("workingDirectory", self.working_directory),
                            ("environment", self.environment), ("timeout", self.timeout),
-                           ("expectedExitCodes", self.expected_exit_codes)):
+                           ("expectedExitCodes", self.expected_exit_codes), ("settleWine", self.settle_wine)):
             if value is not None:
                 values[key] = value
         return values
@@ -77,6 +78,8 @@ class InstallModule(ModuleBase):
             if drive == "C":
                 raise ModuleError("install.sha256 for a prefix path is unsupported; use a verified workspace input")
             commands.insert(0, f"echo {shlex.quote(self.sha256.lower() + '  ' + container_source_path(source))} | sha256sum -c -")
+        if self.settle_wine:
+            commands.append("timeout --kill-after=5s 60s wineserver -w")
         return [BuildStep(commands=commands, description=f"Install {mechanism.upper()}: {self.source}",
                           kind=f"install-{mechanism}", environment=self.environment or {},
                           working_dir=self.working_directory, timeout=self.timeout,

@@ -95,6 +95,13 @@ def cmd_plan(args):
 
     construction = select(manifest, force=getattr(args, "local_foundation", False),
                           mono=getattr(args, "mono_foundation", False))
+    if getattr(args, "ordered_history", False):
+        from builder.compatibility_history import plan_history
+
+        image = construction["target"]["image"] if construction else resolve_manifest_runtime(manifest).oci_image
+        result = plan_history(manifest, image, construction, args.workspace)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
     if construction:
         print(json.dumps({"manifest": manifest.name, "version": manifest.version,
                           "foundationConstruction": construction, "applicationBuild": "after foundation verification"},
@@ -912,6 +919,8 @@ def build_parser():
     p.add_argument("manifest")
     p.add_argument("--local-foundation", action="store_true", help="Plan local construction for the legacy Wine 11.0 default")
     p.add_argument("--mono-foundation", action="store_true", help="Plan the local Wine Mono Chocolatey foundation")
+    p.add_argument("--ordered-history", action="store_true", help="Report ordered OCI construction identities without creating cache entries")
+    p.add_argument("--workspace", help="Workspace root for ordered history input verification (default: cwd)")
     p.set_defaults(func=cmd_plan)
 
     p = sub.add_parser("prefix", help="Inspect a Wine prefix's Windows filesystem")
