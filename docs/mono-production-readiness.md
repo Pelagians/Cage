@@ -130,6 +130,18 @@ Prior proofs are retained and checked independently. Historical-index
 maintenance is an explicit manual option, never a fallback. Experimental
 still requires its explicit dispatch input.
 
+The December 10 registry replay found that Development and Soda had
+since been promoted to new exact manifest/config pairs:
+
+| Family | Current manifest | Current config | Maintenance result |
+| --- | --- | --- | --- |
+| Development | `ac3b442dd8e73e1356448f9b3f80098cc9e1962aeb8e9ab27db719e1feed550a` | `d5e57710af2e53731525672edc1755414ea1429ac1cfc1af20c4d66505a62244` | Blocked: no reviewed exact Mono definition |
+| Soda | `443ac5192d4911ff675d3fbcd3cde67b24fedc61d22cc1ace698b8fbc0072570` | `0a0208f9dafd071230c47cd82be66ac8fdc68916c397248994b2131331328715` | Blocked: no reviewed exact Mono definition |
+
+Stable, Staging and explicitly enabled Experimental still matched. The
+prior Development and Soda qualification applies to the exact digests
+in the original inventory above.
+
 The installed qualification job uses rootless Podman and
 requires private X11 tools inside the exact carrier. A successful
 admission probe shows capacity and access for the worker; its first
