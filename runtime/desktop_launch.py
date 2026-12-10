@@ -543,7 +543,8 @@ def validate_runtime_update(previous_plan, plan, *, repair=False):
                 or plan['desktop']['id'] != previous_plan['desktop']['id']
                 or plan.get('application', {}).get('name') != previous_plan.get('application', {}).get('name')
                 or plan.get('capabilities', {}).get('contractDigest') != previous_plan.get('capabilities', {}).get('contractDigest')
-                or not foundation.get('construction')
+                or foundation.get('construction', {}).get('schemaVersion') != 'cage.desktop-mono-construction/v2'
+                or foundation['construction'].get('format') != plan['format']
                 or foundation['construction'] != old_foundation.get('construction')
                 or not foundation.get('producerReceiptSha256')
                 or foundation['producerReceiptSha256'] != old_foundation.get('producerReceiptSha256')
@@ -782,7 +783,8 @@ def prepare_generation(seed, inventory, root, identity, plan, action):
     native_v2 = identity.get('schemaVersion') == 'cage.desktop-state/v2'
     if native_v2 and (action not in {'launch', 'update'}
                       or current['identity'] != identity and (
-                          action != 'update' or not plan.get('foundation')
+                          action != 'update'
+                          or plan.get('foundation', {}).get('construction', {}).get('schemaVersion') != 'cage.desktop-mono-construction/v2'
                           or (policy or {}).get('nativeFoundationUpdateFrom') != current['identity']
                           or current['identity'].get('runtimeDigest') != identity['runtimeDigest'])):
         raise DesktopError('v2 state-affecting transition is unqualified; all prefixes and recovery generations retained')

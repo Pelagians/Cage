@@ -22,9 +22,10 @@ Install Ubuntu security updates and host tools: `apparmor-utils`,
 `bubblewrap`, `flatpak`, `ostree`, `libseccomp2`, `squashfs-tools`, `7zip`,
 `xauth`, and `python3-venv`. Check the actual `unsquashfs -version` is
 at least 4.6.1 (use a trusted patched build if the guest's package is
-older) and `7zz` is present. For separately scoped native FUSE checks,
-require a working guest `/dev/fuse`, the package runtime's supported FUSE
-userspace (`libfuse2t64` where needed), and the normal user mount helper.
+older) and `7zz` is present. For managed FUSE install `squashfuse`
+and `fuse3` and require an accessible guest `/dev/fuse`. Confirm that
+the host SquashFS tool uses libfuse3 (including `auto_unmount`);
+the managed path does not need the AppImage runtime's libfuse.
 For Wayland observation add Weston and use its dedicated socket.
 
 ### Admission and isolated inputs

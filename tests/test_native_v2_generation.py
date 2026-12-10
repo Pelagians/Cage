@@ -22,7 +22,8 @@ def make_generation(base, version):
     plan = {'format': 'appimage', 'state': {'managerVersion': 2}, 'target': {'graphics': 'x11'},
             'application': {'name': 'demo', 'version': version}, 'seedDigest': digest_json(inventory),
             'capabilities': {'contractDigest': 'c' * 64},
-            'foundation': {'construction': {'constructionSha256': 'a' * 64},
+            'foundation': {'construction': {'schemaVersion': 'cage.desktop-mono-construction/v2',
+                                            'format': 'appimage', 'constructionSha256': 'a' * 64},
                            'producerReceiptSha256': 'b' * 64},
             'launch': {'entrypoint': 'C:/App/tool.exe'},
             'desktop': {'id': 'com.example.App', 'updates': {
