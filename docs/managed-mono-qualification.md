@@ -1,0 +1,118 @@
+# Private managed Mono qualification
+
+Run these checks in a disposable **x86_64 Ubuntu 24.04 VM** with its own
+Ubuntu kernel and a regular graphical-session user. Use a separate guest
+from the hosted OCI worker so the desktop launch has no Podman, Docker or
+construction SDK installed. Suggested guest capacity: 4 vCPUs, 12 GiB RAM
+and 40 GiB exclusive free storage for packages, the Flatpak runtime, two
+writable instances, and retained recovery fixtures. Take a powered-off
+snapshot before introducing private inputs. A conventional Ubuntu container
+does not provide the required host AppArmor or FUSE behavior.
+
+An owner must approve the guest, kernel/device access and private transfer
+of the installed Cage wheel, dependency wheelhouse, exact archives and their
+adjacent export receipts. Transfer using an approved private channel or
+read-only guest media. No private inputs belong in GitHub Actions artifacts.
+Use `python3 -m venv`, then install Cage with `pip --no-index --find-links`
+from the transferred wheelhouse. Run the harness with that Python, from
+outside the checkout. Do not expose the guest to an untrusted network or
+share the host desktop's state directories.
+
+Install Ubuntu security updates and host tools: `apparmor-utils`,
+`bubblewrap`, `flatpak`, `ostree`, `libseccomp2`, `squashfs-tools`, `7zip`,
+`xauth`, and `python3-venv`. Check the actual `unsquashfs -version` is
+at least 4.6.1 (use a trusted patched build if the guest's package is
+older) and `7zz` is present. For separately scoped native FUSE checks,
+require a working guest `/dev/fuse`, the package runtime's supported FUSE
+userspace (`libfuse2t64` where needed), and the normal user mount helper.
+For Wayland observation add Weston and use its dedicated socket.
+
+### Admission and isolated inputs
+
+```sh
+test "$(uname -m)" = x86_64
+test "$(cat /sys/module/apparmor/parameters/enabled)" = Y
+test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+test "$(id -u)" -ne 0
+aa-status
+unsquashfs -version
+```
+
+If the guest policy does not already authorize the reviewed Bubblewrap tool,
+the administrator can install a root-owned dedicated copy of `/usr/bin/bwrap`
+and render `packaging/apparmor/cage-v1-userns.profile.in` for its absolute
+path. Load that specific profile with `sudo apparmor_parser -r` and put the
+qualified tool's directory first on the consumer user's `PATH`. Confirm that
+it can execute `bwrap --unshare-user --unshare-net --ro-bind / / /usr/bin/true`.
+Keep all global restrictions in effect. Do not replace an overlapping system
+profile or change the live host. Record the kernel, package/tool versions,
+profile, namespace policy and display socket with the evidence.
+
+Use a new user Flatpak installation via `FLATPAK_USER_DIR`, with only the
+signed exact Freedesktop runtime present. An owner can prepare it from the
+approved signed Flathub remote or a privately transferred signed repository.
+Use `flatpak update --user --commit=<platformCommit> <runtime-ref>` if needed;
+check that `flatpak info --user --show-commit <runtime-ref>` equals the pinned
+receipt. Do not install the Wine base or SDK in the consumer store. Use the
+real guest session `DISPLAY` and an absolute regular `XAUTHORITY` for X11.
+
+### Run the retained X11 archives
+
+These are the retained archive and receipt SHA-256 pairs. A different pair
+needs its own reviewed identity and evidence.
+
+| Format | Archive | Export receipt |
+| --- | --- | --- |
+| Flatpak | `c98f9dcf6720d581ff31e1bdcc481a08aafe333772bca5fb2206e920156bf80c` | `132c1ccd8261d4e214a178ac22203541753b5fc885473faed73d20731a078875` |
+| AppImage | `00016e8380f24938ae9ea5dcc3d3303f14038a3bae21fee64e5eb9e28301cbb1` | `aeba9a2ae15c56954ea952ba7498741b5071e743725130ccef1d91cabf33cda3` |
+
+```sh
+umask 077
+# Set ARCHIVE, RECEIPT, ARCHIVE_SHA and RECEIPT_SHA for one table row.
+# For Flatpak only, append --flatpak-store "$FLATPAK_USER_DIR".
+timeout --kill-after=30s 45m "$CAGE_VENV/bin/python" "$SOURCE/scripts/qualify-managed-mono.py" \
+  "$ARCHIVE" "$RECEIPT" --sha256 "$ARCHIVE_SHA" --receipt-sha256 "$RECEIPT_SHA" \
+  --work "$EVIDENCE/new-managed-attempt" >"$EVIDENCE/managed-attempt.log" 2>&1
+```
+
+`--check-inputs` performs only the receipt/byte checks and is safe on a
+non-qualifying host. The real mode checks AppArmor first, uses the production
+managed adapter and guards, and tests the bundled 7-Zip, local jq fixture,
+CMake/Ninja and Notepad++ runner in two isolated homes. A successful result
+records the effective policy, generation and output receipts, verifies the
+installed payload and checks AppImage tamper refusal. The network observation
+in this script is an effective capability/policy check; use the existing
+active network-denial probe in `scripts/test-capability-runtimes.py` with a
+separately reviewed Mono test fixture for an application-level denial result.
+Public Chocolatey jq is separate evidence. Retain logs and the entire attempt
+on failure; use a fresh work directory and Flatpak store for a corrected run.
+
+### Separate gates
+
+- **AppImage FUSE:** the production Cage managed AppImage path intentionally
+  extracts with the trusted host tool and then runs in Bubblewrap. There is
+  no managed FUSE adapter. An explicit standalone `.AppImage` invocation is
+  a different native path. Test it separately in a disposable guest: unset
+  `APPIMAGE_EXTRACT_AND_RUN`, capture `/proc/<pid>/mountinfo` for the
+  AppImage's live FUSE mount, run the same receipts, and check teardown and
+  normal exit. A fallback/extraction result does not count for FUSE, and
+  neither standalone result counts as managed launch.
+- **Positive lifecycle:** Cage currently refuses a V2 transition that
+  changes its state identity. The retained exact V2 pair contains no
+  qualified compatible version pair per format. Prepare two separately
+  verified, signed local releases and an explicitly reviewed V2 state
+  transition before attempting the normal `cage release install`, `run`,
+  `update`, `rollback`, and `recover` flow in a disposable ledger. Capture
+  each artifact/commit, active/previous generation, document and settings
+  hashes and application exit. Interrupt a trial without discarding its
+  generation; prove recovery via the normal CLI and test an incompatible
+  seed separately. The existing refusal is a negative control.
+- **Wayland:** build separately with each native `*-wayland` target and
+  its own verified foundation receipt. Run without `DISPLAY`, `XAUTHORITY`,
+  or an X11 socket grant; set the reviewed `WAYLAND_DISPLAY` on an owned
+  private runtime directory. Use the compositor-side observer pattern in
+  `scripts/test-capability-runtimes.py` (`WAYLAND_DEBUG=server`); require
+  Notepad++'s own surface and buffer activity and stable document bytes on
+  relaunch. A reviewed diagnostic export must independently log
+  `winewayland.drv` and the absence of `winex11.drv`; keep those results tied
+  to that Wayland archive. Keep the X11 exact archives as separate controls.
