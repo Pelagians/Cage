@@ -132,7 +132,21 @@ def cmd_foundations(args):
     else:
         from foundations.cfw.qualification import construction_index
 
-    print(json.dumps(construction_index(include_experimental=args.include_experimental), indent=2, sort_keys=True))
+    index = construction_index(include_experimental=args.include_experimental)
+    if args.exact_image:
+        if not args.mono_foundation:
+            raise ManifestError("--exact-image currently requires --mono-foundation")
+        from foundations.mono.producer import plan
+        from foundations.runner_contracts import promoted_definitions
+
+        matches = [row for row in index["foundations"] if row["target"]["image"] == args.exact_image]
+        matches += [plan(row) for row in promoted_definitions()
+                    if row["target"]["image"] == args.exact_image
+                    and (args.include_experimental or row["target"]["family"] != "soda-experimental")]
+        if len(matches) != 1:
+            raise ManifestError("no unique reviewed Mono definition for the exact image")
+        index["foundations"] = matches
+    print(json.dumps(index, indent=2, sort_keys=True))
     return 0
 
 
@@ -929,6 +943,7 @@ def build_parser():
     p = sub.add_parser("foundations", help="List exact local CFW construction definitions offline")
     p.add_argument("--mono-foundation", action="store_true", help="List local Wine Mono candidates instead")
     p.add_argument("--include-experimental", action="store_true", help="Include the Soda Experimental definition")
+    p.add_argument("--exact-image", help="Select one reviewed Mono carrier by its immutable OCI reference")
     p.set_defaults(func=cmd_foundations)
 
     # build
