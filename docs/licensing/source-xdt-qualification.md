@@ -31,9 +31,10 @@ to verify the references and distinguish the historical vendor baseline.
 The native probe uses `scripts/qualify-source-xdt-native.sh` outside the
 application builder, on an isolated exact Flatpak SDK checkout and
 private display. Supply the existing pinned native export receipt, the
-offline `build-identity.json`, the private producer stage (provision,
-fixture, open shim probes, source CLI, notices, exact dependencies) and
-the four hashed test packages. Its `cold` path provisions a fresh prefix.
+offline `build-identity.json`, the private producer stage (open shim
+probes, source CLI, notices, exact dependencies) and the four hashed test
+packages. The script derives provisioning and qualification commands from
+the shared source. Its `cold` path provisions a fresh prefix.
 `resume` reuses that exact provisioned prefix with a new probe clone;
 `packages` reuses successful producer probes and runs only the transform
 cases. Preserve original logs and do not mix evidence from these stages.

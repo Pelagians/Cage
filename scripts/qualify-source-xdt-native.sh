@@ -6,10 +6,10 @@ stage="$1" store="$2" context="$3" receipt="$4" build="$5"
 mode="${6:-cold}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export FLATPAK_USER_DIR="$store"
-test -n "${DISPLAY:-}" && test -n "${XAUTHORITY:-}"
 case "$mode" in
     cold|resume) test ! -e "$stage/qualification" && test ! -e "$stage/proofs" ;;
     packages) test -s "$stage/proofs.json" && test -d "$stage/qualification/drive_c" ;;
+    inputs) ;;
     *) exit 2 ;;
 esac
 test -s "$stage/shim-build/probe32.exe" && test -s "$stage/shim-build/probe64.exe"
@@ -22,27 +22,66 @@ HASHES
 )
 sha256sum "$receipt" "$build" "$0"
 
-python3 - "$stage" "$receipt" "$build" "$here/source-xdt-chain-lock.json" <<'PY'
+python3 - "$stage" "$receipt" "$build" "$here/source-xdt-chain-lock.json" "$here/../foundations/mono" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
-stage, receipt, build, lock = map(Path, sys.argv[1:])
+stage, receipt, build, lock, mono = map(Path, sys.argv[1:])
 def digest(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+def require(condition, reason):
+    if not condition:
+        raise SystemExit(reason)
+def stage_script(name, data):
+    path = stage / name
+    if path.exists():
+        require(path.is_file() and not path.is_symlink() and path.read_bytes() == data,
+                f"existing stage script changed: {name}")
+    else:
+        with path.open('xb') as out:
+            out.write(data)
 plan = json.loads(receipt.read_bytes())['plan']
 build = json.loads(build.read_bytes())
-assert build['dependencyLockSha256'] == digest(lock)
-assert plan['target']['architecture'] == 'x86_64' and plan['target']['graphics'] == 'x11'
+require(build['dependencyLockSha256'] == digest(lock), "source chain lock changed")
+require(plan['target']['architecture'] == 'x86_64' and plan['target']['graphics'] == 'x11',
+        "requires the reviewed native x86_64 X11 receipt")
+dependencies = plan['foundation']['construction']['dependencies']
+for key in ('chocolatey', 'mono', 'powershell', 'synchro32', 'synchro64'):
+    spec = dependencies[key]
+    filename = spec['filename']
+    require(Path(filename).name == filename and digest(stage / 'dependencies' / filename) == spec['sha256'],
+            f"native provisioning dependency changed: {key}")
 for filename, expected in build['assemblies'].items():
-    assert digest(stage / 'cli' / filename) == expected
+    require(Path(filename).name == filename and digest(stage / 'cli' / filename) == expected,
+            f"rebuilt assembly changed: {filename}")
 locked = json.loads(lock.read_bytes())
-assert digest(stage / 'cli/Microsoft.Web.XmlTransform.dll') == locked['xdtAssemblySha256']
-assert digest(stage / 'cli/tools/shimgen.exe') == locked['openShimSha256']
+require(digest(stage / 'cli/Microsoft.Web.XmlTransform.dll') == locked['xdtAssemblySha256'], "source XDT changed")
+require(digest(stage / 'cli/tools/shimgen.exe') == locked['openShimSha256'], "open shim changed")
+for name in ('provision.sh', 'fixture.py'):
+    stage_script(name, (mono / name).read_bytes())
+qualify = (mono / 'qualify.sh').read_text()
+version = 'version=2.7.4-cage-scoop'
+display = 'xset q > /work/proofs/display.log'
+require(qualify.count(version) == qualify.count(display) == 1, "unexpected shared qualification script")
+stage_script('qualify-native-source-xdt.sh', qualify.replace(version, 'version=2.7.4-cage-source-xdt').replace(
+    display, """python3 - <<'X11' > /work/proofs/display.log
+import ctypes
+x11 = ctypes.CDLL('libX11.so.6')
+x11.XOpenDisplay.restype = ctypes.c_void_p
+assert x11.XOpenDisplay(None), 'private X11 display unavailable'
+print('private X11 connected')
+X11""").encode())
 PY
+if [[ "$mode" == inputs ]]; then
+    printf 'Pinned staging inputs verified; no execution credit\n'
+    exit 0
+fi
+test -n "${DISPLAY:-}" && test -n "${XAUTHORITY:-}"
 
+commits="$(jq -er '.plan.foundation.construction.targetCommits | select(length == 3) | to_entries[] | [.key,.value] | @tsv' "$receipt")"
 while IFS=$'\t' read -r ref commit; do
     [[ "$(flatpak info --user --show-commit "$ref")" == "$commit" ]]
-done < <(jq -er '.plan.foundation.construction.targetCommits | to_entries[] | [.key,.value] | @tsv' "$receipt")
+done <<< "$commits"
 
 sandbox=(flatpak build --readonly --die-with-parent --unshare=network --share=ipc --socket=x11
     --env=PATH=/app/bin:/usr/bin --env=HOME=/work/home
