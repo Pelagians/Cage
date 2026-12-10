@@ -81,6 +81,9 @@ def _appimage_metadata(release, appdir):
         raise r.ReleaseError('imported AppImage plan differs from signed release')
     if digest_json(r.parse(r.small(metadata/'manifest.cage.json'))) != entry['recipeDigest']:
         raise r.ReleaseError('imported recipe differs from signed release')
+    launcher = r.regular(appdir/'usr/libexec/desktop_launch.py')
+    if r.hash_file(launcher) != entry['plan']['state']['launcherSha256']:
+        raise r.ReleaseError('AppImage desktop launcher differs from signed release')
     closure = r.parse(r.small(metadata/'native-dependencies.json'))
     private = r.parse(r.small(appdir/'usr/libexec/private-runtime.json'))
     if (private != closure['privateRuntime'] or digest_json({'privateRuntime':private,'libraries':closure['libraries']}) != entry['plan']['runtimeClosureDigest']):

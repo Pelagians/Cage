@@ -1,9 +1,11 @@
+import json
 from pathlib import Path
 
 import pytest
 
 from artifact import managed_launch
 from artifact.releases import ReleaseError
+from runtime.desktop_launch import digest_json
 
 
 def test_fuse_mount_snapshot_checks_mountpoint_source_and_owner(tmp_path):
@@ -41,3 +43,18 @@ def test_modified_appimage_refused_before_starting_daemon(monkeypatch, tmp_path)
     with pytest.raises(ReleaseError, match='package changed'):
         with managed_launch.mount_appimage(release):
             pytest.fail('modified AppImage should have been refused')
+
+
+def test_modified_desktop_launcher_refused_even_with_unchanged_embedded_plan(tmp_path):
+    app = 'com.example.App'
+    recipe = {'name': 'signed'}
+    plan = {'desktop': {'id': app}, 'state': {'launcherSha256': 'a' * 64}}
+    metadata = tmp_path / 'usr/share/cage' / app
+    metadata.mkdir(parents=True)
+    (metadata / 'desktop.json').write_text(json.dumps(plan))
+    (metadata / 'manifest.cage.json').write_text(json.dumps(recipe))
+    launcher = tmp_path / 'usr/libexec/desktop_launch.py'
+    launcher.parent.mkdir()
+    launcher.write_text('modified')
+    with pytest.raises(ReleaseError, match='launcher differs'):
+        managed_launch._appimage_metadata({'entry': {'plan': plan, 'recipeDigest': digest_json(recipe)}}, tmp_path)
