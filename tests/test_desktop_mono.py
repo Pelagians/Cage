@@ -9,6 +9,7 @@ import pytest
 from artifact.desktop import desktop_target, validate_desktop_recipe
 from artifact.inspection import _native_mono_receipt
 from builder.desktop_mono import native_plan, render, stage_feed
+from cage.cli import main
 from core.manifest import Manifest
 from foundations.desktop_mono import native_construction, verify_construction
 from runtime.desktop_launch import DesktopError, digest_json, plan_identity
@@ -64,6 +65,24 @@ def test_foundation_identity_distinguishes_export_formats():
     assert digest_json(flatpak) != digest_json(appimage)
     with pytest.raises(DesktopError, match="pinned x86_64"):
         native_construction({**target, "sdkCommit": "x"}, "flatpak")
+
+
+def test_native_mono_dry_run_reports_the_exact_format_and_graphics_key(tmp_path, capsys):
+    raw = desktop_mono_recipe()
+    raw["runtime"]["wineGraphics"] = "wayland"
+    raw["permissions"]["requests"] = [{
+        "id": "display", "kind": "display", "backend": "wayland", "reason": "Test Wayland", "required": True,
+    }]
+    manifest = tmp_path / "wayland.json"
+    manifest.write_text(json.dumps(raw))
+    for format in ("flatpak", "appimage"):
+        assert main(["build", str(manifest), "--target", format, "--mono-foundation",
+                     "--verified-chocolatey-inputs", "--foundation-offline", "--dry-run"]) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["target"]["graphics"] == "wayland"
+        assert result["foundation"] == {
+            "format": format, "constructionSha256": digest_json(native_construction(result["target"], format)),
+        }
 
 
 def test_reviewed_lock_change_selects_a_new_key(monkeypatch):

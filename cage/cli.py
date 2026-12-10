@@ -267,6 +267,14 @@ def cmd_build(args):
             from builder.desktop_mono import native_plan
             result = {"schemaVersion": "cage.desktop-build-plan/v0", "target": target,
                       "phases": native_plan(manifest) if mono else build_plan(manifest), "dryRun": True}
+            if mono:
+                from foundations.desktop_mono import native_construction
+                from runtime.desktop_launch import digest_json
+
+                result["foundation"] = {
+                    "format": args.target,
+                    "constructionSha256": digest_json(native_construction(target, args.target)),
+                }
         else:
             result = build_flatpak_bundle(manifest, Path(args.output),
                         workspace=Path(args.workspace or Path.cwd()), store=args.flatpak_store,
