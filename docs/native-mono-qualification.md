@@ -117,10 +117,24 @@ passed archive import and OSTree integrity but failed exact seed verification:
 Flatpak export now stages an inventory with Flatpak's serialized modes
 and records its distinct seed digest alongside the source bundle seed digest.
 
+The replacement Flatpak (`c98f9dcf6720d581ff31e1bdcc481a08aafe333772bca5fb2206e920156bf80c`,
+483,844,432 bytes) passed independent archive import, embedded plan and
+manifest verification, and OSTree integrity and checkout checks at commit
+`a1cb8136d176cd831529c52ce0aaecfa2a5981b082764d9466ec95d13612c43c`.
+All 15,307 checkout entries matched the serialized inventory
+`c328cbe7071d282968a89fc0e75ccabfd790be0fe064a2c1ab16c7ed6491a6b8`,
+derived from the source bundle seed
+`9bbb96c2833077de5b35d155fcc9857848cb23ff2a34c4b2ee12cd90d71b5776`.
+Native permission metadata was byte-identical to the first export.
+The first corrected staging attempt hit a 480-second archive bundling
+timeout; the longer retry completed from a separate export context.
+
 Separate local state-manager controls using each verified application seed
 materialized writable state, reopened the same state, retained a simulated
 incomplete candidate and refused a mismatched foundation transition and
 unqualified rollback. They independently reverified the unchanged seed.
+The replacement Flatpak's exact checkout also passed separate writable-state
+reuse, candidate retention, and fail-closed update and rollback controls.
 These controls did not deploy or launch a managed consumer. Compatible
 managed application updates, rollback, and Mono-specific Wayland launch
 are still unqualified on this host.
