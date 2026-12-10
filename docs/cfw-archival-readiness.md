@@ -23,6 +23,13 @@ and the public CFW lanes are still active dependencies. Verify downstream
 users outside this repository with maintainers; code search cannot prove
 that there are none.
 
+The v1.0.7 release metadata still lists all three pinned assets. Its
+manifest digest matches Cage's `75d2e244…` pin; the metadata reports
+prefix SHA-256 `af3b92812b918dff8a3dfa1c0134b1a8b73cb5fa04bd60cf62b5f0affd89577a`
+and 962,050,186 bytes. Releases v1.0.1 through v1.0.6 also remain listed.
+These are availability observations from the release API, not a current
+redownload or an authorization to mirror the archives.
+
 ## Ordinary CI and future recipe defaults
 
 Follow the [private worker runbook](mono-worker-runbook.md). First pass
