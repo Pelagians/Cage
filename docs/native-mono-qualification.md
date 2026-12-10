@@ -139,6 +139,12 @@ These controls did not deploy or launch a managed consumer. Compatible
 managed application updates, rollback, and Mono-specific Wayland launch
 are still unqualified on this host.
 
+The [managed qualification runbook](managed-mono-qualification.md) gives
+the host and exact archive inputs required to exercise the real consumer.
+The native implementation remains an explicit experimental selection;
+source review can proceed independently of OCI maintenance and XDT.
+Production promotion requires separate managed results.
+
 ## Retained V1 qualification
 
 The pinned runtime passed the native producer probes for PE32 and AMD64
