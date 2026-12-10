@@ -15,6 +15,7 @@ on:
       - 'scripts/check-mono-worker.sh'
       - 'scripts/audit-promoted-mono.py'
       - 'scripts/mono-maintenance-selection.py'
+      - 'scripts/prepare-mono-maintenance-cache.py'
       - 'scripts/qualify-ordinary-mono.py'
       - '.github/workflows/mono-foundations.yml'
   schedule:
@@ -47,7 +48,7 @@ concurrency:
 jobs:
   qualify:
     # The private worker is opt-in, and never runs pull request code.
-    if: github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main' && vars.CAGE_MONO_QUALIFICATION_ENABLED == 'true'
+    if: github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main' && vars.CAGE_MONO_QUALIFICATION_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' || vars.CAGE_MONO_QUALIFICATION_AUTOMATIC == 'true')
     runs-on:
       group: cage-mono-qualification
       labels: [self-hosted, linux, x64]
@@ -111,6 +112,12 @@ jobs:
           digest="$(jq -er .constructionSha256 "$scratch/maintenance-selection.json")"
           export CAGE_MAINTENANCE_IMAGE="$(jq -er .image "$scratch/maintenance-selection.json")"
           export CAGE_MAINTENANCE_CLI="$scratch/venv/bin/cage"
+          qualification_options=()
+          if [[ "$INCLUDE_EXPERIMENTAL" == true ]]; then qualification_options+=(--include-experimental); fi
+          "$CAGE_MAINTENANCE_CLI" foundations --mono-foundation --exact-image "$CAGE_MAINTENANCE_IMAGE" \
+            "${qualification_options[@]}" > "$scratch/construction.json"
+          python3 "$GITHUB_WORKSPACE/scripts/prepare-mono-maintenance-cache.py" \
+            "$scratch/construction.json" "$STATE/cache" "$digest" > "$scratch/cache-preflight.json"
           mkdir "$scratch/bin"
           # The existing hash-bound workload harness asks for `foundations`
           # without a pin. Scope this adapter to this one private invocation.
@@ -129,6 +136,7 @@ jobs:
             export CAGE_MONO_PREVIOUS_PROOF="$selected"
           fi
           attempt="$STATE/proofs/$FAMILY/$digest.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          [[ ! -e "$attempt" && ! -L "$attempt" ]] || { echo 'Qualification attempt already exists; retained' >&2; exit 1; }
           {
             date -u +%FT%TZ
             df -B1 "$STATE" "$graph" "$RUNNER_TEMP" /dev/shm
@@ -136,11 +144,15 @@ jobs:
             nproc
             podman info --format '{{.Store.GraphDriverName}} {{.Host.OCIRuntime.Name}}'
           } > "$scratch/worker-capacity.txt"
+          qualification_exit=0
           bash "$GITHUB_WORKSPACE/foundations/mono/qualify-apps.sh" \
-            "$FAMILY" "$attempt" "$STATE/cache" "$STATE/vendor"
+            "$FAMILY" "$attempt" "$STATE/cache" "$STATE/vendor" || qualification_exit=$?
           sha256sum "$scratch"/wheel/cage-*.whl > "$attempt/installed-wheel.sha256"
           cp "$scratch/worker-capacity.txt" "$attempt/"
           cp "$scratch/maintenance-selection.json" "$attempt/"
+          cp "$scratch/cache-preflight.json" "$attempt/"
+          printf '%s\n' "$qualification_exit" > "$attempt/workload-exit.txt"
+          if (( qualification_exit != 0 )); then exit "$qualification_exit"; fi
           if python3 -m foundations.mono.qualification_receipts check "$attempt" "$FAMILY" "$digest"; then
             bash "$lifecycle" "$attempt"
             bash "$lifecycle" "$attempt" check

@@ -1,6 +1,6 @@
 # Mono production qualification readiness
 
-Baseline: Cage `dc512f3` includes the #38 distribution-readiness record, native
+Baseline: Cage `23231de` includes #37 and the #38 distribution-readiness record, native
 x86_64 Wayland integration and the #36 ARM desktop follow-through. CFW
 `20ca3d27e4ac7f0bb033492acd49ee3127ec0c3c` retains the native construction
 and publication holds. Neither plain carrier promotion nor historical
@@ -130,23 +130,55 @@ Prior proofs are retained and checked independently. Historical-index
 maintenance is an explicit manual option, never a fallback. Experimental
 still requires its explicit dispatch input.
 
+The [private worker runbook](mono-worker-runbook.md) separates the first
+authorized manual dispatch from automatic scheduling. It covers provisioning,
+capacity, exact private inputs and recovery with the existing admission check.
+
 The December 10 registry replay found that Development and Soda had
 since been promoted to new exact manifest/config pairs:
 
 | Family | Current manifest | Current config | Maintenance result |
 | --- | --- | --- | --- |
-| Development | `ac3b442dd8e73e1356448f9b3f80098cc9e1962aeb8e9ab27db719e1feed550a` | `d5e57710af2e53731525672edc1755414ea1429ac1cfc1af20c4d66505a62244` | Blocked: no reviewed exact Mono definition |
-| Soda | `443ac5192d4911ff675d3fbcd3cde67b24fedc61d22cc1ace698b8fbc0072570` | `0a0208f9dafd071230c47cd82be66ac8fdc68916c397248994b2131331328715` | Blocked: no reviewed exact Mono definition |
+| Development | `ac3b442dd8e73e1356448f9b3f80098cc9e1962aeb8e9ab27db719e1feed550a` | `d5e57710af2e53731525672edc1755414ea1429ac1cfc1af20c4d66505a62244` | Exact candidate `bfd6a5a80a2b31732d20f9fd67242a292e7058b4784386de02e583e9fd30363f`; requires private proof |
+| Soda | `443ac5192d4911ff675d3fbcd3cde67b24fedc61d22cc1ace698b8fbc0072570` | `0a0208f9dafd071230c47cd82be66ac8fdc68916c397248994b2131331328715` | Exact candidate `a007aec0080c42b49060ea9132779555116cda6cbee088d9113c7eab10cf95b2`; requires private proof |
 
 Stable, Staging and explicitly enabled Experimental still matched. The
-prior Development and Soda qualification applies to the exact digests
-in the original inventory above.
+first replay blocked both new digests. Subsequent read-only observation of
+the exact rootless carriers established the same split-Unix loader
+inventories (`b4ebc761d200c325e828ccc5decd0ebfd4f44374d9b2760560cb4b8b1433197a`
+for Development, `ccf99a5193754ac36dff0349fe7af18e8e84acf33fa826ce6417381aed1772a4`
+for Soda) and the same pinned Development Wine Mono 11.3.0 carrier addon.
+Soda retains the standalone MSI contract. Installed-wheel selection now
+matches both new candidates. The prior qualification remains scoped to
+the digests in the original inventory above.
 
 The installed qualification job uses rootless Podman and
 requires private X11 tools inside the exact carrier. A successful
 admission probe shows capacity and access for the worker; its first
 approved manual dispatch must still produce the full producer, app and
 lifecycle receipts before enabling unattended maintenance.
+
+### Rolling carrier lifecycle
+
+1. Discovery records the upstream tag/source. Plain carrier qualification
+   and promotion proceed independently of Mono.
+2. The read-only audit compares the currently promoted immutable manifest
+   and config against reviewed definitions. An unmatched carrier blocks only
+   its Mono maintenance. Existing consumers stay on their exact binding.
+3. Review a new exact definition after observing its loader/PE inventory,
+   session and source revision. Reuse the provisioning contract only when
+   the carrier still satisfies its platform, prefix, loader mode, PE32/AMD64
+   and Mono payload method/version/hash assumptions. An addon change, ABI
+   change, missing architecture, different session or changed inputs needs
+   an explicit contract review.
+4. Qualify only the affected key in a private cold build and both
+   application/lifecycle lanes. A local pass makes it a locally qualified
+   candidate. The separately protected installed-wheel run supplies hosted
+   qualification; equal immutable inputs reuse verified receipts.
+5. A production compatibility binding requires separate owner approval.
+   Preserve old definitions, receipts and recovery generations as exact
+   historical bindings. Neither a local pass nor a hosted pass repins a
+   consumer, publishes a foundation or changes plain carrier publication.
 
 ## Ordinary Chocolatey CI transition
 
