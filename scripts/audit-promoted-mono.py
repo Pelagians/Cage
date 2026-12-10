@@ -62,6 +62,8 @@ def classify(constructions, family, exact, config, version, session):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--include-experimental", action="store_true")
+    parser.add_argument("--family", choices=("wine", "wine-staging", *CHANNELS),
+                        help="Audit a single family without depending on other channels")
     args = parser.parse_args()
     os.environ["GH_REPO"] = "Pelagians/Cage"
     providers = load_catalog()["providers"]
@@ -76,6 +78,8 @@ def main():
     ]
     rows = []
     for family, reference, version in refs:
+        if args.family and family != args.family:
+            continue
         index, exact, config, labels = amd64_manifest(reference)
         source = None
         if family in CHANNELS:
@@ -90,6 +94,8 @@ def main():
                      "configId": config, "platform": "linux/amd64", "version": version, "source": source,
                      "carrierCandidateId": labels.get("io.cage.runtime.candidate"), "sessionContract": session,
                      "mono": classify(baseline, family, exact, config, version, session)})
+    if args.family and not rows:
+        parser.error("Experimental requires --include-experimental")
     print(json.dumps({"carriers": rows}, indent=2, sort_keys=True))
 
 

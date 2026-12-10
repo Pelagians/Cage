@@ -40,6 +40,24 @@ PROMOTED = (
         "sourceRevision": "dcb4e370d61aa17887903fcf61cad1a9859dd09d",
         "runnerFilesSha256": "94104bcba649cd2bc731fc5ffe0549d84a54c6370b6016ebb5e1800bb5ca47f8",
     },
+    {
+        "family": "wine-development",
+        "version": "11.23",
+        "image": "ghcr.io/pelagians/cage-wine@sha256:ac3b442dd8e73e1356448f9b3f80098cc9e1962aeb8e9ab27db719e1feed550a",
+        "configId": "sha256:d5e57710af2e53731525672edc1755414ea1429ac1cfc1af20c4d66505a62244",
+        "candidateId": "f8cee7593c0b966007d73ac84321fbc4994edd7466d2e23befeb525297452e20",
+        "sourceRevision": "6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987",
+        "runnerFilesSha256": "b4ebc761d200c325e828ccc5decd0ebfd4f44374d9b2760560cb4b8b1433197a",
+    },
+    {
+        "family": "soda",
+        "version": "11.0-10",
+        "image": "ghcr.io/pelagians/cage-wine@sha256:443ac5192d4911ff675d3fbcd3cde67b24fedc61d22cc1ace698b8fbc0072570",
+        "configId": "sha256:0a0208f9dafd071230c47cd82be66ac8fdc68916c397248994b2131331328715",
+        "candidateId": "faea87b2cc8a6b12b33a1b94b42249780dc3968d9c071182b0d9107e29f722e0",
+        "sourceRevision": "75ceacbc281484a46704131ed3c338fbd08d3d3c",
+        "runnerFilesSha256": "ccf99a5193754ac36dff0349fe7af18e8e84acf33fa826ce6417381aed1772a4",
+    },
 )
 
 
