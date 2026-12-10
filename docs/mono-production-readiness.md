@@ -139,8 +139,8 @@ since been promoted to new exact manifest/config pairs:
 
 | Family | Current manifest | Current config | Maintenance result |
 | --- | --- | --- | --- |
-| Development | `ac3b442dd8e73e1356448f9b3f80098cc9e1962aeb8e9ab27db719e1feed550a` | `d5e57710af2e53731525672edc1755414ea1429ac1cfc1af20c4d66505a62244` | Exact candidate `bfd6a5a80a2b31732d20f9fd67242a292e7058b4784386de02e583e9fd30363f`; requires private proof |
-| Soda | `443ac5192d4911ff675d3fbcd3cde67b24fedc61d22cc1ace698b8fbc0072570` | `0a0208f9dafd071230c47cd82be66ac8fdc68916c397248994b2131331328715` | Exact candidate `a007aec0080c42b49060ea9132779555116cda6cbee088d9113c7eab10cf95b2`; requires private proof |
+| Development | `ac3b442dd8e73e1356448f9b3f80098cc9e1962aeb8e9ab27db719e1feed550a` | `d5e57710af2e53731525672edc1755414ea1429ac1cfc1af20c4d66505a62244` | Exact candidate `bfd6a5a80a2b31732d20f9fd67242a292e7058b4784386de02e583e9fd30363f`; local proof passed |
+| Soda | `443ac5192d4911ff675d3fbcd3cde67b24fedc61d22cc1ace698b8fbc0072570` | `0a0208f9dafd071230c47cd82be66ac8fdc68916c397248994b2131331328715` | Exact candidate `a007aec0080c42b49060ea9132779555116cda6cbee088d9113c7eab10cf95b2`; local proof passed |
 
 Stable, Staging and explicitly enabled Experimental still matched. The
 first replay blocked both new digests. Subsequent read-only observation of
@@ -151,6 +151,18 @@ for Soda) and the same pinned Development Wine Mono 11.3.0 carrier addon.
 Soda retains the standalone MSI contract. Installed-wheel selection now
 matches both new candidates. The prior qualification remains scoped to
 the digests in the original inventory above.
+
+For the new Development key, a private installed-wheel cold producer
+passed the PE32/AMD64 and foundation probes. Verified public 7-Zip and jq
+passed two clean launches each and stayed isolated. Both clone uninstalls
+passed. The initial jq upgrade clone hit its scratch filesystem's quota
+before execution; a repeat of the lifecycle harness with adequately
+separated scratch passed both uninstalls, jq upgrade, payload and shim
+checks, and original seed checks. The installed-wheel receipt check and
+exact unchanged-input no-op passed with the retained successful proof.
+The new Soda key independently passed the same cold producer, application,
+restart, isolation, clone-uninstall and jq-upgrade checks, with verified
+existing receipts on its unchanged-input recheck.
 
 The installed qualification job uses rootless Podman and
 requires private X11 tools inside the exact carrier. A successful
@@ -182,7 +194,8 @@ lifecycle receipts before enabling unattended maintenance.
 
 ## Ordinary Chocolatey CI transition
 
-The existing public jobs consume released CFW bindings and publish
+The existing `chocolatey-smoke.yml` and
+`chocolatey-public-package-proof.yml` public jobs consume released CFW bindings and publish
 evidence only. They remain active pending the private comparison.
 `replay_ordinary_chocolatey` adds an opt-in replay on the protected
 promoted Stable worker: the original two-module local smoke, verified

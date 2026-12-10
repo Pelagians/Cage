@@ -51,6 +51,13 @@ def verify(selection, cache, vendor, output, source):
                 "--build-timeout", "900", *(["--verified-chocolatey-inputs"] if public else []),
             ], stderr=log, timeout=1800))
         bundle = Path(result["bundle"])
+        for action in ("inspect", "verify"):
+            evidence = subprocess.check_output([*cage, "bundle", action, str(bundle)], timeout=60)
+            (output / f"{name}-bundle-{action}.json").write_bytes(evidence)
+            if action == "verify":
+                verification = json.loads(evidence)
+                if not verification["valid"] or not verification["runnable"]:
+                    raise ValueError(f"{name}: installed Cage did not verify a runnable bundle")
         for receipt in ("cfw-runtime-manifest", "chocolatey-diagnostic", "chocolatey-feature-policy", "chocolatey-smoke"):
             metadata = json.loads((bundle / "metadata" / (receipt + ".json")).read_bytes())
             if (receipt == "cfw-runtime-manifest" and metadata["constructionSha256"] != selection["constructionSha256"]
@@ -58,7 +65,8 @@ def verify(selection, cache, vendor, output, source):
                 raise ValueError(f"{name}: missing exact {receipt} proof")
         if public:
             package = json.loads((bundle / "metadata/chocolatey-package-evidence.json").read_bytes())
-            if package["status"] != "passed" or not all(row["verifiedBeforeExecution"] for row in package["requested"]):
+            if (package["status"] != "passed" or not package["requested"]
+                    or not all(row["verifiedBeforeExecution"] for row in package["requested"])):
                 raise ValueError(f"{name}: missing verified public-package evidence")
             (output / f"{name}-plan.json").write_bytes(subprocess.check_output(
                 [*cage, "run", "--dry-run", "--graphics", "headless", str(bundle)], timeout=60))
