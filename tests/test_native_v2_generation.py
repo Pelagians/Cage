@@ -1,8 +1,10 @@
 import copy
 import json
+from unittest.mock import Mock
 
 import pytest
 
+from artifact import authority, desktop_integration, release_install, release_v2
 from runtime.desktop_launch import (DesktopError, commit_generation, inventory_tree, lifecycle_lock,
                                     plan_identity, prepare_generation, select_retained_generation,
                                     state_info, validate_runtime_update)
@@ -95,3 +97,45 @@ def test_native_v2_update_does_not_accept_modified_seed(tmp_path):
     with pytest.raises(DesktopError, match='inventory mismatch'):
         prepare_generation(next_seed, next_inventory, root, plan_identity(new), new, 'update')
     assert json.loads((root / 'state.json').read_text()) == before
+
+
+@pytest.mark.parametrize('committed', [False, True])
+def test_native_v2_release_recovery_matches_the_committed_generation(tmp_path, monkeypatch, committed):
+    app, key = 'com.example.App', tmp_path / 'key'
+    ledger, state_root = tmp_path / 'ledger', tmp_path / 'state'
+    _, _, previous = make_generation(tmp_path, '1')
+    _, _, candidate = make_generation(tmp_path, '2')
+    candidate['desktop']['updates']['nativeFoundationUpdateFrom'] = plan_identity(previous)
+
+    def release(digest, plan):
+        return {'digest': digest, 'entry': {'format': 'appimage', 'identity': plan_identity(plan), 'plan': plan},
+                'manifest': {'publisherKeySha256': 'c' * 64, 'application': {'id': app}}}
+
+    old, new = release('a' * 64, previous), release('b' * 64, candidate)
+    record = {'schemaVersion': release_v2.SCHEMA, 'applicationId': app, 'publisherKeySha256': 'c' * 64,
+              'releases': [old['digest'], new['digest']], 'activeReleaseDigest': old['digest'],
+              'previousReleaseDigest': None,
+              'releaseBindings': {r['digest']: release_v2._binding(r) for r in (old, new)},
+              'pending': {'action': 'update', 'target': new['digest'], 'previous': old['digest'],
+                          'acceptedContractDigest': 'd' * 64}}
+    active = new if committed else old
+    state = {'active': 'active', 'generations': [{'prefix': 'active', 'identity': active['entry']['identity']}]}
+    monkeypatch.setattr(authority, 'registered', lambda *_: ({'publisherKeySha256': 'c' * 64}, tmp_path, key))
+    monkeypatch.setattr(release_v2.r, 'public_key', lambda *_: (None, 'c' * 64))
+    monkeypatch.setattr(release_install, 'installation', lambda *_: ledger)
+    monkeypatch.setattr(release_install, 'retained',
+                        lambda cache, digest, *args: {r['digest']: r for r in (old, new)}[digest])
+    monkeypatch.setattr(release_install, '_read', lambda *_: record)
+    monkeypatch.setattr(release_install, '_state', lambda *_: state)
+    monkeypatch.setattr(release_v2.managed_launch, 'state_root', lambda *_: state_root)
+    monkeypatch.setattr(desktop_integration, 'install', lambda *_: {})
+    install, acceptance = Mock(), Mock()
+    monkeypatch.setattr(release_v2, '_install', install)
+    monkeypatch.setattr(release_v2, '_save_acceptance', acceptance)
+
+    result = release_v2.operate(app, key, 'appimage', tmp_path, action='recover')
+    install.assert_called_once_with(record, active, ledger, restore=True)
+    assert result['activeReleaseSha256'] == active['digest']
+    assert record['previousReleaseDigest'] == (old['digest'] if committed else None)
+    assert 'pending' not in record
+    assert acceptance.call_count == int(committed)

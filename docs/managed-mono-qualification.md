@@ -64,7 +64,12 @@ needs its own reviewed identity and evidence.
 | Format | Archive | Export receipt |
 | --- | --- | --- |
 | Flatpak | `c98f9dcf6720d581ff31e1bdcc481a08aafe333772bca5fb2206e920156bf80c` | `132c1ccd8261d4e214a178ac22203541753b5fc885473faed73d20731a078875` |
-| AppImage | `00016e8380f24938ae9ea5dcc3d3303f14038a3bae21fee64e5eb9e28301cbb1` | `aeba9a2ae15c56954ea952ba7498741b5071e743725130ccef1d91cabf33cda3` |
+| AppImage | `00016e8380f24938ae9ea5dcc3d3303f14038a3bae21fee64e5eb9e28301cbb1` | `a76e247140a8b3de4d6aac42725d6a20e6c9e8b072fea86f2bf433a7c7d70707` |
+
+The AppImage receipt in this table is the recovered
+`cache-v2-appimage-output/workload.AppImage.json`. Its plan was matched
+to the verified archive. Earlier records naming receipt `aeba9a2a…`
+refer to a different receipt and are retained separately.
 
 ```sh
 umask 077
