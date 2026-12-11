@@ -39,6 +39,7 @@ def verify(selection, cache, vendor, output, source):
                                text=True, timeout=45).strip() != "true":
         raise ValueError("ordinary Mono CI replay requires private rootless Podman")
     output.mkdir(mode=0o700)
+    results = {}
     for name, recipe, public in fixture_paths(source, selection["image"]):
         manifest = output / f"{name}.json"
         manifest.write_text(json.dumps(recipe, indent=2))
@@ -59,22 +60,36 @@ def verify(selection, cache, vendor, output, source):
                 if not verification["valid"] or not verification["runnable"]:
                     raise ValueError(f"{name}: installed Cage did not verify a runnable bundle")
         for receipt in ("cfw-runtime-manifest", "chocolatey-diagnostic", "chocolatey-feature-policy", "chocolatey-smoke"):
-            metadata = json.loads((bundle / "metadata" / (receipt + ".json")).read_bytes())
+            data = (bundle / "metadata" / (receipt + ".json")).read_bytes()
+            (output / f"{name}-{receipt}.json").write_bytes(data)
+            metadata = json.loads(data)
             if (receipt == "cfw-runtime-manifest" and metadata["constructionSha256"] != selection["constructionSha256"]
                     or receipt != "cfw-runtime-manifest" and metadata["status"] != "passed"):
                 raise ValueError(f"{name}: missing exact {receipt} proof")
         if public:
-            package = json.loads((bundle / "metadata/chocolatey-package-evidence.json").read_bytes())
+            data = (bundle / "metadata/chocolatey-package-evidence.json").read_bytes()
+            (output / f"{name}-package-evidence.json").write_bytes(data)
+            package = json.loads(data)
             if (package["status"] != "passed" or not package["requested"]
                     or not all(row["verifiedBeforeExecution"] for row in package["requested"])):
                 raise ValueError(f"{name}: missing verified public-package evidence")
             (output / f"{name}-plan.json").write_bytes(subprocess.check_output(
                 [*cage, "run", "--dry-run", "--graphics", "headless", str(bundle)], timeout=60))
         if name == "7zip":
-            (output / "7zip-run.json").write_bytes(subprocess.check_output([
+            run = subprocess.check_output([
                 *cage, "run", str(bundle), "--engine", "podman", "--graphics", "headless",
                 "--entrypoint", "C:/Program Files/7-Zip/7z.exe", "--timeout", "180",
-            ], timeout=240))
+            ], timeout=240)
+            (output / "7zip-run.json").write_bytes(run)
+            status = json.loads(run)
+            if status.get("success") is not True or status.get("exitCode") != 0:
+                raise ValueError("ordinary 7-Zip headless launch did not pass")
+        results[name] = {"recipe": manifest.name, "bundleVerified": True,
+                         "publicPackageEvidence": public, "headlessLaunch": name == "7zip"}
+    (output / "comparison.json").write_text(json.dumps({
+        "constructionSha256": selection["constructionSha256"], "image": selection["image"],
+        "checks": results, "notepadPackage": NOTEPAD, "scope": "private candidate comparison",
+    }, indent=2) + "\n")
 
 
 if __name__ == "__main__":
