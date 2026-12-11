@@ -81,7 +81,7 @@ jobs:
           python-version: '3.12'
       - name: Install actual runtime and GUI tools
         run: |
-          bash scripts/prepare-capability-ci.sh bubblewrap libseccomp2 squashfs-tools patchelf flatpak podman crun uidmap slirp4netns fuse-overlayfs xvfb openbox xdotool xauth apparmor-utils
+          bash scripts/prepare-capability-ci.sh bubblewrap libseccomp2 squashfs-tools patchelf flatpak podman crun uidmap slirp4netns fuse-overlayfs xvfb openbox xdotool xauth apparmor-utils gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
           python -m pip install -e '.[releases]'
       - name: Keep the host namespace restriction and authorize only the test tool
         run: |
@@ -105,6 +105,10 @@ jobs:
         with:
           name: v1-source-and-component-evidence
           path: ${{ runner.temp }}/cage-parity-probe
+      - name: Qualify cleared PE32 and AMD64 locked dependency ordering
+        run: |
+          podman pull ghcr.io/pelagians/cage-wine@sha256:768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f
+          python scripts/test-ordered-dependencies.py dist/runtime-parity "$RUNNER_TEMP"
       - name: Build actual exports and run Linux and Windows probes through all adapters
         run: |
           dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' bash -eu -o pipefail <<'SH'

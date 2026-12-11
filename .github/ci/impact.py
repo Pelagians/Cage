@@ -19,6 +19,8 @@ STATE = ("capability", "onboarding", "updates", "migration", "installed", "arm-w
 # add their dependents. Unknown paths deliberately have no default owner.
 DEPENDENCIES = (
     (("README.md",), ()),
+    (("builder/dependency_lock.py", "compat/static_analysis.py", "scripts/test-ordered-dependencies.py",
+      "tests/probes/dependency_order.c"), ("fast", "capability")),
     (("docs/proposals/capability-parity/recipe-extension.schema.json",
       "docs/proposals/capability-parity/examples/"), ("capability", "installed")),
     (("tests/test_mono_chocolatey_foundation.py", "tests/test_mono_qualification_receipts.py",

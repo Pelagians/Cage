@@ -1,0 +1,355 @@
+"""Expand reviewed, offline dependency descriptions into ordinary Cage modules."""
+from __future__ import annotations
+
+from copy import deepcopy
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+
+from builder.compatibility_history import plan_history
+from builder.pipeline import build_plan
+from core.manifest import Manifest, ManifestError
+from core.manifest.helpers import _load_strict_yaml
+from core.sources import sha256_file, verify_manifest_sources
+from compat.static_analysis import AnalysisError, MACHINES, pe_identity
+from foundations.cfw.identity import canonical
+
+
+CATALOG = 'cage.dependency-catalog/v1'
+LOCK = 'cage.dependency-lock/v1'
+AUTHORIZATION = 'cage.dependency-use-authorization/v1'
+SHA256 = re.compile(r'[a-f0-9]{64}\Z')
+EXACT_IMAGE = re.compile(r'[^@\s]+@sha256:[a-f0-9]{64}\Z')
+REFERENCE = re.compile(r'([a-z0-9][a-z0-9._-]{0,62})@([a-zA-Z0-9][a-zA-Z0-9._+-]{0,62})/(x86|amd64|neutral)\Z')
+POLICIES = {'redistributable', 'synthetic-fixture', 'bring-your-own-installer', 'bring-your-own-licensed-media'}
+RESTRICTED = {'bring-your-own-installer', 'bring-your-own-licensed-media'}
+SUPPORTED = {'install', 'registry', 'extract', 'files', 'dll', 'check'}
+
+
+def read_document(path, *, expected=None):
+    try:
+        with Path(path).open('rb') as stream:
+            data = stream.read(2 * 1024**2 + 1)
+    except OSError as exc:
+        raise ManifestError(f'cannot read dependency document: {path}: {exc.strerror}') from exc
+    if len(data) > 2 * 1024**2:
+        raise ManifestError('dependency document exceeds 2 MiB')
+    digest = hashlib.sha256(data).hexdigest()
+    if expected is not None and expected != digest:
+        raise ManifestError(f'dependency document SHA-256 mismatch: {path}')
+
+    def unique(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ManifestError(f'duplicate dependency field: {key}')
+            result[key] = value
+        return result
+
+    try:
+        text = data.decode('utf-8')
+        value = (_load_strict_yaml(text) if Path(path).suffix in {'.yaml', '.yml'}
+                 else json.loads(text, object_pairs_hook=unique))
+    except (ValueError, RecursionError) as exc:
+        raise ManifestError(f'invalid dependency document: {path}') from exc
+    if not isinstance(value, dict):
+        raise ManifestError('dependency document must be an object')
+    return value, digest
+
+
+def _ref(value):
+    match = REFERENCE.fullmatch(value) if isinstance(value, str) else None
+    if not match:
+        raise ManifestError('dependency must be pinned as name@version/x86, /amd64 or /neutral')
+    return match.groups()
+
+
+def _strings(row, field):
+    value = row.get(field, [])
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ManifestError(f'dependency {field} must be a list of strings')
+    return value
+
+
+def _native_operations(operations):
+    if not isinstance(operations, list) or len(operations) > 512:
+        raise ManifestError('expected a bounded list of native operations')
+    for operation in operations:
+        if not isinstance(operation, dict) or operation.get('type') not in SUPPORTED:
+            raise ManifestError('unsupported locked dependency operation')
+        if 'defaults' in operation:
+            raise ManifestError('locked operations require explicit fields rather than module defaults')
+        if operation['type'] == 'check' and ('command' in operation or 'file' not in operation):
+            raise ManifestError('locked checks must verify a prefix file')
+        if operation['type'] == 'install':
+            environment = operation.get('environment', {})
+            if not isinstance(environment, dict) or any(
+                    name.startswith(('LD_', 'DYLD_', 'CAGE_', 'BASH_'))
+                    or name in {'PATH', 'HOME', 'DISPLAY', 'XAUTHORITY', 'ENV', 'WINEPREFIX', 'WINEARCH', 'WINELOADER',
+                                'WINESERVER', 'WINEDLLPATH'}
+                    for name in environment):
+                raise ManifestError('locked installer environment may not replace the execution boundary')
+            if type(operation.get('timeout')) is not int or not 1 <= operation['timeout'] <= 1800:
+                raise ManifestError('locked installers require a bounded timeout of 1 to 1800 seconds')
+            if operation.get('settleWine') is not True:
+                raise ManifestError('locked installers must settle the Wine prefix')
+            if operation.get('expectedExitCodes', [0]) != [0]:
+                raise ManifestError('locked installers require exit zero; POSIX status cannot verify Windows restart codes')
+        if operation['type'] == 'extract':
+            if operation.get('backend') not in (None, 'python-zipfile', 'python-tarfile'):
+                raise ManifestError('locked extraction supports local ZIP and TAR archives')
+            if not isinstance(operation.get('source'), str) or operation['source'].lower().endswith('.iso'):
+                raise ManifestError('locked extraction supports local ZIP and TAR archives')
+
+
+def _catalog(catalog):
+    if set(catalog) != {'schemaVersion', 'dependencies'} or catalog['schemaVersion'] != CATALOG:
+        raise ManifestError('unsupported dependency catalog schema')
+    rows = catalog['dependencies']
+    if not isinstance(rows, dict) or not 1 <= len(rows) <= 256:
+        raise ManifestError('catalog requires 1 to 256 exact dependency definitions')
+    for key, row in rows.items():
+        _ref(key)
+        required = {'operations', 'verify'}
+        if not isinstance(row, dict) or not required <= row.keys() or row.keys() - required - {
+                'requires', 'conflicts', 'replaces', 'sources'}:
+            raise ManifestError(f'invalid dependency definition: {key}')
+        for other in _strings(row, 'requires') + _strings(row, 'conflicts') + _strings(row, 'replaces'):
+            _ref(other)
+            if other not in rows:
+                raise ManifestError(f'unresolved dependency reference in {key}: {other}')
+        _native_operations(row['operations'])
+        _native_operations(row['verify'])
+        if (not any(op['type'] != 'check' for op in row['operations']) or not row['verify'] or
+                any(op['type'] != 'check' or not isinstance(op.get('file'), dict) or not op['file'].get('sha256')
+                    for op in row['verify'])):
+            raise ManifestError(f'{key} requires a state-changing operation and a result file hash check')
+        if not isinstance(row.get('sources', []), list):
+            raise ManifestError(f'{key} sources must be a list')
+    return rows
+
+
+def _local_name(text):
+    if not isinstance(text, str) or re.fullmatch(r'[A-Za-z0-9._ /+-]{1,240}', text) is None:
+        raise ManifestError('locked inputs require workspace-relative portable paths')
+    name = PurePosixPath(text)
+    if name.is_absolute() or '..' in name.parts or name.as_posix() != text or text == '.':
+        raise ManifestError(f'unsafe path for locked input: {text}')
+    return name
+
+
+def _closure(manifest, workspace):
+    workspace = Path(workspace).resolve()
+    declarations = {}
+    for source in manifest.sources:
+        name = str(_local_name(source.path))
+        if source.policy not in POLICIES or not SHA256.fullmatch(source.sha256 or '') or name in declarations:
+            raise ManifestError(f'locked input needs one explicit policy and SHA-256: {name}')
+        declarations[name] = {'path': name, 'sha256': source.sha256, 'policy': source.policy}
+        path = workspace / name
+        if not path.is_file() or path.resolve() != path:
+            raise ManifestError(f'locked input must be a regular file without symbolic links: {name}')
+    report = verify_manifest_sources(manifest, workspace=workspace)
+    if not report['valid']:
+        raise ManifestError('dependency closure verification failed: ' + '; '.join(report['errors']))
+    for item in report['items']:
+        name = str(_local_name(item['source']))
+        if name not in declarations or item['status'] != 'verified' or item['sha256'] != declarations[name]['sha256']:
+            raise ManifestError(f'input requires a matching declaration and in-operation SHA-256: {name}')
+    for module in manifest.modules:
+        if module.type == 'install' and (module.source not in declarations or not module.sha256):
+            raise ManifestError('locked installers must use original, explicitly pinned local workspace files')
+        if module.type == 'files' and any('source' in row and row.get('mode') == 'merge' for row in module.mappings):
+            raise ManifestError('locked file inputs must use individual files')
+    return [declarations[key] for key in sorted(declarations)]
+
+
+def _verify_architecture(operations, expected, workspace, prefix_arch):
+    if prefix_arch == 'win32' and expected == 'amd64':
+        raise ManifestError('AMD64 dependency cannot enter a win32 prefix')
+    for op in operations:
+        if op['type'] == 'install':
+            path = Path(workspace) / _local_name(op['source'])
+            if op.get('installer', path.suffix.lower().removeprefix('.')) == 'msi':
+                tool = shutil.which('msiinfo')
+                if not tool:
+                    raise ManifestError('MSI locking needs the offline msiinfo summary parser')
+                try:
+                    text = subprocess.check_output([tool, 'suminfo', str(path.absolute())], text=True, timeout=15)
+                except (subprocess.SubprocessError, OSError) as exc:
+                    raise ManifestError(f'cannot verify MSI package architecture: {path.name}') from exc
+                match = re.search(r'^Template:\s*([^;\r\n]+)(?:;|$)', text, re.MULTILINE)
+                actual = {'Intel': 'x86', 'x64': 'amd64'}.get(match[1].strip()) if match else None
+            else:
+                actual = _file_machine(path)
+        elif op['type'] == 'dll' and op.get('install'):
+            source = op['install']
+            actual = _file_machine(Path(workspace) / _local_name(source['source']))
+            placement = 'x86' if source['target'] == 'syswow64' or prefix_arch == 'win32' else 'amd64'
+            if actual != placement:
+                raise ManifestError(f'{actual} DLL cannot be placed in {source["target"]} of a {prefix_arch} prefix')
+        else:
+            continue
+        if actual != expected:
+            raise ManifestError(f'installer/DLL architecture is {actual or "unknown"}; dependency requires {expected}')
+
+
+def _file_machine(path):
+    try:
+        with path.open('rb') as stream:
+            _, machine, *_ = pe_identity(stream.read(1024 * 1024))
+    except (OSError, AnalysisError) as exc:
+        raise ManifestError(f'cannot verify PE architecture: {path.name}') from exc
+    return MACHINES.get(machine)
+
+
+def _manifest(raw):
+    raw = deepcopy(raw)
+    if isinstance(raw.get('compatibility'), dict):
+        raw['compatibility'].pop('schemaVersion', None)
+    manifest = Manifest.from_dict(raw)
+    runtime = manifest.runtime
+    if (runtime.provider not in {'wine', 'staging'} or not EXACT_IMAGE.fullmatch(runtime.image or '')
+            or runtime.runner or manifest.build.network != 'none'
+            or manifest.compatibility.get('arch') not in ('win32', 'win64')):
+        raise ManifestError('locked dependencies require exact OCI Wine, explicit prefix architecture and an offline build')
+    _native_operations(raw.get('modules', []))
+    return manifest
+
+
+def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace):
+    rows = _catalog(catalog)
+    if not all(isinstance(value, str) and SHA256.fullmatch(value) for value in (config_sha256, catalog_sha256)):
+        raise ManifestError('catalog and runtime config require exact SHA-256 values')
+    raw = deepcopy(raw)
+    ordered = raw.pop('modules', None)
+    if not isinstance(ordered, list):
+        raise ManifestError('dependency recipe requires an ordered modules list')
+    compatibility = raw.get('compatibility')
+    if not isinstance(compatibility, dict) or compatibility.get('arch') not in ('win32', 'win64'):
+        raise ManifestError('locked dependencies require explicit prefix architecture')
+    architecture = compatibility['arch']
+    modules, events, active, installed = [], [], set(), {}
+    sources = raw.setdefault('sources', [])
+    if not isinstance(sources, list):
+        raise ManifestError('dependency sources must be a list')
+
+    def resolve(reference, *, explicit=False):
+        name, _, arch = _ref(reference)
+        if architecture == 'win32' and arch == 'amd64':
+            raise ManifestError(f'AMD64 dependency cannot enter a win32 prefix: {reference}')
+        slot = (name, arch)
+        previous = installed.get(slot)
+        if previous == reference:
+            if explicit:
+                raise ManifestError(f'explicit dependency is already installed: {reference}')
+            return
+        if slot in active:
+            raise ManifestError(f'dependency prerequisite cycle: {reference}')
+        row = rows.get(reference)
+        if row is None:
+            raise ManifestError(f'unresolved dependency: {reference}')
+        if previous and (not explicit or previous not in row.get('replaces', [])):
+            raise ManifestError(f'{reference} would implicitly replace active dependency {previous}')
+        active.add(slot)
+        for prior in row.get('requires', []):
+            resolve(prior)
+        for other in installed.values():
+            if other != previous and (other in row.get('conflicts', []) or reference in rows[other].get('conflicts', [])):
+                raise ManifestError(f'conflicting dependencies: {reference} and {other}')
+        if previous and any(previous in rows[other].get('requires', []) for other in installed.values() if other != previous):
+            raise ManifestError(f'cannot replace {previous}; an active dependency requires that exact version')
+        start = len(modules)
+        modules.extend(deepcopy(row['operations'] + row['verify']))
+        if len(modules) > 512:
+            raise ManifestError('dependency resolution exceeds the 512-operation limit')
+        for source in row.get('sources', []):
+            if source not in sources:
+                sources.append(deepcopy(source))
+        installed[slot] = reference
+        active.remove(slot)
+        events.append({'dependency': reference, 'moduleStart': start, 'moduleEnd': len(modules), 'replaces': previous})
+
+    for operation in ordered:
+        if isinstance(operation, dict) and operation.get('type') == 'dependency':
+            if set(operation) != {'type', 'ref'}:
+                raise ManifestError('dependency marker must contain exactly type and ref')
+            resolve(operation['ref'], explicit=True)
+        else:
+            modules.append(operation)
+        if len(modules) > 512:
+            raise ManifestError('dependency resolution exceeds the 512-operation limit')
+    if not events:
+        raise ManifestError('recipe has no explicit dependency markers')
+    raw['modules'] = modules
+    manifest = _manifest(raw)
+    closure = _closure(manifest, workspace)
+    for event in events:
+        _verify_architecture(modules[event['moduleStart']:event['moduleEnd']],
+                             _ref(event['dependency'])[2], workspace, architecture)
+    return {'schemaVersion': LOCK, 'catalogSha256': catalog_sha256,
+            'runnerConfigSha256': config_sha256, 'manifest': manifest.to_dict(),
+            'dependencyEvents': events, 'inputs': closure,
+            'history': plan_history(manifest, manifest.runtime.image, None, workspace),
+            'operationsSha256': hashlib.sha256(canonical(build_plan(manifest))).hexdigest()}
+
+
+def read_lock(path, digest, workspace, authorization):
+    value, observed = read_document(path, expected=digest)
+    if (value.get('schemaVersion') != LOCK or not isinstance(value.get('runnerConfigSha256'), str)
+            or not SHA256.fullmatch(value['runnerConfigSha256'])
+            or not isinstance(value.get('manifest'), dict)):
+        raise ManifestError('invalid locked dependency construction')
+    manifest = _manifest(value['manifest'])
+    current = _closure(manifest, workspace)
+    if (current != value.get('inputs') or hashlib.sha256(canonical(build_plan(manifest))).hexdigest() != value.get('operationsSha256')
+            or plan_history(manifest, manifest.runtime.image, None, workspace) != value.get('history')):
+        raise ManifestError('locked dependency input or operation contract changed')
+    events = value.get('dependencyEvents')
+    if not isinstance(events, list) or not events:
+        raise ManifestError('locked dependency events are missing')
+    end = 0
+    for event in events:
+        if not isinstance(event, dict) or set(event) != {'dependency', 'moduleStart', 'moduleEnd', 'replaces'}:
+            raise ManifestError('invalid locked dependency event')
+        start, stop = event['moduleStart'], event['moduleEnd']
+        if type(start) is not int or type(stop) is not int or not end <= start < stop <= len(manifest.modules):
+            raise ManifestError('invalid locked dependency event range')
+        _, _, arch = _ref(event['dependency'])
+        end = stop
+        _verify_architecture(value['manifest']['modules'][start:stop], arch, workspace, manifest.compatibility['arch'])
+    if any(row['policy'] in RESTRICTED for row in current):
+        if authorization is None:
+            raise ManifestError('restricted inputs require a local dependency use authorization')
+        approval, _ = read_document(authorization)
+        if (approval.get('schemaVersion') != AUTHORIZATION or approval.get('lockSha256') != observed
+                or approval.get('operation') != 'install-and-run-on-linux-wine'
+                or not isinstance(approval.get('reviewReference'), str) or not approval['reviewReference'].strip()):
+            raise ManifestError('authorization does not cover this exact dependency lock and use')
+    return manifest, value['runnerConfigSha256'], current
+
+
+@contextmanager
+def staged_inputs(workspace, inputs):
+    """Mount only the approved inputs, copied and rehashed before container use."""
+    with tempfile.TemporaryDirectory(prefix='cage-dependency-inputs-') as folder:
+        root = Path(folder)
+        for item in inputs:
+            relative = _local_name(item['path'])
+            source, target = Path(workspace) / relative, root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ManifestError(f'locked input is no longer a regular file: {relative}')
+                with target.open('xb') as output:
+                    shutil.copyfileobj(stream, output)
+            if sha256_file(target) != item['sha256']:
+                raise ManifestError(f'locked input changed while staging: {relative}')
+        yield root

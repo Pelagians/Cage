@@ -86,3 +86,96 @@ cannot publish a reusable checkpoint; preserve their logs and keep the
 last verified parent. Checkpoint cache reuse is deliberately unavailable
 until these result and recovery checks exist. The ordered plan chain does
 not change existing whole-foundation cache keys or receipt rules.
+# Dependency locks and headless discovery
+
+`cage dependency lock app.json --catalog catalog.json --catalog-sha256 SHA256
+--runner-config-sha256 CONFIG --workspace inputs` compiles explicit
+`{"type":"dependency","ref":"family@version/x86"}` markers at their declared
+positions. Save stdout as `lock.json` and review its manifest, input hashes,
+operation ranges, and parent-linked history. Build with `cage build lock.json
+--dependency-lock-sha256 SHA256 --workspace inputs`. Both hashes refer to exact
+file bytes. Pull the reviewed runner by digest before building; builds use the
+local Podman store and check both image manifest and config IDs. No catalog
+download or hidden dependency retrieval occurs during these commands.
+
+A `cage.dependency-catalog/v1` document has a `dependencies` object keyed by
+exact reference. A definition has `operations` and `verify` arrays, optional
+`requires`, `replaces` and `conflicts` reference arrays, and optional `sources`
+using the manifest source format. Versions are opaque pins. Use `x86`, `amd64`
+or `neutral`; the architecture of EXE/MSI and installed DLL inputs must match
+the pin. MSI inspection requires the local `msiinfo` tool. A replacement must
+be explicit and cannot invalidate another active dependency's exact
+prerequisite. `replaces` records an ordered transition; it does not uninstall
+anything by itself. Locked builds are currently scoped to offline Wine/Staging
+on exact amd64 Linux OCI carriers with explicit `win32` or `win64` prefixes.
+
+Operations use ordinary Cage modules: EXE/MSI installation, ZIP/TAR extraction,
+file placement, registry, DLL deployment and overrides, and file checks.
+Installers use checksummed workspace files, a bounded timeout, zero POSIX exit
+status and `settleWine: true`. Each dependency requires post-operation file hash
+evidence. These checks do not certify framework activation, a Windows reboot,
+or the absence of side effects. Ordinary recipes retain explicit Winetricks
+support. CAB/nested extraction, scoped Windows-version restoration, COM
+registration and dedicated uninstall operations are not lock features yet.
+
+Inputs must have an explicit policy and SHA-256. Only locked input bytes enter
+the build workspace. For a bring-your-own policy, `--dependency-authorization`
+accepts a local `cage.dependency-use-authorization/v1` document with
+`lockSha256`, `operation: install-and-run-on-linux-wine`, and an independent
+`reviewReference`. This documents the operator's authorization; it is not a
+signature or a grant to transfer or redistribute the result.
+
+`cage analyze app.exe` (or a directory) reads bounded PE import and delay-import
+tables, CLR hints and adjacent runtime configuration without executing the
+target. It reports container-only observations for MSI/archives. Optionally
+pass `--runner-inventory FILE --runner-inventory-sha256 SHA256` with an exact
+`cage.analysis-runtime-inventory/v1` inventory. Its `identity` includes `image`
+and `configSha256`; `libraries` maps architecture to DLL basename and each DLL
+to `from` (`wine`, `foundation`, or `prior-operation`) and `sha256`. The caller
+supplies these observations; a hash pins the inventory bytes but does not
+attest that its contents are accurate. Import presence is evidence of a
+reference, not a missing dependency. Runtime configuration declarations
+distinguish framework-dependent and included-framework deployments without
+assuming that included bytes are usable. CLR metadata is a hint for testing
+Wine Mono or native Framework. Reports cannot edit a recipe or confer a
+verified construction receipt.
+
+## Qualification status
+
+The installed CLI built and verified a locked fixture on Stable manifest
+`768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f` and config
+`ad8f7516d97a393a7bbfe86289db3c2713d502f0be80f37362560b9c38d76e48`.
+The input lock was `a41c10d435514c48c4b20b84f50c257c11c50cb91d873b55cceda638927ae72b`.
+PE32 initial and replacement, AMD64, and interleaved application outputs passed
+independent hash checks, and the headless task exited zero. The hosted parity
+fixture rebuilds clean PE32/AMD64 executables from Cage source; it checks
+interleaving with predecessor reads and retains only compact evidence.
+
+| Family | Evidence required before admitting a representative dependency |
+| --- | --- |
+| Wine Mono | Exact approved producer/runner, managed probes in each admitted architecture, and an exported consumer for any new binding. Existing receipts stay scoped to their original seals. |
+| Framework 2.0–3.5, 4.0, 4.8 | Pin original installers and prerequisites, approve protected use, test clean install and each admitted transition with independently executed managed probes. Confirm native activation separately from registry and file evidence. |
+| Modern .NET and Desktop | Clear exact runtime packages; test a framework-dependent console and Desktop workload and a separate self-contained case. Record architecture, framework, host resolution and actual launch. |
+| VC++ 2010, 2012, 2013, 2015–2022 | Clear each exact payload, then load representative dependent binaries for both supported architectures and capture the loaded provider. Qualify in-family servicing separately. |
+| DirectX, MSXML, COM, DLL and fonts | Clear exact component inputs; test representative DLL loading, activation and removal, rendering/font enumeration and pre/post-servicing behavior. A registry write alone is insufficient. |
+
+Keep restricted Windows and exact private Mono inputs, prefixes and private
+application archives in a protected route with owner-approved transfer/use.
+Hosted Ubuntu lanes are for cleared workloads.
+
+## Soda and Eagle
+
+The exact retained `443ac519…` and current `0a0145f4…` Soda runner layers point
+to Soda 11.0-10 and contain neither `bin/eagle` nor `share/eagle/providers.json`.
+The current Experimental carrier `f63db8e8…` points to Soda
+11.0-39-experimental and contains both. The inspected runner layers and their
+later layers were verified by compressed blob digest. The Experimental
+provider manifest SHA-256 is
+`b8304a1fa71671399630326d8a31b3c885333ae21287c26989959a4eb08ae09d`;
+it declares both architectures for WinRT, DirectWrite, COM and waits, and the
+inspected provider DLL hashes match its pins. Both debug helper files and
+their architecture were observed. The upstream archive also passed `eagle
+capabilities` and bounded `eagle analyze` on an exact PE fixture. Trace
+admission requires the matching runner/provider closure and actual provider
+events for each architecture, independently of CLI startup and static
+analysis. See [rights review](licensing/bottles-eagle-rights.md).

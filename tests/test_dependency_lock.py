@@ -1,0 +1,106 @@
+import hashlib
+import json
+from pathlib import Path
+import struct
+
+import pytest
+
+from builder.dependency_lock import compile_lock, read_document, read_lock, staged_inputs
+from core.manifest import ManifestError
+
+
+IMAGE = 'ghcr.io/pelagians/cage-wine@sha256:' + 'a' * 64
+CONFIG = 'b' * 64
+CATALOG_HASH = 'c' * 64
+
+
+def definition(name):
+    return {'operations': [{'type': 'files', 'mappings': [{'content': name, 'target': f'C:/{name}.txt'}]}],
+            'verify': [{'type': 'check', 'file': {'path': f'C:/{name}.txt',
+                                                 'sha256': hashlib.sha256(name.encode()).hexdigest()}}]}
+
+
+def recipe(*refs, arch='win64'):
+    modules = [{'type': 'dependency', 'ref': ref} if isinstance(ref, str) else ref for ref in refs]
+    return {'schemaVersion': 'cage.app/v0', 'name': 'deps-test', 'version': '1', 'modules': modules,
+            'runtime': {'provider': 'wine', 'version': '11.0', 'image': IMAGE},
+            'compatibility': {'arch': arch}, 'build': {'network': 'none'}}
+
+
+def catalog(**rows):
+    return {'schemaVersion': 'cage.dependency-catalog/v1', 'dependencies': rows}
+
+
+def test_prerequisites_and_servicing_remain_at_their_recipe_positions(tmp_path):
+    old, new, support = 'framework@1/x86', 'framework@2/x86', 'support@1/neutral'
+    entries = catalog(**{old: {**definition('early'), 'requires': [support]},
+                         new: {**definition('upgrade'), 'requires': [support], 'replaces': [old]},
+                         support: definition('support')})
+    app = definition('app')['operations'][0]
+    result = compile_lock(recipe(old, app, new), entries, CATALOG_HASH, CONFIG, tmp_path)
+    assert [row['dependency'] for row in result['dependencyEvents']] == [support, old, new]
+    assert result['manifest']['modules'][4]['mappings'][0]['content'] == 'app'
+    assert result['dependencyEvents'][-1]['replaces'] == old
+    path = tmp_path/'locked.json'
+    path.write_text(json.dumps(result))
+    manifest, config, inputs = read_lock(path, hashlib.sha256(path.read_bytes()).hexdigest(), tmp_path, None)
+    assert config == CONFIG and not inputs
+    assert len(manifest.modules) == 7
+
+
+@pytest.mark.parametrize('reason', ['cycle', 'conflicting', 'unresolved', 'AMD64', 'unsupported'])
+def test_bad_graph_or_operations_are_refused(tmp_path, reason):
+    a, b = 'a@1/x86', 'b@1/amd64'
+    entries = {a: definition('one'), b: definition('two')}
+    raw = recipe(a, b)
+    if reason == 'cycle':
+        entries[a]['requires'] = [b]
+        entries[b]['requires'] = [a]
+    elif reason == 'conflicting':
+        entries[a]['conflicts'] = [b]
+    elif reason == 'unresolved':
+        entries[a]['requires'] = ['missing@0/x86']
+    elif reason == 'AMD64':
+        raw = recipe(a, b, arch='win32')
+    else:
+        entries[a]['operations'] = [{'type': 'script', 'run': 'exit 1'}]
+    with pytest.raises(ManifestError, match=reason):
+        compile_lock(raw, catalog(**entries), CATALOG_HASH, CONFIG, tmp_path)
+
+
+def test_exact_inputs_and_authorized_staging(tmp_path):
+    exe = tmp_path/'fixture.exe'
+    data = bytearray(96)
+    data[:2] = b'MZ'
+    struct.pack_into('<I4x', data, 60, 64)
+    data[64:68] = b'PE\0\0'
+    struct.pack_into('<H', data, 68, 0x14C)
+    exe.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    entry = definition('ok')
+    entry['operations'] = [{'type': 'install', 'source': exe.name, 'sha256': digest, 'settleWine': True,
+                            'timeout': 30, 'environment': {'WINEDLLOVERRIDES': 'probe=n'}}]
+    entry['sources'] = [{'id': 'fixture', 'type': 'installer', 'path': exe.name, 'sha256': digest,
+                         'policy': 'bring-your-own-installer'}]
+    ref = 'local@1/x86'
+    value = compile_lock(recipe(ref), catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
+    lock = tmp_path/'lock.json'
+    lock.write_text(json.dumps(value))
+    key = hashlib.sha256(lock.read_bytes()).hexdigest()
+    with pytest.raises(ManifestError, match='authorization'):
+        read_lock(lock, key, tmp_path, None)
+    grant = tmp_path/'use.json'
+    grant.write_text(json.dumps({'schemaVersion': 'cage.dependency-use-authorization/v1', 'lockSha256': key,
+                                 'operation': 'install-and-run-on-linux-wine', 'reviewReference': 'test only'}))
+    _, _, inputs = read_lock(lock, key, tmp_path, grant)
+    with staged_inputs(tmp_path, inputs) as workspace:
+        assert [p.name for p in workspace.iterdir()] == [exe.name]
+        assert (workspace/exe.name).read_bytes() == data
+    exe.write_bytes(b'changed')
+    with pytest.raises(ManifestError, match='verification failed'):
+        read_lock(lock, key, tmp_path, grant)
+    with pytest.raises(ManifestError, match='changed while staging'):
+        with staged_inputs(tmp_path, inputs):
+            pytest.fail('modified bytes reached the build workspace')
+    with pytest.raises(ManifestError, match='document SHA-256 mismatch'):
+        read_document(lock, expected='d'*64)

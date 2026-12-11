@@ -659,6 +659,7 @@ def execute_inside_container(
     foundation_offline: bool = False,
     foundation_authorization: Path | None = None,
     verified_chocolatey_inputs: bool = False,
+    locked_image_config: str | None = None,
 ) -> BuildResult:
     """Run the Cage build inside the runtime provider's Docker/Podman container.
 
@@ -731,6 +732,16 @@ def execute_inside_container(
         # Fallback: construct a ref for the user's information
         from container.manager import get_image_ref as _img_ref
         img = _img_ref(manifest.runtime.provider, manifest.runtime.version)
+
+    if locked_image_config:
+        inspected = subprocess.run([engine, 'image', 'inspect', img], check=False, text=True,
+                                   capture_output=True, timeout=45)
+        if inspected.returncode:
+            raise ManifestError('exact locked runner is not present in the local Podman store')
+        image, = json.loads(inspected.stdout)
+        if (image.get('Digest'), image.get('Id', '').removeprefix('sha256:'),
+            image.get('Os'), image.get('Architecture')) != (img.split('@')[1], locked_image_config, 'linux', 'amd64'):
+            raise ManifestError('local runner manifest, config or architecture differs from the dependency lock')
 
     if manifest.runtime.provider == "wine-arm64ec":
         from runtime.arm64ec import verify_container_runtime
@@ -843,7 +854,7 @@ def execute_inside_container(
     ]
     if engine == "podman":
         cmd.extend(["--userns=keep-id", "--user", "0:0"])
-    if foundation_mount:
+    if foundation_mount or locked_image_config:
         cmd.append("--pull=never")
     build_network = getattr(getattr(manifest, "build", None), "network", "none") or "none"
     cmd.extend(["--network", build_network])
