@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Exercise an exact local V2 export using the installed Cage managed adapter."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from artifact import capability_runtime, managed_launch, releases
 from runtime.desktop_launch import digest_json, inventory_tree, plan_identity, state_info, verify_inventory
@@ -29,8 +31,36 @@ def admission():
     require(Path("/sys/module/apparmor/parameters/enabled").read_text().strip() == "Y"
             and command("sysctl", "-n", "kernel.apparmor_restrict_unprivileged_userns") == "1",
             "requires active AppArmor and the global unprivileged-userns restriction")
-    require(not shutil.which("podman") and not shutil.which("docker"),
-            "use the separate consumer guest without a construction engine")
+
+
+def ci_admission(allow_private_ci, environment):
+    if environment.get("GITHUB_ACTIONS") != "true":
+        return
+    require(allow_private_ci and environment.get("GITHUB_REF_PROTECTED") == "true"
+            and environment.get("GITHUB_EVENT_NAME") == "workflow_dispatch",
+            "exact private Mono inputs require an approved protected manual CI run")
+    event = json.loads(Path(environment["GITHUB_EVENT_PATH"]).read_bytes())
+    require(event.get("repository", {}).get("private") is True,
+            "exact private Mono inputs require private CI logs and storage")
+
+
+@contextmanager
+def native_only():
+    """Prove native execution does not need an engine, even on preloaded VMs."""
+    original_path = os.environ.get("PATH", os.defpath)
+    with tempfile.TemporaryDirectory(prefix="cage-no-engine-") as directory:
+        tools = Path(directory)
+        attempts = tools / "invoked"
+        for name in ("docker", "podman"):
+            blocker = tools / name
+            blocker.write_text('#!/bin/sh\ntouch "$(dirname "$0")/invoked"\nexit 126\n')
+            blocker.chmod(0o700)
+        os.environ["PATH"] = str(tools) + os.pathsep + original_path
+        try:
+            yield
+        finally:
+            os.environ["PATH"] = original_path
+            require(not attempts.exists(), "a container engine was invoked by the native consumer")
 
 
 def verified_inputs(args):
@@ -199,16 +229,30 @@ def main():
     parser.add_argument("--work", required=True, type=lambda name: Path(name).resolve())
     parser.add_argument("--flatpak-store", type=lambda name: Path(name).resolve(strict=True))
     parser.add_argument("--appimage-mode", choices=("extract", "fuse"), default="extract")
+    parser.add_argument("--allow-private-ci", action="store_true",
+                        help="Admit only a separately authorized private, protected manual Actions run")
+    parser.add_argument("--compact-receipt", type=Path,
+                        help="Write identities and result counts only, for approved private retention")
     parser.add_argument("--check-inputs", action="store_true", help="Only validate archive/receipt identity; no host or execution credit")
     args = parser.parse_args()
     try:
+        ci_admission(args.allow_private_ci, os.environ)
         release = verified_inputs(args)
         if args.check_inputs:
             print(json.dumps({"archiveSha256": release["digest"], "scope": "inputs only"}))
             return
         admission()
-        result = qualify(args, release)
+        with native_only():
+            result = qualify(args, release)
         (args.work / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+        if args.compact_receipt:
+            compact = {key: result[key] for key in ("archiveSha256", "receiptSha256", "format",
+                                                    "appImageMode", "foundation", "stateIdentity")}
+            compact.update(status="passed", engineInvoked=False, instances=len(result["instances"]),
+                           launches=sum(len(row["observations"]) for row in result["instances"]))
+            with args.compact_receipt.open("x") as output:
+                json.dump(compact, output, indent=2)
+                output.write("\n")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         sys.exit(f"Managed Mono qualification: {exc}")
 

@@ -61,6 +61,14 @@ hashes, without caching or uploading any input bytes. Until those
 approvals exist, the public tests establish host and adapter capability
 with the cleared fixture only.
 
+On an approved private Actions repository, dispatch on a protected ref
+and pass `--allow-private-ci --compact-receipt "$RUNNER_TEMP/mono-result.json"`
+to the exact-archive command. The harness refuses that mode in a public
+repository, PR run or unprotected ref. Keep stdout and the full
+`--work` tree private; retain only the explicitly approved compact
+receipt. The harness blocks Docker and Podman invocations rather than
+requiring those binaries to be absent from a preconfigured VM.
+
 Install Ubuntu security updates and host tools: `apparmor-utils`,
 `bubblewrap`, `flatpak`, `ostree`, `libseccomp2`, `squashfs-tools`, `7zip`,
 `xauth`, and `python3-venv`. Check the actual `unsquashfs -version` is
