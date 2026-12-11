@@ -57,6 +57,8 @@ def test_static_managed_imports_are_advisory_and_resolve_only_matching_arch(tmp_
     ]
     assert proposal['observations'][1]['providerEvidence'] == evidence
     assert proposal['observations'][1]['optional'] == 'possible'
+    assert proposal['observations'][1]['reviewCandidate'] is None
+    assert static.propose(analysis)['observations'][1]['reviewCandidate']['family'] == 'visual-cpp-2015-2022'
     assert proposal['verifiedConstruction'] is False
     assert all(row['suggestedOperations'] == [] for row in proposal['observations'])
 

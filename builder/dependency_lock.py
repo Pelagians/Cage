@@ -31,15 +31,16 @@ REFERENCE = re.compile(r'([a-z0-9][a-z0-9._-]{0,62})@([a-zA-Z0-9][a-zA-Z0-9._+-]
 POLICIES = {'redistributable', 'synthetic-fixture', 'bring-your-own-installer', 'bring-your-own-licensed-media'}
 RESTRICTED = {'bring-your-own-installer', 'bring-your-own-licensed-media'}
 SUPPORTED = {'install', 'registry', 'extract', 'files', 'dll', 'check'}
+MAX_DOCUMENT_BYTES = 2 * 1024**2
 
 
 def read_document(path, *, expected=None):
     try:
         with Path(path).open('rb') as stream:
-            data = stream.read(2 * 1024**2 + 1)
+            data = stream.read(MAX_DOCUMENT_BYTES + 1)
     except OSError as exc:
         raise ManifestError(f'cannot read dependency document: {path}: {exc.strerror}') from exc
-    if len(data) > 2 * 1024**2:
+    if len(data) > MAX_DOCUMENT_BYTES:
         raise ManifestError('dependency document exceeds 2 MiB')
     digest = hashlib.sha256(data).hexdigest()
     if expected is not None and expected != digest:

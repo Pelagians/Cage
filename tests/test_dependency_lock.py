@@ -2,11 +2,13 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import subprocess
 
 import pytest
 
 from builder.dependency_lock import compile_lock, read_document, read_lock, staged_inputs
-from core.manifest import ManifestError
+from builder.executor import execute_inside_container
+from core.manifest import Manifest, ManifestError
 
 
 IMAGE = 'ghcr.io/pelagians/cage-wine@sha256:' + 'a' * 64
@@ -104,3 +106,22 @@ def test_exact_inputs_and_authorized_staging(tmp_path):
             pytest.fail('modified bytes reached the build workspace')
     with pytest.raises(ManifestError, match='document SHA-256 mismatch'):
         read_document(lock, expected='d'*64)
+
+
+def test_missing_or_wrong_local_runner_cannot_start_locked_build(tmp_path, monkeypatch):
+    manifest = Manifest.from_dict(recipe())
+    for stdout, returncode, message in (
+        ('', 1, 'cannot inspect'),
+        (json.dumps([{'Digest': IMAGE.split('@')[1], 'Id': 'wrong', 'Os': 'linux',
+                      'Architecture': 'amd64'}]), 0, 'differs'),
+    ):
+        def inspect(args, **kwargs):
+            assert args == ['podman', 'image', 'inspect', IMAGE]
+            result = subprocess.CompletedProcess(args, returncode, stdout)
+            result.check_returncode()
+            return result
+
+        monkeypatch.setattr(subprocess, 'run', inspect)
+        with pytest.raises(ManifestError, match=message):
+            execute_inside_container(manifest, tmp_path, engine='podman', image_ref=IMAGE,
+                                     locked_image_config=CONFIG)

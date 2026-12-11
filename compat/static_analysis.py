@@ -15,6 +15,14 @@ MAX_FILES = 256
 MAX_TOTAL = 256 * 1024**2
 MACHINES = {0x14C: 'x86', 0x8664: 'amd64', 0xAA64: 'arm64', 0xA641: 'arm64ec'}
 RULES = 'cage.import-hints/v1'
+RUNTIME_HINTS = (
+    (r'(?:msvcr|msvcp)100(?:_.*)?\.dll', 'visual-cpp-2010'),
+    (r'(?:msvcr|msvcp)110(?:_.*)?\.dll', 'visual-cpp-2012'),
+    (r'(?:msvcr|msvcp)120(?:_.*)?\.dll', 'visual-cpp-2013'),
+    (r'(?:vcruntime|msvcp|concrt)140(?:_.*)?\.dll', 'visual-cpp-2015-2022'),
+    (r'(?:d3dx[0-9]+|d3dcompiler|xaudio|xinput)[0-9_]*\.dll', 'legacy-directx'),
+    (r'msxml[0-9]*\.dll', 'msxml'),
+)
 
 
 class AnalysisError(ValueError):
@@ -248,11 +256,18 @@ def propose(analysis, runner=None):
                     else 'COM or WinRT interface; import does not establish which provider is needed'
                     if name in {'ole32.dll', 'combase.dll', 'windows.foundation.dll'}
                     else None)
+            family = next((family for pattern, family in RUNTIME_HINTS if re.fullmatch(pattern, name)), None)
+            review = None
+            if family and not provided and status != 'bundled':
+                review = {'family': family, 'architecture': row['architecture'],
+                          'nextEvidence': 'observe the loaded provider or reproduce missing exports on the selected runner',
+                          'acquisition': 'requires an exact catalog pin, verified local inputs and applicable use rights'}
             observations.append({'importer': row['path'], 'library': name, 'architecture': row['architecture'],
                                  'status': status, 'providerEvidence': provided, 'hint': hint,
                                  'importKind': 'delay-only' if delayed_only else 'load-time',
                                  'optional': 'possible' if delayed_only else 'unknown',
                                  'confidence': 'ambiguous' if status == 'unresolved' else 'observed inventory',
+                                 'reviewCandidate': review,
                                  'suggestedOperations': []})
         clr = row.get('clr')
         if clr and any(hint.startswith('.NETFramework,') for hint in clr.get('targetHints', [])):

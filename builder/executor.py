@@ -24,7 +24,7 @@ from artifact.inspection import verify_bundle, verify_prefix_materialization
 from container.manager import normalize_engine
 from core.chocolatey.assets import load_asset, load_asset_bytes
 from builder.pipeline import generate_build_script
-from core.manifest import Manifest
+from core.manifest import Manifest, ManifestError
 from runtime.providers import required_cfw_runtime_artifact, required_cfw_runtime_image, resolve_manifest_runtime, resolve_runtime
 from runtime.runner_cache import ensure_runner
 from runtime.task_status import cancel_container, read_status, wrap_script
@@ -674,6 +674,7 @@ def execute_inside_container(
         module_cache_dir: Optional cache root for module payload archives.
         stop_before: Unsupported historical phase boundary; rejected explicitly.
         verified_chocolatey_inputs: Verify exact nupkgs and stage a read-only feed before execution.
+        locked_image_config: Check the exact local image config without pulling an image.
 
     Returns:
         BuildResult with success/failure and metadata.
@@ -706,7 +707,6 @@ def execute_inside_container(
     foundation_mount = None
     if required_cfw_artifact and "constructionSha256" in required_cfw_artifact:
         from artifact.storage import StorageError
-        from core.manifest import ManifestError
         from foundations.cfw.cache import MOUNT, bound_directory
         from foundations.cfw.producer import ensure_runner_image
 
@@ -734,11 +734,12 @@ def execute_inside_container(
         img = _img_ref(manifest.runtime.provider, manifest.runtime.version)
 
     if locked_image_config:
-        inspected = subprocess.run([engine, 'image', 'inspect', img], check=False, text=True,
-                                   capture_output=True, timeout=45)
-        if inspected.returncode:
-            raise ManifestError('exact locked runner is not present in the local Podman store')
-        image, = json.loads(inspected.stdout)
+        try:
+            inspected = subprocess.run([engine, 'image', 'inspect', img], check=True, text=True,
+                                       capture_output=True, timeout=45)
+            image, = json.loads(inspected.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise ManifestError('cannot inspect the exact locked runner in the local Podman store') from exc
         if (image.get('Digest'), image.get('Id', '').removeprefix('sha256:'),
             image.get('Os'), image.get('Architecture')) != (img.split('@')[1], locked_image_config, 'linux', 'amd64'):
             raise ManifestError('local runner manifest, config or architecture differs from the dependency lock')

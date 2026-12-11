@@ -249,12 +249,15 @@ def cmd_compat_corpus(args):
 
 
 def cmd_dependency_lock(args):
-    from builder.dependency_lock import compile_lock, read_document
+    from builder.dependency_lock import MAX_DOCUMENT_BYTES, compile_lock, read_document
 
     recipe, _ = read_document(args.manifest)
     catalog, digest = read_document(args.catalog, expected=args.catalog_sha256)
     result = compile_lock(recipe, catalog, digest, args.runner_config_sha256, args.workspace)
-    print(json.dumps(result, indent=2, sort_keys=True))
+    rendered = json.dumps(result, indent=2, sort_keys=True)
+    if len(rendered.encode('ascii')) + 1 > MAX_DOCUMENT_BYTES:
+        raise ManifestError('compiled dependency lock exceeds 2 MiB')
+    print(rendered)
     return 0
 
 
@@ -266,11 +269,13 @@ def cmd_analyze(args):
         raise ManifestError('runner inventory and its SHA-256 must be supplied together')
     try:
         inventory = None
+        inventory_digest = None
         if args.runner_inventory:
-            value, _ = read_document(args.runner_inventory, expected=args.runner_inventory_sha256)
+            value, inventory_digest = read_document(args.runner_inventory, expected=args.runner_inventory_sha256)
             inventory = validate_runner(value)
         result = analyze(args.target)
         result['proposal'] = propose(result, inventory)
+        result['proposal']['runtimeInventorySha256'] = inventory_digest
         print(json.dumps(result, indent=2, sort_keys=True))
     except (AnalysisError, OSError) as exc:
         raise ManifestError(str(exc)) from exc

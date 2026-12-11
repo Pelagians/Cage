@@ -176,6 +176,21 @@ it declares both architectures for WinRT, DirectWrite, COM and waits, and the
 inspected provider DLL hashes match its pins. Both debug helper files and
 their architecture were observed. The upstream archive also passed `eagle
 capabilities` and bounded `eagle analyze` on an exact PE fixture. Trace
-admission requires the matching runner/provider closure and actual provider
-events for each architecture, independently of CLI startup and static
-analysis. See [rights review](licensing/bottles-eagle-rights.md).
+probes then ran those upstream archive bytes on the pinned Stable Linux
+substrate with network disabled, using a fresh Wine prefix. This qualifies
+the following observations for that combination; it is not a whole-carrier
+Experimental qualification:
+
+| Profile | PE32 | AMD64 |
+| --- | --- | --- |
+| COM | Five events, including `CoGetClassObject` → `0x80040111` | Same |
+| Wait | Five events, including `WaitBegin`, `WaitEnd` and `MutexRelease` | Same |
+| WinRT | `winrt.activation` → `0x80040154` for a nonexistent class | Same |
+| DirectWrite | `dwrite.alpha_texture` → `0x8007007a` for the undersized buffer | Same |
+
+All observed probe tasks exited zero. The first WinRT and DirectWrite probes
+only initialized WinRT and created the factory; they produced zero events.
+The upstream `eagle/tests/provider.c` probe exercised the actual instrumented
+paths in the second pass. The upstream archive SHA-256 is
+`2183f6b5789c3c19b8aa6d843b7fdcf427261ac2973f1a012c9eb9502162b120`.
+See [rights review](licensing/bottles-eagle-rights.md).
