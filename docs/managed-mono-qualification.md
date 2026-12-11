@@ -1,7 +1,9 @@
 # Private managed Mono qualification
 
-Run these checks in a disposable **x86_64 Ubuntu 24.04 VM** with its own
-Ubuntu kernel and a regular graphical-session user. Use a separate guest
+Run these checks on a disposable **x86_64 Ubuntu 24.04** host with its own
+Ubuntu kernel and a regular graphical-session user. GitHub-hosted Ubuntu
+is suitable for the public fixture cases below. For the private workload
+run use an authorized environment; keep its consumer separate
 from the hosted OCI worker so the desktop launch has no Podman, Docker or
 construction SDK installed. Suggested guest capacity: 4 vCPUs, 12 GiB RAM
 and 40 GiB exclusive free storage for packages, the Flatpak runtime, two
@@ -17,6 +19,47 @@ Use `python3 -m venv`, then install Cage with `pip --no-index --find-links`
 from the transferred wheelhouse. Run the harness with that Python, from
 outside the checkout. Do not expose the guest to an untrusted network or
 share the host desktop's state directories.
+
+## Public hosted admission and consumer parity
+
+The existing `capability-parity.yml` native matrix runs the repository's
+redistributable probe as signed Flatpak and AppImage on Xvfb and Weston.
+It compiles and exports the cleared fixture locally, then uses installed
+Cage, disposable signing keys, and a fresh home and consumer store with
+only the exact Flatpak runtime prerequisite. The native lane does not
+install OCI engine dependencies; command guards catch any attempted
+Docker or Podman use. It checks signed install, compatible policy-update
+and rollback through the normal release CLI. This same-state fixture does
+not qualify a changed Mono application seed.
+
+The separate `native-fuse-host` job opens the real `/dev/fuse` and uses
+the managed mount helper to read a minimal SquashFS fixture, reject a
+write and unmount. The AppImage consumer cases then test default extraction
+and explicitly select FUSE for a signed workload. An unavailable device,
+failed mount, or failed FUSE launch is reported as its own failure; it does
+not supply evidence for extraction or vice versa. These cases keep
+AppArmor and the global user namespace restriction on. Dispatch
+`capability-parity.yml` with `native_only=true` to run just the hosted
+native matrix and FUSE host probe. Only allowlisted compact JSON evidence
+is uploaded by these jobs; fixtures, release packages, signing keys and
+consumer prefixes stay in job-local storage.
+
+### Exact private Mono archives
+
+The public pull-request workflow has no authorized input channel for the
+restricted archives. A protected environment on a public repository
+controls job admission, but does not make its logs or artifacts private.
+Do not upload the existing exact archives or prefix as an Actions
+artifact to get them into a consumer job. Hosted Ubuntu is a candidate
+for this qualification if the owner authorizes the runner operator and
+transfer under the input rights, and provides a trusted private workflow
+ref with private logs, a scoped short-lived credential to read the exact
+immutable objects, and an allowlist of receipts that may leave the job.
+For example, an approved private Actions repository can run the
+unchanged consumer harness after verifying package, receipt and wheel
+hashes, without caching or uploading any input bytes. Until those
+approvals exist, the public tests establish host and adapter capability
+with the cleared fixture only.
 
 Install Ubuntu security updates and host tools: `apparmor-utils`,
 `bubblewrap`, `flatpak`, `ostree`, `libseccomp2`, `squashfs-tools`, `7zip`,

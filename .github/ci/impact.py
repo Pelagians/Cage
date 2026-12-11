@@ -62,7 +62,7 @@ DEPENDENCIES = (
      ("oci", *DESKTOP, "installed")),
     (("recipes/myharmony.cage.yaml", "scripts/prepare-myharmony.py",
       "scripts/test-myharmony-appimage.py", "packaging/myharmony/"), ("fast",)),
-    ((".github/workflows/capability-parity.yml",), ("capability", "installed")),
+    ((".github/workflows/capability-parity.yml", "scripts/probe-capability-fuse.py"), ("capability", "installed")),
     ((".github/workflows/application-onboarding.yml",), ("onboarding",)),
     ((".github/workflows/arm64-runtime.yml",), ("arm", "fex-source")),
     ((".github/workflows/arm-wayland-desktop.yml", "scripts/test-arm-wayland-desktop.py"), ("arm-wayland",)),
