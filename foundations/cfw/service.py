@@ -31,7 +31,8 @@ def select(manifest, *, force: bool = False, mono: bool = False) -> dict | None:
         return None
     runtime = manifest.runtime
     if declared_mono and not (runtime.image or runtime.digest):
-        raise ManifestError("an OCI mono-chocolatey recipe requires an exact runtime image or digest")
+        raise ManifestError("an OCI mono-chocolatey recipe requires an exact runtime image or digest; "
+                            "for native planning use cage build --target flatpak or appimage --dry-run")
     binding = resolve_runtime(runtime)
     if not force and not mono and (runtime.provider, binding.version) == ("wine", "11.0"):
         # Existing recipes and historical bundle pins retain the qualified foundation.

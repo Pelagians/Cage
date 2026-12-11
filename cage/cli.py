@@ -74,8 +74,13 @@ def cmd_inspect(args):
     manifest = load_manifest(Path(args.manifest))
     from foundations.cfw.service import select
 
-    construction = select(manifest)
     payload = manifest.to_dict()
+    runtime = manifest.runtime
+    if runtime.foundation == "mono-chocolatey" and not (runtime.image or runtime.digest):
+        # Native requests are bound by the selected desktop build target.
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+    construction = select(manifest)
     if construction:
         for module in payload["modules"]:
             if module["type"] == "chocolatey":

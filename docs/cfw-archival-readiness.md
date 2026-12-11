@@ -66,6 +66,24 @@ defaults until the owner approves a cutover. Existing explicit
 `runtimeArtifact` bindings retain their original meaning. The new request
 rejects an explicit artifact and will not fall back to a historical prefix.
 
+The protected replay checks the declared recipe against the reviewed
+construction key before it consumes any private inputs. Recompute the OCI
+plans with `cage foundations --mono-foundation --exact-image IMAGE` for each
+approved carrier and native plans with `cage build --dry-run --target FORMAT`
+using the native offline/verified options. A fresh build and matching
+producer, cold/warm consumer and restart receipts are required for each new
+key. Published native v2 definitions from #39 and #43 remain verifiable by
+their exact historical digests; they cannot seed a new construction.
+
+The [source-XDT lock and reproducer](licensing/source-xdt-qualification.md)
+remain a separate candidate. The standard Mono producer still uses the
+published XDT dependency. Do not promote or count prior source-XDT research
+as acceptance of a new construction, exported desktop app or runner.
+Approve the exact private worker and acquisition, execution, transfer and
+retention scope in the [protected checklist](protected-dependency-qualification.md#owner-authorization-checklist)
+before replaying Mono, source-XDT, native Framework, VC++ or Chocolatey
+after a managed transition. Redistribution is a separate decision.
+
 ### Migration and rollback
 
 1. Keep the existing bundle, release, state and receipts. Copy the recipe

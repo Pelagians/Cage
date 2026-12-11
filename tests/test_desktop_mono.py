@@ -79,6 +79,11 @@ def test_native_mono_dry_run_reports_the_exact_format_and_graphics_key(tmp_path,
     }]
     manifest = tmp_path / "wayland.json"
     manifest.write_text(json.dumps(raw))
+    if declarative:
+        assert main(["inspect", str(manifest)]) == 0
+        inspected = json.loads(capsys.readouterr().out)
+        assert inspected["runtime"]["foundation"] == "mono-chocolatey"
+        assert "resolvedRuntime" not in inspected
     for format in ("flatpak", "appimage"):
         assert main(["build", str(manifest), "--target", format, *([] if declarative else ["--mono-foundation"]),
                      "--verified-chocolatey-inputs", "--foundation-offline", "--dry-run"]) == 0
