@@ -227,6 +227,10 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
             "--env=WINEPREFIX=/tmp/cage-build-prefix",
             "--env=WINEDEBUG=-all", f"--bind-mount=/opt/cage={bundle}",
             f"--bind-mount=/workspace={inputs}"]
+    if dependency_lock:
+        # Installers may write the disposable prefix and logs, but not the
+        # copy of the admitted runtime under /app.
+        args.append("--readonly")
     try:
         evidence = {"commits": commits}
         if mono:

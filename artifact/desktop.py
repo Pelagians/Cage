@@ -193,7 +193,7 @@ def create_desktop_export_plan(bundle, *, format=None):
     foundation = receipt.get("runtimeEvidence", {}).get("foundation")
     locked = receipt.get("runtimeEvidence", {}).get("dependencyLock")
     if locked is not None:
-        if (not isinstance(locked, dict) or locked.get("format") not in {"flatpak", "appimage"}
+        if (not isinstance(locked, dict) or locked.get("format") not in ("flatpak", "appimage")
                 or (format is not None and locked["format"] != format)):
             raise DesktopError("locked construction requires a separate build for each desktop format")
         dependency_receipt = bundle / "metadata/dependency-construction.json"
@@ -201,8 +201,14 @@ def create_desktop_export_plan(bundle, *, format=None):
                 or dependency_receipt.stat().st_size > 2 * 1024**2):
             raise DesktopError("desktop dependency construction receipt is missing or invalid")
         material = dependency_receipt.read_bytes()
+        try:
+            construction = json.loads(material)
+        except (UnicodeError, ValueError) as exc:
+            raise DesktopError("desktop dependency construction receipt is malformed") from exc
         if (hashlib.sha256(material).hexdigest() != locked.get("constructionSha256")
-                or json.loads(material).get("lockSha256") != locked.get("lockSha256")):
+                or not isinstance(construction, dict)
+                or construction.get("schemaVersion") != "cage.dependency-construction/v1"
+                or construction.get("lockSha256") != locked.get("lockSha256")):
             raise DesktopError("desktop dependency construction receipt has changed")
     if foundation and format is not None and foundation["construction"]["format"] != format:
         raise DesktopError(f"native Mono requires a separate {format} application build")

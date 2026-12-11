@@ -14,5 +14,5 @@
     "runners.json": "historical-qualification-identity-facts",
     "service.py": "original-cage"
   },
-  "licenseReview": "GPL-3.0-or-later proposed; existing project terms retained pending contributor and third-party review"
+  "licenseReview": "GPL-3.0-only for the Cage beta combined work; historical MIT grants and separate CFW artifact terms are preserved"
 }

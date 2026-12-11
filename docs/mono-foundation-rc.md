@@ -144,15 +144,15 @@ construction inputs or receipt contracts require targeted requalification.
 
 | Scope | Review disposition |
 | --- | --- |
-| Cage source | Existing MIT declaration. The source review includes the separate [Chocolatey and Scoop notices](licensing/mono-source-notices/README.md), source patches, input facts and synthetic fixtures. No original CFW installer source or proprietary assets are newly imported. |
+| Cage source | The earlier RC was reviewed under Cage's historical MIT declaration. The source review includes the separate [Chocolatey and Scoop notices](licensing/mono-source-notices/README.md), source patches, input facts and synthetic fixtures. No original CFW installer source or proprietary assets were imported by this RC. |
 | Cage wheel | Local test artifact only. Review the packaged sources and their notices separately before distributing the wheel. |
 | Acquired inputs | Per-input acquisition and use, pinned by hashes. A vendor download does not authorize mirroring it. |
 | Wine carrier images | Separate per digest, including the OS/fork components, notices and applicable corresponding-source terms. |
 | Prepared foundation | Uncleared. Review the packaged XDT 3.0.0 binary terms, vendor notices, and the applicable source and distribution obligations for Wine/Mono and Synchro, among others. |
 | Exported applications | Uncleared. Include package scripts, installed vendor payloads and any separate downloads in the review. |
 
-The [GPL-3.0-or-later proposal](licensing/cage-gpl-migration.md) is for
-rights-holder review; this PR does not relicense Cage. XDT's archived
+The later [Cage beta transition](licensing/cage-gpl-migration.md) uses
+GPL-3.0-only and preserves the earlier MIT grants. XDT's archived
 Apache-2.0 source was compiled separately. Its version and signing identity
 do not match the binary referenced by Chocolatey. The experiment is not a
 replacement in the qualified lock.

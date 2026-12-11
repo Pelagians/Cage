@@ -203,10 +203,8 @@ preserved historical bindings and release metadata; rights-holder consent
 where applicable; and repository owner approval. No archive, release
 withdrawal, publication, or migration is authorized by this document.
 
-Before GPL approval, produce a file-by-file rights ledger; confirm author or
-rights-holder grants, identify separately licensed code and approved clean-room
-implementations, and retain their notices. The proposed change would install
-the verbatim GPL v3 text at the root, declare `GPL-3.0-or-later` in package
-metadata and README, and apply that SPDX identifier only to cleared
-Cage-owned files. Keep all independent component terms, source offers and any
-corresponding-source requirements in the artifact-specific release review.
+The [Cage beta source review](cage-gpl-migration.md) records the
+`GPL-3.0-only` combined-work grant, historical MIT declarations, preserved
+notices, and the separate prebuilt distribution holds. Preserve the existing
+identity, terms and corresponding-source obligations of each runtime and
+prefix; the Cage source review does not clear any of those artifacts.

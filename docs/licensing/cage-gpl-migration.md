@@ -79,21 +79,27 @@ record how implementation authors were separated from restricted source.
 
 See [the consolidation ledger](../cfw-consolidation.md) for current decisions.
 
-## Observed package contents
+## Approved source-package scope
 
-`uv build` produced a `cage-0.1.0` sdist (289 regular files) and a wheel from
-that sdist (193 entries). Both include `builder/dependency_lock.py`,
-`compat/static_analysis.py`, the Chocolatey smoke nupkg, CFW/Mono contracts and
-provisioners, the modified Scoop script, the Chocolatey patch, and the FEX
-compressed DLL plus its source lock and notices. Both carry the Wine exit-order
-patch and source notice. The wheel contains no corresponding-source tree for
-FEX, and neither archive carries the GPL review text or the separately stored
-Scoop and Chocolatey notices. The FEX source lock pins upstream, external
-patches, toolchain and submodules; verify source/patch availability and include
-the build scripts for the exact binary before approving its shipment. The
-sdist also excludes many repo build scripts and fixtures; do not designate it
-as the sole corresponding-source offer without a closure check. The MIT
-metadata and absence of a root license in these review builds are pre-transition
-observations. The beta draft ships the attributed source adaptations listed in
-the [acknowledgements](../../THIRD_PARTY_ACKNOWLEDGEMENTS.md). It does not ship
-the Bottles catalog, native Eagle payload or Intel database.
+The source-only beta package contains Cage source, its attributed [Bottles
+adaptations](../../THIRD_PARTY_ACKNOWLEDGEMENTS.md), the Cage Windows service
+helper **source**, reviewed patches and notices, and the existing CFW/Mono
+bindings and producer code. The audit inventories all tracked files and
+checks both archives member by member. The only packaged non-text container
+is the generated Cage Chocolatey smoke `.nupkg`; it contains the three
+committed text source files. Its source and rebuild script accompany the
+sdist. Keep independent Chocolatey, Scoop, Wine and FEX notices alongside
+their respective material.
+
+The wheel is rebuilt from the sdist. The FEX guard remains in the developer
+checkout for qualification, but is excluded from the Git export archive,
+sdist and wheel. The pinned source lock, local patch, upstream notices and
+rebuild script remain. An installed-wheel ARM64EC producer may supply the
+exact rebuilt guard via `CAGE_FEX_TERMINATION_GUARD`; existing runtime
+identities are unchanged. No Wine, prepared prefix, restricted installer,
+Bottles catalog, native Eagle or Intel database ships in the source package.
+
+The earlier MIT archive contained the compressed FEX guard; it is not the
+approved source inventory. Do not use the beta sdist as the corresponding
+source offer for a later separately distributed runtime. Review that actual
+binary's source, build and notices closure independently.

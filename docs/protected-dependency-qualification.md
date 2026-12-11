@@ -22,6 +22,19 @@ For each restricted lock the protected operator records
 Work under the existing protected route and leave the current OCI/desktop
 promotion identities unchanged.
 
+## Owner authorization checklist
+
+Record five separate decisions for each proposed workload. A grant in one
+row does not imply a grant in another.
+
+| Decision | Record before proceeding |
+| --- | --- |
+| Exact acquisition | Approve the vendor or private origin, named file/build, architecture, signer and expected digest for every installer, prerequisite and private Mono payload. Where a complete older Framework closure is unavailable, supply and approve its exact inventory before retrieval. |
+| Local installation and execution | Confirm the applicable terms permit installation, removal, servicing and execution under the pinned Wine/carrier and on the approved disposable prefix. Bind the authorization to the exact dependency lock and applicable foundation seal. |
+| Protected-worker transfer | Name the approved private destination and operator; approve transfer of the exact files and private seals via a protected route. An operator's local-use approval does not permit a hosted CI upload. |
+| Evidence retention | Approve location, access and retention policy. Default evidence consists of compact hashes, versions, observed state, exit/restart receipts and redacted logs. Explicitly approve any additional raw inputs, prefixes or full logs retained privately. |
+| Public redistribution | Separate optional decision per exact release artifact, including notices, bundled binaries, license rights and corresponding-source closure. Leave this unchecked for the protected qualification unless independently cleared. |
+
 ## Procedure and acceptance
 
 1. Verify trusted acquisition, media SHA-256, architecture and signer before

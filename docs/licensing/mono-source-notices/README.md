@@ -1,7 +1,8 @@
 # Wine Mono foundation source notices
 
-The repository's existing MIT declaration remains in force for Cage source.
-These separate notices accompany the third-party portions of the review.
+Cage's historical MIT grants remain in force for earlier copies. These
+separate notices accompany the GPL-3.0-only beta source package and preserve
+the independent terms of the affected components.
 
 | Source in Cage | Upstream and terms |
 | --- | --- |

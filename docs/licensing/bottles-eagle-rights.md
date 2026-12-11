@@ -75,17 +75,27 @@ the producer source and independently licensed payloads remain subject to
 their own authorization and corresponding-source reviews.
 
 At the audited CFW head `20ca3d27e4ac7f0bb033492acd49ee3127ec0c3c`, the only
-identified `COPYING` was under `EXTRAS/wget2/`. Comparison against the current
-Cage tracked tree found zero byte-identical nontrivial CFW blobs. This
-comparison rules out unchanged copies at that revision, not all possible
-derivation. The imported `core/chocolatey/assets/profile-*.ps1` files were
-removed at `4596a54`. Today's `seed-cfw-runtime.sh` began at `df82db9` as a
-Cage hash-checked detached-archive consumer; the shell and `runtime_artifact.py`
-do not contain the historical profile scripts. `foundations/cfw/provenance.json`
-records the separately written producer/helper files and the imported interface
-facts. Retain historical refs and ask for a grant or replace any surviving
-derivative identified in owner review. Do not bundle CFW `EXTRAS`, its native
-installer or detached prepared prefixes with the source release.
+identified `COPYING` was under `EXTRAS/wget2/`. The review compared all 530
+tracked text members at `784b8d2` against 56 CFW text blobs at that revision
+and 21 in the original upstream default and old release snapshots
+(`9e722a12b5181519fb24df96c5a00fce72db20a4` and
+`aa843df9ad99b7e7d637f20a17a948062b89ad14`). It verified the downloaded
+Git blob IDs and inspected the matching normalized spans; those spans
+were only standard-library imports. This does not establish that translated
+or renamed code could never be a derivative.
+
+Review of the historically imported profiles confirmed substantially
+matching implementations under CFW `compat/profile.d`. Those profiles, the
+old bootstrap, finalizers, unpacking helpers and the assembly-inventory
+binary were removed at `4596a54`. No specific surviving derivative needing
+a new CFW grant was identified in the current source package. Today's
+`seed-cfw-runtime.sh` began at `df82db9` as a Cage hash-checked
+detached-archive consumer; `runtime_artifact.py` validates that detached
+interface and does not embed the old scripts. The separately written
+producer and the interface facts are listed in `foundations/cfw/provenance.json`.
+The former implementation, exact runtime bindings, and evidence remain in
+history. Owner approval of the source inventory does not cover CFW `EXTRAS`,
+its native installer, or detached prepared prefixes.
 
 Candidate upstream contributions after owner approval: bounded exact CAB
 selection and duplicate/path rejection tests; per-architecture WinRT/DWrite
