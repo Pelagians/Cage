@@ -103,9 +103,11 @@ cage build RECIPE --mono-foundation --foundation-inputs "$PWD/vendor" \
   --foundation-cache-dir /path/to/private/cache
 ```
 
-Cage checks the exact archive bytes. Remaining ZIP, MSI, wrapper, nupkg
-and NuGet assets can be acquired from their pinned origins or supplied
-in the same directory. `--foundation-offline` uses supplied or previously
+Cage checks the exact archive bytes. Supply the NuGet.Client archive,
+its submodule archives and package feed from the
+[source-XDT lock](licensing/source-xdt-qualification.md) in the same
+directory. The other downloadable runtime assets can be acquired from
+their pinned origins. `--foundation-offline` uses supplied or previously
 verified cached vendor assets and
 preloaded immutable images for construction; it does not disable HTTPS
 in the separate application build. The pinned SDK builds offline with

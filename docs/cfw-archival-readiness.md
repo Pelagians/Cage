@@ -25,7 +25,8 @@ Scoop shims and pinned external PowerShell/Synchro are producer inputs, not
 services provided by standalone CFW. Registry and DLL operations remain in
 Cage's ordered subsystem; they cannot mutate an admitted prepared foundation.
 
-The active external dependency is the legacy detached release triple.
+No ordinary Cage construction or maintenance job requires a **new** CFW
+release. The active external dependency is the existing legacy detached release triple.
 Unmodified Wine 11.0 Chocolatey recipes, the public lifecycle and package
 workflows, and historical verification still use it. `runtime/release_cfw.py`
 and `container/runtimes/candidate/qualify-cfw.sh` retain compatibility with
@@ -75,14 +76,15 @@ producer, cold/warm consumer and restart receipts are required for each new
 key. Published native v2 definitions from #39 and #43 remain verifiable by
 their exact historical digests; they cannot seed a new construction.
 
-The [source-XDT lock and reproducer](licensing/source-xdt-qualification.md)
-remain a separate candidate. The standard Mono producer still uses the
-published XDT dependency. Do not promote or count prior source-XDT research
-as acceptance of a new construction, exported desktop app or runner.
-Approve the exact private worker and acquisition, execution, transfer and
-retention scope in the [protected checklist](protected-dependency-qualification.md#owner-authorization-checklist)
-before replaying Mono, source-XDT, native Framework, VC++ or Chocolatey
-after a managed transition. Redistribution is a separate decision.
+The maintained open Mono producer uses the
+[pinned source-XDT closure](licensing/source-xdt-qualification.md) on OCI
+and native builds. The source lock, assembly hashes and transform probe
+are part of the new construction. Prior source-XDT research does not
+qualify the current exported apps or runners.
+For restricted inputs, approve the exact acquisition, execution, transfer
+and retention scope in the
+[protected checklist](protected-dependency-qualification.md#owner-authorization-checklist).
+Redistribution is a separate decision.
 
 ### Migration and rollback
 
