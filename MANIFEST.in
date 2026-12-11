@@ -1,0 +1,7 @@
+include scripts/rebuild-fex-shutdown.py
+include CONTRIBUTING.md
+include docs/licensing/cage-gpl-migration.md
+include docs/licensing/bottles-eagle-rights.md
+include tests/fixtures/chocolatey-feed/build_smoke_package.py
+recursive-include tests/fixtures/chocolatey-feed/source *.nuspec *.ps1
+exclude runtime/vendor/fex-2610-cage1/libarm64ecfex.dll.xz

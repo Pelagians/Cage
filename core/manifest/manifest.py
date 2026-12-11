@@ -331,7 +331,7 @@ def _validate_cfw_boundary(
         raise ManifestError("CFW prepared runtimes cannot declare Cage compatibility policy")
     mutating = sorted({
         module.type for module in modules
-        if module.type in {"winetricks", "script", "dll", "registry", "extract"}
+        if module.type in {"winetricks", "script", "dll", "registry", "extract", "windows-service"}
         or (module.type == "check" and getattr(module, "command", None))
     })
     if mutating:

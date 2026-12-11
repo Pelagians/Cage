@@ -63,7 +63,7 @@ def desktop_target(provider="wine"):
     return json.loads((Path(__file__).resolve().parents[1] / "runtime/desktop-wine-11.0.json").read_text())
 
 
-def validate_desktop_recipe(manifest, *, mono=False):
+def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False):
     target = desktop_target(manifest.runtime.provider)
     if not manifest.desktop or not manifest.launch:
         raise DesktopError("desktop export requires desktop metadata and a default launch")
@@ -101,6 +101,9 @@ def validate_desktop_recipe(manifest, *, mono=False):
             raise DesktopError("desktop associations require explicit valid MIME types")
     for module in manifest.modules:
         if module.type == "chocolatey" and mono and target["architecture"] == "x86_64":
+            continue
+        if (locked_dependencies and not mono and target["architecture"] == "x86_64"
+                and module.type in {"windows-service", "install", "dll"}):
             continue
         if module.type not in {"files", "registry", "check"} or (module.type == "check" and module.command):
             raise DesktopError(f"desktop POC cannot qualify module {module.type}; CFW and Linux-state workflows remain container-only")
@@ -188,13 +191,32 @@ def create_desktop_export_plan(bundle, *, format=None):
         raise DesktopError("bundle has no qualified desktop build; rebuild with cage build --target flatpak")
     receipt = json.loads(path.read_text())
     foundation = receipt.get("runtimeEvidence", {}).get("foundation")
+    locked = receipt.get("runtimeEvidence", {}).get("dependencyLock")
+    if locked is not None:
+        if (not isinstance(locked, dict) or locked.get("format") not in ("flatpak", "appimage")
+                or (format is not None and locked["format"] != format)):
+            raise DesktopError("locked construction requires a separate build for each desktop format")
+        dependency_receipt = bundle / "metadata/dependency-construction.json"
+        if (dependency_receipt.is_symlink() or not dependency_receipt.is_file()
+                or dependency_receipt.stat().st_size > 2 * 1024**2):
+            raise DesktopError("desktop dependency construction receipt is missing or invalid")
+        material = dependency_receipt.read_bytes()
+        try:
+            construction = json.loads(material)
+        except (UnicodeError, ValueError) as exc:
+            raise DesktopError("desktop dependency construction receipt is malformed") from exc
+        if (hashlib.sha256(material).hexdigest() != locked.get("constructionSha256")
+                or not isinstance(construction, dict)
+                or construction.get("schemaVersion") != "cage.dependency-construction/v1"
+                or construction.get("lockSha256") != locked.get("lockSha256")):
+            raise DesktopError("desktop dependency construction receipt has changed")
     if foundation and format is not None and foundation["construction"]["format"] != format:
         raise DesktopError(f"native Mono requires a separate {format} application build")
     if foundation and foundation["construction"]["format"] == "appimage":
         from artifact.appimage import tools_lock
         if foundation["construction"]["appimageToolsSha256"] != digest_json(tools_lock()):
             raise DesktopError("AppImage tools changed since native Mono construction")
-    target = validate_desktop_recipe(manifest, mono="foundation" in receipt.get("runtimeEvidence", {}))
+    target = validate_desktop_recipe(manifest, mono=foundation is not None, locked_dependencies=locked is not None)
     target_path = bundle / "metadata/execution-target.json"
     if target_path.is_symlink() or not target_path.is_file() or json.loads(target_path.read_text()) != target:
         raise DesktopError("desktop execution target receipt is missing or inconsistent")
@@ -238,6 +260,8 @@ def create_desktop_export_plan(bundle, *, format=None):
             "qualification": receipt["qualification"]}
     if foundation:
         plan["foundation"] = foundation
+    if locked:
+        plan["dependencyLock"] = locked
     if manifest.schema_version == 'cage.app/v1':
         if target.get('architecture') != 'x86_64' or manifest.runtime.provider != 'wine' or manifest.runtime.version != '11.0':
             raise DesktopError('managed v1 desktop exports initially require native x86_64 Wine 11.0')

@@ -38,7 +38,17 @@ def create_bundle(manifest: Manifest, output_dir: Path, *,
     # The exact safe extractor used by host staging is packaged into the
     # build bundle; containers need no Python installation of the Cage tree.
     from core import media, windows_paths, wine_prefix
-    for helper in (media, windows_paths, wine_prefix):
+    helpers = [media, windows_paths, wine_prefix]
+    if any(m.type == "windows-service" for m in manifest.modules):
+        from core import windows_receipt
+        helpers.append(windows_receipt)
+    if any(m.type == "extract" and m.members for m in manifest.modules):
+        from core import bottles_cab
+        helpers.append(bottles_cab)
+        from importlib.resources import files
+        license_text = files('core').joinpath('third_party/GPL-3.0.txt').read_text(encoding='utf-8')
+        (bundle_path / "build/COPYING").write_text(license_text, encoding='utf-8')
+    for helper in helpers:
         source = Path(helper.__file__)
         shutil.copyfile(source, bundle_path / "build" / source.name)
 
@@ -226,6 +236,24 @@ def _write_step_evidence(
                 failed_seen = True
         else:
             step_attempted, step_success = attempted, success if attempted else False
+        windows_receipt = None
+        if phase.get("moduleType") == "windows-service" and isinstance(op_id, str) and re.fullmatch(r"module-\d+-step-\d+", op_id):
+            import hashlib
+            from core.windows_receipt import read_completion, read_receipt
+            path = bundle_path / "logs" / f"windows-service-{op_id}.txt"
+            try:
+                windows_receipt = read_receipt(path)
+                detail = phase.get("metadata", {})
+                if windows_receipt["restartRequested"] and detail.get("restart") == "wine-reboot":
+                    try:
+                        completed = read_completion(path.with_suffix(".restart.json"))
+                        windows_receipt["restartCompleted"] = (
+                            completed["receiptSha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+                            and completed["probeSha256"] == detail["restartProof"]["sha256"])
+                    except (OSError, ValueError):
+                        windows_receipt["restartCompleted"] = False
+            except (OSError, ValueError):
+                pass
         steps.append(_drop_none({
             "id": op_id,
             "phase": phase.get("phase"),
@@ -237,6 +265,7 @@ def _write_step_evidence(
             "success": step_success,
             "exitCode": exit_code if failed_id == op_id else None,
             "logPath": "logs/build.log",
+            "windowsService": windows_receipt,
             "logExcerpt": log_excerpt,
         }))
     _write_json(

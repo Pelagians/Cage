@@ -24,7 +24,7 @@ from artifact.inspection import verify_bundle, verify_prefix_materialization
 from container.manager import normalize_engine
 from core.chocolatey.assets import load_asset, load_asset_bytes
 from builder.pipeline import generate_build_script
-from core.manifest import Manifest
+from core.manifest import Manifest, ManifestError
 from runtime.providers import required_cfw_runtime_artifact, required_cfw_runtime_image, resolve_manifest_runtime, resolve_runtime
 from runtime.runner_cache import ensure_runner
 from runtime.task_status import cancel_container, read_status, wrap_script
@@ -659,6 +659,7 @@ def execute_inside_container(
     foundation_offline: bool = False,
     foundation_authorization: Path | None = None,
     verified_chocolatey_inputs: bool = False,
+    locked_image_config: str | None = None,
 ) -> BuildResult:
     """Run the Cage build inside the runtime provider's Docker/Podman container.
 
@@ -673,6 +674,7 @@ def execute_inside_container(
         module_cache_dir: Optional cache root for module payload archives.
         stop_before: Unsupported historical phase boundary; rejected explicitly.
         verified_chocolatey_inputs: Verify exact nupkgs and stage a read-only feed before execution.
+        locked_image_config: Check the exact local image config without pulling an image.
 
     Returns:
         BuildResult with success/failure and metadata.
@@ -705,7 +707,6 @@ def execute_inside_container(
     foundation_mount = None
     if required_cfw_artifact and "constructionSha256" in required_cfw_artifact:
         from artifact.storage import StorageError
-        from core.manifest import ManifestError
         from foundations.cfw.cache import MOUNT, bound_directory
         from foundations.cfw.producer import ensure_runner_image
 
@@ -732,13 +733,25 @@ def execute_inside_container(
         from container.manager import get_image_ref as _img_ref
         img = _img_ref(manifest.runtime.provider, manifest.runtime.version)
 
+    if locked_image_config:
+        try:
+            inspected = subprocess.run([engine, 'image', 'inspect', img], check=True, text=True,
+                                       capture_output=True, timeout=45)
+            image, = json.loads(inspected.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise ManifestError('cannot inspect the exact locked runner in the local Podman store') from exc
+        if (image.get('Digest'), image.get('Id', '').removeprefix('sha256:'),
+            image.get('Os'), image.get('Architecture')) != (img.split('@')[1], locked_image_config, 'linux', 'amd64'):
+            raise ManifestError('local runner manifest, config or architecture differs from the dependency lock')
+
     if manifest.runtime.provider == "wine-arm64ec":
         from runtime.arm64ec import verify_container_runtime
         verify_container_runtime(engine, img)
         if any(module.type not in {"files", "registry", "check"} for module in manifest.modules):
             raise RuntimeError("ARM64EC initial container support qualifies files, registry and check modules only")
 
-    root_build = any(module.type in {"script", "extract"} for module in manifest.modules)
+    root_build = any(module.type == "script" or (module.type == "extract" and not module.members)
+                     for module in manifest.modules)
     if root_build:
         _verify_root_build_capability(engine, img)
 
@@ -843,7 +856,7 @@ def execute_inside_container(
     ]
     if engine == "podman":
         cmd.extend(["--userns=keep-id", "--user", "0:0"])
-    if foundation_mount:
+    if foundation_mount or locked_image_config:
         cmd.append("--pull=never")
     build_network = getattr(getattr(manifest, "build", None), "network", "none") or "none"
     cmd.extend(["--network", build_network])

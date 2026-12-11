@@ -95,6 +95,13 @@ def cmd_plan(args):
 
     construction = select(manifest, force=getattr(args, "local_foundation", False),
                           mono=getattr(args, "mono_foundation", False))
+    if getattr(args, "ordered_history", False):
+        from builder.compatibility_history import plan_history
+
+        image = construction["target"]["image"] if construction else resolve_manifest_runtime(manifest).oci_image
+        result = plan_history(manifest, image, construction, args.workspace)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
     if construction:
         print(json.dumps({"manifest": manifest.name, "version": manifest.version,
                           "foundationConstruction": construction, "applicationBuild": "after foundation verification"},
@@ -241,8 +248,112 @@ def cmd_compat_corpus(args):
     return 0
 
 
+def cmd_dependency_lock(args):
+    from builder.dependency_lock import MAX_DOCUMENT_BYTES, compile_lock, read_document
+
+    recipe, _ = read_document(args.manifest)
+    catalog, digest = read_document(args.catalog, expected=args.catalog_sha256)
+    if args.accept or args.proposal or args.proposal_sha256 or args.before_module is not None:
+        if not (args.accept and args.proposal and args.proposal_sha256 and args.before_module is not None):
+            raise ManifestError('proposal acceptance needs the proposal, SHA-256, explicit pins and insertion index')
+        proposal, _ = read_document(args.proposal, expected=args.proposal_sha256)
+        report = proposal.get('proposal', proposal)
+        if (not isinstance(report, dict) or report.get('schemaVersion') != 'cage.dependency-proposal/v1'
+                or report.get('catalogSha256') != digest):
+            raise ManifestError('proposal does not match the reviewed catalog')
+        runner = report.get('runner')
+        if runner and (not isinstance(runner, dict) or not isinstance(recipe.get('runtime'), dict)
+                       or runner.get('image') != recipe['runtime'].get('image')
+                       or runner.get('configSha256') != args.runner_config_sha256):
+            raise ManifestError('proposal was reviewed against another runtime')
+        try:
+            suggested = {operation['ref'] for row in report['observations']
+                         for operation in row['suggestedOperations'] if operation['type'] == 'dependency'}
+        except (KeyError, TypeError) as exc:
+            raise ManifestError('invalid dependency proposal observations') from exc
+        modules = recipe.get('modules')
+        if (not set(args.accept) <= suggested or not isinstance(modules, list)
+                or not 0 <= args.before_module <= len(modules)):
+            raise ManifestError('accepted pins must be proposed and inserted at an existing recipe boundary')
+        modules[args.before_module:args.before_module] = [{'type': 'dependency', 'ref': ref} for ref in args.accept]
+    result = compile_lock(recipe, catalog, digest, args.runner_config_sha256, args.workspace,
+                          target=args.target)
+    rendered = json.dumps(result, indent=2, sort_keys=True)
+    if len(rendered.encode('ascii')) + 1 > MAX_DOCUMENT_BYTES:
+        raise ManifestError('compiled dependency lock exceeds 2 MiB')
+    print(rendered)
+    return 0
+
+
+def cmd_bottles_import(args):
+    from builder.bottles_import import import_bottles
+    print(json.dumps(import_bottles(args.manifest, args.review, args.review_sha256), indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_analyze(args):
+    from builder.dependency_lock import _catalog, read_document
+    from compat.static_analysis import AnalysisError, analyze, propose, validate_runner
+
+    if bool(args.runner_inventory) != bool(args.runner_inventory_sha256):
+        raise ManifestError('runner inventory and its SHA-256 must be supplied together')
+    if bool(args.catalog) != bool(args.catalog_sha256):
+        raise ManifestError('catalog and its SHA-256 must be supplied together')
+    try:
+        inventory = None
+        inventory_digest = None
+        if args.runner_inventory:
+            value, inventory_digest = read_document(args.runner_inventory, expected=args.runner_inventory_sha256)
+            inventory = validate_runner(value)
+        result = analyze(args.target)
+        catalog = catalog_digest = None
+        if args.catalog:
+            value, catalog_digest = read_document(args.catalog, expected=args.catalog_sha256)
+            catalog = _catalog(value)
+        result['proposal'] = propose(result, inventory, catalog)
+        result['proposal']['catalogSha256'] = catalog_digest
+        result['proposal']['runtimeInventorySha256'] = inventory_digest
+        print(json.dumps(result, indent=2, sort_keys=True))
+    except (AnalysisError, OSError) as exc:
+        raise ManifestError(str(exc)) from exc
+    return 0
+
+
+def cmd_eagle(args):
+    from compat.eagle_adapter import diagnose
+    from compat.static_analysis import AnalysisError
+    try:
+        print(json.dumps(diagnose(args), indent=2, sort_keys=True))
+    except AnalysisError as exc:
+        raise ManifestError(str(exc)) from exc
+    return 0
+
+
 def cmd_build(args):
-    manifest = load_manifest(Path(args.manifest))
+    locked_config = None
+    desktop_lock = None
+    if getattr(args, 'dependency_lock_sha256', None):
+        from builder.dependency_lock import read_lock
+
+        if ((args.target == 'container' and args.engine not in (None, 'podman'))
+                or (args.target != 'container' and args.engine is not None)
+                or any(getattr(args, name, None) for name in (
+                'runtime_image', 'runner_cache_dir', 'module_cache_dir', 'requalify_cfw_runtime', 'image_tag',
+                'mono_foundation', 'local_foundation', 'verified_chocolatey_inputs', 'foundation_offline',
+                'chocolatey_feed_dir', 'foundation_authorization', 'foundation_inputs', 'foundation_cache_dir'))):
+            raise ManifestError('locked dependency builds cannot override the locked inputs, runtime or execution backend')
+        manifest, locked_config, locked_inputs, locked_events = read_lock(
+            args.manifest, args.dependency_lock_sha256, args.workspace or Path.cwd(), args.dependency_authorization,
+            target=args.target)
+        if args.target == 'container':
+            args.runtime_image = manifest.runtime.image
+            args.engine = 'podman'
+        else:
+            desktop_lock = {'inputs': locked_inputs, 'events': locked_events, 'lockSha256': args.dependency_lock_sha256}
+    else:
+        if getattr(args, 'dependency_authorization', None):
+            raise ManifestError('--dependency-authorization requires a dependency lock')
+        manifest = load_manifest(Path(args.manifest))
     from foundations.cfw.service import bind, select
 
     verified_inputs = getattr(args, "verified_chocolatey_inputs", False)
@@ -263,7 +374,7 @@ def cmd_build(args):
         elif verified_inputs or args.foundation_offline or args.foundation_inputs or args.chocolatey_feed_dir or args.foundation_cache_dir:
             raise DesktopError("desktop foundation inputs require --mono-foundation")
         if args.dry_run:
-            target = validate_desktop_recipe(manifest, mono=mono)
+            target = validate_desktop_recipe(manifest, mono=mono, locked_dependencies=desktop_lock is not None)
             from builder.desktop_mono import native_plan
             result = {"schemaVersion": "cage.desktop-build-plan/v0", "target": target,
                       "phases": native_plan(manifest) if mono else build_plan(manifest), "dryRun": True}
@@ -276,10 +387,12 @@ def cmd_build(args):
                     "constructionSha256": digest_json(native_construction(target, args.target)),
                 }
         else:
+            lock_options = {'dependency_lock': desktop_lock} if desktop_lock is not None else {}
             result = build_flatpak_bundle(manifest, Path(args.output),
                         workspace=Path(args.workspace or Path.cwd()), store=args.flatpak_store,
                         timeout=min(args.build_timeout, 900), mono_inputs=args.foundation_inputs,
-                        mono_feed=args.chocolatey_feed_dir, format=args.target, foundation_cache=args.foundation_cache_dir)
+                        mono_feed=args.chocolatey_feed_dir, format=args.target, foundation_cache=args.foundation_cache_dir,
+                        **lock_options)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     if args.chocolatey_feed_dir:
@@ -319,6 +432,11 @@ def cmd_build(args):
     bundle_path = create_bundle(
         manifest, Path(args.output), dry_run=args.dry_run,
     )
+    if locked_config:
+        (bundle_path / 'metadata/dependency-lock.json').write_text(json.dumps({
+            'lockSha256': args.dependency_lock_sha256, 'runnerImage': manifest.runtime.image,
+            'runnerConfigSha256': locked_config, 'scope': 'approved plan; see execution result for observed status',
+        }, indent=2) + '\n')
 
     if not args.dry_run:
         integrity = verify_manifest_sources(manifest, workspace=workspace)
@@ -402,24 +520,39 @@ def cmd_build(args):
         foundation_options["foundation_authorization"] = args.foundation_authorization
     if verified_inputs:
         foundation_options["verified_chocolatey_inputs"] = True
-    build_result = execute_inside_container(
-        manifest,
-        bundle_path,
-        engine=args.engine,
-        image_ref=base_image,
-        timeout=args.build_timeout,
-        workspace=workspace,
-        runner_cache_dir=Path(args.runner_cache_dir) if args.runner_cache_dir else None,
-        module_cache_dir=Path(args.module_cache_dir) if args.module_cache_dir else None,
-        requalify_cfw_runtime=getattr(args, "requalify_cfw_runtime", False),
-        **foundation_options,
-    )
+    if locked_config:
+        foundation_options['locked_image_config'] = locked_config
+    from contextlib import nullcontext
+    from builder.dependency_lock import staged_inputs
+
+    with (staged_inputs(workspace, locked_inputs) if locked_config else nullcontext(workspace)) as execution_workspace:
+        build_result = execute_inside_container(
+            manifest,
+            bundle_path,
+            engine=args.engine,
+            image_ref=base_image,
+            timeout=args.build_timeout,
+            workspace=execution_workspace,
+            runner_cache_dir=Path(args.runner_cache_dir) if args.runner_cache_dir else None,
+            module_cache_dir=Path(args.module_cache_dir) if args.module_cache_dir else None,
+            requalify_cfw_runtime=getattr(args, "requalify_cfw_runtime", False),
+            **foundation_options,
+        )
 
     # Write build result to bundle metadata
     (bundle_path / "metadata" / "execution-result.json").write_text(
         json.dumps(build_result.to_dict(), indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+    if locked_config and build_result.success:
+        from builder.dependency_lock import observed_dependencies
+        try:
+            receipt = observed_dependencies(bundle_path, locked_events, args.dependency_lock_sha256)
+        except ManifestError as exc:
+            update_bundle_execution_metadata(bundle_path, state='verification-failed', runnable=False, error=str(exc))
+            raise
+        (bundle_path / 'metadata/dependency-construction.json').write_text(
+            json.dumps(receipt, indent=2, sort_keys=True) + '\n', encoding='utf-8')
 
     # Write OCI mapping
     if manifest.runtime.provider == "wine-arm64ec":
@@ -931,6 +1064,8 @@ def build_parser():
     p.add_argument("manifest")
     p.add_argument("--local-foundation", action="store_true", help="Plan local construction for the legacy Wine 11.0 default")
     p.add_argument("--mono-foundation", action="store_true", help="Plan the local Wine Mono Chocolatey foundation")
+    p.add_argument("--ordered-history", action="store_true", help="Report ordered OCI construction identities without creating cache entries")
+    p.add_argument("--workspace", help="Workspace root for ordered history input verification (default: cwd)")
     p.set_defaults(func=cmd_plan)
 
     p = sub.add_parser("prefix", help="Inspect a Wine prefix's Windows filesystem")
@@ -954,6 +1089,44 @@ def build_parser():
     p.add_argument("--include-experimental", action="store_true", help="Include the Soda Experimental definition")
     p.add_argument("--exact-image", help="Select one reviewed Mono carrier by its immutable OCI reference")
     p.set_defaults(func=cmd_foundations)
+
+    p = sub.add_parser('dependency', help='Compile reviewed dependency definitions into Cage operations')
+    dependency = p.add_subparsers(dest='dependency_command', required=True)
+    p = dependency.add_parser('lock', help='Resolve ordered references and verify the local input closure')
+    p.add_argument('manifest', type=Path)
+    p.add_argument('--catalog', type=Path, required=True)
+    p.add_argument('--catalog-sha256', required=True)
+    p.add_argument('--runner-config-sha256')
+    p.add_argument('--target', choices=('container', 'flatpak', 'appimage'), default='container')
+    p.add_argument('--workspace', type=Path, default=Path.cwd())
+    p.add_argument('--proposal', type=Path)
+    p.add_argument('--proposal-sha256')
+    p.add_argument('--accept', action='append', help='Explicit dependency pin to accept from the proposal')
+    p.add_argument('--before-module', type=int, help='Zero-based recipe boundary for accepted pins')
+    p.set_defaults(func=cmd_dependency_lock)
+    p = dependency.add_parser('import-bottles', help='Translate explicitly reviewed local Bottles steps')
+    p.add_argument('manifest', type=Path)
+    p.add_argument('--review', type=Path, required=True)
+    p.add_argument('--review-sha256', required=True)
+    p.set_defaults(func=cmd_bottles_import)
+
+    p = sub.add_parser('analyze', help='Inspect Windows files offline and report advisory dependency observations')
+    p.add_argument('target', type=Path)
+    p.add_argument('--runner-inventory', type=Path)
+    p.add_argument('--runner-inventory-sha256')
+    p.add_argument('--catalog', type=Path)
+    p.add_argument('--catalog-sha256')
+    p.set_defaults(func=cmd_analyze)
+
+    p = sub.add_parser('eagle', help='Inspect or trace using a pinned local Eagle carrier')
+    p.add_argument('--image', required=True)
+    p.add_argument('--config-sha256', required=True)
+    p.add_argument('--eagle-sha256', required=True)
+    p.add_argument('--providers-sha256', required=True)
+    p.add_argument('--profile', choices=('winrt', 'dwrite', 'com', 'wait', 'd2d', 'loader'))
+    p.add_argument('--target', type=Path)
+    p.add_argument('--target-sha256')
+    p.set_defaults(func=cmd_eagle)
 
     # build
     p = sub.add_parser("build", help="Create an immutable execution bundle "
@@ -992,6 +1165,8 @@ def build_parser():
     p.add_argument("--chocolatey-feed-dir", type=Path, help="Local, recipe-pinned nupkg closure for desktop Mono")
     p.add_argument("--foundation-authorization", type=Path, help="Local use authorization record for the exact construction")
     p.add_argument("--foundation-offline", action="store_true", help="Do not pull a runner or fetch dependencies for foundation construction")
+    p.add_argument('--dependency-lock-sha256', help='Build from this exact, reviewed dependency lock instead of an ordinary recipe')
+    p.add_argument('--dependency-authorization', type=Path, help='Private use approval for restricted locked inputs')
     p.set_defaults(func=cmd_build)
 
     # run

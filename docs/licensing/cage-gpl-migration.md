@@ -1,22 +1,26 @@
-# Proposed GPL-3.0-or-later licensing
+# GPL-3.0-only licensing for Cage 1.0.0-beta.1
 
-The active Cage README and package metadata declare MIT. This draft does not
-change that declaration. GPL-3.0-or-later is proposed for the maintainable
-project once the contributor-rights and third-party review is complete.
-Previously distributed MIT copies retain their terms. The
-[full GPL version 3 text](GPL-3.0.txt) is provided here for review. Once
-approved, add that verbatim at the project root
-and apply `SPDX-License-Identifier: GPL-3.0-or-later` only to cleared files.
-Keep the original copyright and license notices when using MIT, BSD, Apache,
-LGPL or other separately licensed contributions.
+The owner confirmed authority to relicense Cage's original code, approved
+the audited source inventory, and approved `GPL-3.0-only` as Cage's sole
+project license. The source package carries [COPYING](../../COPYING) and
+applicable third-party notices. The reviewed Bottles adaptations are
+GPL-3.0-only; other included components retain their original terms and
+obligations. See the [upstream rights ledger](bottles-eagle-rights.md).
+Beta publication and independent binary redistribution require separate approval.
 
-Review the full history of source retained on the migration branch, including
-human-authored and automation-assisted contributions, generated fixtures, and
-any externally sourced pieces. Git commit authorship is an audit lead, not
-proof of authority to relicense. Preserve evidence of contributors' grant or
-of the underlying compatible license; get written confirmation when unclear.
-Unresolved files and inherited upstream CFW code stay outside the GPL project
-until review or clean-room replacement.
+## Source package verification
+
+`pyproject.toml` declares `GPL-3.0-only` via PEP 639 and lists the GPL text,
+attribution, and bundled third-party notices. Rebuild the wheel from the sdist
+and verify `License-Expression`, `License-File`, and archive contents before
+publication. Preserve applicable upstream copyright notices, SPDX identifiers,
+modification notices, and source and build inputs needed to meet corresponding-
+source obligations. No unresolved surviving CFW derivative was identified.
+
+License headers on Cage's original Mono shim adapter and probes are part of
+the source fingerprint for new foundation builds. Existing published
+identities, receipts, and qualification records remain bound to the sources
+that produced them.
 
 ## Third-party boundaries
 
@@ -35,9 +39,10 @@ until review or clean-room replacement.
 - Cage's license does not authorize publication of an installed prefix or
   a Windows application bundle containing these dependencies.
 
-## Proposed contribution policy
+## Contribution policy
 
-Contributors should attest that they wrote the change or have the right to
+See [`CONTRIBUTING.md`](../../CONTRIBUTING.md). Contributors should attest
+that they wrote the change or have the right to
 submit it under the applicable project terms. For imported or adapted source,
 provide its exact upstream revision, file path, license, notices and any
 source obligations. Record assistance or external inputs relevant to
@@ -47,3 +52,27 @@ clean-room replacements, link the independently reviewed specification and
 record how implementation authors were separated from restricted source.
 
 See [the consolidation ledger](../cfw-consolidation.md) for current decisions.
+
+## Approved source-package scope
+
+The source-only beta package contains Cage source, its attributed [Bottles
+adaptations](../../THIRD_PARTY_ACKNOWLEDGEMENTS.md), the Cage Windows service
+helper **source**, reviewed patches and notices, and the existing CFW/Mono
+bindings and producer code. The audit inventories all tracked files and
+checks both archives member by member. The only packaged non-text container
+is the generated Cage Chocolatey smoke `.nupkg`; it contains the three
+committed text source files. Its source and rebuild script accompany the
+sdist. Keep independent Chocolatey, Scoop, Wine and FEX notices alongside
+their respective material.
+
+The wheel is rebuilt from the sdist. The FEX guard remains in the developer
+checkout for qualification, but is excluded from the Git export archive,
+sdist and wheel. The pinned source lock, local patch, upstream notices and
+rebuild script remain. An installed-wheel ARM64EC producer may supply the
+exact rebuilt guard via `CAGE_FEX_TERMINATION_GUARD`; existing runtime
+identities are unchanged. No Wine, prepared prefix, restricted installer,
+Bottles catalog, native Eagle or Intel database ships in the source package.
+
+The beta sdist does not satisfy a separately distributed runtime's
+corresponding-source obligations. Review the exact binary's source, build,
+and notices closure before redistributing it.

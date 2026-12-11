@@ -19,6 +19,13 @@ STATE = ("capability", "onboarding", "updates", "migration", "installed", "arm-w
 # add their dependents. Unknown paths deliberately have no default owner.
 DEPENDENCIES = (
     (("README.md",), ()),
+    (("builder/dependency_lock.py", "builder/bottles_fonts.py", "builder/bottles_import.py",
+      "compat/static_analysis.py", "compat/eagle_adapter.py", "compat/eagle_probe.py", "compat/eagle_hints.py",
+      "core/bottles_cab.py", "core/modules/windows_service.py", "core/third_party/",
+      "core/windows_receipt.py", "scripts/test-locked-desktop-dependencies.py",
+      "scripts/test-eagle-carrier.py", "tests/probes/eagle_provider_events.c",
+      "scripts/test-ordered-dependencies.py", "tests/probes/dependency_order.c",
+      "tests/probes/dependency_service.c", "tests/probes/dependency_service.wxs"), ("fast", "capability")),
     (("docs/proposals/capability-parity/recipe-extension.schema.json",
       "docs/proposals/capability-parity/examples/"), ("capability", "installed")),
     (("tests/test_mono_chocolatey_foundation.py", "tests/test_mono_qualification_receipts.py",

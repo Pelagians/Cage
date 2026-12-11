@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: GPL-3.0-only
  * Chocolatey's generator CLI adapted to the separately built Scoop Shim 1.2.
  */
 #define WIN32_LEAN_AND_MEAN
