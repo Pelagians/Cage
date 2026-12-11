@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from artifact.appimage import export_appimage
 from artifact.desktop import desktop_target
 from artifact.flatpak import export_flatpak
+from artifact.managed_launch import launch
 from builder.flatpak import ensure_target, run_flatpak
 
 
@@ -34,7 +35,7 @@ def qualify(evidence, parent, store):
             'schemaVersion': 'cage.dependency-catalog/v1',
             'dependencies': {ref: definitions[ref] for ref in refs},
         })
-        helper['write'](inputs / 'recipe.json', {
+        recipe = {
             'schemaVersion': 'cage.app/v0', 'name': 'cage-native-dependency-fixture', 'version': '1',
             'runtime': {'provider': 'wine', 'version': '11.0', 'network': 'none'},
             'build': {'network': 'none'}, 'compatibility': {'arch': 'win64'},
@@ -45,10 +46,20 @@ def qualify(evidence, parent, store):
             'modules': [{'type': 'dependency', 'ref': ref} for ref in refs],
             'launch': {'entrypoint': 'C:/windows/system32/cmd.exe', 'args': [
                 '/d', '/c', r'if exist C:\restart-proof.txt (exit /b 0) else (exit /b 79)']},
-        })
+        }
         for kind in ('flatpak', 'appimage'):
             with TemporaryDirectory(prefix=kind + '-', dir=root) as temporary:
                 work = Path(temporary)
+                build_recipe = recipe
+                if kind == 'appimage':
+                    build_recipe = {**recipe, 'schemaVersion': 'cage.app/v1', 'id': app,
+                                    'runtime': {'provider': 'wine', 'version': '11.0', 'wineGraphics': 'xwayland'},
+                                    'execution': {'environment': 'local-desktop', 'targets': ['appimage'], 'fallbacks': []},
+                                    'permissions': {'requests': [
+                                        {'id': 'window', 'kind': 'display', 'backend': 'x11',
+                                         'reason': 'Run the offline Windows fixture', 'required': True},
+                                    ]}}
+                helper['write'](inputs / 'recipe.json', build_recipe)
                 lock = cage(inputs, 'dependency', 'lock', 'recipe.json', '--target', kind,
                             '--catalog', 'catalog.json', '--catalog-sha256', catalog)
                 lock_path = work / 'lock.json'
@@ -79,8 +90,15 @@ def qualify(evidence, parent, store):
                 else:
                     package = work / 'probe.AppImage'
                     exported = export_appimage(bundle, output=package, store=store)
-                    subprocess.run([str(package)], env={**os.environ, 'XDG_DATA_HOME': str(work / 'data'),
-                                   'APPIMAGE_EXTRACT_AND_RUN': '1'}, timeout=240, check=True)
+                    plan = exported['plan']
+                    release = {'directory': str(work), 'digest': exported['sha256'],
+                               'manifest': {'application': {'id': app}},
+                               'entry': {'format': kind, 'architecture': 'x86_64', 'plan': plan,
+                                         'recipeDigest': plan['sourceManifestDigest'],
+                                         'package': {'name': package.name, 'sha256': exported['sha256']}}}
+                    os.environ['XDG_DATA_HOME'] = str(work / 'data')
+                    launch({}, release, work / 'managed-imports', work / 'trusted-cache',
+                           accepted=plan['capabilities']['contractDigest'])
                 helper['write'](evidence / f'locked-dependency-{kind}.json', {
                     'lockSha256': sha, 'format': kind, 'packageSha256': exported['sha256'], 'taskExitCode': 0,
                     'target': build['target'], 'windowsServicing': receipts,
