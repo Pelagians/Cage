@@ -41,14 +41,15 @@ def main(evidence, parent):
                              'sha256': digest(path.read_bytes()), 'policy': 'synthetic-fixture'}
         definitions = {}
         for arch, version, predecessor in (
-            ('x86', 1, '-'), ('x86', 2, 'C:/between.txt'), ('amd64', 1, 'C:/x86-2.txt')
+            ('x86', 1, '-'), ('x86', 2, 'C:\\between.txt'), ('amd64', 1, 'C:\\x86-2.txt')
         ):
             source = sources[arch]
             marker = f'{arch}-{version}'
             output = f'C:/{marker}.txt'
             definition = {'sources': [source],
                           'operations': [{'type': 'install', 'source': source['path'], 'sha256': source['sha256'],
-                                          'args': [predecessor, output, marker], 'timeout': 90, 'settleWine': True}],
+                                          'args': [predecessor, f'C:\\{marker}.txt', marker],
+                                          'timeout': 90, 'settleWine': True}],
                           'verify': [{'type': 'check', 'file': {'path': output, 'sha256': digest(marker.encode())}}]}
             if version == 2:
                 definition['replaces'] = ['fixture@1/x86']
@@ -69,8 +70,14 @@ def main(evidence, parent):
         locked = cage('dependency', 'lock', 'recipe.json', '--catalog', 'catalog.json',
                       '--catalog-sha256', catalog, '--runner-config-sha256', CONFIG)
         lock_sha = write(workspace / 'lock.json', locked)
-        build = cage('build', 'lock.json', '--dependency-lock-sha256', lock_sha, '--output', str(workspace / 'bundle'),
-                     '--build-timeout', '480')
+        try:
+            build = cage('build', 'lock.json', '--dependency-lock-sha256', lock_sha, '--output', str(workspace / 'bundle'),
+                         '--build-timeout', '480')
+        except subprocess.CalledProcessError:
+            step_evidence = workspace / 'bundle/ordered-fixture-1/metadata/step-evidence.json'
+            if step_evidence.is_file():
+                (evidence / 'ordered-dependency-failed-steps.json').write_bytes(step_evidence.read_bytes())
+            raise
         bundle = Path(build['bundle'])
         verified = cage('bundle', 'verify', str(bundle))
         outputs = {name: digest((bundle / 'prefix/drive_c' / f'{name}.txt').read_bytes())

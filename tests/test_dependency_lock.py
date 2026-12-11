@@ -108,6 +108,14 @@ def test_exact_inputs_and_authorized_staging(tmp_path):
         read_document(lock, expected='d'*64)
 
 
+def test_workspace_hash_is_not_post_install_evidence(tmp_path):
+    ref = 'local@1/neutral'
+    entry = definition('ok')
+    entry['verify'][0]['file']['path'] = 'original-install-input.exe'
+    with pytest.raises(ManifestError, match='prefix file'):
+        compile_lock(recipe(ref), catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
+
+
 def test_missing_or_wrong_local_runner_cannot_start_locked_build(tmp_path, monkeypatch):
     manifest = Manifest.from_dict(recipe())
     for stdout, returncode, message in (

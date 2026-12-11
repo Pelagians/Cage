@@ -6,6 +6,10 @@ the proposed combined work terms are `GPL-3.0-only`. Previously distributed MIT
 copies retain their terms. Preserve existing MIT notices and grants for
 identifiable MIT portions even if the covered combination is distributed under
 GPLv3. See the [upstream rights ledger](bottles-eagle-rights.md).
+The initial WinForge scaffold (`bbef385`) predates the README's explicit MIT
+statement at `7538ce4`. The history reviewed here shows no root MIT license
+text. Preserve that README grant and obtain the applicable copyright notices
+and scope from the rights holders; commit authorship alone cannot supply them.
 
 ## Coordinated approval change
 

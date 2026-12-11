@@ -18,6 +18,7 @@ from builder.pipeline import build_plan
 from core.manifest import Manifest, ManifestError
 from core.manifest.helpers import _load_strict_yaml
 from core.sources import sha256_file, verify_manifest_sources
+from core.windows_paths import WindowsPathError, split_path
 from compat.static_analysis import AnalysisError, MACHINES, pe_identity
 from foundations.cfw.identity import canonical
 
@@ -87,8 +88,17 @@ def _native_operations(operations):
             raise ManifestError('unsupported locked dependency operation')
         if 'defaults' in operation:
             raise ManifestError('locked operations require explicit fields rather than module defaults')
-        if operation['type'] == 'check' and ('command' in operation or 'file' not in operation):
-            raise ManifestError('locked checks must verify a prefix file')
+        if operation['type'] == 'check':
+            file_check = operation.get('file')
+            if ('command' in operation or not isinstance(file_check, dict)
+                    or not isinstance(file_check.get('path'), str)):
+                raise ManifestError('locked checks must verify a prefix file')
+            try:
+                drive, parts = split_path(file_check.get('path', ''))
+            except WindowsPathError as exc:
+                raise ManifestError('locked checks must verify a prefix file') from exc
+            if drive != 'C' or not parts:
+                raise ManifestError('locked checks must verify a prefix file below C:/')
         if operation['type'] == 'install':
             environment = operation.get('environment', {})
             if not isinstance(environment, dict) or any(
@@ -129,7 +139,7 @@ def _catalog(catalog):
         _native_operations(row['operations'])
         _native_operations(row['verify'])
         if (not any(op['type'] != 'check' for op in row['operations']) or not row['verify'] or
-                any(op['type'] != 'check' or not isinstance(op.get('file'), dict) or not op['file'].get('sha256')
+                any(op['type'] != 'check' or not op['file'].get('sha256') or op['file'].get('exists', True) is not True
                     for op in row['verify'])):
             raise ManifestError(f'{key} requires a state-changing operation and a result file hash check')
         if not isinstance(row.get('sources', []), list):

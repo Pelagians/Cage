@@ -45,11 +45,17 @@ verify the exact source differences, build scripts, Wine provider patches,
 embedded static dependencies and terms, and source availability for that
 binary closure. `share/eagle/sources.json` and `build.json` are useful leads.
 
-Historical CFW fragments require separate origin checks. The Cage commits
-`572a9c7` (Chocolatey profile), `86268e3` (Winetricks profile), `95feee3`
-(command adapter loader), and `af077b1` (profile composition) are provenance
-leads. Trace those and their replacements to exact original CFW paths and
-grants. For the currently packaged `seed-cfw-runtime.sh`,
+Historical CFW fragments require separate origin checks. Trace these added
+paths and their replacements to exact original CFW paths and grants:
+
+| Cage commit | Historical file under `core/chocolatey/assets/` |
+| --- | --- |
+| `572a9c7` | `profile-20-chocolatey.ps1` |
+| `86268e3` | `profile-30-cfw-winetricks.ps1` |
+| `95feee3` | `profile-40-cfw-command-adapters.ps1` |
+| `af077b1` | `install-profile-fragments.sh` |
+
+For the currently packaged `seed-cfw-runtime.sh`,
 `cfw-runtime-v1.0.7-wine-11.0.json`, and `foundations/cfw/` inputs, distinguish
 original code, authorizations and source for the pinned carrier, and the right
 to use or redistribute individual files from its prefix. Continue the
