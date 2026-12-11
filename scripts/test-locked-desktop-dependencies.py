@@ -15,7 +15,8 @@ from builder.flatpak import ensure_target, run_flatpak
 
 def qualify(evidence, parent, store):
     helper = runpy.run_path(str(Path(__file__).with_name('test-ordered-dependencies.py')))
-    ensure_target(desktop_target(), store)
+    target = desktop_target()
+    commits = ensure_target(target, store)
     evidence.mkdir(parents=True, exist_ok=True)
     app = 'io.github.Pelagians.Cage.DependencyQualification'
 
@@ -67,8 +68,11 @@ def qualify(evidence, parent, store):
                 if kind == 'flatpak':
                     package = work / 'probe.flatpak'
                     exported = export_flatpak(bundle, output=package, store=store)
-                    run_flatpak(['install', '--user', '--noninteractive', '--assumeyes', str(package)], store=store)
+                    run_flatpak(['install', '--user', '--noninteractive', '--assumeyes', '--no-deps',
+                                 '--no-related', str(package)], store=store)
                     try:
+                        if ensure_target(target, store, offline=True) != commits:
+                            raise RuntimeError('Flatpak consumer runtime changed after export')
                         run_flatpak(['run', '--user', app], store=store, timeout=180)
                     finally:
                         run_flatpak(['uninstall', '--user', '--noninteractive', '--assumeyes', app], store=store)
