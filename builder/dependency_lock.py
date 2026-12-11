@@ -84,10 +84,18 @@ def _native_operations(operations):
     if not isinstance(operations, list) or len(operations) > 512:
         raise ManifestError('expected a bounded list of native operations')
     for operation in operations:
-        if not isinstance(operation, dict) or operation.get('type') not in SUPPORTED:
+        if (not isinstance(operation, dict) or not isinstance(operation.get('type'), str)
+                or operation['type'] not in SUPPORTED):
             raise ManifestError('unsupported locked dependency operation')
         if 'defaults' in operation:
             raise ManifestError('locked operations require explicit fields rather than module defaults')
+        if operation['type'] == 'windows-service':
+            from core.modules.base import ModuleError
+            from core.modules.windows_service import validate_service
+            try:
+                validate_service(operation, 'windows-service')
+            except ModuleError as exc:
+                raise ManifestError(str(exc)) from exc
         if operation['type'] == 'check':
             file_check = operation.get('file')
             if ('command' in operation or not isinstance(file_check, dict)
@@ -121,7 +129,7 @@ def _native_operations(operations):
 
 
 def _lower_catalog_operations(operations):
-    if not isinstance(operations, list):
+    if not isinstance(operations, list) or len(operations) > 512:
         raise ManifestError('expected a bounded list of operations')
     from builder.bottles_fonts import font_operations
     lowered = []
@@ -273,24 +281,39 @@ def _file_machine(path):
     return MACHINES.get(machine)
 
 
-def _manifest(raw):
+def _manifest(raw, *, target='container'):
     raw = deepcopy(raw)
     if isinstance(raw.get('compatibility'), dict):
         raw['compatibility'].pop('schemaVersion', None)
     manifest = Manifest.from_dict(raw)
     runtime = manifest.runtime
-    if (runtime.provider not in {'wine', 'staging'} or not EXACT_IMAGE.fullmatch(runtime.image or '')
+    if (runtime.provider not in {'wine', 'staging'}
             or runtime.runner or manifest.build.network != 'none'
             or manifest.compatibility.get('arch') not in ('win32', 'win64')):
-        raise ManifestError('locked dependencies require exact OCI Wine, explicit prefix architecture and an offline build')
+        raise ManifestError('locked dependencies require pinned Wine, explicit prefix architecture and an offline build')
+    if target == 'container' and not EXACT_IMAGE.fullmatch(runtime.image or ''):
+        raise ManifestError('container dependency locks require an exact OCI manifest digest')
     _native_operations(raw.get('modules', []))
     return manifest
 
 
-def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace):
+def _desktop_contract(manifest, target):
+    if target == 'container':
+        return None
+    if target not in {'flatpak', 'appimage'}:
+        raise ManifestError('unsupported native dependency target')
+    from artifact.desktop import validate_desktop_recipe
+    runtime = validate_desktop_recipe(manifest, locked_dependencies=True)
+    return {'format': target, 'target': runtime}
+
+
+def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace, *, target='container'):
     rows = _catalog(catalog)
-    if not all(isinstance(value, str) and SHA256.fullmatch(value) for value in (config_sha256, catalog_sha256)):
-        raise ManifestError('catalog and runtime config require exact SHA-256 values')
+    if not isinstance(catalog_sha256, str) or not SHA256.fullmatch(catalog_sha256):
+        raise ManifestError('catalog requires an exact SHA-256')
+    if ((target == 'container' and (not isinstance(config_sha256, str) or not SHA256.fullmatch(config_sha256)))
+            or (target != 'container' and config_sha256 is not None)):
+        raise ManifestError('container locks require the OCI config SHA-256; desktop locks use native bindings')
     raw = deepcopy(raw)
     ordered = raw.pop('modules', None)
     if not isinstance(ordered, list):
@@ -362,31 +385,39 @@ def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace):
     if not events:
         raise ManifestError('recipe has no explicit dependency markers')
     raw['modules'] = modules
-    manifest = _manifest(raw)
+    manifest = _manifest(raw, target=target)
+    desktop = _desktop_contract(manifest, target)
     closure = _closure(manifest, workspace)
+    if desktop and any(row['policy'] in RESTRICTED for row in closure):
+        raise ManifestError('native dependency qualification currently admits cleared local inputs only')
     for event in events:
         _verify_architecture(modules[event['moduleStart']:event['moduleEnd']],
                              _ref(event['dependency'])[2], workspace, architecture)
     for op in modules:
         if op['type'] == 'windows-service':
             _verify_architecture([op], op['architecture'], workspace, architecture)
+    binding = {'desktopConstruction': desktop} if desktop else {'runnerConfigSha256': config_sha256}
     return {'schemaVersion': LOCK, 'catalogSha256': catalog_sha256,
-            'runnerConfigSha256': config_sha256, 'manifest': manifest.to_dict(),
+            **binding, 'manifest': manifest.to_dict(),
             'dependencyEvents': events, 'inputs': closure,
-            'history': plan_history(manifest, manifest.runtime.image, None, workspace),
+            'history': plan_history(manifest, manifest.runtime.image, None, workspace, desktop=desktop),
             'operationsSha256': hashlib.sha256(canonical(build_plan(manifest))).hexdigest()}
 
 
-def read_lock(path, digest, workspace, authorization):
+def read_lock(path, digest, workspace, authorization, *, target='container'):
     value, observed = read_document(path, expected=digest)
-    if (value.get('schemaVersion') != LOCK or not isinstance(value.get('runnerConfigSha256'), str)
-            or not SHA256.fullmatch(value['runnerConfigSha256'])
-            or not isinstance(value.get('manifest'), dict)):
+    if value.get('schemaVersion') != LOCK or not isinstance(value.get('manifest'), dict):
         raise ManifestError('invalid locked dependency construction')
-    manifest = _manifest(value['manifest'])
+    config = value.get('runnerConfigSha256')
+    manifest = _manifest(value['manifest'], target=target)
+    desktop = _desktop_contract(manifest, target)
+    if ((target == 'container' and (not isinstance(config, str) or not SHA256.fullmatch(config)
+                                    or 'desktopConstruction' in value))
+            or (desktop and (desktop != value.get('desktopConstruction') or config is not None))):
+        raise ManifestError('lock runtime or desktop format differs from the requested construction')
     current = _closure(manifest, workspace)
     if (current != value.get('inputs') or hashlib.sha256(canonical(build_plan(manifest))).hexdigest() != value.get('operationsSha256')
-            or plan_history(manifest, manifest.runtime.image, None, workspace) != value.get('history')):
+            or plan_history(manifest, manifest.runtime.image, None, workspace, desktop=desktop) != value.get('history')):
         raise ManifestError('locked dependency input or operation contract changed')
     events = value.get('dependencyEvents')
     if not isinstance(events, list) or not events:
@@ -402,6 +433,8 @@ def read_lock(path, digest, workspace, authorization):
         end = stop
         _verify_architecture(value['manifest']['modules'][start:stop], arch, workspace, manifest.compatibility['arch'])
     if any(row['policy'] in RESTRICTED for row in current):
+        if desktop:
+            raise ManifestError('native dependency qualification currently admits cleared local inputs only')
         if authorization is None:
             raise ManifestError('restricted inputs require a local dependency use authorization')
         approval, _ = read_document(authorization)
@@ -409,7 +442,7 @@ def read_lock(path, digest, workspace, authorization):
                 or approval.get('operation') != 'install-and-run-on-linux-wine'
                 or not isinstance(approval.get('reviewReference'), str) or not approval['reviewReference'].strip()):
             raise ManifestError('authorization does not cover this exact dependency lock and use')
-    return manifest, value['runnerConfigSha256'], current, events
+    return manifest, config, current, events
 
 
 def observed_dependencies(bundle, events, lock_sha256):
@@ -417,6 +450,9 @@ def observed_dependencies(bundle, events, lock_sha256):
     evidence = bundle / 'metadata/step-evidence.json'
     evidence, evidence_sha256 = read_document(evidence)
     steps = evidence['steps']
+    phases, _ = read_document(bundle / 'build/build-plan.json')
+    restart_expected = {phase['id'] for phase in phases['phases']
+                        if phase.get('metadata', {}).get('restart') == 'wine-reboot'}
     dependencies = []
     for event in events:
         performed = [step for step in steps if isinstance(step.get('moduleIndex'), int)
@@ -427,7 +463,9 @@ def observed_dependencies(bundle, events, lock_sha256):
                 or any(not receipt.get('expectedState') or not receipt.get('windowsVersionRestored')
                        or receipt.get('windowsCode') not in (0, 3010)
                        or receipt.get('restartRequested') != (receipt.get('windowsCode') == 3010)
-                       for receipt in windows_steps)):
+                       for receipt in windows_steps)
+                or any(step['id'] in restart_expected and step.get('windowsService', {}).get('restartRequested')
+                       and not step['windowsService'].get('restartCompleted') for step in performed)):
             raise ManifestError(f'no complete observed operations for {event["dependency"]}')
         dependencies.append({**event, 'operationIds': [step['id'] for step in performed]})
     return {'schemaVersion': 'cage.dependency-construction/v1', 'lockSha256': lock_sha256,

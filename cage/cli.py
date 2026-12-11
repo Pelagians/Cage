@@ -276,7 +276,8 @@ def cmd_dependency_lock(args):
                 or not 0 <= args.before_module <= len(modules)):
             raise ManifestError('accepted pins must be proposed and inserted at an existing recipe boundary')
         modules[args.before_module:args.before_module] = [{'type': 'dependency', 'ref': ref} for ref in args.accept]
-    result = compile_lock(recipe, catalog, digest, args.runner_config_sha256, args.workspace)
+    result = compile_lock(recipe, catalog, digest, args.runner_config_sha256, args.workspace,
+                          target=args.target)
     rendered = json.dumps(result, indent=2, sort_keys=True)
     if len(rendered.encode('ascii')) + 1 > MAX_DOCUMENT_BYTES:
         raise ManifestError('compiled dependency lock exceeds 2 MiB')
@@ -330,18 +331,25 @@ def cmd_eagle(args):
 
 def cmd_build(args):
     locked_config = None
+    desktop_lock = None
     if getattr(args, 'dependency_lock_sha256', None):
         from builder.dependency_lock import read_lock
 
-        if (args.target != 'container' or args.engine not in (None, 'podman') or any(getattr(args, name, None) for name in (
+        if ((args.target == 'container' and args.engine not in (None, 'podman'))
+                or (args.target != 'container' and args.engine is not None)
+                or any(getattr(args, name, None) for name in (
                 'runtime_image', 'runner_cache_dir', 'module_cache_dir', 'requalify_cfw_runtime', 'image_tag',
                 'mono_foundation', 'local_foundation', 'verified_chocolatey_inputs', 'foundation_offline',
                 'chocolatey_feed_dir', 'foundation_authorization', 'foundation_inputs', 'foundation_cache_dir'))):
-            raise ManifestError('locked dependency builds require Podman and cannot override the locked inputs or runner')
+            raise ManifestError('locked dependency builds cannot override the locked inputs, runtime or execution backend')
         manifest, locked_config, locked_inputs, locked_events = read_lock(
-            args.manifest, args.dependency_lock_sha256, args.workspace or Path.cwd(), args.dependency_authorization)
-        args.runtime_image = manifest.runtime.image
-        args.engine = 'podman'
+            args.manifest, args.dependency_lock_sha256, args.workspace or Path.cwd(), args.dependency_authorization,
+            target=args.target)
+        if args.target == 'container':
+            args.runtime_image = manifest.runtime.image
+            args.engine = 'podman'
+        else:
+            desktop_lock = {'inputs': locked_inputs, 'events': locked_events, 'lockSha256': args.dependency_lock_sha256}
     else:
         if getattr(args, 'dependency_authorization', None):
             raise ManifestError('--dependency-authorization requires a dependency lock')
@@ -366,7 +374,7 @@ def cmd_build(args):
         elif verified_inputs or args.foundation_offline or args.foundation_inputs or args.chocolatey_feed_dir or args.foundation_cache_dir:
             raise DesktopError("desktop foundation inputs require --mono-foundation")
         if args.dry_run:
-            target = validate_desktop_recipe(manifest, mono=mono)
+            target = validate_desktop_recipe(manifest, mono=mono, locked_dependencies=desktop_lock is not None)
             from builder.desktop_mono import native_plan
             result = {"schemaVersion": "cage.desktop-build-plan/v0", "target": target,
                       "phases": native_plan(manifest) if mono else build_plan(manifest), "dryRun": True}
@@ -379,10 +387,12 @@ def cmd_build(args):
                     "constructionSha256": digest_json(native_construction(target, args.target)),
                 }
         else:
+            lock_options = {'dependency_lock': desktop_lock} if desktop_lock is not None else {}
             result = build_flatpak_bundle(manifest, Path(args.output),
                         workspace=Path(args.workspace or Path.cwd()), store=args.flatpak_store,
                         timeout=min(args.build_timeout, 900), mono_inputs=args.foundation_inputs,
-                        mono_feed=args.chocolatey_feed_dir, format=args.target, foundation_cache=args.foundation_cache_dir)
+                        mono_feed=args.chocolatey_feed_dir, format=args.target, foundation_cache=args.foundation_cache_dir,
+                        **lock_options)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     if args.chocolatey_feed_dir:
@@ -1086,7 +1096,8 @@ def build_parser():
     p.add_argument('manifest', type=Path)
     p.add_argument('--catalog', type=Path, required=True)
     p.add_argument('--catalog-sha256', required=True)
-    p.add_argument('--runner-config-sha256', required=True)
+    p.add_argument('--runner-config-sha256')
+    p.add_argument('--target', choices=('container', 'flatpak', 'appimage'), default='container')
     p.add_argument('--workspace', type=Path, default=Path.cwd())
     p.add_argument('--proposal', type=Path)
     p.add_argument('--proposal-sha256')

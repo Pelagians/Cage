@@ -170,9 +170,10 @@ def initialize_flatpak(build_dir, app_id, target, store):
 
 
 def build_flatpak_bundle(manifest, output, *, workspace, store, timeout=900, mono_inputs=None,
-                         mono_feed=None, format="flatpak", foundation_cache=None):
+                         mono_feed=None, format="flatpak", foundation_cache=None, dependency_lock=None):
     options = dict(workspace=workspace, store=store, timeout=timeout, mono_inputs=mono_inputs,
-                   mono_feed=mono_feed, format=format, foundation_cache=foundation_cache)
+                   mono_feed=mono_feed, format=format, foundation_cache=foundation_cache,
+                   dependency_lock=dependency_lock)
     if mono_inputs is None:
         return _build_flatpak_bundle(manifest, output, **options)
     output = Path(output).resolve()
@@ -183,23 +184,33 @@ def build_flatpak_bundle(manifest, output, *, workspace, store, timeout=900, mon
 
 
 def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_inputs, mono_feed,
-                          format, foundation_cache, private=None):
+                          format, foundation_cache, private=None, dependency_lock=None):
     mono = mono_inputs is not None
-    target = validate_desktop_recipe(manifest, mono=mono)
+    target = validate_desktop_recipe(manifest, mono=mono, locked_dependencies=dependency_lock is not None)
     integrity = verify_manifest_sources(manifest, workspace=workspace)
     policy = audit_manifest_sources(manifest, workspace=workspace)
     if not integrity["valid"] or not policy["valid"]:
         raise DesktopError("source preflight failed: " + "; ".join([*integrity["errors"], *policy["errors"]]))
     if (not manifest.sources and not mono) or any(not source.sha256 for source in manifest.sources):
         raise DesktopError("desktop builds require checksum-pinned source declarations")
-    commits = ensure_target(target, store, offline=True) if mono else ensure_target(target, store)
+    commits = ensure_target(target, store, offline=True) if mono or dependency_lock else ensure_target(target, store)
     bundle = create_bundle(manifest, Path(output), dry_run=False)
     # A build marker is written before execution so container paths fail closed,
     # including after failed/partial desktop builds.
     (bundle / "metadata/execution-target.json").write_text(json.dumps(target, indent=2) + "\n")
     build_dir = private / "application" if mono else bundle / "build/flatpak"
     try:
-        inputs = snapshot_sources(manifest, workspace, bundle / "build/inputs")
+        inputs = bundle / "build/inputs"
+        if dependency_lock:
+            from builder.dependency_lock import staged_inputs
+            with staged_inputs(workspace, dependency_lock["inputs"]) as staged:
+                shutil.copytree(staged, inputs)
+            (bundle / "metadata/dependency-lock.json").write_text(json.dumps({
+                "lockSha256": dependency_lock["lockSha256"], "format": format,
+                "target": target, "commits": commits,
+            }, indent=2) + "\n")
+        else:
+            snapshot_sources(manifest, workspace, inputs)
         initialize_flatpak(build_dir, manifest.desktop["id"], target, store)
         if target['graphics'] == 'wayland':
             from runtime.desktop_launch import verify_wayland_driver
@@ -266,11 +277,22 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
                 (bundle / "metadata/chocolatey-package-evidence.json").read_bytes()).hexdigest()
         (bundle / "logs/build.log").write_text(log + "\n")
         # Confirm the base identity did not change while build-init copied its files.
-        if mono:
+        if mono or dependency_lock:
             if ensure_target(target, store, offline=True) != commits:
                 raise DesktopError("pinned desktop runtime changed during application build")
         elif target.get("base") and run_flatpak(["info", "--user", "--show-commit", target["base"]], store=store) != target["baseCommit"]:
             raise DesktopError("Wine base changed during build")
+        if dependency_lock:
+            from builder.dependency_lock import observed_dependencies
+            update_bundle_execution_metadata(bundle, state="build-passed", runnable=False, materialized_prefix=True,
+                                             has_default_launch=True, exit_code=0, log_excerpt=log[-4000:])
+            receipt = observed_dependencies(bundle, dependency_lock["events"], dependency_lock["lockSha256"])
+            dependency_receipt = bundle / "metadata/dependency-construction.json"
+            dependency_receipt.write_text(json.dumps(receipt, indent=2) + "\n")
+            evidence["dependencyLock"] = {
+                "format": format, "lockSha256": dependency_lock["lockSha256"],
+                "constructionSha256": hashlib.sha256(dependency_receipt.read_bytes()).hexdigest(),
+            }
         seal_desktop_bundle(bundle, target, {**evidence, "wineVersion": version})
         update_bundle_execution_metadata(bundle, state="runnable", runnable=True, materialized_prefix=True,
                                          has_default_launch=True, exit_code=0, log_excerpt=log[-4000:])

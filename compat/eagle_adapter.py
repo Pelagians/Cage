@@ -1,7 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-only
 """Opt-in, rootless Podman diagnostics for an already-installed Eagle carrier."""
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 from tempfile import TemporaryDirectory
 import uuid
@@ -35,9 +38,9 @@ def diagnose(args):
             (directory / 'diagnostic.py').write_bytes(Path(__file__).with_name('eagle_probe.py').read_bytes())
             machine = '-'
             if args.target:
-                if args.target.is_symlink() or not args.target.is_file():
-                    raise AnalysisError('diagnostic target must be a regular PE executable')
-                with args.target.open('rb') as stream:
+                with os.fdopen(os.open(args.target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+                    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                        raise AnalysisError('diagnostic target must be a regular PE executable')
                     data = stream.read(MAX_FILE + 1)
                 if len(data) > MAX_FILE or hashlib.sha256(data).hexdigest() != args.target_sha256:
                     raise AnalysisError('diagnostic target byte limit or SHA-256 check failed')
@@ -47,18 +50,24 @@ def diagnose(args):
                 machine = str(kind)
                 (directory / 'target.exe').write_bytes(data)
             command = ['podman', 'run', '--name', name, '--rm', '--pull=never', '--network=none', '--read-only',
+                       '--http-proxy=false',
                        '--security-opt=no-new-privileges', '--cap-drop=all', '--pids-limit=256', '--memory=2g',
                        '--tmpfs=/tmp:rw,nodev,nosuid,size=2g', '-v', f'{directory}:/input:ro,z',
                        '-e', 'HOME=/tmp', '-e', 'WINEPREFIX=/tmp/prefix', '-e', 'WINEDEBUG=-all',
                        '-e', 'WINEDLLOVERRIDES=mscoree,mshtml=', '--entrypoint=/lsiopy/bin/python3',
                        args.image, '/input/diagnostic.py', args.eagle_sha256, args.providers_sha256,
                        args.profile or '-', args.target_sha256 or '-', machine]
-            output = subprocess.check_output(command, timeout=145)
+            result = json.loads(subprocess.check_output(command, timeout=145))
+            if not isinstance(result, dict) or result.get('status') not in (
+                    'capabilities-observed', 'events-observed', 'no-provider-events'):
+                raise AnalysisError('Eagle produced an invalid diagnostic report')
     except subprocess.TimeoutExpired as exc:
-        subprocess.run(['podman', 'rm', '-f', name], check=False, capture_output=True, timeout=20)
+        try:
+            subprocess.run(['podman', 'rm', '-f', name], check=True, capture_output=True, timeout=20)
+        except (OSError, subprocess.SubprocessError) as cleanup:
+            raise AnalysisError(f'Eagle diagnostic timed out; failed to confirm cleanup of {name}') from cleanup
         raise AnalysisError('Eagle diagnostic timed out') from exc
     except (OSError, subprocess.CalledProcessError, ValueError) as exc:
         raise AnalysisError(f'Eagle diagnostic failed: {exc}') from exc
-    result = json.loads(output)
     return {'schemaVersion': 'cage.eagle-diagnostic/v1', 'image': args.image,
             'configSha256': args.config_sha256, 'report': result}

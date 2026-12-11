@@ -74,6 +74,19 @@ inventory. The detached seed consumer still maps to archived producer outputs;
 the producer source and independently licensed payloads remain subject to
 their own authorization and corresponding-source reviews.
 
+At the audited CFW head `20ca3d27e4ac7f0bb033492acd49ee3127ec0c3c`, the only
+identified `COPYING` was under `EXTRAS/wget2/`. Comparison against the current
+Cage tracked tree found zero byte-identical nontrivial CFW blobs. This
+comparison rules out unchanged copies at that revision, not all possible
+derivation. The imported `core/chocolatey/assets/profile-*.ps1` files were
+removed at `4596a54`. Today's `seed-cfw-runtime.sh` began at `df82db9` as a
+Cage hash-checked detached-archive consumer; the shell and `runtime_artifact.py`
+do not contain the historical profile scripts. `foundations/cfw/provenance.json`
+records the separately written producer/helper files and the imported interface
+facts. Retain historical refs and ask for a grant or replace any surviving
+derivative identified in owner review. Do not bundle CFW `EXTRAS`, its native
+installer or detached prepared prefixes with the source release.
+
 Candidate upstream contributions after owner approval: bounded exact CAB
 selection and duplicate/path rejection tests; per-architecture WinRT/DWrite
 probe assertions with zero-event failures; a reproducible, Intel-free Eagle

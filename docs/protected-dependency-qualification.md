@@ -13,7 +13,7 @@ installers or a private prefix.
 | Framework 2.0–3.5 and 4.0 | Require an owner-supplied exact offline installer and prerequisite closure for each admitted target version and host architecture, including language/service pack and SHA-256. Online bootstrap packages and names such as `dotnet35` are not exact inputs. No cleared offline SHA-256 closure was identified here. |
 | Mono → native Framework | Approve transfer and removal of the exact private Mono seed governed by `foundations/mono/qualification-policy.json`, plus the destination Framework input above. Record the seed seal, exact Wine image, MSI ProductCode, detected CLR identity and target architecture before the transition. |
 | Exact private Mono consumer | Approve the specific Mono closure, signed bytes and promotion binding from `docs/managed-mono-qualification.md` and the private qualification workflow. Approval covers transfer to the protected worker and a local exported consumer run; no prefix or installer publication. |
-| VC++ servicing | Approve installer bytes for VC++ 2010 SP1, 2012 Update 4, 2013 Update 5, and 2015–2022 (start with `14.44.35211`), separately for x86 and amd64 as supported. Require signed offline executables with verified publisher, file version and SHA-256 for both members of any proposed servicing pair before execution. |
+| VC++ servicing | For `14.44.35211`, approve `VC_redist.x86.exe` SHA-256 `0c09f2611660441084ce0df425c51c11e147e6447963c3690f97e0b25c55ed64` and `VC_redist.x64.exe` SHA-256 `cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b`, from the Microsoft winget package manifests. Approve transfer and offline `/quiet /norestart` install in the protected Stable prefix and runtime DLL activation checks. Admit an independently pinned previous build if testing upgrade, and separate signed exact inputs for VC++ 2010 SP1, 2012 Update 4, 2013 Update 5. |
 | Chocolatey after runtime change | Approve the same initial and final managed closures and the exact `chocolatey.2.7.4.nupkg` (`aec2dbd6ce91b7378eb4a0c21524e748d30332ea856e898404999f77328bd504`). Use the pinned offline public payloads and version probes from `docs/managed-mono-qualification.md`; no public feed fallback. |
 
 For each restricted lock the protected operator records
@@ -31,8 +31,9 @@ promotion identities unchanged.
    replacement. Front-load an optional `preflight` prefix check and use the
    exact MSI ProductCode for MSI removal. Preserve the full native return
    code, Wine quiescence and post-operation state. A `3010` receipt records a
-   restart request; production acceptance still requires a separately
-   qualified restart/resume boundary.
+   restart request; production acceptance requires a runtime-specific
+   independently checked post-restart effect. The public fixture's Wine
+   RunOnce marker does not qualify Microsoft servicing.
 3. After the transition, independently run PE32 and AMD64 managed probes,
    verify provider assemblies from the exact installed closure, and compare
    package/tool activation with the control. VC++ probes must import and

@@ -1,23 +1,23 @@
-# Proposed GPL-3.0-only licensing for Cage 1.0.0-beta.1
+# GPL-3.0-only licensing for Cage 1.0.0-beta.1
 
 The owner approved `GPL-3.0-only` for the Cage 1.0 beta combined work. The
 reviewed Bottles source grants version 3 exactly. This branch prepares the
 transition with separately marked adaptations, root `COPYING`, beta metadata,
-and a publication hold. The draft metadata describes the reviewed GPL and
-historical MIT portions together; the final combined-work declaration still
-depends on resolving or removing the held material. Previously distributed MIT
+and a publication hold. The combined-work package expression is
+`GPL-3.0-only`. The source package excludes the precompiled FEX guard and
+ships separately attributed source/notice material. Previously distributed MIT
 copies retain their terms. Preserve existing MIT notices and grants for
 identifiable MIT portions even if the covered combination is distributed under
 GPLv3. See the [upstream rights ledger](bottles-eagle-rights.md).
 The initial WinForge scaffold (`bbef385`) predates the README's explicit MIT
-statement at `7538ce4`. The history reviewed here shows no root MIT license
-text. Preserve that README grant and obtain the applicable copyright notices
-and scope from the rights holders; commit authorship alone cannot supply them.
+statement at `7538ce4`. The reviewed history shows no root first-party MIT
+text or copyright line. The exact declarations and provenance are in
+[`LICENSES/HISTORICAL-MIT.md`](../../LICENSES/HISTORICAL-MIT.md); commit
+authorship alone does not supply a new copyright notice.
 
 ## Coordinated approval change
 
-Apply the following in one reviewed commit after the file grants and package
-inventory are approved:
+Review the combined-work declaration against the final package inventory:
 
 1. Retain the [verbatim GPL version 3 text](../../COPYING) and retain
    the historical MIT grants and applicable copyright notices in a
@@ -65,9 +65,10 @@ until review or clean-room replacement.
 - Cage's license does not authorize publication of an installed prefix or
   a Windows application bundle containing these dependencies.
 
-## Proposed contribution policy
+## Contribution policy
 
-Contributors should attest that they wrote the change or have the right to
+See [`CONTRIBUTING.md`](../../CONTRIBUTING.md). Contributors should attest
+that they wrote the change or have the right to
 submit it under the applicable project terms. For imported or adapted source,
 provide its exact upstream revision, file path, license, notices and any
 source obligations. Record assistance or external inputs relevant to

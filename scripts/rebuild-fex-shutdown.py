@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproduce the bundled ARM64EC DLL; build tools are never consumer requirements.
+"""Reproduce the pinned ARM64EC DLL; build tools are never consumer requirements.
 
 Run on aarch64 Linux with Python, git, cmake and ninja. All translator sources,
 submodules, provider patches and the compiler are pinned in source.json.
@@ -86,10 +86,12 @@ def main():
     ninja.write_text(ninja.read_text().replace('arm64ec-w64-mingw32-dlltool', 'llvm-dlltool -m arm64ec'))
     run(['ninja', '-C', str(build), '-j' + str(args.jobs), 'arm64ecfex'])
     dll = build / 'Bin/libarm64ecfex.dll'
-    bundled = lzma.decompress((VENDOR / lock['dll']['path']).read_bytes())
-    if (digest(dll) != lock['dll']['sha256'] or dll.read_bytes() != bundled):
-        raise RuntimeError('rebuild differs from bundled DLL; retained build requires review')
-    print(json.dumps({'reproduced': True, 'sha256': digest(dll), 'source': actual, 'work': str(work)}))
+    archive = VENDOR / lock['dll']['path']
+    if (digest(dll) != lock['dll']['sha256']
+            or (archive.is_file() and dll.read_bytes() != lzma.decompress(archive.read_bytes()))):
+        raise RuntimeError('rebuild differs from the pinned DLL; retained build requires review')
+    print(json.dumps({'reproduced': True, 'sha256': digest(dll), 'source': actual,
+                      'work': str(work), 'dll': str(dll)}))
 
 
 if __name__ == '__main__':main()

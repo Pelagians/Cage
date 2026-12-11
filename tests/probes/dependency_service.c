@@ -63,6 +63,20 @@ int main(int argc, char **argv)
     if (file == INVALID_HANDLE_VALUE || !WriteFile(file, marker, (DWORD)strlen(marker), &count, NULL))
         return 64;
     CloseHandle(file);
+    if (win7) {
+        HKEY key;
+        const char command[] = "C:\\windows\\system32\\cmd.exe /d /c echo restarted>C:\\restart-proof.txt";
+        LONG result = RegCreateKeyExA(HKEY_LOCAL_MACHINE,
+            "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce", 0, NULL, 0,
+            KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &key, NULL);
+        if (result)
+            return 66;
+        result = RegSetValueExA(key, "CageRestartFixture", 0, REG_SZ,
+                               (const BYTE *)command, sizeof(command));
+        RegCloseKey(key);
+        if (result)
+            return 67;
+    }
     return win7 ? 3010 : 0;
 }
 #endif

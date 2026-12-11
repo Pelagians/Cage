@@ -119,6 +119,13 @@ jobs:
             --probe "$RUNNER_TEMP/cage-parity-probe/windows-probe.exe" \
             --evidence dist/runtime-parity
           SH
+      - name: Qualify locked servicing through native Flatpak and AppImage
+        run: |
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' \
+            python scripts/test-locked-desktop-dependencies.py dist/runtime-parity "$RUNNER_TEMP" .cage/flatpak
+      - name: Observe exact Experimental Eagle provider events
+        if: ${{ !cancelled() }}
+        run: python scripts/test-eagle-carrier.py dist/runtime-parity/eagle-carrier.json
       - name: Retain the distinction between runtime observations and hardware qualification
         if: always()
         run: |

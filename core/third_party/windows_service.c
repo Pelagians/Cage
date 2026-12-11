@@ -1,6 +1,9 @@
-/* Native DWORD and HRESULT receipts for Cage's Windows servicing module. */
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Native DWORD and HRESULT receipts for Cage's Windows servicing module.
+ */
 #include <windows.h>
 #include <msi.h>
+#include <msiquery.h>
 #include <stdio.h>
 #include <wchar.h>
 
@@ -91,6 +94,33 @@ static DWORD registration(const wchar_t *path, const char *symbol)
     return code;
 }
 
+static UINT msi_product(const wchar_t *path, const wchar_t *expected)
+{
+    MSIHANDLE database = 0, query = 0, product = 0;
+    wchar_t actual[39];
+    DWORD length = ARRAYSIZE(actual);
+    UINT result = MsiOpenDatabaseW(path, MSIDBOPEN_READONLY, &database);
+
+    if (!result)
+        result = MsiDatabaseOpenViewW(database,
+            L"SELECT `Value` FROM `Property` WHERE `Property` = 'ProductCode'", &query);
+    if (!result)
+        result = MsiViewExecute(query, 0);
+    if (!result)
+        result = MsiViewFetch(query, &product);
+    if (!result)
+        result = MsiRecordGetStringW(product, 1, actual, &length);
+    if (!result && _wcsicmp(actual, expected))
+        result = ERROR_INSTALL_PACKAGE_INVALID;
+    if (product)
+        MsiCloseHandle(product);
+    if (query)
+        MsiCloseHandle(query);
+    if (database)
+        MsiCloseHandle(database);
+    return result;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     DWORD code;
@@ -100,13 +130,15 @@ int wmain(int argc, wchar_t **argv)
 
     if (argc < 4)
         return 64;
-    restart_allowed = !wcscmp(argv[2], L"receipt-only");
+    restart_allowed = !wcscmp(argv[2], L"receipt-only") || !wcscmp(argv[2], L"wine-reboot");
     if (!wcscmp(argv[1], L"msi-install") && argc == 5) {
         MsiSetInternalUI(INSTALLUILEVEL_NONE, NULL);
         before = MsiQueryProductStateW(argv[4]);
-        code = MsiInstallProductW(argv[3], L"REBOOT=ReallySuppress");
+        code = msi_product(argv[3], argv[4]);
+        if (!code)
+            code = MsiInstallProductW(argv[3], L"REBOOT=ReallySuppress");
         after = MsiQueryProductStateW(argv[4]);
-        state_ok = after == INSTALLSTATE_DEFAULT;
+        state_ok = (!code || code == 3010) && after == INSTALLSTATE_DEFAULT;
     } else if (!wcscmp(argv[1], L"msi-remove") && argc == 4) {
         MsiSetInternalUI(INSTALLUILEVEL_NONE, NULL);
         before = MsiQueryProductStateW(argv[3]);

@@ -120,6 +120,8 @@ def test_workspace_hash_is_not_post_install_evidence(tmp_path):
 
 def test_failure_cannot_become_dependency_construction(tmp_path):
     (tmp_path / 'metadata').mkdir()
+    (tmp_path / 'build').mkdir()
+    (tmp_path / 'build/build-plan.json').write_text('{"phases":[]}')
     evidence = tmp_path / 'metadata/step-evidence.json'
     event = {'dependency': 'sample@1/x86', 'moduleStart': 0, 'moduleEnd': 2}
     steps = [{'id': 'install', 'moduleType': 'windows-service', 'moduleIndex': 1, 'success': True},

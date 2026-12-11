@@ -43,8 +43,23 @@ def validate_service(data, location):
     if (not isinstance(args, list) or any(not isinstance(arg, str) or '\0' in arg for arg in args)
             or (args and action != 'exe')):
         raise ModuleError(f'{location}.args only supports EXE argument strings')
-    if data.get('restart', 'forbid') not in ('forbid', 'receipt-only'):
-        raise ModuleError(f'{location}.restart must be forbid or receipt-only')
+    restart = data.get('restart', 'forbid')
+    if restart not in ('forbid', 'receipt-only', 'wine-reboot'):
+        raise ModuleError(f'{location}.restart must be forbid, receipt-only or wine-reboot')
+    proof = data.get('restartProof')
+    if restart == 'wine-reboot':
+        if (not isinstance(proof, dict) or set(proof) != {'path', 'sha256'}
+                or not isinstance(proof['sha256'], str) or not SHA.fullmatch(proof['sha256'])
+                or not isinstance(proof['path'], str)):
+            raise ModuleError(f'{location}.restartProof requires a prefix path and SHA-256')
+        try:
+            drive, parts = split_path(proof['path'])
+        except ValueError as exc:
+            raise ModuleError(f'{location}.restartProof must be a file below C:/') from exc
+        if drive != 'C' or not parts:
+            raise ModuleError(f'{location}.restartProof must be a file below C:/')
+    elif 'restartProof' in data:
+        raise ModuleError(f'{location}.restartProof is only valid for wine-reboot')
     timeout = data.get('timeout', 180)
     if type(timeout) is not int or not 1 <= timeout <= 1800:
         raise ModuleError(f'{location}.timeout must be 1..1800 seconds')
@@ -70,6 +85,7 @@ class WindowsServiceModule(ModuleBase):
     windowsVersion: str | None = None
     args: list[str] | None = None
     restart: str = 'forbid'
+    restartProof: dict[str, str] | None = None
     timeout: int = 180
 
     def build(self):
@@ -89,7 +105,11 @@ class WindowsServiceModule(ModuleBase):
         commands.append('service_receipt="/opt/cage/logs/windows-service-${CAGE_OPERATION_ID}.txt"')
         commands.append(f'wine {helper} {shlex.join(arguments)} | tee /dev/stderr '
                         '| grep -a "^CAGE_WINDOWS_SERVICE " > "$service_receipt"')
-        commands.append('test "$(wc -l < "$service_receipt")" -eq 1')
-        commands.append('timeout --kill-after=5s 60s wineserver -w')
+        restart = f'python3 /opt/cage/build/windows_receipt.py "$service_receipt" {self.restart}'
+        if self.restartProof:
+            setup, probe = build_input_path(self.restartProof['path'])
+            commands.extend(setup)
+            restart += f' --probe {probe} --sha256 {self.restartProof["sha256"]}'
+        commands.append(restart)
         return [BuildStep(commands, f'Windows servicing: {self.action}', kind=self.action, timeout=self.timeout,
                           metadata=self.to_dict())]

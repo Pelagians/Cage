@@ -90,9 +90,12 @@ def service_fixtures(workspace):
             operation = {**service, 'action': 'exe', 'payload': scope['path'], 'payloadSha256': scope['sha256']}
             definitions['scope-fixture@1/x86'] = {
                 'sources': [native, scope],
-                'operations': [{**operation, 'windowsVersion': 'win7', 'restart': 'receipt-only', 'args': ['scoped']},
+                'operations': [{**operation, 'windowsVersion': 'win7', 'restart': 'wine-reboot',
+                                'restartProof': {'path': 'C:/restart-proof.txt',
+                                                 'sha256': digest(b'restarted\r\n')}, 'args': ['scoped']},
                                {**operation, 'args': ['restored']}],
-                'verify': [hashed('C:/scope.txt', 'scoped'), hashed('C:/restored.txt', 'restored')],
+                'verify': [hashed('C:/scope.txt', 'scoped'), hashed('C:/restored.txt', 'restored'),
+                           hashed('C:/restart-proof.txt', 'restarted\r\n')],
             }
     ordered = ['msi-fixture@1/x86', 'com-fixture@1/x86', 'com-fixture@1/amd64',
                'scope-fixture@1/x86', 'msi-fixture@2/x86']
@@ -194,6 +197,7 @@ def main(evidence, parent, *, servicing=False):
             if ([item['windowsCode'] for item in service_receipts] != [0, 0, 0, 3010, 0, 0]
                     or service_receipts[0]['productStateAfter'] != 5
                     or service_receipts[-1]['productStateBefore'] != 5
+                    or service_receipts[3].get('restartCompleted') is not True
                     or not all(item['windowsVersionRestored'] and item['expectedState'] for item in service_receipts)):
                 raise RuntimeError('Windows servicing receipt does not match the independently verified fixture')
             if '"Cage DejaVu Fixture (TrueType)"="cage-fixture-font.ttf"' not in (

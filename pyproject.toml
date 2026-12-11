@@ -8,9 +8,10 @@ version = "1.0.0b1"
 description = "Application-first packager and runner for Wine/Proton-family software"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "GPL-3.0-only AND MIT"
+license = "GPL-3.0-only"
 license-files = [
   "COPYING",
+  "LICENSES/HISTORICAL-MIT.md",
   "THIRD_PARTY_ACKNOWLEDGEMENTS.md",
   "docs/licensing/mono-source-notices/*.txt",
   "runtime/vendor/fex-2610-cage1/LICENSES.txt",
@@ -58,7 +59,8 @@ core = ["third_party/*.c", "third_party/GPL-3.0.txt"]
 "compat.corpus" = ["*.json"]
 "foundations.cfw" = ["*.json", "*.cs"]
 "foundations.mono" = ["*.json", "*.cs", "*.patch", "*.sh", "*.c", "*.ps1"]
-runtime = ["catalog.json", "desktop-wine-11.0.json", "wine-arm64ec-11.20-fex-2610.json", "appimage-tools.json", "patches/*.patch", "vendor/fex-2610-cage1/*", "vendor/wine-11.20-exit1/*", "legacy/*.json"]
+runtime = ["catalog.json", "desktop-wine-11.0.json", "wine-arm64ec-11.20-fex-2610.json", "appimage-tools.json", "patches/*.patch", "vendor/fex-2610-cage1/*.txt", "vendor/fex-2610-cage1/*.json", "vendor/wine-11.20-exit1/*", "legacy/*.json"]
+
 "core.chocolatey.assets" = ["*.sh", "*.ps1", "*.nupkg", "*.py", "*.json"]
 container = [
   "build.sh",
@@ -78,6 +80,9 @@ container = [
   "selkies/root/etc/s6-overlay/s6-rc.d/*/dependencies.d/*",
   "selkies/root/etc/s6-overlay/s6-rc.d/user/contents.d/*",
 ]
+
+[tool.setuptools.exclude-package-data]
+runtime = ["vendor/fex-2610-cage1/*.xz"]
 
 [tool.cage]
 schema_version = "cage.app/v0"

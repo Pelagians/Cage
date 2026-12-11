@@ -15,8 +15,8 @@ def _digest(record):
     return hashlib.sha256(canonical(record)).hexdigest()
 
 
-def plan_history(manifest, image, foundation, workspace):
-    if not image or not re.fullmatch(r'[^@\s]+@sha256:[a-f0-9]{64}', image):
+def plan_history(manifest, image, foundation, workspace, *, desktop=None):
+    if desktop is None and (not image or not re.fullmatch(r'[^@\s]+@sha256:[a-f0-9]{64}', image)):
         raise ManifestError('ordered history requires an exact OCI manifest digest')
     sources = verify_manifest_sources(manifest, workspace=workspace)
     if not sources['valid']:
@@ -31,6 +31,8 @@ def plan_history(manifest, image, foundation, workspace):
                 'foundation': foundation, 'prefixArchitecture': manifest.compatibility.get('arch'),
                 'initialization': [op for op in operations if op['phase'] in initial_phases
                                    and (op['phase'] == 'prepare-build' or foundation is None)]}
+    if desktop is not None:
+        baseline['desktopConstruction'] = desktop
     parent = _digest(baseline)
     stages = []
     indexed_sources = {}

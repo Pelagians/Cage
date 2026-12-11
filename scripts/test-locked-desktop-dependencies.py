@@ -1,0 +1,88 @@
+"""Qualify native locked construction and launch for both desktop formats."""
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from artifact.appimage import export_appimage
+from artifact.desktop import desktop_target
+from artifact.flatpak import export_flatpak
+from builder.flatpak import ensure_target, run_flatpak
+
+
+def qualify(evidence, parent, store):
+    helper = runpy.run_path(str(Path(__file__).with_name('test-ordered-dependencies.py')))
+    ensure_target(desktop_target(), store)
+    evidence.mkdir(parents=True, exist_ok=True)
+    app = 'io.github.Pelagians.Cage.DependencyQualification'
+
+    def cage(workspace, *args):
+        return json.loads(subprocess.check_output([sys.executable, '-m', 'cage', *args],
+                                                  cwd=workspace, timeout=950))
+
+    with TemporaryDirectory(prefix='cage-locked-desktop-', dir=parent) as folder:
+        root = Path(folder)
+        inputs = root / 'inputs'
+        inputs.mkdir()
+        definitions, _ = helper['service_fixtures'](inputs)
+        refs = ['msi-fixture@1/x86', 'scope-fixture@1/x86', 'msi-fixture@2/x86']
+        catalog = helper['write'](inputs / 'catalog.json', {
+            'schemaVersion': 'cage.dependency-catalog/v1',
+            'dependencies': {ref: definitions[ref] for ref in refs},
+        })
+        helper['write'](inputs / 'recipe.json', {
+            'schemaVersion': 'cage.app/v0', 'name': 'cage-native-dependency-fixture', 'version': '1',
+            'runtime': {'provider': 'wine', 'version': '11.0', 'network': 'none'},
+            'build': {'network': 'none'}, 'compatibility': {'arch': 'win64'},
+            'desktop': {'id': app, 'name': 'Cage Dependency Qualification',
+                        'summary': 'Cleared offline Windows servicing fixture', 'license': 'GPL-3.0-only',
+                        'homepage': 'https://github.com/Pelagians/Cage', 'categories': ['Utility'],
+                        'documentsDirectory': 'CageDependencyQualification'},
+            'modules': [{'type': 'dependency', 'ref': ref} for ref in refs],
+            'launch': {'entrypoint': 'C:/windows/system32/cmd.exe', 'args': [
+                '/d', '/c', r'if exist C:\restart-proof.txt (exit /b 0) else (exit /b 79)']},
+        })
+        for kind in ('flatpak', 'appimage'):
+            with TemporaryDirectory(prefix=kind + '-', dir=root) as temporary:
+                work = Path(temporary)
+                lock = cage(inputs, 'dependency', 'lock', 'recipe.json', '--target', kind,
+                            '--catalog', 'catalog.json', '--catalog-sha256', catalog)
+                lock_path = work / 'lock.json'
+                sha = helper['write'](lock_path, lock)
+                build = cage(inputs, 'build', str(lock_path), '--target', kind, '--dependency-lock-sha256', sha,
+                             '--flatpak-store', str(store), '--output', str(work / 'bundles'))
+                bundle = Path(build['bundle'])
+                verified = cage(inputs, 'bundle', 'verify', str(bundle))
+                if not verified['valid']:
+                    raise RuntimeError(f'{kind} locked prefix failed verification')
+                steps = json.loads((bundle / 'metadata/step-evidence.json').read_text())['steps']
+                receipts = [step['windowsService'] for step in steps if 'windowsService' in step]
+                if ([row['windowsCode'] for row in receipts] != [0, 3010, 0, 0]
+                        or not receipts[1].get('restartCompleted')
+                        or receipts[-1]['productStateBefore'] != 5 or receipts[-1]['productStateAfter'] != -1):
+                    raise RuntimeError(f'{kind} servicing receipts do not prove install, restart and removal')
+                if kind == 'flatpak':
+                    package = work / 'probe.flatpak'
+                    exported = export_flatpak(bundle, output=package, store=store)
+                    run_flatpak(['install', '--user', '--noninteractive', '--assumeyes', str(package)], store=store)
+                    try:
+                        run_flatpak(['run', '--user', app], store=store, timeout=180)
+                    finally:
+                        run_flatpak(['uninstall', '--user', '--noninteractive', '--assumeyes', app], store=store)
+                else:
+                    package = work / 'probe.AppImage'
+                    exported = export_appimage(bundle, output=package, store=store)
+                    subprocess.run([str(package)], env={**os.environ, 'XDG_DATA_HOME': str(work / 'data'),
+                                   'APPIMAGE_EXTRACT_AND_RUN': '1'}, timeout=240, check=True)
+                helper['write'](evidence / f'locked-dependency-{kind}.json', {
+                    'lockSha256': sha, 'format': kind, 'packageSha256': exported['sha256'], 'taskExitCode': 0,
+                    'target': build['target'], 'windowsServicing': receipts,
+                    'construction': json.loads((bundle / 'metadata/dependency-construction.json').read_text()),
+                })
+
+
+if __name__ == '__main__':
+    qualify(*(Path(value).resolve() for value in sys.argv[1:]))

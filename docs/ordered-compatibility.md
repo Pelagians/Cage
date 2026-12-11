@@ -130,12 +130,26 @@ an optional per-EXE `windowsVersion` restored before completion. MSI
 operations record the native API status and product state before and after.
 The EXE path records the DWORD returned by `GetExitCodeProcess`. The default
 `restart: forbid` rejects restart requests; `receipt-only` permits an
-observed `3010`, verifies post-state and waits for Wine quiescence. It does
-not reboot Windows or accept `1641`. A replacement of an MSI dependency
+observed `3010` and waits for Wine quiescence. `wine-reboot` additionally
+requires a `restartProof: {path, sha256}` for a previously absent C: marker.
+It waits for the owned server, runs bounded `wineboot --restart`, waits
+again and requires the newly generated proof in order to continue. A failed
+restart leaves the build non-runnable and recovery starts from a new prefix.
+Neither mode accepts `1641` or claims to reboot the underlying host.
+A replacement of an MSI dependency
 must remove the exact active product before a new install. Prerequisite
 file checks run again at the point of use; definitions can also declare
 prefix `preflight` hash or absence checks. A dependency construction receipt
 binds successful operation evidence to the lock after the bundle passes.
+
+For cleared native desktop inputs, compile with `cage dependency lock
+--target flatpak` or `--target appimage`, omitting the OCI config hash, and
+build using the same target. Each lock binds the existing desktop target and
+its exact Flatpak commits. The refs must already be installed; the build uses
+the native sandbox and the existing export adapters. This path admits
+files, registry, checks, EXE/MSI servicing, and explicit DLL operations on the
+pinned x86-64 Wine desktop. It does not admit CAB/Linux-output or Chocolatey
+mutations of prepared foundations.
 
 Inputs must have an explicit policy and SHA-256. Only locked input bytes enter
 the build workspace. For a bring-your-own policy, `--dependency-authorization`

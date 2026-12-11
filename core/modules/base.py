@@ -60,7 +60,7 @@ MODULE_FIELDS: dict[str, set[str]] = {
     "extract": {"type", "defaults", "source", "target", "sha256", "maxBytes", "backend", "members",
                 "peArchitecture"},
     "windows-service": {"type", "defaults", "action", "architecture", "source", "sha256", "payload",
-                        "payloadSha256", "productCode", "windowsVersion", "args", "restart", "timeout"},
+                        "payloadSha256", "productCode", "windowsVersion", "args", "restart", "restartProof", "timeout"},
     "check": {"type", "defaults", "file", "command"},
     "dll": {"type", "defaults", "install", "overrides", "evidence"},
     "iso": {"type", "defaults", "action", "id", "source", "drive", "backend", "mountPath", "sha256"},
