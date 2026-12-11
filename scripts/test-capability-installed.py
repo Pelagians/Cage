@@ -22,18 +22,22 @@ from core.manifest import Manifest
 from runtime.desktop_launch import copy_file, digest_json, inventory_tree, plan_identity, _read_generations, _write_state_record
 
 
-def host_identity():
+def host_identity(kind, wayland):
     info = platform.freedesktop_os_release()
     enabled = Path('/sys/module/apparmor/parameters/enabled').read_text().strip() == 'Y'
     restriction = subprocess.check_output(['sysctl', '-n', 'kernel.apparmor_restrict_unprivileged_userns'], text=True).strip()
     if (platform.machine() != 'x86_64' or info['ID'] != 'ubuntu' or info['VERSION_ID'] != '24.04'
-            or os.getuid() == 0 or not enabled or restriction != '1' or not os.environ.get('DISPLAY')):
-        raise RuntimeError('installed proof requires the qualified native Ubuntu x86_64 X11/AppArmor host')
+            or os.getuid() == 0 or not enabled or restriction != '1'):
+        raise RuntimeError('installed proof requires the native Ubuntu x86_64 AppArmor host')
+    if wayland and (not os.environ.get('WAYLAND_DISPLAY') or any(k in os.environ for k in ('DISPLAY','XAUTHORITY'))):
+        raise RuntimeError('installed Wayland proof requires Weston and no X11 environment')
+    if not wayland and not os.environ.get('DISPLAY'):
+        raise RuntimeError('installed X11 proof requires Xvfb')
     tools = {}
-    for name in ('podman', 'crun', 'flatpak', 'bwrap'):
+    for name in ('flatpak', 'bwrap', *(('podman', 'crun') if kind == 'oci' else ())):
         tools[name] = subprocess.check_output([name, '--version'], text=True).strip()
     return {'bootedNative': True, 'architecture': platform.machine(), 'os': info['ID'], 'version': info['VERSION_ID'],
-            'desktop': 'x11', 'wine': 'wine-11.0', 'kernel': platform.release(), 'apparmorEnabled': enabled,
+            'desktop': 'wayland' if wayland else 'x11', 'wine': 'wine-11.0', 'kernel': platform.release(), 'apparmorEnabled': enabled,
             'tools': tools, 'securityPolicy': {'apparmorRestrictUnprivilegedUserns': restriction,
                 'namespaceAuthorization': 'scoped test executable; global restriction retained'}}
 
@@ -114,6 +118,11 @@ def proof(h, release, host, observations, evidence):
                                  'scope': 'hardware-free owned Windows/native-child probe'}
                            for name in ('baseline', 'filesystem', 'network')}}}
     value['capabilityQualification']['cases'].update({name: {'status': 'blocked', 'evidence': 'No controlled physical device or Windows reconnect proof'} for name in ('devices', 'hotplug')})
+    if plan['recipe']['runtime'].get('wineGraphics') == 'wayland':
+        if host.get('desktop') != 'wayland' or not all(s.get('windowObserved') is True for s in observations):
+            raise RuntimeError('Wayland signing requires actual compositor and loader observations')
+        value['capabilityQualification']['cases']['display'] = {
+            'status': 'passed', 'evidence': 'producer compositor protocol and Windows loader receipts'}
     identity = release['entry'].get('imageId', release['entry'].get('package', {}).get('sha256'))
     value['sourceImageIds' if kind == 'oci' else 'sourceArtifactHashes'] = {'candidate': identity}
     h.write(evidence, value)
@@ -136,11 +145,12 @@ def fresh_consumer(work):
         os.environ.clear(); os.environ.update(saved)
 
 
-def qualify(h, candidates, work, store, paths, port, abstract, device, host_process, shm, evidence):
+def qualify(h, candidates, work, store, paths, port, abstract, device, host_process, shm, evidence,
+            *, compositor_log=None, qualify_fuse=False):
     if len(candidates) != 1:
         raise RuntimeError('--installed-releases requires --format so each adapter has its own desktop default')
     kind, baseline = next(iter(candidates.items())); app = baseline['manifest']['application']['id']
-    evidence.mkdir(parents=True); host = host_identity()
+    evidence.mkdir(parents=True); host = host_identity(kind, compositor_log is not None)
     profile = evidence.parent/'namespace-profile.txt'
     if not profile.is_file():raise RuntimeError('retain the actual scoped namespace profile before qualification')
     host['securityPolicy']['namespaceProfileSha256'] = releases.hash_file(profile)
@@ -154,7 +164,7 @@ def qualify(h, candidates, work, store, paths, port, abstract, device, host_proc
     record = {'stateDirectory': str(work/'oci-state')}
     def candidate_run(release, counter, label):
         value, _, _ = h.run_case(release, record, work, paths, 'shared-all', port, abstract, device, host_process, shm,
-                                 evidence/'producer'/label, counter)
+                                 evidence/'producer'/label, counter, compositor_log=compositor_log)
         return {**value, 'identity': plan_identity(release['entry']['plan']), 'operation': label, 'exitCode': 0,
                 'artifactIdentity': release['entry'].get('imageId', release['entry'].get('package', {}).get('sha256'))}
     try:
@@ -237,7 +247,7 @@ def qualify(h, candidates, work, store, paths, port, abstract, device, host_proc
             integration = authority.read_authority(app)['desktopEntry']; desktop = Path(integration['path'])
             assert integration['format'] == kind and releases.hash_file(desktop) == integration['sha256']
             preference_snapshot = None
-            def installed_run(counter, case, label, desktop_launch=False):
+            def installed_run(counter, case, label, desktop_launch=False, appimage_mode=None):
                 nonlocal preference_snapshot
                 rec, rel, _ = permissions.installed(app, kind)
                 expected = expected_digests[1 if label == 'compatible-policy-update' else 0]
@@ -252,10 +262,14 @@ def qualify(h, candidates, work, store, paths, port, abstract, device, host_proc
                         line = next(x[5:] for x in desktop.read_text().splitlines() if x.startswith('Exec='))
                         args = shlex.split(line); assert args[-1] == '%F'; args[-1:] = [str(document)]
                     else:
-                        args = [sys.executable, '-m', 'cage', 'release', 'run', app, '--format', kind, '--key', key, '--cache-dir', cache, '--', document]
+                        args = [sys.executable, '-m', 'cage', 'release', 'run', app, '--format', kind, '--key', key, '--cache-dir', cache]
+                        if appimage_mode:
+                            args += ['--appimage-mode', appimage_mode]
+                        args += ['--', document]
                     h.command(args, log, timeout=240)
                 value, _, win = h.run_case(rel, rec, work, paths, case, port, abstract, device, host_process, shm,
-                                           evidence/'consumer'/label, counter, launch=launch, setup=False)
+                                            evidence/'consumer'/label, counter, launch=launch, setup=False,
+                                            compositor_log=compositor_log)
                 preference = releases.regular(root/value['activePrefix']/'drive_c/cage-parity-preference.txt')
                 info = preference.stat()
                 observed_preference = (preference.read_bytes(), info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
@@ -327,7 +341,25 @@ def qualify(h, candidates, work, store, paths, port, abstract, device, host_proc
             h.write(evidence/'consumer-ledger.json', final)
             h.write(evidence/'consumer-generations.json', _read_generations(root))
             result.update(recoveryPreserved=True, generationRecordPreserved=True, publisherKeySha256=final['publisherKeySha256'],
-                          highWater=final['highWater'], desktopExecFormats=[kind], nativeOverridesWrittenByCage=False, userPreferenceUnchanged=True)
+                           highWater=final['highWater'], desktopExecFormats=[kind], nativeOverridesWrittenByCage=False, userPreferenceUnchanged=True)
+            if qualify_fuse:
+                # Mount-only and real signed workload each have their own receipts.
+                rel = releases.cached_release(cache/'releases'/final['activeReleaseDigest'], key, kind)
+                fuse = {'status': 'running', 'archiveSha256': rel['entry']['package']['sha256'],
+                        'device': Path('/dev/fuse').is_char_device()}
+                try:
+                    with h.managed.mount_appimage(rel) as (mount, private_runtime):
+                        fuse.update(mountVerified=True, nativeElfEntries=len(private_runtime['files']))
+                    assert not mount.exists(), 'verified AppImage FUSE mount was not cleaned up'
+                    fuse['mountCleanup'] = True
+                    installed_run(6, 'rebound', 'installed-fuse', appimage_mode='fuse')
+                    assert (root/'state.json').read_bytes() == generation
+                    fuse.update(status='passed', signedWorkload=True, writableStateReused=True)
+                except BaseException as exc:
+                    fuse.update(status='failed', error=str(exc)[-1500:])
+                    raise
+                finally:
+                    h.write(evidence/'fuse.json', fuse)
         # Back in the producer's untouched environment, adopt the exact already
         # observed native package and prefix through the public signed API.
         assert digest_json(inventory_tree(producer_root, state_snapshot=True)) == producer_inventory

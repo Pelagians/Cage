@@ -24,12 +24,13 @@ DEFAULT_GRAPHICS_MODE = "headless"
 SUPPORTED_GRAPHICS_MODES = ["headless", "selkies"]
 
 
-def build_execution_graph(manifest: Manifest) -> dict[str, Any]:
+def build_execution_graph(manifest: Manifest, *, phase_plan=None) -> dict[str, Any]:
     """Return a deterministic resolved execution graph for *manifest*."""
     runtime = resolve_manifest_runtime(manifest)
     runtime_node_id = _runtime_node_id(runtime)
     manifest_node_id = f"manifest:{manifest.name}:{manifest.version}"
-    phase_plan = build_plan(manifest)
+    if phase_plan is None:
+        phase_plan = build_plan(manifest)
     phase_nodes = [_phase_node(phase) for phase in phase_plan]
     capabilities = resolve_module_capabilities(manifest.modules)
     native_wayland = (manifest.schema_version == 'cage.app/v1' and manifest.runtime.provider == 'wine'

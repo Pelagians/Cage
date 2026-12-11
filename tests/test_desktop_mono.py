@@ -1,0 +1,216 @@
+import hashlib
+import json
+import subprocess
+from copy import deepcopy
+from zipfile import ZipFile
+
+import pytest
+
+from artifact.desktop import desktop_target, validate_desktop_recipe
+from artifact.inspection import _native_mono_receipt
+from builder.desktop_mono import native_plan, render, stage_feed
+from cage.cli import main
+from core.manifest import Manifest
+from foundations.desktop_mono import native_construction, verify_construction
+from runtime.desktop_launch import DesktopError, digest_json, plan_identity
+from tests.test_capability_contract import recipe
+
+
+def desktop_mono_recipe(version="1.2.3", pin="a" * 128):
+    raw = recipe()
+    raw.pop("sources")
+    raw["desktop"].pop("updates", None)
+    raw["modules"] = [{"type": "chocolatey", "install": {
+        "runtimeArtifact": None, "packages": [{"id": "test", "version": version, "sha512": pin}],
+    }}]
+    return raw
+
+
+def test_native_mono_opt_in_compiles_no_oci_seed_operation():
+    manifest = Manifest.from_dict(desktop_mono_recipe())
+    with pytest.raises(DesktopError, match="cannot qualify module chocolatey"):
+        validate_desktop_recipe(manifest)
+    assert validate_desktop_recipe(manifest, mono=True) == desktop_target()
+    plan = native_plan(manifest, files={"choco.exe": "0" * 64})
+    assert not any(op["phase"] == "prefix-seed" for op in plan)
+    script = render(plan)
+    assert "Adopt verified native Mono prefix once" in script
+    assert "--allow-unofficial-build" in script
+    assert "CAGE_CHOCOLATEY_VERIFIED_FEED" in script
+    subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+
+
+def test_offline_feed_rejects_missing_or_changed_packages(tmp_path):
+    supplied = tmp_path / "supplied"
+    supplied.mkdir()
+    package = supplied / "test.1.2.3.nupkg"
+    with ZipFile(package, "w") as archive:
+        archive.writestr("test.nuspec", "<package><metadata><id>test</id><version>1.2.3</version></metadata></package>")
+    checksum = hashlib.sha512(package.read_bytes()).hexdigest()
+    manifest = Manifest.from_dict(desktop_mono_recipe(pin=checksum))
+    receipt = stage_feed(manifest, supplied, tmp_path / "verified")
+    assert receipt["packages"]["test"]["receipt"]["packageHash"] == checksum
+    package.write_bytes(b"changed")
+    with pytest.raises(DesktopError, match="SHA-512 mismatch"):
+        stage_feed(manifest, supplied, tmp_path / "changed")
+    package.unlink()
+    with pytest.raises(DesktopError, match="No such file"):
+        stage_feed(manifest, supplied, tmp_path / "missing")
+
+
+def test_foundation_identity_distinguishes_export_formats():
+    target = desktop_target()
+    flatpak = native_construction(target, "flatpak")
+    appimage = native_construction(target, "appimage")
+    assert digest_json(flatpak) != digest_json(appimage)
+    with pytest.raises(DesktopError, match="pinned x86_64"):
+        native_construction({**target, "sdkCommit": "x"}, "flatpak")
+
+
+def test_native_mono_dry_run_reports_the_exact_format_and_graphics_key(tmp_path, capsys):
+    raw = desktop_mono_recipe()
+    raw["runtime"]["wineGraphics"] = "wayland"
+    raw["permissions"]["requests"] = [{
+        "id": "display", "kind": "display", "backend": "wayland", "reason": "Test Wayland", "required": True,
+    }]
+    manifest = tmp_path / "wayland.json"
+    manifest.write_text(json.dumps(raw))
+    for format in ("flatpak", "appimage"):
+        assert main(["build", str(manifest), "--target", format, "--mono-foundation",
+                     "--verified-chocolatey-inputs", "--foundation-offline", "--dry-run"]) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["target"]["graphics"] == "wayland"
+        assert result["foundation"] == {
+            "format": format, "constructionSha256": digest_json(native_construction(result["target"], format)),
+        }
+
+
+def test_reviewed_lock_change_selects_a_new_key(monkeypatch):
+    from foundations import desktop_mono
+
+    target = desktop_target()
+    before = native_construction(target, "flatpak")
+    changed = desktop_mono._components()
+    changed["dependencies"]["mono"] = {**changed["dependencies"]["mono"], "sha256": "a" * 64}
+    changed["dependencyLockSha256"] = "b" * 64
+    monkeypatch.setattr(desktop_mono, "_components", lambda: changed)
+    after = native_construction(target, "flatpak")
+    assert digest_json(before) != digest_json(after)
+    with pytest.raises(DesktopError, match="not an approved exact definition"):
+        verify_construction({**before, "constructionSha256": digest_json(before)}, target, "flatpak")
+
+
+def test_managed_state_does_not_adopt_a_different_foundation():
+    plan = {
+        "state": {"managerVersion": 2},
+        "desktop": {"id": "io.github.Pelagians.Cage.Mono"},
+        "target": desktop_target(),
+        "launch": {"entrypoint": "C:/app.exe"},
+        "seedDigest": "c" * 64,
+    }
+    old = plan_identity(plan)
+    native = plan_identity({**plan, "foundation": {"construction": {"constructionSha256": "a" * 64}}})
+    changed = plan_identity({**plan, "foundation": {"construction": {"constructionSha256": "b" * 64}}})
+    assert len({entry["contractDigest"] for entry in (old, native, changed)}) == 3
+
+
+@pytest.mark.parametrize("fault", ["empty", "missing", "extra", "modified", "producer", "consumer",
+                                  "platform", "sdk", "loader", "format", "graphics", "oci"])
+def test_native_definition_rejects_recomputed_unapproved_inputs(fault):
+    target = desktop_target()
+    value = deepcopy(native_construction(target, "flatpak"))
+    if fault == "empty":
+        value["componentLocks"] = {}
+    elif fault == "missing":
+        del value["dependencies"]["mono"]
+    elif fault == "extra":
+        value["dependencies"]["unapproved"] = {}
+    elif fault == "modified":
+        value["dependencies"]["mono"]["sha256"] = "a" * 64
+    elif fault in ("producer", "consumer"):
+        key = "nativeProducerSha256" if fault == "producer" else "consumerContractSha256"
+        value["componentLocks"][key] = "a" * 64
+    elif fault in ("platform", "sdk"):
+        value["target"][fault + "Commit"] = "a" * 64
+    elif fault == "loader":
+        value["loaderInventory"][0] = "wine-version different"
+    elif fault == "format":
+        value["format"] = "appimage"
+    elif fault == "graphics":
+        value["target"]["graphics"] = "wayland"
+    else:
+        value["target"]["image"] = "example.invalid/wine@sha256:" + "a" * 64
+    with pytest.raises(DesktopError, match="not an approved exact definition"):
+        verify_construction({**value, "constructionSha256": digest_json(value)}, target, "flatpak")
+
+
+@pytest.mark.parametrize("fault", ["inventory", "escaped-path", "proof", "feed", "package"])
+def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
+    metadata = tmp_path / "metadata"
+    metadata.mkdir()
+    (tmp_path / "build").mkdir()
+    script = tmp_path / "build/run.sh"
+    script.write_text("true\n")
+    recipe = desktop_mono_recipe()
+    (tmp_path / "manifest.cage.json").write_text(json.dumps(recipe))
+    feed = metadata / "chocolatey-verified-inputs.json"
+    feed_record = {"schemaVersion": "cage.chocolatey-verified-inputs/v1",
+                   "source": "https://community.chocolatey.org/api/v2/",
+                   "packages": {"test": {"filename": "test.1.2.3.nupkg", "authority": "recipe-pinned-sha512",
+                                          "receipt": {"version": "1.2.3", "packageHashAlgorithm": "SHA512",
+                                                      "packageHash": "a" * 128}}}}
+    feed.write_text(json.dumps(feed_record))
+    packages = metadata / "chocolatey-package-evidence.json"
+    packages.write_text("{}")
+    target = desktop_target()
+    construction = native_construction(target, "flatpak")
+    contract = construction["componentLocks"]["openShimContract"]
+    proofs = dict.fromkeys(contract["requiredProofs"], True)
+    inventory = [{"path": path, "type": "directory", "mode": 0o755} for path in (
+        "drive_c", "drive_c/ProgramData", "drive_c/ProgramData/chocolatey", "drive_c/ProgramData/chocolatey/tools", "dosdevices",
+    )]
+    inventory += [{"path": "dosdevices/c:", "type": "symlink", "mode": 0o777, "target": "../drive_c"}]
+    inventory += [{"path": f"{name}.reg", "type": "file", "mode": 0o644, "bytes": 1, "sha256": "a" * 64}
+                  for name in ("system", "user")]
+    inventory += [{"path": "drive_c/ProgramData/chocolatey/" + name, "type": "file", "sha256": sha, "mode": 0o644, "bytes": 1}
+                 for name, sha in (("choco.exe", "a" * 64), ("chocolatey.dll", "a" * 64),
+                                   ("tools/shimgen.exe", contract["shimgenSha256"]))]
+    producer = {"schemaVersion": "cage.desktop-mono-seed/v2", "status": "producer-passed",
+                "proofs": proofs, "constructionSha256": digest_json(construction),
+                "inventory": inventory, "seedDigest": digest_json(inventory),
+                "observedLoaderInventory": construction["loaderInventory"],
+                "targetCommits": construction["targetCommits"]}
+    seed = metadata / "native-mono-seed.json"
+
+    def write_receipt():
+        seed.write_text(json.dumps(producer))
+        foundation = {
+            "construction": {**construction, "constructionSha256": digest_json(construction)},
+            "seedDigest": producer["seedDigest"],
+            "feedSha256": hashlib.sha256(feed.read_bytes()).hexdigest(),
+            "producerReceiptSha256": hashlib.sha256(seed.read_bytes()).hexdigest(),
+            "packageEvidenceSha256": hashlib.sha256(packages.read_bytes()).hexdigest(),
+        }
+        (metadata / "desktop-build.json").write_text(json.dumps({
+            "target": target, "buildScriptSha256": hashlib.sha256(script.read_bytes()).hexdigest(),
+            "runtimeEvidence": {"foundation": foundation, "commits": construction["targetCommits"],
+                                "wineVersion": target["wineVersionOutput"]},
+        }))
+
+    write_receipt()
+    assert _native_mono_receipt(tmp_path)
+    if fault == "inventory":
+        inventory.pop()
+    elif fault == "escaped-path":
+        inventory.append({"path": "../outside", "type": "file", "sha256": "a" * 64, "mode": 0o644, "bytes": 1})
+        producer["seedDigest"] = digest_json(inventory)
+    elif fault == "proof":
+        proofs.pop("wineIdentity")
+    elif fault == "package":
+        feed_record["packages"]["test"]["receipt"]["version"] = "2.0.0"
+        feed.write_text(json.dumps(feed_record))
+    if fault == "feed":
+        feed.write_text("{}")
+    else:
+        write_receipt()
+    assert _native_mono_receipt(tmp_path) is None

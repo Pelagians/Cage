@@ -318,6 +318,23 @@ def verify_evidence(entry, proof):
     if proof.get('pageSize') not in entry['testedPageSizes']:raise ReleaseError('qualification page size differs from signed evidence')
     if entry['plan'].get('state',{}).get('managerVersion') == 2:
         verify_capability_evidence(entry,proof)
+        predecessor = entry['plan']['desktop'].get('updates', {}).get('nativeFoundationUpdateFrom')
+        if predecessor is not None:
+            evidence = proof.get('nativeFoundationTransition', {})
+            previous_plan = evidence.get('predecessorPlan')
+            previous_hash = evidence.get('predecessorPackageSha256')
+            from runtime.desktop_launch import validate_runtime_update, DesktopError
+
+            try:
+                edge = validate_runtime_update(previous_plan, entry['plan'])
+            except (AttributeError, KeyError, TypeError, ValueError, DesktopError) as exc:
+                raise ReleaseError('invalid qualified native foundation predecessor') from exc
+            if (edge != {'from': predecessor, 'to': entry['identity']}
+                    or previous_hash == entry['package']['sha256']
+                    or previous_hash not in qualified_hashes(proof, kind)
+                    or not qualified_identity(proof, predecessor)
+                    or not all(evidence.get(case) is True for case in ('updatedLaunch', 'exactRollback'))):
+                raise ReleaseError('native foundation update lacks exact predecessor, update and rollback proof')
     elif entry['plan']['target'].get('graphics') == 'wayland':
         display=proof.get('displayQualification',{})
         if display!={'backend':'wayland','status':'passed','nativeDriverLoaded':True,
@@ -547,7 +564,7 @@ def create_release(spec_path, private, output, *, engine='podman'):
             entry['receipt']=stage(Path(str(source)+'.json'),entry['package']['name']+'.json')
             if kind=='flatpak':entry['flatpakCommit']=receipt.get('commit')
         if plan.get('state',{}).get('managerVersion')==2:
-            verify_capability_evidence(entry,proof)
+            verify_evidence(entry,proof)
         artifacts.append(entry)
     managers = {entry['plan']['state']['managerVersion'] for entry in artifacts}
     if len(managers) != 1 or not managers <= {1,2}:raise ReleaseError('release cannot mix state contract versions')

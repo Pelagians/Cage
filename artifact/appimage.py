@@ -50,7 +50,7 @@ def appimage_target(source, lock):
 
 
 def create_appimage_export_plan(bundle, *, allow_host_access=False):
-    source = create_desktop_export_plan(bundle)
+    source = create_desktop_export_plan(bundle, format="appimage")
     managed = source.get('state', {}).get('managerVersion') == 2
     if not managed and not allow_host_access:
         raise DesktopError('AppImage cannot enforce runtime.network: none or filesystem isolation; '

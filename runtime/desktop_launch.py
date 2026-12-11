@@ -210,6 +210,8 @@ def plan_identity(plan):
                   'lifecycleABI': 'cage.desktop-generations/v1',
                   'closure': plan.get('runtimeClosureDigest'),
                   'materializerABI': plan.get('materializerABI')}
+        if "foundation" in plan:
+            inputs["foundation"] = plan["foundation"]
         return {'schemaVersion': 'cage.desktop-state/v2', 'seedDigest': plan['seedDigest'],
                 'runtimeDigest': digest_json({'target': target, 'closure': inputs['closure'],
                                               'materializerABI': inputs['materializerABI']}),
@@ -437,9 +439,17 @@ def initialize_state(seed, inventory, state_root, identity):
 # own package bytes; this transaction owns only mutable Windows state.
 def validate_update_policy(policy):
     required = {"profile", "settings", "documents"}
-    if not isinstance(policy, dict) or not required <= set(policy) or set(policy) - required - {"runtimeMigrations", "rollbackRepairs"}:
+    if not isinstance(policy, dict) or not required <= set(policy) or set(policy) - required - {"runtimeMigrations", "rollbackRepairs", "nativeFoundationUpdateFrom"}:
         raise DesktopError("desktop.updates requires profile, settings and documents")
     import re
+    if 'nativeFoundationUpdateFrom' in policy:
+        previous = policy['nativeFoundationUpdateFrom']
+        if (not isinstance(previous, dict) or set(previous) != {'schemaVersion', 'seedDigest', 'runtimeDigest', 'contractDigest'}
+                or previous['schemaVersion'] != 'cage.desktop-state/v2'
+                or any(not isinstance(previous[key], str) or not re.fullmatch('[a-f0-9]{64}', previous[key])
+                       for key in ('seedDigest', 'runtimeDigest', 'contractDigest'))
+                or {'runtimeMigrations', 'rollbackRepairs'} & policy.keys()):
+            raise DesktopError('native foundation update requires an exact v2 predecessor and no runtime migration')
     if not isinstance(policy["profile"], str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/v[0-9]+", policy["profile"]):
         raise DesktopError("invalid update compatibility profile")
     paths = []
@@ -518,8 +528,32 @@ def runtime_migration(previous, identity, plan, *, repair=False):
 def validate_runtime_update(previous_plan, plan, *, repair=False):
     """Package-side preflight before deployment or ledger changes."""
     if plan.get('state', {}).get('managerVersion') == 2 or previous_plan.get('state', {}).get('managerVersion') == 2:
-        if not repair and plan_identity(previous_plan) == plan_identity(plan):return None
-        raise DesktopError('v2 state-affecting transition lacks a qualified migration; all prefixes and recovery generations retained')
+        before, after = plan_identity(previous_plan), plan_identity(plan)
+        if not repair and before == after:
+            return None
+        policy = plan.get('desktop', {}).get('updates') or {}
+        old_policy = previous_plan.get('desktop', {}).get('updates') or {}
+        old_foundation, foundation = (p.get('foundation', {}) for p in (previous_plan, plan))
+        if (repair or before['schemaVersion'] != 'cage.desktop-state/v2'
+                or after['schemaVersion'] != 'cage.desktop-state/v2'
+                or policy.get('nativeFoundationUpdateFrom') != before
+                or before['runtimeDigest'] != after['runtimeDigest']
+                or plan.get('format') not in {'flatpak', 'appimage'}
+                or plan.get('format') != previous_plan.get('format')
+                or plan['desktop']['id'] != previous_plan['desktop']['id']
+                or plan.get('application', {}).get('name') != previous_plan.get('application', {}).get('name')
+                or plan.get('capabilities', {}).get('contractDigest') != previous_plan.get('capabilities', {}).get('contractDigest')
+                or foundation.get('construction', {}).get('schemaVersion') != 'cage.desktop-mono-construction/v2'
+                or foundation['construction'].get('format') != plan['format']
+                or foundation['construction'] != old_foundation.get('construction')
+                or not foundation.get('producerReceiptSha256')
+                or foundation['producerReceiptSha256'] != old_foundation.get('producerReceiptSha256')
+                or not old_policy
+                or any(policy.get(key) != old_policy.get(key) for key in ('profile', 'settings', 'documents'))):
+            raise DesktopError('v2 state-affecting transition lacks a qualified migration; all prefixes and recovery generations retained')
+        validate_update_policy(policy)
+        validate_update_policy(old_policy)
+        return {'from': before, 'to': after}
     old_policy = previous_plan['desktop']['updates']
     if old_policy['profile'] != plan['desktop']['updates']['profile']:
         raise DesktopError('runtime or migration profile changed; no deployment changed')
@@ -737,6 +771,8 @@ def prepare_generation(seed, inventory, root, identity, plan, action):
     if policy:
         validate_update_policy(policy)
     if record is None:
+        if action == 'update' and identity.get('schemaVersion') == 'cage.desktop-state/v2':
+            raise DesktopError('native v2 update requires a committed predecessor generation')
         if action == 'migrate':
             raise DesktopError('migration requires existing recorded legacy state; nothing imported')
         if action in {"rollback", "rollback-repair"}:
@@ -744,9 +780,15 @@ def prepare_generation(seed, inventory, root, identity, plan, action):
         initialize_state(seed, inventory, root, identity)
         record = _read_generations(root)
     current = _generation(record, record["active"])
-    if identity.get('schemaVersion') == 'cage.desktop-state/v2' and current['identity'] != identity:
+    native_v2 = identity.get('schemaVersion') == 'cage.desktop-state/v2'
+    if native_v2 and (action not in {'launch', 'update'}
+                      or current['identity'] != identity and (
+                          action != 'update'
+                          or plan.get('foundation', {}).get('construction', {}).get('schemaVersion') != 'cage.desktop-mono-construction/v2'
+                          or (policy or {}).get('nativeFoundationUpdateFrom') != current['identity']
+                          or current['identity'].get('runtimeDigest') != identity['runtimeDigest'])):
         raise DesktopError('v2 state-affecting transition is unqualified; all prefixes and recovery generations retained')
-    transition = runtime_migration(current, identity, plan) if action in {'update', 'migrate'} else None
+    transition = runtime_migration(current, identity, plan) if not native_v2 and action in {'update', 'migrate'} else None
     repair_source = None
     if action == 'rollback-repair':
         repair_source, transition = rollback_repair_source(record, identity, plan)
@@ -772,8 +814,6 @@ def prepare_generation(seed, inventory, root, identity, plan, action):
             current.update(profile=policy["profile"], application=plan.get("application", {}))
             _write_state_record(root / "state.json", record)
         return _real_path(root, current["prefix"]), None
-    if identity.get('schemaVersion') == 'cage.desktop-state/v2':
-        raise DesktopError('v2 state-affecting transition is unqualified; all prefixes and recovery generations retained')
     if action not in {"update", "rollback", "rollback-repair"}:
         raise DesktopError("different seed/runtime; close the app and use --cage-update, or restore the previous package and use --cage-rollback")
     if not policy:
@@ -843,6 +883,16 @@ def prepare_generation(seed, inventory, root, identity, plan, action):
         entry['runtimeMigration'] = transition
     record["generations"].append(entry)
     return prefix, record
+
+
+def select_retained_generation(root, record, active, previous):
+    """Repoint a managed v2 rollback at the exact prior, untouched generation."""
+    if not record.get('previous') or _generation(record, record['active'])['identity'] != active:
+        raise DesktopError('active state does not have an exact retained rollback generation')
+    if _generation(record, record['previous'])['identity'] != previous:
+        raise DesktopError('previous state does not match the retained rollback package')
+    record['active'], record['previous'] = record['previous'], record['active']
+    _write_state_record(Path(root) / 'state.json', record)
 
 
 def commit_generation(root, record):

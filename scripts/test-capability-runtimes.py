@@ -336,7 +336,10 @@ def main():
     parser.add_argument('--format',choices=('oci','flatpak','appimage'))
     parser.add_argument('--installed-releases',action='store_true',help='Also qualify signed installed lifecycle in disposable consumer homes')
     parser.add_argument('--display',choices=('x11','wayland'),default='x11')
+    parser.add_argument('--qualify-fuse',action='store_true',help='Also exercise the installed managed AppImage FUSE adapter')
     args=parser.parse_args()
+    if args.qualify_fuse and (args.format != 'appimage' or not args.installed_releases):
+        parser.error('--qualify-fuse requires AppImage installed-release qualification')
     if platform.machine()!='x86_64' or os.getuid()==0:raise RuntimeError('run as a regular user on native Ubuntu x86_64')
     work=args.workspace.resolve();work.mkdir(parents=True,exist_ok=False)
     evidence=args.evidence.resolve();evidence.mkdir(parents=True,exist_ok=True)
@@ -345,8 +348,9 @@ def main():
     if (Path.home()/'.var/app'/app).exists():raise RuntimeError('pre-existing native application data retained; choose a fresh run')
     for name in ('data','config','cache','runtime'):
         directory=work/('xdg-'+name);directory.mkdir(mode=0o700);os.environ['XDG_'+name.upper()+'_HOME' if name!='runtime' else 'XDG_RUNTIME_DIR']=str(directory)
-    config_path=work/'containers.conf';config_path.write_text('[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\nruntime="crun"\n')
-    os.environ['CONTAINERS_CONF']=str(config_path)
+    if args.format in (None, 'oci'):
+        config_path=work/'containers.conf';config_path.write_text('[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\nruntime="crun"\n')
+        os.environ['CONTAINERS_CONF']=str(config_path)
     consumer=work/'consumer';os.environ['FLATPAK_USER_DIR']=str(consumer)
     workspace=work/'workspace';workspace.mkdir()
     paths={name:work/'fixtures'/(name+' café') for name in ('read','write','replacement','denied')}
@@ -355,7 +359,6 @@ def main():
     source_sha=prepare_payload(workspace,args.probe)
     recipe=fixture_recipe(app,workspace,paths)
     if args.display=='wayland':
-        if args.installed_releases:raise RuntimeError('Wayland installed-release qualification is a separate follow-up')
         recipe['runtime']['wineGraphics']='wayland'
         next(r for r in recipe['permissions']['requests'] if r['kind']=='display')['backend']='wayland'
         recipe['launch']['env']={'WAYLAND_DEBUG':'client','WINEDEBUG':'+loaddll'}
@@ -435,7 +438,8 @@ def main():
                 spec=spec_from_file_location('installed_parity',ROOT/'scripts/test-capability-installed.py')
                 installed=module_from_spec(spec);spec.loader.exec_module(installed)
                 result['installedReleases']=installed.qualify(sys.modules[__name__],candidates,work,args.store.resolve(),paths,port,
-                    'cage-parity-'+token,null,host_process,shm,evidence/'installed')
+                    'cage-parity-'+token,null,host_process,shm,evidence/'installed',
+                    compositor_log=compositor_log, qualify_fuse=args.qualify_fuse)
             result['status']='passed'
     except BaseException as exc:
         result['status']='failed';result['error']=str(exc);raise

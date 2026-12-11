@@ -18,8 +18,23 @@ from runtime.desktop_launch import DesktopError, verify_inventory, digest_json, 
 ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect x="8" y="8" width="112" height="112" rx="20" fill="#245b78"/><path d="M38 30h40l16 16v52H38z" fill="#fff"/><path d="M48 58h34M48 70h34M48 82h24" stroke="#245b78" stroke-width="5"/></svg>\n'
 
 
+def _serialized_seed_inventory(inventory):
+    """Flatpak exports readable data and normalizes executable/directory modes."""
+    return [
+        {**row, "mode": 0o755 if row["type"] == "directory" or row["mode"] & 0o111 else 0o644}
+        if row["type"] != "symlink" else row
+        for row in inventory
+    ]
+
+
 def create_flatpak_export_plan(bundle):
-    plan = create_desktop_export_plan(bundle)
+    plan = create_desktop_export_plan(bundle, format="flatpak")
+    if "foundation" in plan:
+        receipt = json.loads((Path(bundle) / "metadata/desktop-build.json").read_text())
+        if digest_json(receipt["inventory"]) != plan["seedDigest"]:
+            raise DesktopError("source inventory changed after desktop verification")
+        plan["sourceBundleSeedDigest"] = plan["seedDigest"]
+        plan["seedDigest"] = digest_json(_serialized_seed_inventory(receipt["inventory"]))
     if plan.get('recipe', {}).get('schemaVersion') == 'cage.app/v1':
         from core.capabilities import compile_capabilities, flatpak_permissions
         capabilities = compile_capabilities(plan['recipe'], 'flatpak')
@@ -54,11 +69,21 @@ def prepare_flatpak_context(bundle, plan, context, *, store):
     destination = files / "share/cage" / plan["desktop"]["id"]
     destination.mkdir(parents=True)
     receipt = json.loads((Path(bundle) / "metadata/desktop-build.json").read_text())
-    if digest_json(receipt["inventory"]) != plan["seedDigest"]:
+    inventory = receipt["inventory"]
+    if digest_json(inventory) != plan.get("sourceBundleSeedDigest", plan["seedDigest"]):
         raise DesktopError("source inventory changed after export planning")
-    shutil.copytree(Path(bundle) / "prefix", destination / "seed", symlinks=True, copy_function=copy_file)
-    verify_inventory(destination / "seed", receipt["inventory"])
-    (destination / "seed-inventory.json").write_text(json.dumps(receipt["inventory"], sort_keys=True) + "\n")
+    seed = destination / "seed"
+    shutil.copytree(Path(bundle) / "prefix", seed, symlinks=True, copy_function=copy_file)
+    verify_inventory(seed, inventory)
+    if "foundation" in plan:
+        inventory = _serialized_seed_inventory(inventory)
+        for row in inventory:
+            if row["type"] != "symlink":
+                (seed / row["path"]).chmod(row["mode"])
+        verify_inventory(seed, inventory)
+    if digest_json(inventory) != plan["seedDigest"]:
+        raise DesktopError("Flatpak export seed does not match its serialized plan")
+    (destination / "seed-inventory.json").write_text(json.dumps(inventory, sort_keys=True) + "\n")
     (destination / "desktop.json").write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n")
     manifest = json.loads((Path(bundle) / "manifest.cage.json").read_text())
     if digest_json(manifest) != plan["sourceManifestDigest"]:
