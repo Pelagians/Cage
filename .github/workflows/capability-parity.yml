@@ -7,10 +7,16 @@ on:
       installed:
         type: boolean
   workflow_dispatch:
+    inputs:
+      native_only:
+        description: Run hosted FUSE and signed native consumer cases only
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   source-and-native-components:
+    if: '!inputs.native_only'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -60,7 +66,7 @@ jobs:
           path: dist/capability-evidence
 
   runtime-parity:
-    if: github.workflow == 'v1 capability and actual runtime parity' || inputs.runtime
+    if: (github.workflow == 'v1 capability and actual runtime parity' && !inputs.native_only) || inputs.runtime
     needs: source-and-native-components
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -126,7 +132,7 @@ jobs:
           retention-days: 14
 
   runtime-wayland:
-    if: github.workflow == 'v1 capability and actual runtime parity' || inputs.runtime
+    if: (github.workflow == 'v1 capability and actual runtime parity' && !inputs.native_only) || inputs.runtime
     needs: source-and-native-components
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -192,12 +198,8 @@ jobs:
           retention-days: 14
 
   installed-release-parity:
-    if: github.workflow == 'v1 capability and actual runtime parity' || inputs.installed
-    name: Installed release parity (${{ matrix.format }})
-    strategy:
-      fail-fast: false
-      matrix:
-        format: [oci, flatpak, appimage]
+    if: (github.workflow == 'v1 capability and actual runtime parity' && !inputs.native_only) || inputs.installed
+    name: Installed release parity (oci)
     needs: source-and-native-components
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -247,7 +249,7 @@ jobs:
             --store .cage/flatpak \
             --probe "$RUNNER_TEMP/cage-parity-probe/windows-probe.exe" \
             --evidence dist/runtime-parity \
-            --format "${{ matrix.format }}" --installed-releases
+             --format oci --installed-releases
           SH
       - name: Retain the distinction between runtime observations and hardware qualification
         if: always()
@@ -261,6 +263,113 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v1-installed-${{ matrix.format }}-${{ github.sha }}
+          name: v1-installed-oci-${{ github.sha }}
           path: dist/runtime-parity
+          retention-days: 14
+
+  native-fuse-host:
+    if: github.workflow == 'v1 capability and actual runtime parity' || inputs.installed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test the runner's actual read-only FUSE mount and teardown
+        run: |
+          test "$(cat /sys/module/apparmor/parameters/enabled)" = Y
+          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+          bash scripts/prepare-capability-ci.sh fuse3 squashfuse squashfs-tools
+          python -m pip install .
+          mkdir -p dist/fuse-host
+          python scripts/probe-capability-fuse.py dist/fuse-host/result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v1-fuse-host-${{ github.sha }}
+          path: dist/fuse-host/result.json
+          retention-days: 14
+
+  native-consumer:
+    if: github.workflow == 'v1 capability and actual runtime parity' || inputs.installed
+    name: Native consumer (${{ matrix.format }}, ${{ matrix.display }})
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [flatpak, appimage]
+        display: [x11, wayland]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reclaim unused SDKs on the disposable CI runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android
+      - name: Install native fixture and consumer tools without a container engine
+        run: |
+          bash scripts/prepare-capability-ci.sh bubblewrap libseccomp2 squashfs-tools patchelf \
+            flatpak xvfb openbox xdotool xauth weston apparmor-utils fuse3 squashfuse gcc-mingw-w64-x86-64
+          python -m pip install '.[releases]'
+      - name: Authorize only the scoped Bubblewrap executable and block OCI engine use
+        run: |
+          test "$(cat /sys/module/apparmor/parameters/enabled)" = Y
+          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+          mkdir -p "$RUNNER_TEMP/cage-tools" "$RUNNER_TEMP/native-evidence"
+          cp /usr/bin/bwrap "$RUNNER_TEMP/cage-tools/bwrap"
+          sed "s|@EXECUTABLE@|$RUNNER_TEMP/cage-tools/bwrap|g" packaging/apparmor/cage-v1-userns.profile.in \
+            > "$RUNNER_TEMP/native-evidence/namespace-profile.txt"
+          sudo apparmor_parser -r "$RUNNER_TEMP/native-evidence/namespace-profile.txt"
+          for engine in podman docker; do
+            cat > "$RUNNER_TEMP/cage-tools/$engine" <<'SH'
+          #!/bin/sh
+          touch "$RUNNER_TEMP/native-engine-invoked"
+          exit 126
+          SH
+            chmod +x "$RUNNER_TEMP/cage-tools/$engine"
+          done
+          echo "$RUNNER_TEMP/cage-tools" >> "$GITHUB_PATH"
+      - name: Compile the cleared fixture locally
+        run: |
+          x86_64-w64-mingw32-gcc -Wall -Wextra -Werror -municode tests/probes/capability_probe.c \
+            -o "$RUNNER_TEMP/windows-probe.exe" -lws2_32 -lsetupapi -lhid
+      - name: Exercise signed releases in a separate consumer store and home
+        env:
+          FORMAT: ${{ matrix.format }}
+          BACKEND: ${{ matrix.display }}
+        run: |
+          cd "$RUNNER_TEMP"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' bash -eu -o pipefail <<'SH'
+          openbox >"$RUNNER_TEMP/native-evidence/window-manager.log" 2>&1 &
+          options=()
+          if [[ "$FORMAT" == appimage ]]; then options+=(--qualify-fuse); fi
+          python "$GITHUB_WORKSPACE/scripts/test-capability-runtimes.py" \
+            --workspace "$RUNNER_TEMP/native-fixtures" --store "$RUNNER_TEMP/native-build-store" \
+            --probe "$RUNNER_TEMP/windows-probe.exe" --evidence "$RUNNER_TEMP/native-evidence" \
+            --format "$FORMAT" --display "$BACKEND" --installed-releases "${options[@]}"
+          SH
+      - name: Check boundaries and select compact public evidence
+        if: always()
+        run: |
+          mkdir -p dist/native-consumer
+          for file in runtime-parity.json installed/host.json installed/installed-release.json installed/fuse.json; do
+            if test -f "$RUNNER_TEMP/native-evidence/$file"; then
+              test "$(stat -c '%s' "$RUNNER_TEMP/native-evidence/$file")" -le 131072
+              cp "$RUNNER_TEMP/native-evidence/$file" "dist/native-consumer/$(basename "$file")"
+            fi
+          done
+          test "$(cat /sys/module/apparmor/parameters/enabled)" = Y
+          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+          test ! -e "$RUNNER_TEMP/native-engine-invoked"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v1-native-consumer-${{ matrix.format }}-${{ matrix.display }}-${{ github.sha }}
+          path: dist/native-consumer/*.json
           retention-days: 14

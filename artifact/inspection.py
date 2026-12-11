@@ -9,7 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import posixpath
 import re
 import stat
 from typing import Any, cast
@@ -28,6 +29,92 @@ VERIFICATION_SCHEMA_VERSION = "cage.bundle-verification/v0"
 STATUS_SCHEMA_VERSION = "cage.bundle-status/v0"
 STEP_EVIDENCE_SCHEMA_VERSION = "cage.step-evidence/v0"
 PREFIX_MATERIALIZATION_SCHEMA_VERSION = "cage.prefix-materialization/v0"
+
+
+def _valid_foundation_inventory(inventory):
+    fields = {
+        "directory": {"path", "mode", "type"},
+        "file": {"path", "mode", "type", "bytes", "sha256"},
+        "symlink": {"path", "mode", "type", "target"},
+    }
+    members = {}
+    for row in inventory:
+        kind = row["type"]
+        if set(row) != fields.get(kind):
+            return False
+        path = PurePosixPath(row["path"])
+        mode = row["mode"]
+        if (path.is_absolute() or not path.parts or ".." in path.parts or path.as_posix() != row["path"]
+                or "\0" in row["path"] or path in members or type(mode) is not int or not 0 <= mode <= 0o1777):
+            return False
+        if kind == "file":
+            if (type(row["bytes"]) is not int or row["bytes"] < 0
+                    or not re.fullmatch(r"[0-9a-f]{64}", row["sha256"])):
+                return False
+        elif kind == "symlink":
+            target = PurePosixPath(row["target"])
+            resolved = PurePosixPath(posixpath.normpath(path.parent / target))
+            if target.is_absolute() or not row["target"] or "\0" in row["target"] or not resolved.parts or ".." in resolved.parts:
+                return False
+            if path == PurePosixPath("dosdevices/c:") and row["target"] != "../drive_c":
+                return False
+        members[path] = kind
+    if any(path.parent.parts and members.get(path.parent) != "directory" for path in members):
+        return False
+    return all(members.get(PurePosixPath(name)) == kind for name, kind in (
+        ("drive_c", "directory"), ("dosdevices", "directory"), ("dosdevices/c:", "symlink"),
+        ("system.reg", "file"), ("user.reg", "file"),
+    ))
+
+
+def _native_mono_receipt(bundle):
+    from artifact.desktop import validate_desktop_recipe
+    from builder.desktop_mono import validate_requests
+    from core.manifest import Manifest
+    from foundations.desktop_mono import verify_construction, verify_seed_receipt
+    try:
+        path = bundle / "metadata/desktop-build.json"
+        feed = bundle / "metadata/chocolatey-verified-inputs.json"
+        seed = bundle / "metadata/native-mono-seed.json"
+        packages = bundle / "metadata/chocolatey-package-evidence.json"
+        if not all(_is_contained_regular_file(item, bundle / "metadata") for item in (path, feed, seed, packages)):
+            return None
+        receipt = json.loads(path.read_bytes())
+        foundation = receipt["runtimeEvidence"]["foundation"]
+        manifest = _load_json(bundle, "manifest.cage.json")
+        if "compatibility" in manifest:
+            manifest["compatibility"].pop("schemaVersion", None)
+        recipe = Manifest.from_dict(manifest)
+        target = validate_desktop_recipe(recipe, mono=True)
+        construction = foundation["construction"]
+        definition = verify_construction(construction, target, construction["format"])
+        if (receipt["target"] != target or receipt["runtimeEvidence"]["commits"] != definition["targetCommits"]
+                or receipt["runtimeEvidence"]["wineVersion"] != target["wineVersionOutput"]):
+            return None
+        for file, field in ((feed, "feedSha256"), (seed, "producerReceiptSha256"),
+                            (packages, "packageEvidenceSha256"), (bundle / "build/run.sh", None)):
+            expected = foundation[field] if field else receipt["buildScriptSha256"]
+            if not _is_contained_regular_file(file, bundle) or hashlib.sha256(file.read_bytes()).hexdigest() != expected:
+                return None
+        seed_receipt = json.loads(seed.read_bytes())
+        verify_seed_receipt(seed_receipt, definition)
+        source, requests = validate_requests(recipe)
+        feed_record = json.loads(feed.read_bytes())
+        if (seed_receipt["seedDigest"] != foundation["seedDigest"]
+                or not _valid_foundation_inventory(seed_receipt["inventory"])
+                or feed_record["schemaVersion"] != "cage.chocolatey-verified-inputs/v1"
+                or feed_record["source"] != source
+                or set(feed_record["packages"]) != {name for name, _, _ in requests}):
+            return None
+        for name, version, checksum in requests:
+            package = feed_record["packages"][name]
+            if (package["authority"] != "recipe-pinned-sha512"
+                    or package["filename"] != f"{name.casefold()}.{version}.nupkg"
+                    or package["receipt"] != {"version": version, "packageHashAlgorithm": "SHA512", "packageHash": checksum}):
+                return None
+        return foundation
+    except (OSError, TypeError, KeyError, ValueError, AttributeError):
+        return None
 SUPPORTED_NETWORK_MODES = {"none", "bridge", "host"}
 STATUS_STATES = {
     "planned",
@@ -245,12 +332,15 @@ def verify_prefix_materialization(
     if requires_chocolatey:
         cfw_manifest_path = bundle / "metadata" / "cfw-runtime-manifest.json"
         try:
-            cfw_manifest = json.loads(cfw_manifest_path.read_text(encoding="utf-8"))
-            interfaces = cfw_manifest.get("interfaces")
-            chocolatey = interfaces.get("chocolatey") if isinstance(interfaces, dict) else None
-            if not isinstance(chocolatey, dict):
-                raise ValueError("Chocolatey interface is missing")
-            choco_windows_path = chocolatey.get("windowsPath")
+            if _native_mono_receipt(bundle):
+                choco_windows_path = r"C:\ProgramData\chocolatey\choco.exe"
+            else:
+                cfw_manifest = json.loads(cfw_manifest_path.read_text(encoding="utf-8"))
+                interfaces = cfw_manifest.get("interfaces")
+                chocolatey = interfaces.get("chocolatey") if isinstance(interfaces, dict) else None
+                if not isinstance(chocolatey, dict):
+                    raise ValueError("Chocolatey interface is missing")
+                choco_windows_path = chocolatey.get("windowsPath")
             if not isinstance(choco_windows_path, str):
                 raise ValueError("Chocolatey Windows path is missing")
             choco_path = _prefix_path_for_windows_path(prefix, choco_windows_path)
@@ -475,9 +565,12 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
         artifact = install.get("runtimeArtifact") if isinstance(install, dict) else None
         if isinstance(artifact, dict):
             cfw_artifacts.append(artifact)
+    native_mono = _native_mono_receipt(bundle) if graph.get("schemaVersion") == DESKTOP_SCHEMA_VERSION else None
     cfw_trust_ok = cfw_module_count == 0
     expected_cfw_image = None
-    if cfw_module_count:
+    if cfw_module_count and native_mono:
+        cfw_trust_ok = cfw_module_count == 1 and not cfw_artifacts
+    elif cfw_module_count:
         blocked_dry_run = (
             not cfw_artifacts
             and provenance.get("dryRun") is True
@@ -561,6 +654,13 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
         for module in manifest.get("modules", [])
         if isinstance(module, dict) and module.get("type") == "chocolatey"
     }
+    expected_authority = "recipe-pinned-sha512" if native_mono else "host-resolved-public-feed-receipt"
+    native_requests = {
+        package["id"]: (package["version"], package["sha512"])
+        for module in manifest.get("modules", []) if native_mono and module.get("type") == "chocolatey"
+        for package in (module.get("packages") or (module.get("install") or {}).get("packages") or [])
+        if isinstance(package, dict) and {"id", "version", "sha512"} <= package.keys()
+    }
 
     def package_bytes_match(item: dict[str, Any]) -> bool:
         hash_re = r"^[0-9a-f]{64}$"
@@ -589,7 +689,7 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
         nuspec = {child.tag.rsplit("}", 1)[-1]: (child.text or "").strip() for child in metadata}
         receipt = item.get("feedReceipt")
         return (
-            item.get("authority") == "host-resolved-public-feed-receipt"
+            item.get("authority") == expected_authority
             and isinstance(receipt, dict)
             and receipt.get("packageHashAlgorithm") == "SHA512"
             and isinstance(receipt.get("packageHash"), str)
@@ -597,6 +697,10 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
             and hashlib.sha512(files["nupkgPath"]).hexdigest() == receipt["packageHash"]
             and nuspec.get("id", "").casefold() == str(item.get("id", "")).casefold()
             and nuspec.get("version") == item.get("version") == receipt.get("version")
+            and (not native_mono or (
+                native_requests.get(item.get("id")) == (receipt["version"], receipt["packageHash"])
+                and item.get("verifiedBeforeExecution") is True
+            ))
         )
 
     evidence_ok = not requires_package_evidence
@@ -617,7 +721,7 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
             and isinstance(evidence, dict)
             and evidence.get("schemaVersion") == "cage.chocolatey-package-evidence/v0"
             and evidence.get("status") == "passed"
-            and evidence.get("authority") == "host-resolved-public-feed-receipt"
+            and evidence.get("authority") == expected_authority
             and evidence.get("checks") == {"requestedPackages": True}
             and len(expected_sources) == 1
             and evidence.get("sourceUrl") in expected_sources
@@ -774,6 +878,8 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
                 and not runtime_pair["image"] and not builder_pair["image"] and not runner_pair["image"]
             )
             verify_inventory(bundle / "prefix", receipt.get("inventory", []))
+            if native_mono:
+                desktop_ok = desktop_ok and native_mono["construction"]["target"] == target
         except (OSError, ValueError, KeyError, TypeError):
             desktop_ok = False
         add_check("desktop-target-integrity", desktop_ok,

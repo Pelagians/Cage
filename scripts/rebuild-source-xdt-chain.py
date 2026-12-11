@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Reproduce the offline source-XDT Chocolatey chain without changing foundation defaults."""
+import argparse
+import json
+from pathlib import Path
+import shutil
+import subprocess
+from xml.etree import ElementTree
+from zipfile import ZipFile
+
+from core.media import extract_archive
+from foundations.cfw.identity import digest
+from foundations.mono import producer
+from foundations.runner_contracts import promoted_definitions
+from runtime.desktop_launch import digest_json
+
+
+RECIPE = Path(__file__).with_name("source-xdt-chain-lock.json")
+PROJECT = "src/NuGet.Core/NuGet.PackageManagement/NuGet.PackageManagement.csproj"
+VERSION = "3.0.0-source.d4d088b"
+PROJECT_REFERENCE = f'<ProjectReference Include="/nuget/{PROJECT}" />'
+VENDOR_XDT = '<PackageReference Include="Microsoft.Web.Xdt" />'
+VENDOR_NUGET = '<PackageReference Include="Chocolatey.NuGet.PackageManagement" Version="3.5.0" />'
+SOURCE_XDT = f'<PackageReference Include="Cage.Source.Xdt" Version="[{VERSION}]" />'
+
+
+def checked(path, sha256):
+    if not path.is_file() or path.is_symlink() or digest(path) != sha256:
+        raise ValueError(f"locked input mismatch: {path}")
+    return path
+
+
+def replace(path, original, replacement):
+    value = path.read_text(encoding="utf-8-sig")
+    if value.count(original) != 1:
+        raise ValueError(f"unexpected source: {path}")
+    path.write_text(value.replace(original, replacement), encoding="utf-8")
+
+
+def configure_feed(inputs, feed, record, config):
+    mappings = ElementTree.Element("configuration")
+    sources = ElementTree.SubElement(mappings, "packageSources")
+    ElementTree.SubElement(sources, "clear")
+    ElementTree.SubElement(sources, "add", key="locked", value="/feed")
+    mapping = ElementTree.SubElement(ElementTree.SubElement(mappings, "packageSourceMapping"),
+                                     "packageSource", key="locked")
+    feed.mkdir(mode=0o700)
+    seen = set()
+    for filename, sha256 in record.items():
+        source = checked(inputs / filename, sha256)
+        shutil.copyfile(source, feed / filename)
+        with ZipFile(source) as archive:
+            nuspec, = (name for name in archive.namelist() if name.lower().endswith(".nuspec"))
+            package_id, = (item.text for item in ElementTree.fromstring(archive.read(nuspec)).iter()
+                           if item.tag.split("}")[-1] == "id")
+        lower = package_id.lower()
+        if lower.startswith(("microsoft.web.xdt", "chocolatey.nuget.")):
+            raise ValueError(f"published XDT/NuGet dependency is not permitted: {package_id}")
+        if lower not in seen:
+            ElementTree.SubElement(mapping, "package", pattern=package_id)
+            seen.add(lower)
+    ElementTree.ElementTree(mappings).write(config, encoding="utf-8")
+
+
+def prepare(inputs, work, lock, shim):
+    nuget, chocolatey = work / "nuget", work / "chocolatey"
+    for name, destination in (("nuget", nuget), ("chocolatey", chocolatey)):
+        spec = lock["sources"][name]
+        extract_archive(checked(inputs / spec["file"], spec["sha256"]), destination)
+        if name == "nuget":
+            nuget = destination / f'NuGet.Client-{spec["revision"]}'
+            if not (nuget / "NuGet.sln").is_file():
+                (nuget,) = (path for path in destination.iterdir() if (path / "NuGet.sln").is_file())
+    for name, spec in lock["submodules"].items():
+        unpacked = work / ("submodule-" + name)
+        extract_archive(checked(inputs / spec["file"], spec["sha256"]), unpacked)
+        (submodule,) = unpacked.iterdir()
+        shutil.copytree(submodule, nuget / "submodules" / name, dirs_exist_ok=True)
+    replace(nuget / PROJECT, VENDOR_XDT, SOURCE_XDT)
+    for baseline in sorted(nuget.glob("src/NuGet.Core/*/PublicAPI/net472")):
+        shutil.copytree(baseline, baseline.with_name("net48"))
+
+    subprocess.run(["git", "apply", str(producer.HERE / "ExternalPowerShellOnly.patch")],
+                   cwd=chocolatey, check=True, timeout=30)
+    shutil.copyfile(producer.HERE / "SolutionVersion.cs", chocolatey / "src/SolutionVersion.cs")
+    replace(chocolatey / "src/SolutionVersion.cs", "2.7.4-research", "2.7.4-cage-source-xdt")
+    replace(chocolatey / "src/chocolatey/chocolatey.csproj", VENDOR_NUGET,
+            PROJECT_REFERENCE + "\n    " + SOURCE_XDT +
+            '\n    <Reference Include="System.IO.Compression" />'
+            '\n    <Reference Include="System.Net.Http" />'
+            '\n    <Reference Include="System.Security" />')
+    resources = chocolatey / "src/chocolatey.resources"
+    shutil.copyfile(checked(shim, lock["openShimSha256"]), resources / "tools/shimgen.exe")
+    spec = lock["sources"]["scoop"]
+    scoop = work / "scoop"
+    extract_archive(checked(inputs / spec["file"], spec["sha256"]), scoop)
+    shutil.copyfile(scoop / "LICENSE", resources / "tools/shimgen.license.txt")
+    helper = resources / "helpers/functions/Install-BinFile.ps1"
+    original = helper.read_text(encoding="utf-8-sig")
+    first = original.index("    $originalPath = $path")
+    end = original.index("\n}\n", first)
+    helper.write_text(original[:first] + (producer.HERE / "Install-BinFile.open.ps1").read_text() + original[end:])
+    return chocolatey, nuget
+
+
+def sdk_command(lock, chocolatey, nuget, feed, work, stage):
+    sdk = lock["sdk"]
+    image, = json.loads(subprocess.check_output(["podman", "image", "inspect", sdk["image"]], timeout=45))
+    if (image["Digest"], image["Id"].removeprefix("sha256:"), image["Os"], image["Architecture"]) != (
+        sdk["image"].split("@")[1], sdk["config"], "linux", "amd64",
+    ):
+        raise ValueError("SDK manifest/config does not match the source-chain lock")
+    with (work / f"{stage}.log").open("x") as log:
+        subprocess.run([
+            "podman", "run", "--rm", "--pull=never", "--read-only", "--network=none",
+            "--userns=keep-id", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--http-proxy=false", "--image-volume=ignore", "--tmpfs", "/tmp:rw,exec,mode=1777",
+            "--env", "HOME=/tmp", "--env", "DOTNET_CLI_HOME=/tmp", "--env", "NUGET_PACKAGES=/tmp/packages",
+            "--volume", f"{chocolatey}:/source:Z", "--volume", f"{nuget}:/nuget:Z",
+            "--volume", f"{feed}:/feed:ro,Z", "--workdir", "/source", "--entrypoint", "/bin/bash",
+            sdk["image"], "-ec", r'''
+test "$(dotnet --version)" = "$1"
+project=src/chocolatey.console/chocolatey.console.csproj
+common=(-m:1 -p:ExternalPowerShellOnly=true -p:NuGetAudit=false -p:TargetFrameworks=net48
+        -p:TargetFrameworksLibrary=net48 -p:NETFXTargetFramework=net48
+        -p:NETFXTargetFrameworkVersion=v4.8 -p:SignAssembly=false)
+if [[ "$2" == restore ]]; then
+    dotnet restore "$project" --configfile /source/Cage.NuGet.Config --use-lock-file "${common[@]}"
+else
+    dotnet restore "$project" --configfile /source/Cage.NuGet.Config --locked-mode --force "${common[@]}"
+    dotnet build "$project" -c Release --no-restore "${common[@]}" -p:ContinuousIntegrationBuild=true \
+        "-p:PathMap=/source=/_/chocolatey%2C/nuget=/_/nuget"
+fi
+''', "source-xdt-chain", sdk["version"], stage],
+            check=True, stdout=log, stderr=subprocess.STDOUT, timeout=600)
+
+
+def restore_identities(chocolatey, nuget):
+    return {f"{label}/{path.relative_to(root).as_posix()}": digest_json(json.loads(path.read_bytes()))
+            for label, root in (("chocolatey", chocolatey), ("nuget", nuget))
+            for path in sorted(root.glob("src/**/packages.lock.json"))}
+
+
+def build(inputs, shim, work):
+    lock = json.loads(RECIPE.read_bytes())
+    if subprocess.check_output(["podman", "info", "--format", "{{.Host.Security.Rootless}}"],
+                               text=True, timeout=45).strip() != "true":
+        raise ValueError("source-chain research requires rootless Podman")
+    work.mkdir(mode=0o700)
+    chocolatey, nuget = prepare(inputs, work, lock, shim)
+    feed = work / "feed"
+    configure_feed(inputs, feed, lock["packages"], chocolatey / "Cage.NuGet.Config")
+    sdk_command(lock, chocolatey, nuget, feed, work, "restore")
+    if restore_identities(chocolatey, nuget) != lock["projectLocks"]:
+        raise ValueError("resolved offline project lock differs from the reviewed closure")
+    sdk_command(lock, chocolatey, nuget, feed, work, "build")
+    console = chocolatey / "src/chocolatey.console/bin/Release/net48"
+    confirmed = {path.name: digest(path) for path in sorted(console.iterdir())
+                 if path.suffix.lower() in (".exe", ".dll")}
+    if confirmed.get("Microsoft.Web.XmlTransform.dll") != lock["xdtAssemblySha256"]:
+        raise ValueError("unexpected output XDT binary")
+    build_record = {
+        "dependencyLockSha256": digest(RECIPE), "buildRecipeSha256": digest(Path(__file__)),
+        "sdk": lock["sdk"], "assemblies": confirmed,
+        "scope": "offline research compilation; no foundation or consumer qualification",
+    }
+    (work / "build-identity.json").write_text(json.dumps(build_record, indent=2, sort_keys=True) + "\n")
+    stable, = (row for row in promoted_definitions() if row["target"]["family"] == "wine")
+    baseline = producer.plan(stable)
+    candidate = {
+        "schemaVersion": "cage.mono-source-xdt-construction-candidate/v1",
+        "target": baseline["target"], "runnerFilesSha256": baseline["runnerFilesSha256"],
+        "baselineConstructionSha256": baseline["constructionSha256"],
+        "baselineDependencyLockSha256": baseline["dependencyLockSha256"],
+        "sourceBuildSha256": digest_json(build_record), "publication": "local-only",
+    }
+    (work / "stable-construction-candidate.json").write_text(json.dumps({
+        **candidate, "candidateConstructionSha256": digest_json(candidate), "status": "unqualified",
+    }, indent=2, sort_keys=True) + "\n")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for argument in ("inputs", "open_shim", "output"):
+        parser.add_argument(argument, type=lambda value: Path(value).resolve())
+    args = parser.parse_args()
+    build(args.inputs, args.open_shim, args.output)

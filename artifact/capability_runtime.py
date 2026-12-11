@@ -189,6 +189,9 @@ def prepare(release, root, *, accepted=None, create=False):
     apparmor=Path('/sys/module/apparmor/parameters/enabled')
     if not apparmor.is_file() or apparmor.read_text().strip()!='Y':
         raise r.ReleaseError('qualified v1 tuple requires AppArmor enabled and scoped namespace authorization')
+    userns = Path('/proc/sys/kernel/apparmor_restrict_unprivileged_userns')
+    if not userns.is_file() or userns.read_text().strip() != '1':
+        raise r.ReleaseError('managed desktop requires the global AppArmor user namespace restriction')
     if os.getuid()==0:raise r.ReleaseError('managed v1 runs as a regular desktop user')
     local = local_bindings(app,kind)
     if local.get('conflicted'):raise r.ReleaseError('conflicted native binding receipt; rerun bind after reconciliation')

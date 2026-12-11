@@ -252,7 +252,7 @@ def deploy(source, key, kind, *, action='install', cache=None, files=(), engine=
             'releaseSha256':release['digest'],'publisherKeySha256':record['publisherKeySha256'],'stateRetained':True}
 
 
-def operate(app, key, kind, *, action='run', cache=None, files=()):
+def operate(app, key, kind, *, action='run', cache=None, files=(), appimage_mode='extract'):
     root=r.cache_root(cache);folder=installation(root,app,kind)
     from artifact import authority
     pin=authority.read_authority(app)
@@ -263,7 +263,9 @@ def operate(app, key, kind, *, action='run', cache=None, files=()):
     existing=_read(folder)
     if existing and existing.get('schemaVersion')=='cage.release-installation/v2':
         from artifact import release_v2
-        return release_v2.operate(app,key,kind,root,action=action,files=files)
+        return release_v2.operate(app,key,kind,root,action=action,files=files,appimage_mode=appimage_mode)
+    if appimage_mode != 'extract':
+        raise r.ReleaseError('managed FUSE requires a signed v2 AppImage installation')
     with lifecycle_lock(folder):
         record=_read(folder)
         if not record:raise r.ReleaseError('no trusted installation recorded')
