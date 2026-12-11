@@ -73,3 +73,24 @@ def test_analysis_limits_and_malformed_input(tmp_path, monkeypatch):
     monkeypatch.setattr(static, 'MAX_FILES', 1)
     with pytest.raises(static.AnalysisError, match='file-count'):
         static.analyze(tmp_path)
+
+
+def test_reviewed_catalog_proposes_only_matching_arch_and_observed_missing_export(tmp_path):
+    binary = pe()
+    struct.pack_into('<I', binary, 0x200, 0x1140)
+    struct.pack_into('<QQ', binary, 0x340, 0x1160, 0)
+    binary[0x362:0x36a] = b'Sample\0\0'
+    path = tmp_path / 'probe.exe'
+    path.write_bytes(binary)
+    result = static.analyze(path)
+    inventory = static.validate_runner({
+        'schemaVersion': 'cage.analysis-runtime-inventory/v1',
+        'identity': {'image': 'wine@sha256:' + 'a'*64, 'configSha256': 'b'*64},
+        'libraries': {'amd64': {'local.dll': {'from': 'wine', 'sha256': 'd'*64,
+                                             'exportsComplete': True, 'exports': ['Other']}}},
+    })
+    proposals = static.propose(result, inventory, {
+        'example@1/x86': {'provides': ['local.dll']}, 'example@1/amd64': {'provides': ['local.dll']},
+    })['observations']
+    assert proposals[0]['missingExports'] == ['Sample']
+    assert proposals[0]['suggestedOperations'] == [{'type': 'dependency', 'ref': 'example@1/amd64'}]

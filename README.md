@@ -658,7 +658,11 @@ bash container/build.sh wine default
 
 ## License
 
-Open source — available under the MIT License.
+The 1.0 beta transition targets GPL-3.0-only, with historical MIT grants
+preserved. See [COPYING](COPYING), the
+[third-party acknowledgements](THIRD_PARTY_ACKNOWLEDGEMENTS.md), and the
+[release rights review](docs/licensing/cage-gpl-migration.md). We thank the
+Bottles developers for their CAB and Eagle work and for Soda’s Wine tracing.
 
 Desktop MIME handlers, file forwarding and UI scaling are described in
 [desktop integration and scaling](docs/desktop-integration.md). New exports can

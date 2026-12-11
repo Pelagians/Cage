@@ -1,8 +1,11 @@
 # Proposed GPL-3.0-only licensing for Cage 1.0.0-beta.1
 
-The active Cage README and package metadata declare MIT. This draft does not
-change that declaration. The reviewed Bottles source grants version 3 exactly;
-the proposed combined work terms are `GPL-3.0-only`. Previously distributed MIT
+The owner approved `GPL-3.0-only` for the Cage 1.0 beta combined work. The
+reviewed Bottles source grants version 3 exactly. This branch prepares the
+transition with separately marked adaptations, root `COPYING`, beta metadata,
+and a publication hold. The draft metadata describes the reviewed GPL and
+historical MIT portions together; the final combined-work declaration still
+depends on resolving or removing the held material. Previously distributed MIT
 copies retain their terms. Preserve existing MIT notices and grants for
 identifiable MIT portions even if the covered combination is distributed under
 GPLv3. See the [upstream rights ledger](bottles-eagle-rights.md).
@@ -16,8 +19,8 @@ and scope from the rights holders; commit authorship alone cannot supply them.
 Apply the following in one reviewed commit after the file grants and package
 inventory are approved:
 
-1. Install the [verbatim GPL version 3 text](GPL-3.0.txt) at root `COPYING`.
-   Retain the historical MIT grants and applicable copyright notices in a
+1. Retain the [verbatim GPL version 3 text](../../COPYING) and retain
+   the historical MIT grants and applicable copyright notices in a
    dedicated license file; record the revision and scope of each grant.
 2. Add `SPDX-License-Identifier: GPL-3.0-only` to cleared Cage and GPL-derived
    files as applicable. Keep the exact original identifiers for separate
@@ -90,4 +93,6 @@ the build scripts for the exact binary before approving its shipment. The
 sdist also excludes many repo build scripts and fixtures; do not designate it
 as the sole corresponding-source offer without a closure check. The MIT
 metadata and absence of a root license in these review builds are pre-transition
-observations. No Bottles catalog, Eagle or Intel files were imported.
+observations. The beta draft ships the attributed source adaptations listed in
+the [acknowledgements](../../THIRD_PARTY_ACKNOWLEDGEMENTS.md). It does not ship
+the Bottles catalog, native Eagle payload or Intel database.

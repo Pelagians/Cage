@@ -253,6 +253,29 @@ def cmd_dependency_lock(args):
 
     recipe, _ = read_document(args.manifest)
     catalog, digest = read_document(args.catalog, expected=args.catalog_sha256)
+    if args.accept or args.proposal or args.proposal_sha256 or args.before_module is not None:
+        if not (args.accept and args.proposal and args.proposal_sha256 and args.before_module is not None):
+            raise ManifestError('proposal acceptance needs the proposal, SHA-256, explicit pins and insertion index')
+        proposal, _ = read_document(args.proposal, expected=args.proposal_sha256)
+        report = proposal.get('proposal', proposal)
+        if (not isinstance(report, dict) or report.get('schemaVersion') != 'cage.dependency-proposal/v1'
+                or report.get('catalogSha256') != digest):
+            raise ManifestError('proposal does not match the reviewed catalog')
+        runner = report.get('runner')
+        if runner and (not isinstance(runner, dict) or not isinstance(recipe.get('runtime'), dict)
+                       or runner.get('image') != recipe['runtime'].get('image')
+                       or runner.get('configSha256') != args.runner_config_sha256):
+            raise ManifestError('proposal was reviewed against another runtime')
+        try:
+            suggested = {operation['ref'] for row in report['observations']
+                         for operation in row['suggestedOperations'] if operation['type'] == 'dependency'}
+        except (KeyError, TypeError) as exc:
+            raise ManifestError('invalid dependency proposal observations') from exc
+        modules = recipe.get('modules')
+        if (not set(args.accept) <= suggested or not isinstance(modules, list)
+                or not 0 <= args.before_module <= len(modules)):
+            raise ManifestError('accepted pins must be proposed and inserted at an existing recipe boundary')
+        modules[args.before_module:args.before_module] = [{'type': 'dependency', 'ref': ref} for ref in args.accept]
     result = compile_lock(recipe, catalog, digest, args.runner_config_sha256, args.workspace)
     rendered = json.dumps(result, indent=2, sort_keys=True)
     if len(rendered.encode('ascii')) + 1 > MAX_DOCUMENT_BYTES:
@@ -261,12 +284,20 @@ def cmd_dependency_lock(args):
     return 0
 
 
+def cmd_bottles_import(args):
+    from builder.bottles_import import import_bottles
+    print(json.dumps(import_bottles(args.manifest, args.review, args.review_sha256), indent=2, sort_keys=True))
+    return 0
+
+
 def cmd_analyze(args):
-    from builder.dependency_lock import read_document
+    from builder.dependency_lock import _catalog, read_document
     from compat.static_analysis import AnalysisError, analyze, propose, validate_runner
 
     if bool(args.runner_inventory) != bool(args.runner_inventory_sha256):
         raise ManifestError('runner inventory and its SHA-256 must be supplied together')
+    if bool(args.catalog) != bool(args.catalog_sha256):
+        raise ManifestError('catalog and its SHA-256 must be supplied together')
     try:
         inventory = None
         inventory_digest = None
@@ -274,10 +305,25 @@ def cmd_analyze(args):
             value, inventory_digest = read_document(args.runner_inventory, expected=args.runner_inventory_sha256)
             inventory = validate_runner(value)
         result = analyze(args.target)
-        result['proposal'] = propose(result, inventory)
+        catalog = catalog_digest = None
+        if args.catalog:
+            value, catalog_digest = read_document(args.catalog, expected=args.catalog_sha256)
+            catalog = _catalog(value)
+        result['proposal'] = propose(result, inventory, catalog)
+        result['proposal']['catalogSha256'] = catalog_digest
         result['proposal']['runtimeInventorySha256'] = inventory_digest
         print(json.dumps(result, indent=2, sort_keys=True))
     except (AnalysisError, OSError) as exc:
+        raise ManifestError(str(exc)) from exc
+    return 0
+
+
+def cmd_eagle(args):
+    from compat.eagle_adapter import diagnose
+    from compat.static_analysis import AnalysisError
+    try:
+        print(json.dumps(diagnose(args), indent=2, sort_keys=True))
+    except AnalysisError as exc:
         raise ManifestError(str(exc)) from exc
     return 0
 
@@ -292,8 +338,8 @@ def cmd_build(args):
                 'mono_foundation', 'local_foundation', 'verified_chocolatey_inputs', 'foundation_offline',
                 'chocolatey_feed_dir', 'foundation_authorization', 'foundation_inputs', 'foundation_cache_dir'))):
             raise ManifestError('locked dependency builds require Podman and cannot override the locked inputs or runner')
-        manifest, locked_config, locked_inputs = read_lock(args.manifest, args.dependency_lock_sha256,
-                                                            args.workspace or Path.cwd(), args.dependency_authorization)
+        manifest, locked_config, locked_inputs, locked_events = read_lock(
+            args.manifest, args.dependency_lock_sha256, args.workspace or Path.cwd(), args.dependency_authorization)
         args.runtime_image = manifest.runtime.image
         args.engine = 'podman'
     else:
@@ -488,6 +534,15 @@ def cmd_build(args):
         json.dumps(build_result.to_dict(), indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+    if locked_config and build_result.success:
+        from builder.dependency_lock import observed_dependencies
+        try:
+            receipt = observed_dependencies(bundle_path, locked_events, args.dependency_lock_sha256)
+        except ManifestError as exc:
+            update_bundle_execution_metadata(bundle_path, state='verification-failed', runnable=False, error=str(exc))
+            raise
+        (bundle_path / 'metadata/dependency-construction.json').write_text(
+            json.dumps(receipt, indent=2, sort_keys=True) + '\n', encoding='utf-8')
 
     # Write OCI mapping
     if manifest.runtime.provider == "wine-arm64ec":
@@ -1033,13 +1088,34 @@ def build_parser():
     p.add_argument('--catalog-sha256', required=True)
     p.add_argument('--runner-config-sha256', required=True)
     p.add_argument('--workspace', type=Path, default=Path.cwd())
+    p.add_argument('--proposal', type=Path)
+    p.add_argument('--proposal-sha256')
+    p.add_argument('--accept', action='append', help='Explicit dependency pin to accept from the proposal')
+    p.add_argument('--before-module', type=int, help='Zero-based recipe boundary for accepted pins')
     p.set_defaults(func=cmd_dependency_lock)
+    p = dependency.add_parser('import-bottles', help='Translate explicitly reviewed local Bottles steps')
+    p.add_argument('manifest', type=Path)
+    p.add_argument('--review', type=Path, required=True)
+    p.add_argument('--review-sha256', required=True)
+    p.set_defaults(func=cmd_bottles_import)
 
     p = sub.add_parser('analyze', help='Inspect Windows files offline and report advisory dependency observations')
     p.add_argument('target', type=Path)
     p.add_argument('--runner-inventory', type=Path)
     p.add_argument('--runner-inventory-sha256')
+    p.add_argument('--catalog', type=Path)
+    p.add_argument('--catalog-sha256')
     p.set_defaults(func=cmd_analyze)
+
+    p = sub.add_parser('eagle', help='Inspect or trace using a pinned local Eagle carrier')
+    p.add_argument('--image', required=True)
+    p.add_argument('--config-sha256', required=True)
+    p.add_argument('--eagle-sha256', required=True)
+    p.add_argument('--providers-sha256', required=True)
+    p.add_argument('--profile', choices=('winrt', 'dwrite', 'com', 'wait', 'd2d', 'loader'))
+    p.add_argument('--target', type=Path)
+    p.add_argument('--target-sha256')
+    p.set_defaults(func=cmd_eagle)
 
     # build
     p = sub.add_parser("build", help="Create an immutable execution bundle "

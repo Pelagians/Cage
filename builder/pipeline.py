@@ -108,7 +108,8 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
     retain their recipe position.
     """
     steps: list[dict[str, object]] = []
-    root_build = any(module.type in {"script", "extract"} for module in manifest.modules)
+    root_build = any(module.type == "script" or (module.type == "extract" and not module.members)
+                     for module in manifest.modules)
 
     def append(op_id: str, phase: str, step: BuildStep, *, module_index: int | None = None,
                module_type: str | None = None, step_index: int | None = None,
@@ -118,7 +119,8 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
                         "resourceDependencies": resources or []})
         payload["executionUser"] = (
             "root" if root_build and (op_id == "prepare-build" or step.kind in {"linux-state", "linux-seal"}
-                                      or module_type in {"script", "extract"}) else "application"
+                                      or module_type == "script"
+                                      or (module_type == "extract" and step.kind != "extract-cab")) else "application"
         )
         if step.kind == "media-mount":
             payload["resourcesCreated"] = [step.metadata["resource"]]
@@ -226,7 +228,7 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
             persistent_paths.extend(module.outputs or [])
         if module.type == "dll" and module.install and module.install["target"] == "syswow64" and manifest.compatibility.get("arch") == "win32":
             raise ModuleError(f"modules[{module_index}] syswow64 requires a 64-bit Wine prefix")
-        if module.type == "extract" and module.target and not module.target.startswith("/work/"):
+        if module.type == "extract" and not module.members and module.target and not module.target.startswith("/work/"):
             persistent_paths.append(module.target)
         for step_index, step in enumerate(build_steps, 1):
             if step.working_dir and step.working_dir[1:2] == ":":
@@ -313,7 +315,8 @@ def generate_build_script(
     """Render the same compiled operations recorded in the bundle plan."""
     if bundle_mount != "/opt/cage" or workspace_mount != "/workspace":
         raise ValueError("custom build mounts are unsupported by the compiled v0 plan")
-    root_build = any(module.type in {"script", "extract"} for module in manifest.modules)
+    root_build = any(module.type == "script" or (module.type == "extract" and not module.members)
+                     for module in manifest.modules)
     lines = ["#!/bin/bash", "set -euo pipefail", "",
              'CAGE_OPERATION_ID=prepare-build',
              'trap \'rc=$?; rm -rf "${CAGE_PREFIX_PARTIAL:-/opt/cage/prefix.partial}" "${CAGE_PREFIX_METADATA_PARTIAL:-/opt/cage/metadata/prefix-materialization.partial.json}"; if [ "$rc" -ne 0 ]; then printf "%s %s\\n" "$CAGE_OPERATION_ID" "$rc" > /opt/cage/logs/failed-operation; fi\' EXIT',
@@ -323,7 +326,7 @@ def generate_build_script(
             lines.extend(['wineserver -k', 'timeout 60s wineserver -w'])
         lines.extend([
             "",
-            f'CAGE_OPERATION_ID={_shell_quote(str(operation["id"]))}',
+            f'export CAGE_OPERATION_ID={_shell_quote(str(operation["id"]))}',
             f'printf "[cage] Operation %s: %s\\n" {_shell_quote(str(operation["id"]))} {_shell_quote(str(operation["description"]))}',
         ])
         step = BuildStep(
@@ -343,7 +346,7 @@ def generate_build_script(
             while delimiter in operation_lines:
                 delimiter += "_"
             lines.extend([
-                f"s6-setuidgid abc bash -s <<'{delimiter}'",
+                f"env CAGE_OPERATION_ID=\"$CAGE_OPERATION_ID\" s6-setuidgid abc bash -s <<'{delimiter}'",
                 "set -euo pipefail",
                 "{",
                 *operation_lines,

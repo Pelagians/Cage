@@ -750,7 +750,8 @@ def execute_inside_container(
         if any(module.type not in {"files", "registry", "check"} for module in manifest.modules):
             raise RuntimeError("ARM64EC initial container support qualifies files, registry and check modules only")
 
-    root_build = any(module.type in {"script", "extract"} for module in manifest.modules)
+    root_build = any(module.type == "script" or (module.type == "extract" and not module.members)
+                     for module in manifest.modules)
     if root_build:
         _verify_root_build_capability(engine, img)
 

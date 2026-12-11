@@ -1,8 +1,9 @@
 # Foundation provenance and distribution decisions
 
-The active Cage license declaration remains MIT. The
-[GPL-3.0-or-later proposal](cage-gpl-migration.md) and
-[proposed license text](GPL-3.0.txt) remain review material.
+The maintainer approved the [GPL-3.0-only beta direction](cage-gpl-migration.md).
+The beta transition draft preserves prior MIT grants and remains under the
+publication hold. See [COPYING](../../COPYING) and the
+[separate notices](../../THIRD_PARTY_ACKNOWLEDGEMENTS.md).
 A runtime or application qualification does not grant distribution rights.
 
 ## Component review

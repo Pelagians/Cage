@@ -115,8 +115,27 @@ Installers use checksummed workspace files, a bounded timeout, zero POSIX exit
 status and `settleWine: true`. Each dependency requires post-operation file hash
 evidence. These checks do not certify framework activation, a Windows reboot,
 or the absence of side effects. Ordinary recipes retain explicit Winetricks
-support. CAB/nested extraction, scoped Windows-version restoration, COM
-registration and dedicated uninstall operations are not lock features yet.
+support.
+
+Pinned CAB extraction uses `extract` with `members`, a chain of up to four
+literal `{path, sha256}` selectors, a cumulative `maxBytes` budget, and a new
+`C:/` output file. DLL placement also requires `peArchitecture`; the selected
+bytes are checked before placement. Catalog `font` operations compile to
+ordered file placement and Windows font registration.
+
+`windows-service` takes a pinned PE32/AMD64 helper built from
+`core/third_party/windows_service.c`. It supports `msi-install`/`msi-remove`
+by ProductCode, `com-register`/`com-unregister` by DLL hash, and `exe` with
+an optional per-EXE `windowsVersion` restored before completion. MSI
+operations record the native API status and product state before and after.
+The EXE path records the DWORD returned by `GetExitCodeProcess`. The default
+`restart: forbid` rejects restart requests; `receipt-only` permits an
+observed `3010`, verifies post-state and waits for Wine quiescence. It does
+not reboot Windows or accept `1641`. A replacement of an MSI dependency
+must remove the exact active product before a new install. Prerequisite
+file checks run again at the point of use; definitions can also declare
+prefix `preflight` hash or absence checks. A dependency construction receipt
+binds successful operation evidence to the lock after the bundle passes.
 
 Inputs must have an explicit policy and SHA-256. Only locked input bytes enter
 the build workspace. For a bring-your-own policy, `--dependency-authorization`
@@ -140,6 +159,28 @@ assuming that included bytes are usable. CLR metadata is a hint for testing
 Wine Mono or native Framework. Reports cannot edit a recipe or confer a
 verified construction receipt.
 
+`cage analyze --catalog FILE --catalog-sha256 SHA256 TARGET` may propose
+exact-architecture entries whose reviewed definitions declare the relevant
+DLL in `provides`. If a runner inventory declares `exportsComplete: true`
+and provides its `exports` list, the report distinguishes missing imported
+exports from a missing or ambiguous provider. To accept proposals, pass the
+saved report using `--proposal FILE --proposal-sha256 SHA256`, explicitly
+repeat `--accept NAME@VERSION/ARCH`, and supply a zero-based `--before-module`
+when invoking `cage dependency lock`. A reviewed proposal for a different
+runner or catalog is refused. No recipe file is edited.
+
+To generate a usable initial local catalog and recipe from cleared sources,
+run `python scripts/test-ordered-dependencies.py --prepare NEW_DIRECTORY`.
+Use the recorded Stable config from the qualification below when locking the
+sample. `cage dependency import-bottles` is a local translator for simple
+EXE/MSI stages and DLL overrides. Its hash-pinned
+`cage.bottles-import-review/v1` input binds `manifestSha256`, exact `ref`,
+`installerBindings` by zero-based step index (`source`, structured `args`,
+and `timeout`), and independent `verify` checks. It does not fetch URLs or
+use legacy checksums as SHA-256. It rejects dependencies, conflicts,
+architecture modifiers, unrecognized actions, and implicit removal,
+Windows-version and installer servicing behavior.
+
 ## Qualification status
 
 The installed CLI built and verified a locked fixture on Stable manifest
@@ -150,6 +191,16 @@ PE32 initial and replacement, AMD64, and interleaved application outputs passed
 independent hash checks, and the headless task exited zero. The hosted parity
 fixture rebuilds clean PE32/AMD64 executables from Cage source; it checks
 interleaving with predecessor reads and retains only compact evidence.
+The extended local installed-wheel run used the same carrier and a generated
+MSI, PE32/AMD64 nested cabinets and DLLs, scoped Win7 EXE, and DejaVu font.
+Lock `8c1e817c4f6376d11c630c2a5b59c8a952eee9ec2797e98ff76863fabdaa9c3a`
+passed verification and headless launch. The MSI product moved from
+unknown (`-1`) to installed (`5`) and back to unknown (`-1`) on removal.
+Both COM registration calls returned zero with independent marker checks.
+The EXE reported `3010`; a second launch independently observed the prior
+Windows version. The font file hash and persisted registry value passed.
+See [protected qualification](protected-dependency-qualification.md) for
+the separate production dependency gates.
 
 | Family | Evidence required before admitting a representative dependency |
 | --- | --- |
@@ -194,3 +245,13 @@ The upstream `eagle/tests/provider.c` probe exercised the actual instrumented
 paths in the second pass. The upstream archive SHA-256 is
 `2183f6b5789c3c19b8aa6d843b7fdcf427261ac2973f1a012c9eb9502162b120`.
 See [rights review](licensing/bottles-eagle-rights.md).
+
+`cage eagle --image IMAGE --config-sha256 CONFIG --eagle-sha256 LAUNCHER
+--providers-sha256 PROVIDERS` checks a local rootless Podman carrier, including
+the pinned Wine provider bytes. Add `--target FILE --target-sha256 SHA256
+--profile PROFILE` to execute one diagnostic in a disposable, networkless
+prefix. The report distinguishes provider events from a command that
+completed without any. Cage's static analyzer remains independent of this
+optional path. The adapter has not yet been qualified on the complete
+Experimental carrier; the provider observations above use its upstream runner
+payload on the separately pinned Stable substrate.

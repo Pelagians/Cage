@@ -31,7 +31,7 @@ EXACT_IMAGE = re.compile(r'[^@\s]+@sha256:[a-f0-9]{64}\Z')
 REFERENCE = re.compile(r'([a-z0-9][a-z0-9._-]{0,62})@([a-zA-Z0-9][a-zA-Z0-9._+-]{0,62})/(x86|amd64|neutral)\Z')
 POLICIES = {'redistributable', 'synthetic-fixture', 'bring-your-own-installer', 'bring-your-own-licensed-media'}
 RESTRICTED = {'bring-your-own-installer', 'bring-your-own-licensed-media'}
-SUPPORTED = {'install', 'registry', 'extract', 'files', 'dll', 'check'}
+SUPPORTED = {'install', 'registry', 'extract', 'files', 'dll', 'check', 'windows-service'}
 MAX_DOCUMENT_BYTES = 2 * 1024**2
 
 
@@ -115,9 +115,22 @@ def _native_operations(operations):
                 raise ManifestError('locked installers require exit zero; POSIX status cannot verify Windows restart codes')
         if operation['type'] == 'extract':
             if operation.get('backend') not in (None, 'python-zipfile', 'python-tarfile'):
-                raise ManifestError('locked extraction supports local ZIP and TAR archives')
+                raise ManifestError('locked extraction supports local ZIP, TAR and pinned CAB members')
             if not isinstance(operation.get('source'), str) or operation['source'].lower().endswith('.iso'):
-                raise ManifestError('locked extraction supports local ZIP and TAR archives')
+                raise ManifestError('locked extraction supports local ZIP, TAR and pinned CAB members')
+
+
+def _lower_catalog_operations(operations):
+    if not isinstance(operations, list):
+        raise ManifestError('expected a bounded list of operations')
+    from builder.bottles_fonts import font_operations
+    lowered = []
+    for operation in operations:
+        if isinstance(operation, dict) and operation.get('type') == 'font':
+            lowered.extend(font_operations(operation))
+        else:
+            lowered.append(operation)
+    return lowered
 
 
 def _catalog(catalog):
@@ -130,18 +143,30 @@ def _catalog(catalog):
         _ref(key)
         required = {'operations', 'verify'}
         if not isinstance(row, dict) or not required <= row.keys() or row.keys() - required - {
-                'requires', 'conflicts', 'replaces', 'sources'}:
+                'requires', 'conflicts', 'replaces', 'sources', 'provides', 'preflight'}:
             raise ManifestError(f'invalid dependency definition: {key}')
+        if any(re.fullmatch(r'[a-z0-9._+-]{1,128}\.dll', dll) is None for dll in _strings(row, 'provides')):
+            raise ManifestError(f'{key} provides requires lowercase DLL basenames')
         for other in _strings(row, 'requires') + _strings(row, 'conflicts') + _strings(row, 'replaces'):
             _ref(other)
             if other not in rows:
                 raise ManifestError(f'unresolved dependency reference in {key}: {other}')
-        _native_operations(row['operations'])
+        _native_operations(_lower_catalog_operations(row['operations']))
         _native_operations(row['verify'])
-        if (not any(op['type'] != 'check' for op in row['operations']) or not row['verify'] or
-                any(op['type'] != 'check' or not op['file'].get('sha256') or op['file'].get('exists', True) is not True
-                    for op in row['verify'])):
-            raise ManifestError(f'{key} requires a state-changing operation and a result file hash check')
+        preflight = row.get('preflight', [])
+        _native_operations(preflight)
+        if any(op['type'] != 'check' or not (op['file'].get('sha256') or op['file'].get('exists') is False)
+               for op in preflight):
+            raise ManifestError(f'{key} preflight must check a hash or expected absence')
+        if not any(op['type'] != 'check' for op in row['operations']) or not row['verify']:
+            raise ManifestError(f'{key} requires a state-changing operation and result checks')
+        removes_msi = any(op.get('action') == 'msi-remove' for op in row['operations'])
+        for op in row['verify']:
+            check = op.get('file', {})
+            if op['type'] != 'check' or not (
+                    (check.get('exists', True) is True and check.get('sha256'))
+                    or (removes_msi and check.get('exists') is False and not check.get('sha256'))):
+                raise ManifestError(f'{key} requires a result hash or independently checked MSI removal')
         if not isinstance(row.get('sources', []), list):
             raise ManifestError(f'{key} sources must be a list')
     return rows
@@ -186,9 +211,26 @@ def _verify_architecture(operations, expected, workspace, prefix_arch):
     if prefix_arch == 'win32' and expected == 'amd64':
         raise ManifestError('AMD64 dependency cannot enter a win32 prefix')
     for op in operations:
-        if op['type'] == 'install':
+        if op['type'] == 'extract' and op.get('members') and op['target'].lower().endswith('.dll'):
+            target = op['target'].replace('\\', '/').lower()
+            directory = target.rsplit('/', 1)[0]
+            placement = {'c:/windows/syswow64': 'x86', 'c:/windows/system32':
+                         'amd64' if prefix_arch == 'win64' else 'x86'}.get(directory)
+            if op.get('peArchitecture') != expected or (placement and placement != expected):
+                raise ManifestError('CAB DLL architecture does not match the dependency and target directory')
+            if directory == 'c:/windows/syswow64' and prefix_arch != 'win64':
+                raise ManifestError('SysWOW64 placement requires a win64 prefix')
+            continue
+        if op['type'] in {'install', 'windows-service'}:
             path = Path(workspace) / _local_name(op['source'])
-            if op.get('installer', path.suffix.lower().removeprefix('.')) == 'msi':
+            if op['type'] == 'windows-service':
+                if op['architecture'] != expected or _file_machine(path) != expected:
+                    raise ManifestError('servicing helper architecture does not match the dependency pin')
+                if op['action'] not in {'exe', 'msi-install'}:
+                    continue
+                path = Path(workspace) / _local_name(op['payload'])
+            mechanism = op.get('installer', path.suffix.lower().removeprefix('.'))
+            if op.get('action') == 'msi-install' or mechanism == 'msi':
                 tool = shutil.which('msiinfo')
                 if not tool:
                     raise ManifestError('MSI locking needs the offline msiinfo summary parser')
@@ -198,6 +240,16 @@ def _verify_architecture(operations, expected, workspace, prefix_arch):
                     raise ManifestError(f'cannot verify MSI package architecture: {path.name}') from exc
                 match = re.search(r'^Template:\s*([^;\r\n]+)(?:;|$)', text, re.MULTILINE)
                 actual = {'Intel': 'x86', 'x64': 'amd64'}.get(match[1].strip()) if match else None
+                if op.get('action') == 'msi-install':
+                    try:
+                        properties = subprocess.check_output([tool, 'export', str(path.absolute()), 'Property'],
+                                                             text=True, timeout=15)
+                    except (subprocess.SubprocessError, OSError) as exc:
+                        raise ManifestError('cannot identify MSI ProductCode') from exc
+                    codes = [line.split('\t')[1].strip().upper() for line in properties.splitlines()
+                             if line.startswith('ProductCode\t')]
+                    if codes != [op['productCode'].upper()]:
+                        raise ManifestError('MSI ProductCode differs from the reviewed operation')
             else:
                 actual = _file_machine(path)
         elif op['type'] == 'dll' and op.get('install'):
@@ -277,8 +329,18 @@ def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace):
                 raise ManifestError(f'conflicting dependencies: {reference} and {other}')
         if previous and any(previous in rows[other].get('requires', []) for other in installed.values() if other != previous):
             raise ManifestError(f'cannot replace {previous}; an active dependency requires that exact version')
+        if previous:
+            old_products = {op['productCode'].upper() for op in rows[previous]['operations']
+                            if op.get('action') == 'msi-install'}
+            service = [op for op in row['operations'] if op['type'] == 'windows-service']
+            first_install = next((i for i, op in enumerate(service) if op['action'] == 'msi-install'), len(service))
+            retired = {op['productCode'].upper() for op in service[:first_install] if op['action'] == 'msi-remove'}
+            if not old_products <= retired:
+                raise ManifestError(f'replacement of {previous} requires removing its exact MSI product first')
         start = len(modules)
-        modules.extend(deepcopy(row['operations'] + row['verify']))
+        prerequisite_checks = [check for prior in row.get('requires', []) for check in rows[prior]['verify']]
+        modules.extend(deepcopy(prerequisite_checks + row.get('preflight', [])
+                                + _lower_catalog_operations(row['operations']) + row['verify']))
         if len(modules) > 512:
             raise ManifestError('dependency resolution exceeds the 512-operation limit')
         for source in row.get('sources', []):
@@ -305,6 +367,9 @@ def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace):
     for event in events:
         _verify_architecture(modules[event['moduleStart']:event['moduleEnd']],
                              _ref(event['dependency'])[2], workspace, architecture)
+    for op in modules:
+        if op['type'] == 'windows-service':
+            _verify_architecture([op], op['architecture'], workspace, architecture)
     return {'schemaVersion': LOCK, 'catalogSha256': catalog_sha256,
             'runnerConfigSha256': config_sha256, 'manifest': manifest.to_dict(),
             'dependencyEvents': events, 'inputs': closure,
@@ -344,7 +409,29 @@ def read_lock(path, digest, workspace, authorization):
                 or approval.get('operation') != 'install-and-run-on-linux-wine'
                 or not isinstance(approval.get('reviewReference'), str) or not approval['reviewReference'].strip()):
             raise ManifestError('authorization does not cover this exact dependency lock and use')
-    return manifest, value['runnerConfigSha256'], current
+    return manifest, value['runnerConfigSha256'], current, events
+
+
+def observed_dependencies(bundle, events, lock_sha256):
+    """Bind checked operation results to the exact lock after a successful build."""
+    evidence = bundle / 'metadata/step-evidence.json'
+    evidence, evidence_sha256 = read_document(evidence)
+    steps = evidence['steps']
+    dependencies = []
+    for event in events:
+        performed = [step for step in steps if isinstance(step.get('moduleIndex'), int)
+                     and event['moduleStart'] < step['moduleIndex'] <= event['moduleEnd']]
+        windows_steps = [step.get('windowsService', {}) for step in performed
+                         if step.get('moduleType') == 'windows-service']
+        if (not performed or not all(step.get('success') for step in performed)
+                or any(not receipt.get('expectedState') or not receipt.get('windowsVersionRestored')
+                       or receipt.get('windowsCode') not in (0, 3010)
+                       or receipt.get('restartRequested') != (receipt.get('windowsCode') == 3010)
+                       for receipt in windows_steps)):
+            raise ManifestError(f'no complete observed operations for {event["dependency"]}')
+        dependencies.append({**event, 'operationIds': [step['id'] for step in performed]})
+    return {'schemaVersion': 'cage.dependency-construction/v1', 'lockSha256': lock_sha256,
+            'stepEvidenceSha256': evidence_sha256, 'dependencies': dependencies}
 
 
 @contextmanager

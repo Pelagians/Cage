@@ -1,14 +1,21 @@
 [build-system]
-requires = ["setuptools>=69", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "cage"
-version = "0.1.0"
+version = "1.0.0b1"
 description = "Application-first packager and runner for Wine/Proton-family software"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "MIT"
+license = "GPL-3.0-only AND MIT"
+license-files = [
+  "COPYING",
+  "THIRD_PARTY_ACKNOWLEDGEMENTS.md",
+  "docs/licensing/mono-source-notices/*.txt",
+  "runtime/vendor/fex-2610-cage1/LICENSES.txt",
+  "runtime/vendor/wine-11.20-exit1/NOTICE.txt",
+]
 authors = [
   { name = "Pelagians" }
 ]
@@ -47,6 +54,7 @@ exclude = ["tests*", "docs*", "examples*", "cmd*"]
 namespaces = false
 
 [tool.setuptools.package-data]
+core = ["third_party/*.c", "third_party/GPL-3.0.txt"]
 "compat.corpus" = ["*.json"]
 "foundations.cfw" = ["*.json", "*.cs"]
 "foundations.mono" = ["*.json", "*.cs", "*.patch", "*.sh", "*.c", "*.ps1"]

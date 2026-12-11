@@ -6,7 +6,8 @@ import subprocess
 
 import pytest
 
-from builder.dependency_lock import compile_lock, read_document, read_lock, staged_inputs
+from builder.dependency_lock import compile_lock, observed_dependencies, read_document, read_lock, staged_inputs
+from builder.bottles_import import import_bottles
 from builder.executor import execute_inside_container
 from core.manifest import Manifest, ManifestError
 
@@ -41,13 +42,14 @@ def test_prerequisites_and_servicing_remain_at_their_recipe_positions(tmp_path):
     app = definition('app')['operations'][0]
     result = compile_lock(recipe(old, app, new), entries, CATALOG_HASH, CONFIG, tmp_path)
     assert [row['dependency'] for row in result['dependencyEvents']] == [support, old, new]
-    assert result['manifest']['modules'][4]['mappings'][0]['content'] == 'app'
+    assert result['manifest']['modules'][5]['mappings'][0]['content'] == 'app'
     assert result['dependencyEvents'][-1]['replaces'] == old
     path = tmp_path/'locked.json'
     path.write_text(json.dumps(result))
-    manifest, config, inputs = read_lock(path, hashlib.sha256(path.read_bytes()).hexdigest(), tmp_path, None)
+    manifest, config, inputs, events = read_lock(path, hashlib.sha256(path.read_bytes()).hexdigest(), tmp_path, None)
     assert config == CONFIG and not inputs
-    assert len(manifest.modules) == 7
+    assert events == result['dependencyEvents']
+    assert len(manifest.modules) == 9
 
 
 @pytest.mark.parametrize('reason', ['cycle', 'conflicting', 'unresolved', 'AMD64', 'unsupported'])
@@ -94,7 +96,7 @@ def test_exact_inputs_and_authorized_staging(tmp_path):
     grant = tmp_path/'use.json'
     grant.write_text(json.dumps({'schemaVersion': 'cage.dependency-use-authorization/v1', 'lockSha256': key,
                                  'operation': 'install-and-run-on-linux-wine', 'reviewReference': 'test only'}))
-    _, _, inputs = read_lock(lock, key, tmp_path, grant)
+    _, _, inputs, _ = read_lock(lock, key, tmp_path, grant)
     with staged_inputs(tmp_path, inputs) as workspace:
         assert [p.name for p in workspace.iterdir()] == [exe.name]
         assert (workspace/exe.name).read_bytes() == data
@@ -114,6 +116,34 @@ def test_workspace_hash_is_not_post_install_evidence(tmp_path):
     entry['verify'][0]['file']['path'] = 'original-install-input.exe'
     with pytest.raises(ManifestError, match='prefix file'):
         compile_lock(recipe(ref), catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
+
+
+def test_failure_cannot_become_dependency_construction(tmp_path):
+    (tmp_path / 'metadata').mkdir()
+    evidence = tmp_path / 'metadata/step-evidence.json'
+    event = {'dependency': 'sample@1/x86', 'moduleStart': 0, 'moduleEnd': 2}
+    steps = [{'id': 'install', 'moduleType': 'windows-service', 'moduleIndex': 1, 'success': True},
+             {'id': 'check', 'moduleIndex': 2, 'success': True}]
+    evidence.write_text(json.dumps({'steps': steps}))
+    with pytest.raises(ManifestError, match='complete observed operations'):
+        observed_dependencies(tmp_path, [event], CATALOG_HASH)
+    steps[0]['windowsService'] = {'windowsCode': 0, 'expectedState': True}
+    steps[1]['success'] = False
+    evidence.write_text(json.dumps({'steps': steps}))
+    with pytest.raises(ManifestError, match='complete observed operations'):
+        observed_dependencies(tmp_path, [event], CATALOG_HASH)
+
+
+def test_bottles_import_refuses_unknown_actions_even_with_valid_review(tmp_path):
+    manifest = tmp_path / 'local.json'
+    manifest.write_text(json.dumps({'Steps': [{'action': 'set_windows', 'version': 'win7'}]}))
+    review = tmp_path / 'review.json'
+    review.write_text(json.dumps({'schemaVersion': 'cage.bottles-import-review/v1',
+                                  'manifestSha256': hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                                  'ref': 'fixture@1/x86', 'installerBindings': {},
+                                  'verify': definition('fixture')['verify']}))
+    with pytest.raises(ManifestError, match='unsupported Bottles action'):
+        import_bottles(manifest, review, hashlib.sha256(review.read_bytes()).hexdigest())
 
 
 def test_missing_or_wrong_local_runner_cannot_start_locked_build(tmp_path, monkeypatch):

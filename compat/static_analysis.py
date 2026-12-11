@@ -9,6 +9,8 @@ import re
 import stat
 import struct
 
+from compat.eagle_hints import IMPORT_HINTS, engine_hints
+
 
 MAX_FILE = 64 * 1024**2
 MAX_FILES = 256
@@ -79,7 +81,11 @@ def pe_observations(data):
     def directory(index):
         return struct.unpack_from('<II', data, directories + index * 8) if index < number else (0, 0)
 
+    symbols = {}
+    symbol_slots = 0
+
     def imports(index, width, name_offset):
+        nonlocal symbol_slots
         rva, length = directory(index)
         if not rva and not length:
             return []
@@ -103,12 +109,42 @@ def pe_observations(data):
             value = data[name:stop] if stop != -1 else b''
             if not re.fullmatch(rb'[A-Za-z0-9._+ -]{1,260}', value):
                 raise AnalysisError('invalid DLL import name')
-            result.add(value.decode('ascii').casefold())
+            library = value.decode('ascii').casefold()
+            result.add(library)
+            # The IAT may already be bound. Decode the lookup table only.
+            lookup, = struct.unpack_from('<I', descriptor, 16 if index == 13 else 0)
+            if lookup:
+                bias = imagebase if index == 13 and not attributes else 0
+                stride = 4 if magic == 0x10B else 8
+                ordinal_bit = 1 << (8 * stride - 1)
+                table, limit = mapped(lookup - bias, stride)
+                imported = symbols.setdefault(library, set())
+                for slot in range(table, min(limit, table + 2048 * stride) - stride + 1, stride):
+                    symbol_slots += 1
+                    if symbol_slots > 16384:
+                        raise AnalysisError('PE import lookup budget exceeded')
+                    pointer = int.from_bytes(data[slot:slot + stride], 'little')
+                    if not pointer:
+                        break
+                    if pointer & ordinal_bit:
+                        imported.add(f'#{pointer & 0xffff}')
+                    else:
+                        start, end = mapped(pointer - bias, 3)
+                        stop = data.find(b'\0', start + 2, min(end, start + 259))
+                        spelling = data[start + 2:stop] if stop >= 0 else b''
+                        if not re.fullmatch(rb'[!-~]{1,256}', spelling):
+                            raise AnalysisError('invalid PE import symbol')
+                        imported.add(spelling.decode('ascii'))
+                    if len(imported) > 2048:
+                        raise AnalysisError('PE import symbol budget exceeded')
+                else:
+                    raise AnalysisError('unterminated or oversized PE import lookup table')
         raise AnalysisError('unterminated or oversized PE import directory')
 
     result = {'format': 'pe', 'architecture': MACHINES.get(machine, f'unknown-0x{machine:04x}'),
               'dll': bool(flags & 0x2000), 'imports': imports(1, 20, 12),
               'delayImports': imports(13, 32, 4), 'clr': None}
+    result['importSymbols'] = {library: sorted(names) for library, names in sorted(symbols.items())}
     clr, length = directory(14)
     if clr or length:
         if length < 24:
@@ -130,6 +166,7 @@ def pe_observations(data):
             result['clr']['targetHints'] = sorted({value.decode('ascii') for value in monikers})
     known_packers = {'upx0', 'upx1', '.aspack', '.themida'}
     result['packedHint'] = bool(known_packers.intersection(name.casefold() for name in names))
+    result['engineHints'] = engine_hints(data)
     return result
 
 
@@ -219,8 +256,9 @@ def analyze(target):
             row.update(_observe(path, data))
         except (AnalysisError, ValueError, RecursionError) as exc:
             row.update(format='malformed', issue=str(exc))
-        import_count += len(row.get('imports', ())) + len(row.get('delayImports', ()))
-        if import_count > 8192:
+        import_count += (len(row.get('imports', ())) + len(row.get('delayImports', ()))
+                         + sum(map(len, row.get('importSymbols', {}).values())))
+        if import_count > 32768:
             raise AnalysisError('analysis import-count limit exceeded')
         files.append(row)
     return {'schemaVersion': 'cage.static-analysis/v1', 'rules': RULES,
@@ -228,7 +266,7 @@ def analyze(target):
             'inputs': files, 'skipped': skipped, 'scope': 'static observations only; no target execution'}
 
 
-def propose(analysis, runner=None):
+def propose(analysis, runner=None, catalog=None):
     """Compare imports with an expressly supplied runtime inventory; never install."""
     observations = []
     supplied = runner.get('libraries', {}) if runner else {}
@@ -249,6 +287,11 @@ def propose(analysis, runner=None):
             elif provided:
                 status = {'wine': 'wine-provided', 'foundation': 'foundation-provided',
                           'prior-operation': 'installed'}[provided['from']]
+            missing = []
+            if provided and not local and provided.get('exportsComplete') is True:
+                missing = sorted(set(row.get('importSymbols', {}).get(name, ())) - set(provided['exports']))
+                if missing:
+                    status = 'missing-exports'
             delayed_only = name not in row['imports']
             hint = ('.NET activation; inspect CLR and deployment model' if name == 'mscoree.dll'
                     else 'Visual C++ runtime family; inspect exact imports/version' if re.match(r'(vcruntime|msvcp|msvcr)\d', name)
@@ -262,13 +305,21 @@ def propose(analysis, runner=None):
                 review = {'family': family, 'architecture': row['architecture'],
                           'nextEvidence': 'observe the loaded provider or reproduce missing exports on the selected runner',
                           'acquisition': 'requires an exact catalog pin, verified local inputs and applicable use rights'}
+            suggested = []
+            if status in {'unresolved', 'missing-exports'} and not delayed_only:
+                suggested = [{'type': 'dependency', 'ref': pin}
+                             for pin, entry in sorted((catalog or {}).items())
+                             if pin.rsplit('/', 1)[1] == row['architecture'] and name in entry.get('provides', [])]
+            evidence = ({key: value for key, value in provided.items() if key != 'exports'} if provided else None)
             observations.append({'importer': row['path'], 'library': name, 'architecture': row['architecture'],
-                                 'status': status, 'providerEvidence': provided, 'hint': hint,
+                                 'status': status, 'providerEvidence': evidence, 'hint': hint,
+                                 'eagleHint': IMPORT_HINTS.get(name),
+                                 'missingExports': missing,
                                  'importKind': 'delay-only' if delayed_only else 'load-time',
                                  'optional': 'possible' if delayed_only else 'unknown',
                                  'confidence': 'ambiguous' if status == 'unresolved' else 'observed inventory',
                                  'reviewCandidate': review,
-                                 'suggestedOperations': []})
+                                 'suggestedOperations': suggested})
         clr = row.get('clr')
         if clr and any(hint.startswith('.NETFramework,') for hint in clr.get('targetHints', [])):
             observations.append({'assembly': row['path'], 'architecture': row['architecture'],
@@ -308,4 +359,9 @@ def validate_runner(inventory):
                     or receipt.get('from') not in {'wine', 'foundation', 'prior-operation'}
                     or not isinstance(receipt.get('sha256'), str) or not re.fullmatch(digest, receipt['sha256'])):
                 raise AnalysisError('invalid runtime library observation')
+            if receipt.get('exportsComplete') is True:
+                exports = receipt.get('exports')
+                if not isinstance(exports, list) or len(exports) > 8192 or any(
+                        not isinstance(item, str) or not re.fullmatch(r'[!-~]{1,256}', item) for item in exports):
+                    raise AnalysisError('invalid complete export inventory')
     return inventory

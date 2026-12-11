@@ -246,6 +246,9 @@ def verify_manifest_sources(manifest: Manifest, *, workspace: Path | str | None 
 
     # File mappings are inputs too, even when they have no top-level declaration.
     for index, module in enumerate(manifest.modules):
+        if module.type == "windows-service" and module.payload and module.action not in {"com-register", "com-unregister"}:
+            add_item(location=f"modules[{index}].payload", usage="module:windows-service",
+                     source=module.payload, expected_sha256=module.payloadSha256)
         if module.type == "files":
             for mapping_index, mapping in enumerate(module.mappings or []):
                 if "source" not in mapping:

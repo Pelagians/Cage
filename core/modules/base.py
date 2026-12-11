@@ -57,7 +57,10 @@ MODULE_FIELDS: dict[str, set[str]] = {
     "chocolatey": {"type", "defaults", "install", "packages", "packageSource"},
     "install": {"type", "defaults", "source", "installer", "sha256", "args", "workingDirectory", "environment", "timeout", "expectedExitCodes", "settleWine"},
     "registry": {"type", "defaults", "file", "changes", "sha256", "view", "user"},
-    "extract": {"type", "defaults", "source", "target", "sha256", "maxBytes", "backend"},
+    "extract": {"type", "defaults", "source", "target", "sha256", "maxBytes", "backend", "members",
+                "peArchitecture"},
+    "windows-service": {"type", "defaults", "action", "architecture", "source", "sha256", "payload",
+                        "payloadSha256", "productCode", "windowsVersion", "args", "restart", "timeout"},
     "check": {"type", "defaults", "file", "command"},
     "dll": {"type", "defaults", "install", "overrides", "evidence"},
     "iso": {"type", "defaults", "action", "id", "source", "drive", "backend", "mountPath", "sha256"},
@@ -181,6 +184,9 @@ def _validate_common_module_data(module_type: str, data: dict[str, Any], index: 
             raise ModuleError(f"{location}.expectedExitCodes cannot accept timeout exit codes 124 or 137")
         if "settleWine" in data and type(data["settleWine"]) is not bool:
             raise ModuleError(f"{location}.settleWine must be a boolean")
+    elif module_type == "windows-service":
+        from .windows_service import validate_service
+        validate_service(data, location)
     elif module_type == "iso":
         import re
         action = data.get("action", "mount")
@@ -243,7 +249,24 @@ def _validate_common_module_data(module_type: str, data: dict[str, Any], index: 
         if archive_format != "iso" and backend is not None:
             raise ModuleError(f"{location}.backend is only needed for ISO")
         target = _required_str(data, "target", location)
-        if not target.startswith("/work/"):
+        if archive_format == "cab":
+            from core.bottles_cab import cab_members
+            from core.windows_paths import split_path
+            try:
+                cab_members(data.get("members"))
+                drive, parts = split_path(target)
+            except ValueError as exc:
+                raise ModuleError(f"{location}: {exc}") from exc
+            if (drive != "C" or not parts or not data.get("sha256")
+                    or type(data.get("maxBytes")) is not int or not 1 <= data["maxBytes"] <= 256 * 1024**2
+                    or source.startswith(("/", "file:")) or ":" in source):
+                raise ModuleError(f"{location}: CAB requires hashed workspace input, a C: output and an explicit byte budget")
+            if "peArchitecture" in data and (data["peArchitecture"] not in ("x86", "amd64")
+                    or not parts[-1].lower().endswith(".dll")):
+                raise ModuleError(f"{location}.peArchitecture is only supported for an x86 or amd64 CAB DLL")
+        elif "members" in data or "peArchitecture" in data:
+            raise ModuleError(f"{location}: member and PE selection is only supported for CAB")
+        elif not target.startswith("/work/"):
             from .paths import validate_linux_output
             validate_linux_output(target)
         if ".." in target.split("/") or "\\" in target:
@@ -412,7 +435,11 @@ def parse_module(data: dict[str, Any], index: int = 0) -> ModuleBase:
     elif module_type == "extract":
         return ExtractModule(type=module_type, defaults=defaults, source=merged_data.get("source"),
             target=merged_data.get("target"), sha256=merged_data.get("sha256"),
-            max_bytes=merged_data.get("maxBytes", 2 * 1024**3), backend=merged_data.get("backend"))
+            max_bytes=merged_data.get("maxBytes", 2 * 1024**3), backend=merged_data.get("backend"),
+            members=merged_data.get("members"), pe_architecture=merged_data.get("peArchitecture"))
+    elif module_type == "windows-service":
+        from .windows_service import WindowsServiceModule
+        return WindowsServiceModule(**merged_data)
     elif module_type == "check":
         return CheckModule(type=module_type, defaults=defaults,
             file=merged_data.get("file"), command=merged_data.get("command"))
