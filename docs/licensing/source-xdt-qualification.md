@@ -43,7 +43,8 @@ authorize reuse of a prior publisher package. The other OCI profiles
 still point to their original closures; qualify each new exact identity
 before selecting source-XDT for a different runner.
 
-XDT upstream is MIT. Apply source and binary notices for Chocolatey,
+The [pinned XDT source](https://github.com/dotnet/xdt/blob/d4d088b6a9c793525b1a27a119cb66ba4587bb39/LICENSE.txt)
+uses Apache-2.0. Preserve its license and attribution. Apply source and binary notices for Chocolatey,
 NuGet, Mono, the open shim and toolchain and their respective
 dependencies. Retaining the original vendor-dependent definitions is
 required for historical package resolution. Removing the vendor XDT
