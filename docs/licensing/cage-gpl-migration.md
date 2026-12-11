@@ -1,12 +1,35 @@
-# Proposed GPL-3.0-or-later licensing
+# Proposed GPL-3.0-only licensing for Cage 1.0.0-beta.1
 
 The active Cage README and package metadata declare MIT. This draft does not
-change that declaration. GPL-3.0-or-later is proposed for the maintainable
-project once the contributor-rights and third-party review is complete.
-Previously distributed MIT copies retain their terms. The
-[full GPL version 3 text](GPL-3.0.txt) is provided here for review. Once
-approved, add that verbatim at the project root
-and apply `SPDX-License-Identifier: GPL-3.0-or-later` only to cleared files.
+change that declaration. The reviewed Bottles source grants version 3 exactly;
+the proposed combined work terms are `GPL-3.0-only`. Previously distributed MIT
+copies retain their terms. Preserve existing MIT notices and grants for
+identifiable MIT portions even if the covered combination is distributed under
+GPLv3. See the [upstream rights ledger](bottles-eagle-rights.md).
+
+## Coordinated approval change
+
+Apply the following in one reviewed commit after the file grants and package
+inventory are approved:
+
+1. Install the [verbatim GPL version 3 text](GPL-3.0.txt) at root `COPYING`.
+   Retain the historical MIT grants and applicable copyright notices in a
+   dedicated license file; record the revision and scope of each grant.
+2. Add `SPDX-License-Identifier: GPL-3.0-only` to cleared Cage and GPL-derived
+   files as applicable. Keep the exact original identifiers for separate
+   third-party files. For modifications to GPL-derived source, identify the
+   upstream file/revision, retain the notices and state the changes and dates.
+3. In `pyproject.toml`, use `version = "1.0.0b1"`, a PEP 639
+   `license = "GPL-3.0-only"` expression for the approved distribution, and
+   `license-files` covering `COPYING`, historical MIT grants and all applicable
+   bundled notices. Require a PEP 639-capable setuptools in the build system
+   (`>=77`), update `uv.lock`, and update the README and contribution policy.
+4. Rebuild the wheel **from the sdist**. Verify `License-Expression` and each
+   `License-File` against the installed payload and re-audit the corresponding
+   source for each release artifact. Confirm license text is accessible without
+   running Cage. Preserve packaging, scripts and exact build inputs needed to
+   reproduce the shipped binaries as required by their licenses.
+
 Keep the original copyright and license notices when using MIT, BSD, Apache,
 LGPL or other separately licensed contributions.
 
@@ -47,3 +70,20 @@ clean-room replacements, link the independently reviewed specification and
 record how implementation authors were separated from restricted source.
 
 See [the consolidation ledger](../cfw-consolidation.md) for current decisions.
+
+## Observed package contents
+
+`uv build` produced a `cage-0.1.0` sdist (289 regular files) and a wheel from
+that sdist (193 entries). Both include `builder/dependency_lock.py`,
+`compat/static_analysis.py`, the Chocolatey smoke nupkg, CFW/Mono contracts and
+provisioners, the modified Scoop script, the Chocolatey patch, and the FEX
+compressed DLL plus its source lock and notices. Both carry the Wine exit-order
+patch and source notice. The wheel contains no corresponding-source tree for
+FEX, and neither archive carries the GPL review text or the separately stored
+Scoop and Chocolatey notices. The FEX source lock pins upstream, external
+patches, toolchain and submodules; verify source/patch availability and include
+the build scripts for the exact binary before approving its shipment. The
+sdist also excludes many repo build scripts and fixtures; do not designate it
+as the sole corresponding-source offer without a closure check. The MIT
+metadata and absence of a root license in these review builds are pre-transition
+observations. No Bottles catalog, Eagle or Intel files were imported.

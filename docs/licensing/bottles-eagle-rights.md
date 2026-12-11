@@ -1,0 +1,71 @@
+# Bottles and Eagle reuse review
+
+Bottles: `bottlesdevs/Bottles@c8bd80504492d8b1c8707fd10ab2afb9de5961d8`.
+Catalog: `bottlesdevs/dependencies@272b61ccdbf049128f5600f0fa5c1ecf176bc8ca`.
+Native reference: `bottlesdevs/wine@dcb4e370d61aa17887903fcf61cad1a9859dd09d`
+(`soda-11.0-39-experimental`).
+
+| Bottles path | Grant evidence | Cage disposition |
+| --- | --- | --- |
+| `bottles/backend/managers/dependency.py` | Copyright 2025 Mirko Brombin; GPL-3.0-only header | Offline dispatch/operation semantics are useful; no import of bottle configuration, fallback fetching or installation state. A future adaptation belongs in the ordered compiler. |
+| `bottles/backend/managers/component.py` | Same 2025 header | Existing Cage pinning and runtime contracts own component selection; no copy. |
+| `bottles/backend/managers/installer.py` | Same 2025 header | Review installer schemes as a future importer; no bottle creation or execution engine. |
+| `bottles/backend/managers/versioning.py` | Same 2025 header | Recovery and state selection reference; Cage has no verified checkpoint receipts from this compiler. |
+| `bottles/backend/managers/template.py` | Same 2025 header | Template defaults are tied to bottles; no copy. |
+| `bottles/backend/cabextract.py` | Same 2025 header | Candidate for post-approval adaptation, with output confinement and expansion quotas; no CAB support claimed. |
+| `bottles/backend/wine/executor.py` | Consult repository grant; no reviewed file header | Cage owns execution, arguments and timeout. |
+| `bottles/backend/wine/regkeys.py` | Consult repository grant; no reviewed file header | Use Cage’s registry module. |
+| `bottles/backend/wine/regsvr32.py` | Consult repository grant; no reviewed file header | Potential COM registration adapter after protected qualification. |
+| `bottles/backend/wine/uninstaller.py` | Consult repository grant; no reviewed file header | Do not infer uninstall from `replaces`; use a verified removal operation when supported. |
+| `bottles/backend/wine/winedbg.py` | Consult repository grant; no reviewed file header | No debugger machinery in the static analyzer. |
+| `bottles/backend/managers/eagle.py` | Copyright 2026 Mirko Brombin; GPL-3.0-only header | Candidate headless PE/installer heuristics after transition; leave UI signaling and mutable bottle state outside. |
+| `bottles/backend/managers/eagle.yar` | Copyright 2026 notice; verify rule-level rights before adaptation | Do not ship the rules with this branch. |
+| `bottles/backend/managers/eaglenative.py` | Copyright 2026; GPL-3.0-only header | Candidate external integration once native and data closure are approved. |
+| `bottles/backend/managers/eagletracing.py` | Copyright 2025; GPL-3.0-only header | Candidate for optional adapter; manifest compatibility and event evidence are separate checks. |
+| `bottles/backend/managers/intel.py` | Copyright 2026; GPL-3.0-only header | Python grant does not clear the Intel database or extracted content. |
+| `bottles/tests/backend/manager/test_dependency_extraction.py`, `test_dependency_install.py`, `test_dependency_removal.py` | Test files in GPL repository; exact file grants required for copied tests | Use extraction, installation failure and removal scenarios for review; no copied tests. |
+| `bottles/tests/backend/manager/test_versioning.py` | Same repository boundary | No reuse of mutable bottle history. |
+| `bottles/tests/backend/manager/test_eagle_discovery.py`, `test_eagle_installer.py`, `test_eagle_manifest.py` | Same repository boundary; review fixture grants separately | Compare classification and evidence boundaries. |
+| `bottles/tests/backend/manager/test_eagle_native.py`, `test_eagle_tracing.py`, `test_intel.py` | Same repository boundary | Compare integration contracts; mocks do not qualify provider events. |
+| `data/eagle-intel.sqlite`, `data/eagle-intel-data-license.txt` | ProtonDB ODbL 1.0/DbCL 1.0, Winetricks LGPL-2.1-or-later and Bottles mappings | Hold database and extracted mappings. Notice calls for ProtonDB attribution and ODbL identification for public use; identify raw input revisions, generator, transform provenance and exact mappings grant. |
+| `dependencies/README.md` and catalog definitions | Repository tree and README do not establish a repository-wide grant | Inspect independently; no redistribution of definitions, mappings, normalized exports or referenced installers. |
+
+The new lock compiler, parser and test fixtures are Cage code using Cage's
+existing execution contract and public file formats. No upstream source or
+rules are copied into them.
+
+## Native and historical closures
+
+The inspected upstream Experimental archive includes a shell/Python launcher,
+statically linked x86-64 analysis components, PE32 and PE32+ debug helpers,
+PEFILE/YARA notices, a provider manifest, and a copy of the mixed-rights Intel
+database. `eagle/COPYING.md` supplies GPLv3 text, but the archive’s build
+inventory records `dirty: true` at the tagged revision. Before redistributing,
+verify the exact source differences, build scripts, Wine provider patches,
+embedded static dependencies and terms, and source availability for that
+binary closure. `share/eagle/sources.json` and `build.json` are useful leads.
+
+Historical CFW fragments require separate origin checks. The Cage commits
+`572a9c7` (Chocolatey profile), `86268e3` (Winetricks profile), `95feee3`
+(command adapter loader), and `af077b1` (profile composition) are provenance
+leads. Trace those and their replacements to exact original CFW paths and
+grants. For the currently packaged `seed-cfw-runtime.sh`,
+`cfw-runtime-v1.0.7-wine-11.0.json`, and `foundations/cfw/` inputs, distinguish
+original code, authorizations and source for the pinned carrier, and the right
+to use or redistribute individual files from its prefix. Continue the
+[historical CFW inventory](../cfw-archival-readiness.md).
+
+## Clarification drafts — unsent
+
+- **Bottles catalog:** Which grant covers definitions at the pinned revision?
+  Does it cover adaptation, normalized redistribution and dependency-name
+  mappings? Are there per-entry exceptions, source/notice obligations, or
+  contributions for which you cannot grant redistribution?
+- **Intel:** What generator and exact source snapshots reproduce the shipped
+  SQLite database? Which records come from Winetricks and the Bottles catalog?
+  What permissions cover the mappings and which attribution and source
+  deliverables accompany redistributed or publicly used results?
+- **Native Eagle/Soda:** Where are the exact source changes and build input
+  snapshots for the dirty-tag package, including the provider patches and
+  static libraries? Which terms cover each native and Python component, and
+  can the analyzer be built without shipping Intel data?
