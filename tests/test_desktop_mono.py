@@ -169,7 +169,7 @@ def test_native_definition_rejects_recomputed_unapproved_inputs(fault):
         verify_construction({**value, "constructionSha256": digest_json(value)}, target, "flatpak")
 
 
-@pytest.mark.parametrize("fault", ["inventory", "escaped-path", "proof", "feed", "package"])
+@pytest.mark.parametrize("fault", ["inventory", "escaped-path", "proof", "feed", "package", "source-xdt"])
 def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
     metadata = tmp_path / "metadata"
     metadata.mkdir()
@@ -197,9 +197,10 @@ def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
     inventory += [{"path": "dosdevices/c:", "type": "symlink", "mode": 0o777, "target": "../drive_c"}]
     inventory += [{"path": f"{name}.reg", "type": "file", "mode": 0o644, "bytes": 1, "sha256": "a" * 64}
                   for name in ("system", "user")]
+    files = {"choco.exe": "a" * 64, "tools/shimgen.exe": contract["shimgenSha256"],
+             **construction["componentLocks"]["sourceXdt"]["assemblies"]}
     inventory += [{"path": "drive_c/ProgramData/chocolatey/" + name, "type": "file", "sha256": sha, "mode": 0o644, "bytes": 1}
-                 for name, sha in (("choco.exe", "a" * 64), ("chocolatey.dll", "a" * 64),
-                                   ("tools/shimgen.exe", contract["shimgenSha256"]))]
+                  for name, sha in files.items()]
     producer = {"schemaVersion": "cage.desktop-mono-seed/v2", "status": "producer-passed",
                 "proofs": proofs, "constructionSha256": digest_json(construction),
                 "inventory": inventory, "seedDigest": digest_json(inventory),
@@ -231,6 +232,9 @@ def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
         producer["seedDigest"] = digest_json(inventory)
     elif fault == "proof":
         proofs.pop("wineIdentity")
+    elif fault == "source-xdt":
+        next(row for row in inventory if row["path"].endswith("/Microsoft.Web.XmlTransform.dll"))["sha256"] = "a" * 64
+        producer["seedDigest"] = digest_json(inventory)
     elif fault == "package":
         feed_record["packages"]["test"]["receipt"]["version"] = "2.0.0"
         feed.write_text(json.dumps(feed_record))

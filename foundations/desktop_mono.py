@@ -62,7 +62,6 @@ def native_construction(target, format):
         "componentLocks": {
             "sharedSourceSha256": components["sourceSha256"],
             "dependencyLockSha256": components["dependencyLockSha256"],
-            "managedRestoreLockSha256": digest(producer.HERE / "nuget-lock.json"),
             "consumerContractSha256": components["contractSha256"],
             "nativeProducerSha256": digest(Path(__file__)),
             "nativeConsumerSha256": digest(Path(files("builder").joinpath("desktop_mono.py"))),
@@ -71,6 +70,7 @@ def native_construction(target, format):
             "monoReferences": components["monoReferences"],
             "managedSdk": producer.record("inputs.json")["sdk"],
             "openShimContract": producer.record("open-contract.json"),
+            "sourceXdt": components["sourceXdt"],
         },
         "dependencies": components["dependencies"],
     }
@@ -130,6 +130,9 @@ def verify_seed_receipt(receipt, definition):
             or members.get(root + "tools/shimgen.exe", {}).get("sha256")
             != definition["componentLocks"]["openShimContract"]["shimgenSha256"]):
         raise DesktopError("native Mono seed lacks the approved Chocolatey interface")
+    assemblies = definition["componentLocks"].get("sourceXdt", {}).get("assemblies", {})
+    if any(members.get(root + name, {}).get("sha256") != expected for name, expected in assemblies.items()):
+        raise DesktopError("native Mono seed lacks the approved source-XDT assemblies")
 
 
 def construct(work, store, inputs, *, offline, timeout, target=None, format="flatpak", commits=None):
@@ -181,7 +184,6 @@ def construct(work, store, inputs, *, offline, timeout, target=None, format="fla
     cli = producer.build_cli(stage, offline=offline, timeout=timeout, shim=shim, metrics=metrics)
     producer.verify_open_shim(digest(cli / "tools/shimgen.exe"))
     shutil.copytree(cli, stage / "cli")
-    shutil.copytree(stage / "source/cage-probes", stage / "mono-probes")
     for name in ("provision.sh", "fixture.py"):
         shutil.copyfile(producer.HERE / name, stage / name)
     # The pinned SDK has libX11 but does not ship the xset command. Verify
@@ -206,7 +208,8 @@ PY"""))
     mono = components["monoRuntime"]
     run_flatpak([*sandbox, "bash", "/work/provision.sh", components["monoReferences"],
                  mono["method"], mono["version"], mono["path"], mono["sha256"]], store=store, timeout=timeout)
-    run_flatpak([*sandbox, "bash", "/work/qualify.sh", "scoop"], store=store, timeout=timeout)
+    run_flatpak([*sandbox, "bash", "/work/qualify.sh", "scoop", "2.7.4-cage-source-xdt"],
+                store=store, timeout=timeout)
     proofs = json.loads((stage / "proofs.json").read_text())
     proofs["wineIdentity"] = True
     if set(proofs) != set(components["requiredProofs"]) or any(value is not True for value in proofs.values()):

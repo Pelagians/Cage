@@ -13,7 +13,7 @@ import time
 
 from artifact.storage import build_lock, real_path
 from core.chocolatey.assets.runtime_artifact import (
-    MONO_CHOCOLATEY_FILES, MONO_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION, validate_records,
+    MONO_CHOCOLATEY_FILES, MONO_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION, XDT_ASSEMBLY_FILES, validate_records,
 )
 from core.wine_prefix import registry_architecture
 from foundations.cfw.identity import canonical, digest, record, verify_observation
@@ -147,7 +147,11 @@ def seal(output: Path, prefix: Path, construction: dict, observed: dict, proofs:
     implementation = construction.get("implementation")
     mono = implementation in (MONO_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION)
     if mono:
-        files = {name: digest(asset(executable.parent, name)) for name in sorted(MONO_CHOCOLATEY_FILES)}
+        names = MONO_CHOCOLATEY_FILES | XDT_ASSEMBLY_FILES if "sourceXdt" in construction else MONO_CHOCOLATEY_FILES
+        files = {name: digest(asset(executable.parent, name)) for name in sorted(names)}
+        if "sourceXdt" in construction and construction["sourceXdt"]["assemblies"] != {
+                name: files[name] for name in XDT_ASSEMBLY_FILES}:
+            raise ValueError("constructed source-XDT assemblies do not match their input lock")
         if files["tools/shimgen.exe"] != contract["shimgenSha256"]:
             raise ValueError("constructed shim generator does not match its contract")
         interface["chocolatey"]["files"] = files

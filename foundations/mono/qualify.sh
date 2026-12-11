@@ -63,7 +63,8 @@ WINEDEBUG=+mscoree,+loaddll MONO_LOG_LEVEL=debug MONO_LOG_MASK=asm \
     query --version > /work/proofs/version.log 2> /work/proofs/modules.log
 version=2.7.4-research
 [[ "$shim_provider" != scoop ]] || version=2.7.4-cage-scoop
-tr -d '\r' < /work/proofs/version.log | grep -Fx "$version"
+cli_version="${2:-$version}"
+tr -d '\r' < /work/proofs/version.log | grep -Fx "$cli_version"
 grep -i 'mscoree.dll.*builtin' /work/proofs/modules.log
 grep -i 'libmono-2.0' /work/proofs/modules.log
 if grep -iE '(Loaded |Assembly Loader loaded assembly from location:).*(clr|mscorwks|System.Management.Automation)\.dll' \
@@ -211,6 +212,25 @@ if [[ "$shim_provider" == scoop ]]; then
     test ! -e "$bin/cage-helper.exe"
     test -z "$(find "$bin" \( -iname '*.shim' -o -iname '*.tmp' \) -print)"
 fi
+if [[ "$cli_version" == 2.7.4-cage-source-xdt ]]; then
+    failed_probe=/work/proofs/source-xdt.log
+    MONO_LOG_LEVEL=debug MONO_LOG_MASK=asm package install cageresearch.xdt --version 1.0.0 -s "$source" \
+        > /work/proofs/source-xdt.log 2>&1
+    python3 - <<'PY'
+from xml.etree.ElementTree import parse
+config = parse("ProgramData/chocolatey/lib/cageresearch.xdt/tools/settings.config")
+assert config.find("./appSettings/add").attrib == {"key": "probe", "value": "after"}
+PY
+    grep -F "Microsoft.Web.XmlTransform, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null" /work/proofs/source-xdt.log
+    grep -F "Assembly Loader loaded assembly from location: 'C:\\ProgramData\\chocolatey\\Microsoft.Web.XmlTransform.dll'." /work/proofs/source-xdt.log
+    package uninstall cageresearch.xdt > /work/proofs/source-xdt-uninstall.log
+    test ! -e ProgramData/chocolatey/lib/cageresearch.xdt
+    unset failed_probe
+fi
 timeout 30 wineboot --shutdown
 timeout 60 wineserver -w
-printf '%s\n' '{"wineMono":true,"pwsh":true,"synchroX86":true,"synchroX64":true,"featurePolicy":true,"chocolateyLifecycle":true,"shimgen":true,"noNativeFramework":true}' > /work/proofs.json
+proofs='"wineMono":true,"pwsh":true,"synchroX86":true,"synchroX64":true,"featurePolicy":true,"chocolateyLifecycle":true,"shimgen":true,"noNativeFramework":true'
+if [[ "$cli_version" == 2.7.4-cage-source-xdt ]]; then
+    proofs+=',"sourceXdt":true'
+fi
+printf '{%s}\n' "$proofs" > /work/proofs.json

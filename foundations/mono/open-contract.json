@@ -8,7 +8,7 @@
     "shim-windows.exe": "20308456f7e4c2adcb930b419425c327d97ec60681c52b1bafb46dee59c9181e"
   },
   "requiredProofs": ["wineIdentity", "wineMono", "pwsh", "synchroX86", "synchroX64", "featurePolicy",
-                     "chocolateyLifecycle", "shimgen", "noNativeFramework"],
+                     "chocolateyLifecycle", "shimgen", "noNativeFramework", "sourceXdt"],
   "interfaces": {
     "environment": {"WINEDLLOVERRIDES": ""},
     "chocolatey": {

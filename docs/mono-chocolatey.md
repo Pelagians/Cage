@@ -110,7 +110,7 @@ verified cached vendor assets and
 preloaded immutable images for construction; it does not disable HTTPS
 in the separate application build. The pinned SDK builds offline with
 only the locked NuGet packages, verifies the `net48` package closure,
-and stages the unofficial `2.7.4-cage-scoop` CLI with component notices.
+and stages the unofficial `2.7.4-cage-source-xdt` CLI with component notices.
 The NuGet targeting pack is build-time reference metadata only.
 
 The generator keeps Chocolatey's tool location and supported generator

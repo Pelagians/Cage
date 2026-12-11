@@ -37,6 +37,7 @@ OPEN_MONO_CONTRACT = "cage.mono-chocolatey-scoop/v1"
 OPEN_MONO_IMPLEMENTATION = "cage.mono-chocolatey-scoop/v1"
 OPEN_SHIM_PROVIDER = "cage.scoop-shim/v1"
 MONO_CHOCOLATEY_FILES = {"choco.exe", "chocolatey.dll", "tools/shimgen.exe"}
+XDT_ASSEMBLY_FILES = {"Microsoft.Web.XmlTransform.dll", "Chocolatey.NuGet.PackageManagement.dll", "chocolatey.dll"}
 MONO_PROOFS = {"wineIdentity", "wineMono", "pwsh", "synchroX86", "synchroX64", "featurePolicy",
                "chocolateyLifecycle", "shimgen", "noNativeFramework"}
 REQUIRED_INTERFACE = "chocolatey"
@@ -113,7 +114,9 @@ def validate_profile(profile: dict[str, Any]) -> None:
     if "chocolateyFiles" in profile:
         files = profile["chocolateyFiles"]
         _require("constructionSha256" in profile and isinstance(files, dict)
-                 and set(files) == MONO_CHOCOLATEY_FILES
+                 and (set(files) == MONO_CHOCOLATEY_FILES or (
+                     profile.get("shimProvider") == OPEN_SHIM_PROVIDER
+                     and set(files) == MONO_CHOCOLATEY_FILES | XDT_ASSEMBLY_FILES))
                  and all(isinstance(value, str) and SHA256_RE.fullmatch(value) for value in files.values()),
                  "unofficial Chocolatey requires local construction and all tool digests")
     if "shimProvider" in profile:
@@ -253,7 +256,8 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
         "CFW runtime manifest requiredProofs is missing or invalid",
     )
     if mono:
-        _require(set(proofs) == MONO_PROOFS, "Mono foundation omits required behavioral proofs")
+        proof_names = MONO_PROOFS | ({"sourceXdt"} if set(profile["chocolateyFiles"]) != MONO_CHOCOLATEY_FILES else set())
+        _require(set(proofs) == proof_names, "Mono foundation omits required behavioral proofs")
     elif runner_bound:
         _require(RUNNER_PROOFS <= set(proofs), "CFW runner manifest omits a required behavioral proof")
     interfaces = manifest.get("interfaces")
@@ -326,6 +330,18 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
             implementation = OPEN_MONO_IMPLEMENTATION if open_shim else MONO_IMPLEMENTATION
             _require(construction.get("implementation") == implementation,
                      "invalid Mono Chocolatey construction implementation")
+            files = profile["chocolateyFiles"]
+            if "sourceXdt" in construction:
+                source_xdt = construction["sourceXdt"]
+                _require(open_shim and isinstance(source_xdt, dict)
+                         and set(source_xdt) == {"lockSha256", "assemblies"}
+                         and isinstance(source_xdt["lockSha256"], str)
+                         and SHA256_RE.fullmatch(source_xdt["lockSha256"])
+                         and set(files) == MONO_CHOCOLATEY_FILES | XDT_ASSEMBLY_FILES
+                         and source_xdt["assemblies"] == {name: files[name] for name in XDT_ASSEMBLY_FILES},
+                         "source-XDT assembly digests do not match the construction")
+            else:
+                _require(set(files) == MONO_CHOCOLATEY_FILES, "historical Mono cannot carry a source-XDT interface")
         else:
             _require({"nativePe32", "nativeAmd64", "nativeFramework", "modernDotnet"} <= set(proofs),
                      "Cage foundation omits a required independent native or managed proof")
