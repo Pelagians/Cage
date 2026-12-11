@@ -1,52 +1,26 @@
 # GPL-3.0-only licensing for Cage 1.0.0-beta.1
 
-The owner approved `GPL-3.0-only` for the Cage 1.0 beta combined work. The
-reviewed Bottles source grants version 3 exactly. This branch prepares the
-transition with separately marked adaptations, root `COPYING`, beta metadata,
-and a publication hold. The combined-work package expression is
-`GPL-3.0-only`. The source package excludes the precompiled FEX guard and
-ships separately attributed source/notice material. Previously distributed MIT
-copies retain their terms. Preserve existing MIT notices and grants for
-identifiable MIT portions even if the covered combination is distributed under
-GPLv3. See the [upstream rights ledger](bottles-eagle-rights.md).
-The initial WinForge scaffold (`bbef385`) predates the README's explicit MIT
-statement at `7538ce4`. The reviewed history shows no root first-party MIT
-text or copyright line. The exact declarations and provenance are in
-[`LICENSES/HISTORICAL-MIT.md`](../../LICENSES/HISTORICAL-MIT.md); commit
-authorship alone does not supply a new copyright notice.
+The owner confirmed authority to relicense Cage's original code, approved
+the audited source inventory, and approved `GPL-3.0-only` as Cage's sole
+project license. The source package carries [COPYING](../../COPYING) and
+applicable third-party notices. The reviewed Bottles adaptations are
+GPL-3.0-only; other included components retain their original terms and
+obligations. See the [upstream rights ledger](bottles-eagle-rights.md).
+Beta publication and independent binary redistribution require separate approval.
 
-## Coordinated approval change
+## Source package verification
 
-Review the combined-work declaration against the final package inventory:
+`pyproject.toml` declares `GPL-3.0-only` via PEP 639 and lists the GPL text,
+attribution, and bundled third-party notices. Rebuild the wheel from the sdist
+and verify `License-Expression`, `License-File`, and archive contents before
+publication. Preserve applicable upstream copyright notices, SPDX identifiers,
+modification notices, and source and build inputs needed to meet corresponding-
+source obligations. No unresolved surviving CFW derivative was identified.
 
-1. Retain the [verbatim GPL version 3 text](../../COPYING) and retain
-   the historical MIT grants and applicable copyright notices in a
-   dedicated license file; record the revision and scope of each grant.
-2. Add `SPDX-License-Identifier: GPL-3.0-only` to cleared Cage and GPL-derived
-   files as applicable. Keep the exact original identifiers for separate
-   third-party files. For modifications to GPL-derived source, identify the
-   upstream file/revision, retain the notices and state the changes and dates.
-3. In `pyproject.toml`, use `version = "1.0.0b1"`, a PEP 639
-   `license = "GPL-3.0-only"` expression for the approved distribution, and
-   `license-files` covering `COPYING`, historical MIT grants and all applicable
-   bundled notices. Require a PEP 639-capable setuptools in the build system
-   (`>=77`), update `uv.lock`, and update the README and contribution policy.
-4. Rebuild the wheel **from the sdist**. Verify `License-Expression` and each
-   `License-File` against the installed payload and re-audit the corresponding
-   source for each release artifact. Confirm license text is accessible without
-   running Cage. Preserve packaging, scripts and exact build inputs needed to
-   reproduce the shipped binaries as required by their licenses.
-
-Keep the original copyright and license notices when using MIT, BSD, Apache,
-LGPL or other separately licensed contributions.
-
-Review the full history of source retained on the migration branch, including
-human-authored and automation-assisted contributions, generated fixtures, and
-any externally sourced pieces. Git commit authorship is an audit lead, not
-proof of authority to relicense. Preserve evidence of contributors' grant or
-of the underlying compatible license; get written confirmation when unclear.
-Unresolved files and inherited upstream CFW code stay outside the GPL project
-until review or clean-room replacement.
+License headers on Cage's original Mono shim adapter and probes are part of
+the source fingerprint for new foundation builds. Existing published
+identities, receipts, and qualification records remain bound to the sources
+that produced them.
 
 ## Third-party boundaries
 
@@ -99,7 +73,6 @@ exact rebuilt guard via `CAGE_FEX_TERMINATION_GUARD`; existing runtime
 identities are unchanged. No Wine, prepared prefix, restricted installer,
 Bottles catalog, native Eagle or Intel database ships in the source package.
 
-The earlier MIT archive contained the compressed FEX guard; it is not the
-approved source inventory. Do not use the beta sdist as the corresponding
-source offer for a later separately distributed runtime. Review that actual
-binary's source, build and notices closure independently.
+The beta sdist does not satisfy a separately distributed runtime's
+corresponding-source obligations. Review the exact binary's source, build,
+and notices closure before redistributing it.

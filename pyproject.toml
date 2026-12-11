@@ -11,7 +11,6 @@ requires-python = ">=3.11"
 license = "GPL-3.0-only"
 license-files = [
   "COPYING",
-  "LICENSES/HISTORICAL-MIT.md",
   "THIRD_PARTY_ACKNOWLEDGEMENTS.md",
   "docs/licensing/mono-source-notices/*.txt",
   "runtime/vendor/fex-2610-cage1/LICENSES.txt",

@@ -1,8 +1,7 @@
 # Foundation provenance and distribution decisions
 
-The maintainer approved the [GPL-3.0-only beta direction](cage-gpl-migration.md).
-The beta transition draft preserves prior MIT grants and remains under the
-publication hold. See [COPYING](../../COPYING) and the
+The owner approved the [GPL-3.0-only transition and source inventory](cage-gpl-migration.md).
+Beta publication remains on hold. See [COPYING](../../COPYING) and the
 [separate notices](../../THIRD_PARTY_ACKNOWLEDGEMENTS.md).
 A runtime or application qualification does not grant distribution rights.
 
@@ -10,7 +9,7 @@ A runtime or application qualification does not grant distribution rights.
 
 | Component | Identified source and terms | Outstanding binary or provenance review |
 | --- | --- | --- |
-| Cage | Existing MIT declaration; reviewed first-party implementation and retained third-party notices | Confirm authority per contribution before relicensing. Keep prior MIT grants and copyright notices. Review wheel package data separately. |
+| Cage | GPL-3.0-only; owner confirmed authority over original code and approved the audited source inventory | Retain applicable third-party copyright and license notices. Publication requires separate approval. |
 | Historical CFW | Existing repository, donor sources, exact vendor bindings and [historical receipts](cfw-released-prefixes.tsv) | Repository ownership does not establish rights over each contributor or contained vendor binary. Keep inherited third-party code out of a relicensing commit without a grant. |
 | Chocolatey | Official 2.7.4 distribution and pinned reviewed source adapted to the external host; Apache-2.0 project license and [LICENSE/NOTICE](mono-source-notices/) | Keep applicable modification notices, review bundled helpers and actual installed NuGet dependencies individually. An upstream archive checksum is not redistribution approval. |
 | Scoop shim | MIT launcher at `12e61a77fc9d869c536c29b6699b7bc6641c47b5` plus separately noticed files; Cage adapter | Retain MIT and Unlicense texts with applicable files and the exact build source. The open shim does not reuse proprietary ShimGen authorization. |
@@ -145,14 +144,14 @@ producer profile and actual workload, lifecycle and cache evidence.
 XDT source licensing and binary provenance, removal of a vendor package
 from a particular closure, and satisfaction of redistribution obligations
 are separate determinations. The new lock does not clear notices or
-unrelated third-party inputs for redistribution. Cage remains MIT and
-the prepared-binary publication holds remain in force.
+unrelated third-party inputs for redistribution. The prepared-binary
+publication holds remain in force.
 
 ## Output eligibility
 
 | Output | Local use | Public distribution decision |
 | --- | --- | --- |
-| Cage source | Supported | Existing MIT grants for cleared code; retain third-party notices. GPL transition requires approval. |
+| Cage source | Supported | GPL-3.0-only source inventory approved; retain third-party notices. Publication held. |
 | Cage wheel | Supported for private qualification | Review exact wheel members and their grants before authorizing distribution; no new CI publication. |
 | Plain OCI Wine carriers | Supported per exact identity | Existing independent eligible plain publication path; retain notices and corresponding source obligations for included components. |
 | Vendor caches and wheelhouse | Private, according to input terms | No public mirror clearance; review binary rights per package. |
@@ -204,7 +203,7 @@ where applicable; and repository owner approval. No archive, release
 withdrawal, publication, or migration is authorized by this document.
 
 The [Cage beta source review](cage-gpl-migration.md) records the
-`GPL-3.0-only` combined-work grant, historical MIT declarations, preserved
-notices, and the separate prebuilt distribution holds. Preserve the existing
+`GPL-3.0-only` license, applicable third-party notices, and the separate
+prebuilt distribution holds. Preserve the existing
 identity, terms and corresponding-source obligations of each runtime and
 prefix; the Cage source review does not clear any of those artifacts.

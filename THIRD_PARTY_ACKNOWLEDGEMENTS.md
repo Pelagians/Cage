@@ -1,7 +1,7 @@
 # Third-party acknowledgements and license scope
 
-The Cage 1.0 beta combined work is GPL-3.0-only. Earlier MIT grants and
-independent terms remain in force. The publication hold remains in place.
+The Cage 1.0 beta combined work is GPL-3.0-only. The components below retain
+their applicable original terms and corresponding-source obligations.
 
 | Project | Source and scope |
 | --- | --- |
@@ -9,8 +9,6 @@ independent terms remain in force. The publication hold remains in place.
 | Eagle and Soda | The Bottles team's native Eagle and Wine provider work informed the diagnostic interface and was tested using original Soda bytes. No native Eagle binary, separately maintained Bottles catalog, or Intel database ships in this source change. |
 | Wine, Wine Mono, FEX | Independent grants and build inputs remain applicable. Wine and Wine Mono runtimes are not included in the Cage source package. The prebuilt FEX guard is excluded from the beta wheel and sdist; its pins, notices, patch and rebuild instructions remain. See `runtime/vendor/`, `foundations/mono/` and `docs/licensing/`. |
 | Chocolatey and Scoop | Upstream notices for the source adaptations are in `docs/licensing/mono-source-notices/`. The historic CFW prepared-runtime binding preserves its original identity and its rights remain separately reviewed. |
-
-See the [historical MIT notice inventory](LICENSES/HISTORICAL-MIT.md).
 
 **Future release acknowledgement (draft):** Thank you to the Bottles
 developers for your compatibility engineering, especially the CAB

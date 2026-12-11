@@ -658,9 +658,8 @@ bash container/build.sh wine default
 
 ## License
 
-The Cage 1.0 beta combined work uses GPL-3.0-only. Earlier
-[MIT grants](LICENSES/HISTORICAL-MIT.md) and separate third-party terms
-remain in force. See [COPYING](COPYING), [CONTRIBUTING](CONTRIBUTING.md), the
+Cage is licensed under GPL-3.0-only. Included third-party material retains
+its applicable terms. See [COPYING](COPYING), [CONTRIBUTING](CONTRIBUTING.md), the
 [third-party acknowledgements](THIRD_PARTY_ACKNOWLEDGEMENTS.md), and the
 [release rights review](docs/licensing/cage-gpl-migration.md). We thank the
 Bottles developers for their CAB and Eagle work and for Soda’s Wine tracing.

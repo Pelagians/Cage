@@ -135,8 +135,9 @@ class ChocolateySmokePackageTests(unittest.TestCase):
                 self.assertIn("Development Status :: 4 - Beta", metadata.get_all("Classifier"))
                 licenses = metadata.get_all("License-File")
                 self.assertIn("COPYING", licenses)
-                self.assertIn("LICENSES/HISTORICAL-MIT.md", licenses)
                 self.assertIn("THIRD_PARTY_ACKNOWLEDGEMENTS.md", licenses)
+                self.assertIn("docs/licensing/mono-source-notices/Scoop-Shim-LICENSE.txt", licenses)
+                self.assertNotIn("LICENSES/HISTORICAL-MIT.md", licenses)
                 self.assertTrue(all(info.rsplit("/", 1)[0] + "/licenses/" + name in names for name in licenses))
 
     def test_local_lifecycle_step_precedes_user_package_install(self):

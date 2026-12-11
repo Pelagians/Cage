@@ -31,6 +31,6 @@ manifest, sandbox or state machinery.
 These are patch proposals and test contracts. Confirm the actual license
 and contribution rules for each project and file before sharing a diff;
 GitHub's `NOASSERTION` detection for Wine or Chocolatey is not a
-substitute for the repository notices. The existing MIT Cage code and its
-private research receipts do not authorize redistribution of the
-third-party source tree, binary closure, or prepared prefixes.
+substitute for the repository notices. Cage's license and private research
+receipts do not authorize redistribution of third-party source trees,
+binary closures, or prepared prefixes.

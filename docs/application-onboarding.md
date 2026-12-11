@@ -2,8 +2,8 @@
 
 Cage uses one application recipe and the existing build graph for Flatpak,
 AppImage and containers. Source acquisition is explicit; build and launch do
-not download application installers. This remains an MIT-licensed, standalone
-open source workflow with no Pelagian account or hosted service requirement.
+not download application installers. This is a standalone open source
+workflow with no Pelagian account or hosted service requirement.
 
 ## Second application: SumatraPDF
 
