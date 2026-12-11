@@ -62,8 +62,14 @@ def verify(selection, cache, vendor, output, source):
             (output / f"{name}-bundle-{action}.json").write_bytes(evidence)
             if action == "verify":
                 verification = json.loads(evidence)
-                if not verification["valid"] or not verification["runnable"]:
+                if not verification["valid"]:
+                    raise ValueError(f"{name}: installed Cage rejected the bundle")
+                if public and not verification["runnable"]:
                     raise ValueError(f"{name}: installed Cage did not verify a runnable bundle")
+                if not public:
+                    status = verification["status"]
+                    if status["state"] != "build-passed" or not status["materializedPrefix"] or status["hasDefaultLaunch"]:
+                        raise ValueError(f"{name}: expected a completed build-only lifecycle bundle")
         for receipt in ("cfw-runtime-manifest", "chocolatey-diagnostic", "chocolatey-feature-policy", "chocolatey-smoke"):
             data = (bundle / "metadata" / (receipt + ".json")).read_bytes()
             (output / f"{name}-{receipt}.json").write_bytes(data)
@@ -89,7 +95,7 @@ def verify(selection, cache, vendor, output, source):
             status = json.loads(run)
             if status.get("success") is not True or status.get("exitCode") != 0:
                 raise ValueError("ordinary 7-Zip headless launch did not pass")
-        results[name] = {"recipe": manifest.name, "bundleVerified": True,
+        results[name] = {"recipe": manifest.name, "bundleVerified": True, "bundleRunnable": verification["runnable"],
                          "publicPackageEvidence": public, "headlessLaunch": name == "7zip"}
     (output / "comparison.json").write_text(json.dumps({
         "constructionSha256": selection["constructionSha256"], "image": selection["image"],
