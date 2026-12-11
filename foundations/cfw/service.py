@@ -12,14 +12,16 @@ from foundations.cfw import cache, identity, producer
 
 
 def select(manifest, *, force: bool = False, mono: bool = False) -> dict | None:
+    declared_mono = manifest.runtime.foundation == "mono-chocolatey"
+    mono = mono or declared_mono
     if force and mono:
-        raise ManifestError("choose either --mono-foundation or --local-foundation")
+        raise ManifestError("local Framework and Mono foundation requests cannot be combined")
     modules = [module for module in manifest.modules if module.type == "chocolatey"]
     if not modules:
         if force or mono:
             raise ManifestError("local foundation selection requires a Chocolatey module")
         return None
-    if any("runtimeArtifact" in (module.install or {}) for module in modules):
+    if not declared_mono and any("runtimeArtifact" in (module.install or {}) for module in modules):
         if force or mono:
             raise ManifestError("local foundation selection cannot replace an explicit runtimeArtifact")
         if not all("runtimeArtifact" in (module.install or {}) for module in modules) and (
@@ -28,6 +30,8 @@ def select(manifest, *, force: bool = False, mono: bool = False) -> dict | None:
             raise ManifestError("pin the same runtimeArtifact on every Chocolatey module, or omit every pin for local construction")
         return None
     runtime = manifest.runtime
+    if declared_mono and not (runtime.image or runtime.digest):
+        raise ManifestError("an OCI mono-chocolatey recipe requires an exact runtime image or digest")
     binding = resolve_runtime(runtime)
     if not force and not mono and (runtime.provider, binding.version) == ("wine", "11.0"):
         # Existing recipes and historical bundle pins retain the qualified foundation.
@@ -78,7 +82,8 @@ def bind(manifest, plan: dict, *, root: Path | None, authorization: Path | None,
         )
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         raise ManifestError(f"Local CFW foundation {plan['constructionSha256']}: {error}") from error
-    runtime = replace(manifest.runtime, image=plan["target"]["image"], version=plan["target"]["version"])
+    runtime = replace(manifest.runtime, image=plan["target"]["image"], version=plan["target"]["version"],
+                      foundation=None)
     modules = [
         replace(module, install={**(module.install or {}), "runtimeArtifact": profile})
         if module.type == "chocolatey" else module for module in manifest.modules

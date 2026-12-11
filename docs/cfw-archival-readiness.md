@@ -17,11 +17,20 @@ retain the source and rights detail.
 | E: retirement candidate | CFW `.github/workflows/{build-container-runtime,layer-contract,release,runner-diagnostics,upstream-watch}.yml`, `.github/scripts/check-upstream-drift.sh`, `compat/package-runtime.sh`, release packaging and discovery | Stop active maintenance only after consumers and CI are cut over, maintenance coverage is mapped, and historical assets are accounted for. Keep source/PR history, exact proofs, existing release records and approved transport. |
 | F: provenance | CFW inherited scripts, `compat/native-common.h`, `EXTRAS` patches/binaries, vendor Framework, Chocolatey dependencies and retired ShimGen inputs | Fork ownership does not grant redistribution or relicensing. Keep file-level notices/authorizations and inherited history. Do not import opaque bundles, mix old/new outputs, or lift publication holds automatically. |
 
-No Cage application-build checkout of the external CFW tree is required
-for the independent producer. Exact historical runtime artifact retrieval
-and the public CFW lanes are still active dependencies. Verify downstream
-users outside this repository with maintainers; code search cannot prove
-that there are none.
+No Cage application build or ordinary carrier-promotion job checks out the
+external CFW tree. `foundations/mono` and `foundations/cfw` own construction;
+the shared Chocolatey modules own the prefix interface, feature policy,
+install evidence and executable shim lifecycle. Source-built Chocolatey/XDT,
+Scoop shims and pinned external PowerShell/Synchro are producer inputs, not
+services provided by standalone CFW. Registry and DLL operations remain in
+Cage's ordered subsystem; they cannot mutate an admitted prepared foundation.
+
+The active external dependency is the legacy detached release triple.
+Unmodified Wine 11.0 Chocolatey recipes, the public lifecycle and package
+workflows, and historical verification still use it. `runtime/release_cfw.py`
+and `container/runtimes/candidate/qualify-cfw.sh` retain compatibility with
+historical producer evidence; they are not gates on current carrier promotion.
+Verify downstream users outside Cage before archival.
 
 The v1.0.7 release metadata still lists all three pinned assets. Its
 manifest digest matches Cage's `75d2e244…` pin; the metadata reports
@@ -42,17 +51,50 @@ unmatched public assertion (including untested package identities and
 native-specific proofs) active. A cutover should modify the existing
 verification lanes and impact map rather than duplicate them.
 
-Keep every existing serialized `cage.app/v0`/`v1` recipe's behavior.
-A safer first default is to change a new-recipe template to emit an
-explicit reviewed Mono construction request; serialized recipes then
-carry the choice. If an implicit default is needed, require a new
-versioned recipe contract and record the resolved image/config and
-foundation at seal time. Native Framework stays explicit and authorized;
-bare Wine and custom ordered construction remain selectable. Existing
-bundles and writable state retain their recorded binding. A migration
-creates a separately verified generation or new instance, preserving the
-last known good release and its exact rollback data. There is no change
-to defaults or consumers in this preparation.
+### Beta foundation selection
+
+| Starting configuration | How to select it |
+| --- | --- |
+| Bare Wine | Use a normal recipe without Chocolatey or managed-runtime installation. No prepared prefix or mandatory PowerShell is added. |
+| Wine Mono | A standalone application can install a reviewed, pinned Wine Mono input through Cage's ordered installer operations without Chocolatey. For apps that need Chocolatey, `runtime.foundation: mono-chocolatey` selects the open local producer explicitly. OCI also requires the exact reviewed runner image or digest; desktop uses its pinned Flatpak runtime and verified offline package feed. |
+| Native Framework | Use an authorized ordered installer sequence for the application. `--local-foundation` remains the separate explicit native candidate for Chocolatey and still needs the exact Framework authorization. Neither path substitutes Mono. |
+| Custom ordered | Compile a format-specific lock and use its SHA-256 with `cage build`. Preserve explicit order, inputs, architecture and servicing proofs. A lock cannot adopt or modify a prepared foundation. |
+
+For a new Chocolatey recipe, prefer the explicit Mono request once its
+producer and workload are qualified. Keep the existing public recipe
+defaults until the owner approves a cutover. Existing explicit
+`runtimeArtifact` bindings retain their original meaning. The new request
+rejects an explicit artifact and will not fall back to a historical prefix.
+
+### Migration and rollback
+
+1. Keep the existing bundle, release, state and receipts. Copy the recipe
+   into a new workspace and give the candidate a distinct application ID
+   (desktop) or bundle/state path (OCI).
+2. For an approved Chocolatey recipe, add `runtime.foundation: mono-chocolatey`
+   and remove the legacy artifact pin **only from the candidate**. For OCI,
+   set the exact reviewed `runtime.image`; for desktop use the native target.
+   Pin the package versions and hashes. Plan and verify the new construction
+   key before building; changed source keys require a fresh producer receipt.
+3. Verify the candidate bundle and exercise install, launch, restart,
+   data access and isolation. Use app-level export/import for data if
+   supported. Do not copy a Wine prefix into a different foundation.
+4. Roll back by stopping the candidate and launching the retained verified
+   bundle or installed release with its original state. Keep the candidate's
+   state separate for investigation. A cross-foundation in-place transition
+   is unsupported.
+
+### Draft archival README (for owner review)
+
+> Chocolatey-for-Wine is retained for historical releases and verification.
+> Future integration work belongs in [Cage](https://github.com/Pelagians/Cage).
+> Existing Cage bundles retain their original runtime and prefix bindings.
+> Use Cage's migration procedure to build and verify a separate replacement
+> before switching workloads. Historical artifacts retain their original
+> licenses, notices, and redistribution constraints.
+
+Do not apply this notice or archive CFW until the approved replacements,
+historical rollback, external consumers and owner sign-off are accounted for.
 
 ## Archival checklist
 

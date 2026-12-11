@@ -87,7 +87,7 @@ def _native_mono_receipt(bundle):
         recipe = Manifest.from_dict(manifest)
         target = validate_desktop_recipe(recipe, mono=True)
         construction = foundation["construction"]
-        definition = verify_construction(construction, target, construction["format"])
+        definition = verify_construction(construction, target, construction["format"], allow_historical=True)
         if (receipt["target"] != target or receipt["runtimeEvidence"]["commits"] != definition["targetCommits"]
                 or receipt["runtimeEvidence"]["wineVersion"] != target["wineVersionOutput"]):
             return None

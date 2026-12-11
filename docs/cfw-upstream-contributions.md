@@ -34,3 +34,19 @@ GitHub's `NOASSERTION` detection for Wine or Chocolatey is not a
 substitute for the repository notices. Cage's license and private research
 receipts do not authorize redistribution of third-party source trees,
 binary closures, or prepared prefixes.
+
+## Local patch staging
+
+- **Chocolatey:** review `foundations/mono/ExternalPowerShellOnly.patch` and
+  `Install-BinFile.open.ps1` separately. Strip Cage-specific packaging from
+  any upstream submission. Review the XDT source lock and build recipe
+  independently of the external host and shim changes.
+- **Wine Mono and Wine:** use `foundations/mono/MonoReceipt.cs` for the
+  PE32/AMD64 runtime control. Isolate a Mono reference or Wine console defect
+  before proposing a fix; retain the negative and bare-Wine controls.
+- **Scoop and Synchro:** separate generator contract behavior from upstream
+  launcher adaptations. Use the existing shim probes and the direct
+  `pwsh`/wrapper comparison for arguments, working directory and native exit.
+- **Fresh Chocolatey-for-Wine fork:** stage only after rights review of the
+  pinned upstream tree and owner approval. No inherited patch stack,
+  opaque binaries or Cage production dependency belongs in the fork.

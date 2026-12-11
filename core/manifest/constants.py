@@ -26,7 +26,7 @@ ROOT_FIELDS = {
     "provenance",
     "desktop",
 }
-RUNTIME_FIELDS = {"provider", "version", "source", "channel", "digest", "runner", "network", "image", "imageRef", "wineGraphics"}
+RUNTIME_FIELDS = {"provider", "version", "source", "channel", "digest", "runner", "network", "image", "imageRef", "wineGraphics", "foundation"}
 BUILD_FIELDS = {"network"}
 LAUNCH_FIELDS = {"entrypoint", "args", "env", "workingDirectory"}
 SOURCE_FIELDS = {"id", "name", "type", "policy", "url", "source", "path", "sha256", "description"}

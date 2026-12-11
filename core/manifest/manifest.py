@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from core.chocolatey.assets.runtime_artifact import matches_runner_target, profile_identity
@@ -77,6 +77,7 @@ class RuntimeSpec:
     image: str | None = None
     network: str = "none"
     wine_graphics: str = "xwayland"
+    foundation: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RuntimeSpec:
@@ -84,6 +85,9 @@ class RuntimeSpec:
         provider = _required_str(data, "runtime.provider")
         version = _required_str(data, "runtime.version")
         network = _optional_str(data, "network") or "none"
+        foundation = _optional_str(data, "foundation")
+        if "foundation" in data and foundation != "mono-chocolatey":
+            raise ManifestError("runtime.foundation must be mono-chocolatey")
         
         if network not in ALLOWED_RUNTIME_NETWORK_MODES:
             raise ManifestError(
@@ -124,6 +128,7 @@ class RuntimeSpec:
             image=_optional_str(data, "image") or _optional_str(data, "imageRef"),
             network=network,
             wine_graphics=wine_graphics,
+            foundation=foundation,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -137,6 +142,7 @@ class RuntimeSpec:
             "image": self.image,
             "network": self.network,
             "wineGraphics": self.wine_graphics,
+            "foundation": self.foundation,
         })
 
 
@@ -447,6 +453,15 @@ class Manifest:
             )
         except CompatibilityPolicyError as exc:
             raise ManifestError(str(exc)) from exc
+        if runtime.foundation == "mono-chocolatey":
+            chocolatey = [module for module in modules if module.type == "chocolatey"]
+            if not chocolatey:
+                raise ManifestError("runtime.foundation: mono-chocolatey requires a Chocolatey module")
+            if any((module.install or {}).get("runtimeArtifact") is not None for module in chocolatey):
+                raise ManifestError("runtime.foundation cannot replace an explicit runtimeArtifact")
+            # The request must never resolve through the historical default.
+            modules = [replace(module, install={**(module.install or {}), "runtimeArtifact": None})
+                       if module.type == "chocolatey" else module for module in modules]
         _validate_cfw_boundary(runtime, modules, launch, compatibility)
         
         # Parse provenance

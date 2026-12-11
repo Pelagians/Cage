@@ -360,7 +360,7 @@ def cmd_build(args):
     if getattr(args, "target", "container") in {"flatpak", "appimage"}:
         from artifact.desktop import validate_desktop_recipe
         from builder.flatpak import build_flatpak_bundle
-        mono = args.mono_foundation
+        mono = args.mono_foundation or manifest.runtime.foundation == "mono-chocolatey"
         if any(getattr(args, name, None) for name in (
             "engine", "runtime_image", "image_tag", "runner_cache_dir", "module_cache_dir", "requalify_cfw_runtime",
             "local_foundation", "foundation_authorization",

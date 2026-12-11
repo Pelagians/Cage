@@ -15,6 +15,7 @@ from foundations.cfw.service import bind, select
 from foundations.cfw.producer import acquire
 from foundations.mono.producer import plan, record, require_shimgen_authorization, verify_open_shim
 from foundations.cfw.identity import definitions
+from foundations.runner_contracts import promoted_definitions
 
 
 def test_explicit_version_preserves_order_and_does_not_change_confirmation():
@@ -62,6 +63,25 @@ def test_mono_plan_does_not_request_a_native_runtime():
     construction = plan(definitions()[0])
     assert not {"framework", "dotnet"} & construction["dependencies"].keys()
     assert "noNativeFramework" in construction["requiredProofs"]
+
+
+def test_declared_mono_selects_exact_stable_without_legacy_prefix():
+    target = next(row["target"] for row in promoted_definitions() if row["target"]["family"] == "wine")
+    raw = {"schemaVersion": "cage.app/v0", "name": "beta", "version": "1",
+           "runtime": {"provider": "wine", "version": "11.0", "image": target["image"],
+                       "foundation": "mono-chocolatey"},
+           "modules": [{"type": "chocolatey", "install": {"packages": ["jq"]}}]}
+    manifest = Manifest.from_dict(raw)
+    assert manifest.modules[0]._runtime_artifact() is None
+    assert select(Manifest.from_dict(manifest.to_dict()))["target"] == target
+    with pytest.raises(ManifestError, match="cannot be combined"):
+        select(manifest, force=True)
+    del raw["runtime"]["image"]
+    with pytest.raises(ManifestError, match="requires an exact runtime image or digest"):
+        select(Manifest.from_dict(raw))
+    raw["modules"] = []
+    with pytest.raises(ManifestError, match="requires a Chocolatey module"):
+        Manifest.from_dict(raw)
 
 
 def test_shimgen_is_blocked_before_cache_or_podman_without_approval(tmp_path, monkeypatch):

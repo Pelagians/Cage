@@ -67,8 +67,12 @@ def test_foundation_identity_distinguishes_export_formats():
         native_construction({**target, "sdkCommit": "x"}, "flatpak")
 
 
-def test_native_mono_dry_run_reports_the_exact_format_and_graphics_key(tmp_path, capsys):
+@pytest.mark.parametrize("declarative", [False, True])
+def test_native_mono_dry_run_reports_the_exact_format_and_graphics_key(tmp_path, capsys, declarative):
     raw = desktop_mono_recipe()
+    if declarative:
+        raw["runtime"]["foundation"] = "mono-chocolatey"
+        del raw["modules"][0]["install"]["runtimeArtifact"]
     raw["runtime"]["wineGraphics"] = "wayland"
     raw["permissions"]["requests"] = [{
         "id": "display", "kind": "display", "backend": "wayland", "reason": "Test Wayland", "required": True,
@@ -76,7 +80,7 @@ def test_native_mono_dry_run_reports_the_exact_format_and_graphics_key(tmp_path,
     manifest = tmp_path / "wayland.json"
     manifest.write_text(json.dumps(raw))
     for format in ("flatpak", "appimage"):
-        assert main(["build", str(manifest), "--target", format, "--mono-foundation",
+        assert main(["build", str(manifest), "--target", format, *([] if declarative else ["--mono-foundation"]),
                      "--verified-chocolatey-inputs", "--foundation-offline", "--dry-run"]) == 0
         result = json.loads(capsys.readouterr().out)
         assert result["target"]["graphics"] == "wayland"
@@ -98,6 +102,22 @@ def test_reviewed_lock_change_selects_a_new_key(monkeypatch):
     assert digest_json(before) != digest_json(after)
     with pytest.raises(DesktopError, match="not an approved exact definition"):
         verify_construction({**before, "constructionSha256": digest_json(before)}, target, "flatpak")
+
+
+def test_only_exact_historical_definition_can_verify_an_existing_bundle(monkeypatch):
+    target = desktop_target()
+    old = native_construction(target, "flatpak")
+    old["componentLocks"]["sharedSourceSha256"] = "a" * 64
+    pinned = digest_json(old)
+    monkeypatch.setattr("foundations.desktop_mono.HISTORICAL_CONSTRUCTIONS", {pinned})
+    record = {**old, "constructionSha256": pinned}
+    assert verify_construction(record, target, "flatpak", allow_historical=True) == old
+    for kind, allow in [("flatpak", False), ("appimage", True)]:
+        with pytest.raises(DesktopError, match="not an approved exact definition"):
+            verify_construction(record, target, kind, allow_historical=allow)
+    old["componentLocks"]["sharedSourceSha256"] = "b" * 64
+    with pytest.raises(DesktopError, match="not an approved exact definition"):
+        verify_construction({**old, "constructionSha256": digest_json(old)}, target, "flatpak", allow_historical=True)
 
 
 def test_managed_state_does_not_adopt_a_different_foundation():

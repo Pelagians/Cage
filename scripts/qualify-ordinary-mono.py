@@ -25,6 +25,7 @@ def fixture_paths(source, image):
     for name, filename, packages in choices:
         recipe = yaml.safe_load((source / filename).read_bytes())
         recipe["runtime"]["image"] = image
+        recipe["runtime"]["foundation"] = "mono-chocolatey"
         if packages is None:
             recipe["build"]["network"] = "none"
         else:
@@ -44,10 +45,14 @@ def verify(selection, cache, vendor, output, source):
         manifest = output / f"{name}.json"
         manifest.write_text(json.dumps(recipe, indent=2))
         cage = [sys.executable, "-m", "cage"]
+        planned = json.loads(subprocess.check_output([*cage, "plan", str(manifest)], timeout=60))
+        if planned["foundationConstruction"]["constructionSha256"] != selection["constructionSha256"]:
+            raise ValueError(f"{name}: declarative foundation differs from the selected construction")
+        (output / f"{name}-foundation-plan.json").write_text(json.dumps(planned, indent=2) + "\n")
         with (output / f"{name}-build.log").open("w") as log:
             result = json.loads(subprocess.check_output([
                 *cage, "build", str(manifest), "--output", str(output / "bundles"),
-                "--engine", "podman", "--mono-foundation", "--foundation-offline",
+                "--engine", "podman", "--foundation-offline",
                 "--foundation-cache-dir", str(cache), "--foundation-inputs", str(vendor),
                 "--build-timeout", "900", *(["--verified-chocolatey-inputs"] if public else []),
             ], stderr=log, timeout=1800))
