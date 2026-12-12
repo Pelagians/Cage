@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from runtime.desktop_launch import (inventory_tree, _read_generations, _generation, lifecycle_lock,
                                     digest_json, plan_identity, prepare_generation)
-from application_workflows import WORKFLOWS, share_test_windows
+from application_workflows import WORKFLOWS, claim_proof_state, retire_proof_windows, share_test_windows
 spec = importlib.util.spec_from_file_location('gui', ROOT / 'scripts/test-flatpak-poc.py')
 gui = importlib.util.module_from_spec(spec); spec.loader.exec_module(gui)
 
@@ -428,6 +428,7 @@ def main():
     release_urls={}; server=None; key=None; release_cache=evidence/'trusted-cache';baseline_version=None
     if args.first_launch_only:
         assert not state.exists() and not release_cache.exists(), 'fresh trial must not inherit an installation'
+    state_claim = None if args.first_launch_only else claim_proof_state(state)
     if args.trusted:
         assert not legacy and kind!='container' and args.qualification
         from artifact import releases
@@ -772,7 +773,7 @@ def main():
             (evidence/'result.json').write_text(json.dumps(result,indent=2)+'\n')
         if kind == 'appimage':
             subprocess.run([installed['installed'], '--cage-uninstall'], env=env, check=True)
-        if os.environ.get('CAGE_TEST_DISCARD_PREFIXES') == '1':shutil.rmtree(state)
+        retire_proof_windows(state, state_claim, evidence)
         print(json.dumps({'status': 'passed', 'format': kind, 'sessions': len(sessions)}), flush=True)
     except BaseException:
         subprocess.run(['scrot', str(evidence / 'failure.png')], check=False)

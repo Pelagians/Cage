@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 spec = importlib.util.spec_from_file_location('gui', ROOT / 'scripts/test-flatpak-poc.py')
 gui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gui)
-from application_workflows import share_test_windows
+from application_workflows import claim_proof_state, retire_proof_windows, share_test_windows
 
 
 def sha(path):
@@ -63,7 +63,6 @@ def main():
     flatpak_desktop = None
     if kind == 'appimage':
         env['XDG_DATA_HOME'] = str(evidence / 'data')
-        installed = json.loads(subprocess.check_output([str(baseline), '--cage-install'], env=env, text=True))
         state = evidence / 'data/cage/appimage' / gui.APP
     elif kind == 'flatpak':
         subprocess.run(['flatpak', 'install', '--user', '--noninteractive', '--reinstall', '-y', '--no-related', '--no-deps',
@@ -116,6 +115,9 @@ def main():
         state.parent.mkdir()
     else:
         raise ValueError('unknown adapter')
+    state_claim = claim_proof_state(state)
+    if kind == 'appimage':
+        installed = json.loads(subprocess.check_output([str(baseline), '--cage-install'], env=env, text=True))
     def prefix():
         record = json.loads((state / 'state.json').read_text())
         return state / record['active'] if record.get('schemaVersion') == 'cage.desktop-generations/v1' else state / 'prefix'
@@ -337,8 +339,7 @@ def main():
             result['sourceImageIds'] = image_ids
         (evidence / 'result.json').write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
         print(json.dumps(result, indent=2))
-        if os.environ.get('CAGE_TEST_DISCARD_PREFIXES') == '1':
-            shutil.rmtree(state)  # Only this proof's fresh, private state root.
+        retire_proof_windows(state, state_claim, evidence)
     except BaseException:
         subprocess.run(['scrot', str(evidence / 'failure.png')], check=False)
         windows = subprocess.run(['xdotool','search','--onlyvisible','--name','.*'], capture_output=True, text=True)

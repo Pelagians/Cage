@@ -129,6 +129,12 @@ and after; unrelated writes and delayed deallocation can affect that change.
 
 ## Validation
 
+The opt-in GUI proof cleanup is separate from operator pruning. After a saved
+passing result, the test checks that it still owns its fresh state directory
+and takes the runtime lock. It can retire only the recorded generations'
+Windows trees. It keeps documents, settings, receipts, and `proof-cleanup.log`;
+those retired test generations are not for relaunch or rollback.
+
 `tests/test_storage.py` exercises preview/apply, package integrity, live locks,
 changed bytes with restored timestamps, protected generations/candidates,
 symlink and parent-swap attacks, late unknown files, corrupt records, missing
