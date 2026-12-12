@@ -10,8 +10,8 @@ the new installer path works.
 
 ## Installed use
 
-An ordinary Chocolatey recipe with a supported exact runner and no explicit
-`runtimeArtifact` selects a local construction. `cage plan` and `cage build
+An eligible Wine Stable 11.0 Chocolatey recipe with no explicit
+`runtimeArtifact` selects the reviewed source-XDT construction. `cage plan` and `cage build
 --dry-run` report the construction without contacting registries or executing
 Windows commands. `cage foundations` lists the installed definitions;
 `--include-experimental` also lists Soda Experimental. Exact out-of-catalog runners use the existing

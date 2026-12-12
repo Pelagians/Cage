@@ -100,7 +100,11 @@ def stage_media(
                 }
                 if source_path.is_file():
                     result["sourceSha256"] = sha256_file(source_path)
-                _write_json_no_symlink(prepared / "receipt.json", result)
+                with (prepared / "receipt.json").open("x", encoding="utf-8") as receipt:
+                    json.dump(result, receipt, indent=2, sort_keys=True)
+                    receipt.write("\n")
+                    receipt.flush()
+                    os.fsync(receipt.fileno())
                 prepared.rename(transaction)
             _finish_media_stage(transaction, media_dir, metadata_file)
             return result
@@ -415,21 +419,6 @@ def _assert_supported_entry(path: Path) -> None:
     if stat.S_ISDIR(mode) or stat.S_ISREG(mode):
         return
     raise MediaStageError(f"unsupported media source entry: {path}")
-
-
-def _write_json_no_symlink(path: Path, payload: dict[str, Any]) -> None:
-    if path.is_symlink():
-        raise MediaStageError(f"metadata path may not be a symlink: {path}")
-    tmp = path.with_name(f".{path.name}.tmp")
-    if tmp.exists() or tmp.is_symlink():
-        if tmp.is_symlink():
-            raise MediaStageError(f"metadata temp path may not be a symlink: {tmp}")
-        tmp.unlink()
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    if path.is_symlink():
-        tmp.unlink(missing_ok=True)
-        raise MediaStageError(f"metadata path may not be a symlink: {path}")
-    tmp.replace(path)
 
 
 def _iter_policy_paths(source: Path) -> Iterable[Path]:

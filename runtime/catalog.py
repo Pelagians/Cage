@@ -21,7 +21,8 @@ def execution_error(runtime: dict[str, Any]) -> str | None:
     """Current execution support is separate from stored artifact verification."""
     provider = runtime.get("provider")
     launcher = runtime.get("launcher") or "wine"
-    if launcher != "wine" or (provider is not None and get_provider(provider) is None):
+    if launcher != "wine" or (provider is not None and (
+            not isinstance(provider, str) or get_provider(provider) is None)):
         return f"unsupported Cage execution runtime: provider={provider!r}, launcher={launcher!r}"
     return None
 

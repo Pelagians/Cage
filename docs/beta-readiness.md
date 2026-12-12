@@ -20,6 +20,11 @@ package pairs complete signed install, update, recovery, and rollback. Signed
 V2 fixture qualification below is separate. Repairing broken historical
 workloads and recovering unavailable historical carriers are not release gates.
 
+The freeze changes files in the foundation source lock. New construction keys
+require fresh producer and consumer evidence on the final revision; the
+original #45 keys remain valid for historical verification and are not
+admitted as new build seeds.
+
 | Area | State | Evidence or next gate |
 | --- | --- | --- |
 | Ordered locked dependencies, catalog review, advisory proposal acceptance | Implemented and qualified on exact Stable for cleared fixtures | #43 records input/hash verification, typed operations, interleaving and post-state checks. Local Bottles manifest import is a deliberately limited translator. |

@@ -93,8 +93,8 @@ def register_bundle(
             index.pop("indexPath", None)
             now = datetime.now(timezone.utc).isoformat()
             entry["registeredAt"] = now
-            index["artifacts"].setdefault(str(name), {})[str(version)] = entry
-            index["latest"][str(name)] = str(version)
+            index.setdefault("artifacts", {}).setdefault(str(name), {})[str(version)] = entry
+            index.setdefault("latest", {})[str(name)] = str(version)
             index["updatedAt"] = now
             _write_json(path, index)
     except (OSError, StorageError) as exc:

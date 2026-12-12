@@ -94,6 +94,11 @@ HISTORICAL_CONSTRUCTIONS = frozenset({
     "12d9356d0488df34b77d384cfb2cd16536af25c46809d6cafa01bc53a13afdb7",
     "d6723f891cf809f666c61052bc5ca6a3bdbbdae389ceaeb7b2b6227f76baeadd",
     "049503a064c1cb0eb740b02047b6a75d1c5a52d0345b15c0d215e8efc5fc7ade",
+    # 35ccf43: source-XDT X11 Flatpak/AppImage, then Wayland Flatpak/AppImage.
+    "bdda8eb08fb12c7616ed2ee1c1bf7bbe1a1888ab08757bd6c25af6f47eeff10d",
+    "bc1236cc81afe2e0175b3a3bcbcd04a39c50a3310c997046cfdef22ccad5bd63",
+    "1e51f58dc33bb0677c80058c4f5b540bc08c2e649f15758fe6e1e4c18d25b477",
+    "e4380596060f01660af247831171cf6b89d61d70b45bf2078cb6391029d4091f",
 })
 
 
