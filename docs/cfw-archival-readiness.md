@@ -76,10 +76,13 @@ producer, cold/warm consumer and restart receipts are required for each new
 key. Published native v2 definitions from #39 and #43 remain verifiable by
 their exact historical digests; they cannot seed a new construction.
 
-Qualify the currently available reviewed carriers for the beta default.
-Unavailable historical carrier recovery is a separate preservation task;
-it is not a beta-default gate. Historical bindings retain their exact
-digests and fail closed when the original bytes are unavailable.
+Qualify the exact promoted Stable OCI carrier selected by the beta default
+and the native desktop targets included in that transition. Other
+available carriers remain explicit opt-ins; they require their own receipts
+before a later promotion, independently of the Stable cutover.
+Unavailable historical carrier recovery is separate. Historical bindings
+retain their exact digests and fail closed when the original bytes are
+unavailable.
 
 The maintained open Mono producer uses the
 [pinned source-XDT closure](licensing/source-xdt-qualification.md) on OCI

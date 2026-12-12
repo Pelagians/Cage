@@ -123,6 +123,25 @@ to test rollback. `nativeFoundationUpdateFrom` is for a reviewed
 same-construction version pair; it does not authorize an in-place
 historical-to-source-XDT prefix update.
 
+#### Temporary local KVM option
+
+An existing KVM-capable QEMU can run the same harness in a disposable
+Ubuntu guest without a hosted CI plan or an installed virtualization
+service. Verify hardware acceleration before provisioning; do not
+substitute software emulation when validating the host path. Budget
+4 vCPUs, 8–12 GiB guest RAM and a 48 GiB sparse guest disk for serial
+format runs, plus private host space for the boot image, exact archives,
+read-only transfer media and recovery copies. Use a signed and
+checksum-verified Ubuntu 24.04 image.
+
+Prepare the guest tools and pinned runtime before presenting the workload
+archives. Give QEMU access only to the private scratch directory and
+KVM; attach the verified inputs read-only and keep host directories out
+of the guest. Run as a non-root guest user with the same AppArmor,
+namespace and display checks. Use fresh homes and Flatpak stores for
+each case; retain approved compact receipts and remove the disposable
+guest after the run. This path does not use `--allow-private-ci`.
+
 Install Ubuntu security updates and host tools: `apparmor-utils`,
 `bubblewrap`, `flatpak`, `ostree`, `libseccomp2`, `squashfs-tools`, `7zip`,
 `xauth`, and `python3-venv`. Check the actual `unsquashfs -version` is
