@@ -1,12 +1,14 @@
 # Legacy installer debugging backlog
 
-Status: proposed
+Status: historical backlog; see [beta readiness](beta-readiness.md) for supported paths.
 Date: 2026-07-01
 Source evidence: private BYO legacy-installer probes recorded outside public Cage
 
 ## Context
 
-Deprecated thread: ADRs 0018–0023 preserve the manual reconstruction, wrapper, and direct-fork experiments. [ADR 0024](decisions/0024-cfw-prepared-runtime-provider.md) is current: CFW publishes the behaviorally proven prepared runtime, while Cage verifies and consumes it without rebuilding compatibility internals.
+ADRs 0018–0023 preserve the manual reconstruction, wrapper, and direct-fork
+experiments. [ADR 0024](decisions/0024-cfw-prepared-runtime-provider.md)
+preserves the historical prepared-runtime verification contract.
 
 Hard business installers need more than a generic `wine setup.exe` path. A private BYO Office 2010 probe in a customer/private repository exposed generic Cage platform gaps around media staging, prepared-prefix reuse, visible installer debugging, and failure summarization. This document turns those lessons into public Cage development slices without adding proprietary recipes, payloads, activation flows, or customer-specific logic to Cage.
 
@@ -33,7 +35,7 @@ Goal: make BYO ISO/archive/file media setup reproducible and safe before Wine ex
 
 Implemented CLI:
 
-```bash
+```text
 cage media stage <source> --name <id> --workspace <dir>
 cage sources audit <recipe> --workspace <dir>
 ```
@@ -80,12 +82,14 @@ Goal: make slow dependency/prefix prep reusable without manual path hunting.
 
 Implemented CLI:
 
-```bash
+```text
 cage debug checkpoint inspect <path>
 cage debug checkpoint resume <path> --output <dir> [--name <id>]
-cage compat test <recipe> --mode build --stop-before install-apps
 cage compat test <recipe> --mode build --resume-from-bundle <bundle-or-output-parent>
 ```
+
+The old `--stop-before install-apps` option now reports an unsupported
+build-phase boundary.
 
 Touched files:
 
@@ -142,7 +146,7 @@ Goal: turn large Wine/Windows installer logs into a concise, redacted failure re
 
 Implemented CLI:
 
-```bash
+```text
 cage failure analyze <bundle-or-log-path>
 ```
 
@@ -167,7 +171,7 @@ Goal: make hard compatibility research systematic instead of one-off shell retri
 
 Candidate CLI:
 
-```bash
+```text
 cage compat matrix <recipe> \
   --runner pol-8.2,pol-4.3,pol-3.0.3 \
   --windows-version win7,win10 \
