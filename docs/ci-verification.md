@@ -26,8 +26,10 @@ Default-branch pushes repeat source checks on the integrated revision; public
 runtime workloads are selected on PRs and run comprehensively on schedule or
 dispatch. Plain carrier validation/publication on `main` remains independently
 triggered. No verification workflow grants qualification to a different
-revision or OCI digest. For a release candidate, run comprehensive qualification
-on its exact ref and evaluate the existing evidence contracts.
+revision or OCI digest. For a release candidate, dispatch comprehensive
+qualification against its exact branch and check that the run's `headSha`
+is the candidate SHA. PR checks are a separate integration result. Evaluate
+the existing evidence contracts for each selected lane.
 
 ## Dependency map
 

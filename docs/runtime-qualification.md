@@ -114,12 +114,12 @@ codes, and clean build and launch completion. The Mono fixture runs on a
 fresh offline prefix with Gecko suppressed. It relies on normal Wineboot
 addon behavior and executes a compiled .NET Framework probe under Mono.
 
-Wine Development's CFW job executes CFW's separately pinned, producer-owned
-build against the exact OCI manifest. Cage verifies the prepared foundation
-manifest, archive and evidence; records PowerShell, both Synchro architectures
-and Chocolatey separately; and adopts the foundation to run the existing
-public 7-Zip archive workload. Its CFW result cannot veto a plain runtime
-release. Soda's CFW target is unsupported by the current CFW producer.
+The earlier Wine Development job ran the separately pinned CFW producer
+against the exact OCI manifest. It verified the prepared foundation, recorded
+PowerShell, both Synchro architectures and Chocolatey separately, and ran the
+public 7-Zip workload. Plain carrier promotion is independent of this
+historical result. See [standalone CFW archival assessment](cfw-archival-readiness.md)
+for remaining consumers.
 
 ## Reports and publication
 

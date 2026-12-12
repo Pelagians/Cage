@@ -1,10 +1,10 @@
 # Wine Mono foundation: release-candidate evidence
 
-**Local qualification: PASS on five exact runner identities.** This is an
-opt-in RC for [Cage #32](https://github.com/Pelagians/Cage/pull/32).
-Hosted foundation qualification is unrun. Distribution of prepared
-foundations and exported app bundles remains uncleared; production promotion
-is not authorized.
+**Local qualification: PASS on five exact runner identities.** This is the
+historical opt-in RC for [Cage #32](https://github.com/Pelagians/Cage/pull/32).
+Hosted qualification was not run for that RC. See
+[beta readiness](beta-readiness.md) for the active construction, qualification,
+and distribution boundaries.
 
 ## Why this was built
 

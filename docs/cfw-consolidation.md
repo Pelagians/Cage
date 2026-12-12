@@ -11,15 +11,11 @@ the new installer path works.
 ## Installed use
 
 An eligible Wine Stable 11.0 Chocolatey recipe with no explicit
-`runtimeArtifact` selects the reviewed source-XDT construction. `cage plan` and `cage build
---dry-run` report the construction without contacting registries or executing
-Windows commands. `cage foundations` lists the installed definitions;
-`--include-experimental` also lists Soda Experimental. Exact out-of-catalog runners use the existing
-`runtime.channel`, `runtime.version`, and `runtime.image` fields. A reviewed
-Staging catalog definition can supply the immutable image when no digest was
-specified. Eligible Wine Stable 11.0 Chocolatey recipes select the reviewed
-source-XDT Mono construction by default; see the
+`runtimeArtifact` selects the reviewed source-XDT Mono construction under the
 [beta selection rules](cfw-archival-readiness.md#beta-foundation-selection).
+`cage plan` and `cage build --dry-run` report the construction without executing
+Windows commands. `cage foundations --mono-foundation` lists Mono definitions;
+`--include-experimental` also lists Soda Experimental.
 Explicit historical pins remain valid, and `--local-foundation` selects the
 separate authorized native Framework candidate.
 
@@ -161,7 +157,7 @@ checks the archive hash and platform/config identity using installed Cage
 before loading it, then checks the exact manifest in the empty proof store.
 The archive transport does not change the construction key.
 
-The `Qualify Cage-owned CFW foundations` workflow can run the same harness
+The `Qualify authorized native Framework foundations` workflow can run the same harness
 on a protected, dedicated rootless Podman worker. Restrict the
 `cage-cfw-authorized` runner group to this workflow on Cage `main`, and
 configure an environment limited to
@@ -176,14 +172,7 @@ those exact carriers are unavailable in the registry. The worker needs
 space in its temporary filesystem for the carrier and both application builds.
 The worker remains disabled without those administrative prerequisites.
 
-The public cross-repository native producer jobs were removed by
-[Cage #33](https://github.com/Pelagians/Cage/pull/33). This does not
-authorize native use, change the Wine 11.0 default, or retire historical
-compatibility paths. Default changes require separate approval.
-After verified migration, the CFW repository can say:
-
-> Compatibility foundation development has moved to Pelagians/Cage. This
-> repository retains historical source, releases and qualification references
-> for existing Cage bindings. Open new foundation work in Cage.
-
-Do not post that notice as current status before the migration gates pass.
+[Cage #33](https://github.com/Pelagians/Cage/pull/33) removed the public
+cross-repository native producer jobs. The
+[archival assessment](cfw-archival-readiness.md) records the remaining
+consumers and maintenance decisions.

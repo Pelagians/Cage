@@ -1,6 +1,10 @@
 # Ordered application modules
 
-Cage executes `modules` in declaration order. Prefix foundation selection, one Wine prefix initialization or qualified CFW adoption, launch configuration, Linux state capture, and artifact sealing are explicit lifecycle operations outside that list. `build/build-plan.json` is the executable operation list: `build/run.sh`, the execution graph, operation provenance, and step evidence refer to its ordered IDs. A failed build records its operation ID in `logs/failed-operation`.
+Cage executes `modules` in declaration order. Foundation selection, prefix
+initialization or adoption, launch configuration, Linux state capture and
+artifact sealing are separate lifecycle operations. `build/build-plan.json`
+defines the ordered IDs used by the build script, graph and evidence. A
+failed build records its operation ID in `logs/failed-operation`.
 
 ## Inputs and paths
 
@@ -14,7 +18,13 @@ Cage executes `modules` in declaration order. Prefix foundation selection, one W
 
 Workspace file inputs are audited; SHA-256 is checked when declared. `install`, `files`, registry file imports, script files, ISO, extraction, and DLL deployment use the same source verification pass. A media drive input is bound to the preceding named mount operation. Sources should be immutable and include a SHA-256 when available.
 
-`install` accepts `source`, optional `installer: exe|msi`, `args` (list), `workingDirectory`, `environment`, `timeout` (seconds), `expectedExitCodes` (shell exit codes 0–255), and `sha256`. Only `.exe` and `.msi` infer an installer. MSI defaults to `/qn /norestart` if `args` is omitted; EXE has no invented silent flags. `exe`, `msi`, and `silentArgs` are removed from the public schema. Chocolatey remains a separate package manager module, with `packages: [name]`; old `install.packages` is accepted for existing v0 recipes. Its verified CFW foundation runs once before modules; each package action runs at its declared position. The final package evidence covers all requested packages, and each operation keeps its own evidence file.
+`install` accepts `source`, optional `installer: exe|msi`, `args` (list),
+`workingDirectory`, `environment`, `timeout` (seconds), `expectedExitCodes`
+and `sha256`. Only `.exe` and `.msi` infer an installer. MSI defaults to
+`/qn /norestart` when `args` is omitted; EXE has no default silent flags.
+Chocolatey uses a separate module. Cage adopts its verified foundation once
+and runs each package action at its declared position, with both per-action
+and combined evidence. See [Chocolatey configuration](mono-chocolatey.md).
 
 `script` accepts exactly one of `run` or `file`, plus `shell: /bin/bash|/bin/sh`, `workingDirectory`, string `environment`, positive `timeout`, `user: root`, and nonempty `outputs`. It is an explicitly unsafe escape hatch. `outputs` must name absolute application-owned Linux paths, such as `/etc/vendor-app` or `/opt/vendor-app`. Shell commands run as root during the ordered build; Wine and application operations continue to run as the `abc` application user. The selected runtime image must advertise `root-build-operations=v1`, so older images fail before execution. That capability is part of a newly built runtime identity and needs its normal qualification; the pinned CFW producer image is not modified. At the end, Cage copies the *resulting files* into a deterministic `linux-state.tar` with file modes and owners, checks its contents, and seals its hash against the immutable base image digest. It does not rerun scripts at export. Undeclared container filesystem changes are discarded; protected Shell/runtime locations, including `/init`, `/usr`, and Cage's lifecycle paths, cannot be declared as outputs. A recipe requiring changes to those components needs a separately qualified derived runtime. CFW recipes continue to reject arbitrary script, registry, extraction, and DLL mutations of the prepared foundation.
 

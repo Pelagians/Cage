@@ -1,4 +1,7 @@
-# Mono production qualification readiness
+# Mono production qualification snapshot
+
+Historical readiness assessment. See [beta readiness](beta-readiness.md)
+for current selection and release gates.
 
 Baseline: Cage `23231de` includes #37 and the #38 distribution-readiness record, native
 x86_64 Wayland integration and the #36 ARM desktop follow-through. CFW

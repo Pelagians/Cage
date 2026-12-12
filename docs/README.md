@@ -52,6 +52,7 @@ Architecture Decision Records (ADRs) in chronological order:
 22. [Deterministic Chocolatey-for-Wine fork](decisions/0022-deterministic-chocolatey-fork.md) — superseded
 23. [Synchro PowerShell layer](decisions/0023-synchro-powershell-layer.md) — superseded
 24. [CFW Prepared Runtime Provider](decisions/0024-cfw-prepared-runtime-provider.md) — historical verification contract
+25. [Selkies Wayland application sessions](decisions/0025-selkies-wayland-runtime.md)
 
 ## Roadmaps
 
@@ -62,5 +63,3 @@ Architecture Decision Records (ADRs) in chronological order:
 ## Nereus Integration
 
 - [Nereus Boundary](nereus-boundary.md) - How Cage fits into Nereus ecosystem
-
-- [ADR 0025: Selkies Wayland application sessions](decisions/0025-selkies-wayland-runtime.md)

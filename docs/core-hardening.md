@@ -59,9 +59,11 @@ Universal Wine container builds verify that the X11 client can connect before
 starting Wine. The legacy-carrier fallback finds the container-private socket;
 it does not forward a host display. The present compositor contract belongs to
 Pelagian Shell. Cage's build probe is a consumer-side compatibility path for
-already shipped images. CFW builds collapse identical proxy aliases and fail on
-conflicts without including values in diagnostics. CFW still supplies and owns
-the verified foundation described in [ADR 0024](decisions/0024-cfw-prepared-runtime-provider.md).
+already shipped images. The historical prepared-runtime contract collapses
+identical proxy aliases and refuses conflicts without logging their values.
+[ADR 0024](decisions/0024-cfw-prepared-runtime-provider.md) records that
+verification boundary; [beta readiness](beta-readiness.md) describes current
+foundation selection.
 
 Before sealing a Wine prefix, the builder waits up to 60 seconds for its owned
 wineserver, then checks that `system.reg`, `user.reg` and `userdef.reg` agree on
@@ -148,7 +150,10 @@ The existing Cage Wine boot policy still suppresses interactive Mono and Gecko
 bootstrap. The staged archive is qualified independently of unsuppressed
 fresh-prefix or managed application execution.
 
-## Four development milestones
+## Historical development milestones
+
+These were the milestones at the core-hardening baseline. The current scope
+and deferred work are listed in [beta readiness](beta-readiness.md).
 
 | Milestone | Qualification boundary | Remaining work and owner |
 | --- | --- | --- |
