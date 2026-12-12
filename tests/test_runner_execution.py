@@ -1,4 +1,4 @@
-"""Tests for Phase 6G cached runner execution wiring."""
+"""Tests for cached runner execution wiring."""
 from __future__ import annotations
 
 import io
@@ -25,12 +25,13 @@ RUNNER_MANIFEST = {
 }
 
 
-def _cfw_runtime():
+def _foundation_runtime():
     return {
-        "id": "cfw-runtime-test",
-        "url": "https://example.invalid/cfw-runtime-prefix.tar.gz",
+        "id": "foundation-test",
+        "url": "https://example.invalid/foundation-prefix.tar.gz",
         "evidenceUrl": "https://example.invalid/runtime.json",
-        "manifestUrl": "https://example.invalid/cfw-runtime-manifest.json",
+        "schemaVersion": "cage.foundation-profile/v1",
+        "manifestUrl": "https://example.invalid/foundation-manifest.json",
         "manifestSha256": "a" * 64,
         "wineImage": "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64,
         "wineVersions": ["wine-11.0"], "environment": {"WINEDLLOVERRIDES": ""},
@@ -47,7 +48,7 @@ class RunnerExecutionBuildTests(unittest.TestCase):
         self.assertIn('export WINE="$CAGE_RUNNER_BIN/wine"', script)
         self.assertIn('export CAGE_RUNNER_BIN=', script)
 
-    def test_cfw_runtime_rejects_separate_cached_runner(self):
+    def test_foundation_runtime_rejects_separate_cached_runner(self):
         manifest_data = {
             **RUNNER_MANIFEST,
             "runtime": {**RUNNER_MANIFEST["runtime"], "version": "11.0"},
@@ -56,10 +57,11 @@ class RunnerExecutionBuildTests(unittest.TestCase):
                 "install": {
                     "packages": [],
                     "runtimeArtifact": {
-                        "id": "cfw-runtime-test",
-                        "url": "https://example.invalid/cfw-runtime-prefix.tar.gz",
+                        "id": "foundation-test",
+                        "url": "https://example.invalid/foundation-prefix.tar.gz",
                         "evidenceUrl": "https://example.invalid/runtime.json",
-                        "manifestUrl": "https://example.invalid/cfw-runtime-manifest.json",
+                        "schemaVersion": "cage.foundation-profile/v1",
+                        "manifestUrl": "https://example.invalid/foundation-manifest.json",
                         "manifestSha256": "a" * 64,
                         "wineImage": "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64,
                         "wineVersions": ["wine-11.0"], "environment": {"WINEDLLOVERRIDES": ""},
@@ -71,20 +73,20 @@ class RunnerExecutionBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "cannot use runtime.runner"):
             Manifest.from_dict(manifest_data)
 
-    def test_cfw_runtime_rejects_cage_compatibility_mutation(self):
+    def test_foundation_runtime_rejects_cage_compatibility_mutation(self):
         manifest_data = {
             **RUNNER_MANIFEST,
             "runtime": {"provider": "wine", "version": "11.0"},
             "compatibility": {"windowsVersion": "win7"},
             "modules": [{
                 "type": "chocolatey",
-                "install": {"packages": [], "runtimeArtifact": _cfw_runtime()},
+                "install": {"packages": [], "runtimeArtifact": _foundation_runtime()},
             }],
         }
         with self.assertRaisesRegex(Exception, "cannot declare Cage compatibility policy"):
             Manifest.from_dict(manifest_data)
 
-    def test_cfw_runtime_rejects_compatibility_mutating_modules(self):
+    def test_foundation_runtime_rejects_compatibility_mutating_modules(self):
         for module in (
             {"type": "winetricks", "verbs": ["corefonts"]},
             {"type": "script", "run": "winecfg -v win7", "outputs": ["/etc/vendor"]},
@@ -94,7 +96,7 @@ class RunnerExecutionBuildTests(unittest.TestCase):
                 "runtime": {"provider": "wine", "version": "11.0"},
                 "modules": [
                     {"type": "chocolatey", "install": {
-                        "packages": [], "runtimeArtifact": _cfw_runtime(),
+                        "packages": [], "runtimeArtifact": _foundation_runtime(),
                     }},
                     module,
                 ],
@@ -104,7 +106,7 @@ class RunnerExecutionBuildTests(unittest.TestCase):
             ):
                 Manifest.from_dict(manifest_data)
 
-    def test_cfw_runtime_rejects_mutable_or_mismatched_container_image(self):
+    def test_foundation_runtime_rejects_mutable_or_mismatched_container_image(self):
         pinned_image = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
         manifest_data = {
             **RUNNER_MANIFEST,
@@ -114,10 +116,11 @@ class RunnerExecutionBuildTests(unittest.TestCase):
                 "install": {
                     "packages": [],
                     "runtimeArtifact": {
-                        "id": "cfw-runtime-test",
-                        "url": "https://example.invalid/cfw-runtime-prefix.tar.gz",
+                        "id": "foundation-test",
+                        "url": "https://example.invalid/foundation-prefix.tar.gz",
                         "evidenceUrl": "https://example.invalid/runtime.json",
-                        "manifestUrl": "https://example.invalid/cfw-runtime-manifest.json",
+                        "schemaVersion": "cage.foundation-profile/v1",
+                        "manifestUrl": "https://example.invalid/foundation-manifest.json",
                         "manifestSha256": "a" * 64,
                         "wineImage": pinned_image,
                         "wineVersions": ["wine-11.0"], "environment": {"WINEDLLOVERRIDES": ""},
@@ -139,13 +142,13 @@ class RunnerExecutionBuildTests(unittest.TestCase):
                     workspace=tmp,
                 )
 
-    def test_cfw_build_container_receives_producer_declared_environment(self):
+    def test_foundation_build_container_receives_producer_declared_environment(self):
         manifest_data = {
             **RUNNER_MANIFEST,
             "runtime": {"provider": "wine", "version": "11.0"},
             "modules": [{
                 "type": "chocolatey",
-                "install": {"packages": [], "runtimeArtifact": _cfw_runtime()},
+                "install": {"packages": [], "runtimeArtifact": _foundation_runtime()},
             }],
         }
         manifest = Manifest.from_dict(manifest_data)

@@ -12,7 +12,7 @@ def construction_index(*, include_experimental: bool = False) -> dict:
         if include_experimental or definition["target"]["family"] != "soda-experimental"
     ]
     return {
-        "schemaVersion": "cage.cfw-construction-index/v1",
+        "schemaVersion": "cage.framework-construction-index/v1",
         "foundations": [{
             **entry,
             "carrierArchiveSha256": runner_records[entry["target"]["family"]].get("carrierArchiveSha256"),

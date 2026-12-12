@@ -1,4 +1,4 @@
-"""Executable security tests for CFW runtime verification and extraction."""
+"""Executable security tests for foundation runtime verification and extraction."""
 from __future__ import annotations
 
 import hashlib
@@ -27,9 +27,10 @@ def _helper():
 
 def _records():
     profile = {
-        "id": "cfw-runtime-test",
+        "id": "foundation-test",
         "url": "file:///runtime.tar.gz",
         "evidenceUrl": "file:///runtime.json",
+        "schemaVersion": "cage.foundation-profile/v1",
         "manifestUrl": "file:///manifest.json",
         "manifestSha256": "a" * 64,
         "wineImage": IMAGE,
@@ -43,8 +44,8 @@ def _records():
         "wine": {"image": IMAGE, "version": "wine-11.0", "architecture": "win64"},
     }
     manifest = {
-        "schemaVersion": "cfw.prepared-runtime-manifest/v1",
-        "contract": "cfw.compatibility-contract/v3",
+        "schemaVersion": "cage.detached-foundation-manifest/v1",
+        "contract": "cage.foundation-contract/v1",
         "status": "passed",
         "runtimeId": profile["id"],
         "archive": {"filename": "runtime.tar.gz", "sha256": "f" * 64, "bytes": 1},
@@ -65,9 +66,9 @@ def _records():
         **bound,
     }
     evidence = {
-        "schemaVersion": "cfw.runtime-build/v2",
-        "contract": "cfw.compatibility-contract/v3",
-        "provider": "cfw-chocolatey-runtime",
+        "schemaVersion": "cage.detached-foundation-evidence/v1",
+        "contract": "cage.foundation-contract/v1",
+        "provider": "cage.framework-foundation",
         "status": "passed",
         "runtimeId": profile["id"],
         "checks": {name: True for name in (
@@ -79,26 +80,32 @@ def _records():
     return profile, manifest, evidence
 
 
-class CfwRuntimeArtifactTests(unittest.TestCase):
+class FoundationArtifactTests(unittest.TestCase):
+    def test_unversioned_profile_is_not_admitted(self):
+        profile, _, _ = _records()
+        del profile["schemaVersion"]
+        with self.assertRaisesRegex(ValueError, "unsupported foundation profile schema"):
+            _helper()["validate_profile"](profile)
+
     def test_runner_foundation_cannot_be_rebound_to_another_soda_image_or_channel(self):
         profile, manifest, evidence = _records()
         session = "cage.selkies-wayland/v1"
         target = {
-            "schemaVersion": "cfw.runner-target/v1", "family": "soda", "version": "11.0-10",
+            "schemaVersion": "cage.foundation-runner-target/v1", "family": "soda", "version": "11.0-10",
             "wineVersion": "11.0", "image": IMAGE, "configId": "sha256:" + "5" * 64,
             "sourceRevision": "a" * 40, "candidateId": "7" * 64, "platform": "linux/amd64",
             "windowsArchitectures": ["pe32", "amd64"], "prefixArchitecture": "win64",
             "loaderMode": "split-unix", "profile": "bottles", "sessionContract": session,
         }
         binding = {
-            "schemaVersion": "cfw.runner-binding/v1", "target": target,
-            "cfwRevision": manifest["sourceRevision"], "dependencyLockSha256": manifest["runtimeInputsSha256"],
+            "schemaVersion": "cage.foundation-runner-binding/v1", "target": target,
+            "producerRevision": manifest["sourceRevision"], "dependencyLockSha256": manifest["runtimeInputsSha256"],
             "observed": {"wineVersion": "wine-11.0", "platform": "linux/amd64", "loaderMode": "split-unix"},
         }
         digest = hashlib.sha256((json.dumps(binding, indent=2, sort_keys=True) + "\n").encode()).hexdigest()
         profile.update(runnerTarget=target, runnerBindingSha256=digest, sessionContract=session)
-        for record, schema in ((manifest, "cfw.prepared-runtime-manifest/v2"), (evidence, "cfw.runtime-build/v3")):
-            record.update(schemaVersion=schema, contract="cfw.compatibility-contract/v4",
+        for record, schema in ((manifest, "cage.foundation-manifest/v1"), (evidence, "cage.foundation-evidence/v1")):
+            record.update(schemaVersion=schema, contract="cage.framework-contract/v1",
                           runnerBinding=binding, runnerBindingSha256=digest, sessionContract=session)
         verify = _helper()["validate_records"]
         verify(profile, manifest, evidence, "wine-11.0", IMAGE)
@@ -131,7 +138,7 @@ class CfwRuntimeArtifactTests(unittest.TestCase):
         image = "ghcr.io/pelagians/cage-wine-staging@sha256:" + "d" * 64
         session = "cage.selkies-wayland/v1"
         target = {
-            "schemaVersion": "cfw.runner-target/v1", "family": "wine-staging", "version": "11.10",
+            "schemaVersion": "cage.foundation-runner-target/v1", "family": "wine-staging", "version": "11.10",
             "wineVersion": "11.10", "image": image, "configId": "sha256:" + "5" * 64,
             "sourceRevision": None, "candidateId": None, "platform": "linux/amd64",
             "windowsArchitectures": ["pe32", "amd64"], "prefixArchitecture": "win64",
@@ -178,14 +185,6 @@ class CfwRuntimeArtifactTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 verify(profile, manifest, evidence, "wine-11.0", IMAGE)
 
-    def test_prepared_prefix_uses_the_actual_runtime_image(self):
-        select = _helper()["_producer_image_identity"]
-        environment = {
-            "CAGE_RUNTIME_IMAGE": "cage-wine-cfw-candidate:test",
-            "CAGE_CFW_PRODUCER_IMAGE": IMAGE,
-        }
-        self.assertEqual(select(environment), environment["CAGE_RUNTIME_IMAGE"])
-
     def test_verification_rejects_missing_evidence_schema(self):
         verify = _helper()["validate_records"]
         profile, manifest, evidence = _records()
@@ -221,7 +220,7 @@ class CfwRuntimeArtifactTests(unittest.TestCase):
             root = Path(temporary)
             archive = root / "runtime.tar.gz"
             with tarfile.open(archive, "w:gz") as tar:
-                member = tarfile.TarInfo(".cfw/runtime.json.part")
+                member = tarfile.TarInfo(".cage-foundation/foundation-evidence.json.part")
                 member.type = tarfile.SYMTYPE
                 member.linkname = "../drive_c/ProgramData/chocolatey/choco.exe"
                 tar.addfile(member)
@@ -392,6 +391,7 @@ class CfwRuntimeArtifactTests(unittest.TestCase):
             profile.update({
                 "url": str(archive),
                 "evidenceUrl": str(evidence_path),
+                "schemaVersion": "cage.foundation-profile/v1",
                 "manifestUrl": str(manifest_path),
                 "manifestSha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
             })
@@ -430,7 +430,7 @@ class CfwRuntimeArtifactTests(unittest.TestCase):
 
             self.assertEqual((prefix / next(iter(payloads))).read_bytes(), b"choco")
             self.assertTrue((prefix / ".cage-prefix-seeded").is_file())
-            self.assertTrue((root / "bundle/metadata/cfw-runtime-manifest.json").is_file())
+            self.assertTrue((root / "bundle/metadata/foundation-manifest.json").is_file())
 
 
 if __name__ == "__main__":

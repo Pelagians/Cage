@@ -80,49 +80,10 @@ def native_construction(target, format):
     return definition
 
 
-# Exact native v2 definitions from the merged producer and ordered/GPL
-# transition. These verify existing bundles; cache admission still computes
-# the current definition and requires a fresh receipt after a change.
-HISTORICAL_CONSTRUCTIONS = frozenset({
-    # c617b61: X11 Flatpak/AppImage, then Wayland Flatpak/AppImage.
-    "27495b34001195ac25a594e3a389e8389ceea5650192008b4cd692347050cda5",
-    "415278e913d7fe6fc158bd39bd9cc15e3c016c49386eb2bb3445a9cf889cc12e",
-    "c1c1e86eb67993a824e3d5f59aef73df979bf7158924ccf329672c0ba078820b",
-    "6ab6bf1d68d93a3cd9c4d30ca1f82b8cf176074879f1ef15bd10aa892a737b0c",
-    # 5826dd7: same format and graphics order.
-    "9027b10f7e576837d5d289ac5f4f39de18489036a78698d732fec2d38329e8e6",
-    "12d9356d0488df34b77d384cfb2cd16536af25c46809d6cafa01bc53a13afdb7",
-    "d6723f891cf809f666c61052bc5ca6a3bdbbdae389ceaeb7b2b6227f76baeadd",
-    "049503a064c1cb0eb740b02047b6a75d1c5a52d0345b15c0d215e8efc5fc7ade",
-    # 35ccf43: source-XDT X11 Flatpak/AppImage, then Wayland Flatpak/AppImage.
-    "bdda8eb08fb12c7616ed2ee1c1bf7bbe1a1888ab08757bd6c25af6f47eeff10d",
-    "bc1236cc81afe2e0175b3a3bcbcd04a39c50a3310c997046cfdef22ccad5bd63",
-    "1e51f58dc33bb0677c80058c4f5b540bc08c2e649f15758fe6e1e4c18d25b477",
-    "e4380596060f01660af247831171cf6b89d61d70b45bf2078cb6391029d4091f",
-    # Pre-simplification beta receipts: X11 Flatpak/AppImage, then Wayland.
-    "044cc868aa07d47e33415f2673c9c854b85eeecde7bbbbf686dd6e02f52d0280",
-    "b8ccc68b84123e6928b2abf632e423c44ba724ff4c8fd2e8a27d4245183ce246",
-    "5e76dc9010cb9206e7d8ff3624b2b59b803c1aae7bf64c76612dd2e597fb9a27",
-    "4b1e5356f9354c3df8f98766d1fc8e65bad3204057ae9febd81aea53414fa98a",
-    # 6abb426: exact Wayland Flatpak and AppImage definitions.
-    "6de15b3a0baa1744b20998c46e0d8edc79fedbf92eefad89c7b45f9bee1de5f0",
-    "b9f31c1e0dfc05021f360d3931bb1d5f1c5987c22b3eaca7e5f3597d61e86d9e",
-    # 6708514: exact Wayland Flatpak and AppImage definitions.
-    "cb8216089c42ba20b5bd191cd4fe6d960abf0fe0a53651a9d8dbc900a6915937",
-    "16a9faebc04e76db5a1b2958fc2540547af5573c4c6ffaee84246aef0751b6dc",
-})
-
-
-def verify_construction(record, target, format, *, allow_historical=False):
+def verify_construction(record, target, format):
     expected = native_construction(target, format)
     if record == {**expected, "constructionSha256": digest_json(expected)}:
         return expected
-    if allow_historical:
-        definition = {name: value for name, value in record.items() if name != "constructionSha256"}
-        digest_value = digest_json(definition)
-        if (digest_value in HISTORICAL_CONSTRUCTIONS and record.get("constructionSha256") == digest_value
-                and definition.get("target") == target and definition.get("format") == format):
-            return definition
     raise DesktopError("native Mono construction is not an approved exact definition")
 
 

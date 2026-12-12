@@ -3,15 +3,16 @@ import json
 
 import pytest
 
+from tests.bundle_fixtures import synthetic_foundation_profile
+
 from artifact.bundle import create_bundle
 from artifact.inspection import verify_bundle
 from core.manifest import Manifest, ManifestError
-from core.chocolatey import load_asset
 from runtime.providers import resolve_manifest_runtime, resolve_runtime
 from runtime.release_candidate import LOCK_SCHEMA, capture_release_metadata, identity, select, write_json
 from runtime.release_discovery import SCHEMA as DISCOVERY
 from runtime.release_publish import compare, gate, promote, version_key
-from runtime.release_report import CFW, REQUIRED, SCHEMA, markdown
+from runtime.release_report import REQUIRED, SCHEMA, markdown
 
 
 IMAGE = "ghcr.io/pelagians/cage-wine@sha256:" + "f" * 64
@@ -55,11 +56,9 @@ def test_existing_catalog_alias_does_not_follow_qualified_channels():
 
 def test_compatibility_markdown_does_not_imply_untested_capabilities_passed():
     report = {"source": {"family": "soda", "version": "11.0-10"}, "capabilities": {
-        "cfw": {"status": "UNSUPPORTED", "owner": "CFW", "detail": "No provider target"},
         "graphicsInteraction": {"status": "NOT TESTED", "owner": "Cage | Shell", "detail": "No observation"},
     }}
     rendered = markdown(report)
-    assert "| cfw | UNSUPPORTED | CFW |" in rendered
     assert r"| graphicsInteraction | NOT TESTED | Cage \| Shell |" in rendered
 
 
@@ -82,7 +81,7 @@ def test_bottles_metadata_lookup_uses_the_selected_release_endpoint(tmp_path, mo
         capture_release_metadata(tmp_path / "discovery.json", "soda-experimental", REVISION, output)
 
 
-def test_development_cfw_requires_the_same_exact_wine_version_and_image(tmp_path):
+def test_development_foundation_requires_the_same_exact_wine_version_and_image(tmp_path):
     definition = recipe()
     definition["modules"] = [{"type": "chocolatey", "install": {"packages": []}}]
     from foundations.service import select
@@ -90,7 +89,7 @@ def test_development_cfw_requires_the_same_exact_wine_version_and_image(tmp_path
     with pytest.raises(ManifestError, match="outside the reviewed Stable default"):
         select(Manifest.from_dict(definition))
     definition["modules"][0]["install"]["runtimeArtifact"] = {
-        **json.loads(load_asset("cfw-runtime-v1.0.7-wine-11.0.json")), "wineVersions": ["wine-11.23"], "wineImage": IMAGE,
+        **synthetic_foundation_profile(), "wineVersions": ["wine-11.23"], "wineImage": IMAGE,
     }
     assert resolve_manifest_runtime(Manifest.from_dict(definition)).oci_image == IMAGE
     bundle = create_bundle(Manifest.from_dict(definition), tmp_path, dry_run=True)
@@ -101,7 +100,7 @@ def test_development_cfw_requires_the_same_exact_wine_version_and_image(tmp_path
     serialized["modules"][0]["install"]["runtimeArtifact"]["wineVersions"] = ["wine-11.22"]
     write_json(path, serialized)
     checks = {check["id"]: check["ok"] for check in verify_bundle(bundle)["checks"]}
-    assert not checks["cfw-runtime-trust-root"]
+    assert not checks["foundation-trust-root"]
 
 
 def test_selection_key_uses_source_identity_and_qualification_tree(tmp_path, monkeypatch):
@@ -120,14 +119,13 @@ def test_selection_key_uses_source_identity_and_qualification_tree(tmp_path, mon
     assert select(discovery, "wine-development", REVISION)[1] != key
 
 
-def test_publish_requires_exact_qualified_manifest_but_cfw_failure_is_independent(tmp_path, monkeypatch):
+def test_publish_requires_exact_qualified_manifest_and_required_capabilities(tmp_path, monkeypatch):
     source = {"family": "wine-development", "version": "11.23"}
     inputs = {"schemaVersion": LOCK_SCHEMA, "source": source, "cageRevision": REVISION, "selectionKey": "7" * 64}
     record = {**inputs, "schemaVersion": SCHEMA, "candidateId": identity(inputs),
               "configId": "sha256:" + "0" * 64, "manifest": "sha256:" + "1" * 64,
               "archiveSha256": "2" * 64,
-              "capabilities": {key: {"status": "PASS"} for key in (*REQUIRED, *CFW)}}
-    record["capabilities"]["cfw"]["status"] = "FAIL"
+              "capabilities": {key: {"status": "PASS"} for key in REQUIRED}}
     write_json(tmp_path / "candidate.json", {"id": identity(inputs), **inputs})
     write_json(tmp_path / "qualification.json", record)
     monkeypatch.setattr("runtime.release_publish.verify_archive", lambda *args, **kwargs:
@@ -135,9 +133,8 @@ def test_publish_requires_exact_qualified_manifest_but_cfw_failure_is_independen
     assert gate(tmp_path, REVISION)[1]["manifest"] == record["manifest"]
     previous = deepcopy(record)
     previous["source"]["version"] = "11.9"
-    previous["capabilities"]["cfw"]["status"] = "PASS"
     assert compare(record, previous) == {"previousCandidate": record["candidateId"], "olderVersion": False,
-                                         "regressions": [], "cfwRegressions": ["cfw"]}
+                                         "regressions": []}
     failed_resolution = deepcopy(record)
     failed_resolution["source"].pop("version")
     failed_resolution["capabilities"]["build"]["status"] = "INFRASTRUCTURE FAILURE"
@@ -155,8 +152,7 @@ def test_publish_requires_exact_qualified_manifest_but_cfw_failure_is_independen
     write_json(tmp_path / "qualification.json", tampered)
     with pytest.raises(ValueError, match="have not all passed"):
         gate(tmp_path, REVISION)
-    for key in CFW:
-        tampered["capabilities"][key]["status"] = "NOT TESTED"
+    tampered["capabilities"]["graphicsInteraction"] = {"status": "NOT TESTED"}
     tampered["capabilities"]["pe32"]["status"] = "PASS"
     write_json(tmp_path / "qualification.json", tampered)
     assert gate(tmp_path, REVISION)[1]["manifest"] == record["manifest"]

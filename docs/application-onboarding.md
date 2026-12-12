@@ -23,7 +23,7 @@ before public binary distribution. Recipe source policy is not a license grant.
 
 ```sh
 # x86_64; use wine-arm64ec on ARM64 (including Asahi).
-python scripts/prepare-sumatrapdf-poc.py --runtime wine
+python scripts/prepare-sumatrapdf.py --runtime wine
 python -m cage build dist/onboarding-recipes/wine/3.6.json \
   --target flatpak --flatpak-store .cage/flatpak --output dist/apps
 python -m cage export flatpak dist/apps/sumatrapdf-portable-3.6 \
@@ -59,10 +59,10 @@ For another portable application:
 4. Pin baseline and candidate releases. Build both through the existing graph,
    then add a small application workflow driver in
    `scripts/application_workflows.py` for a real preference and save operation.
-5. Run `scripts/test-onboarding-poc.py` for each claimed format and architecture.
+5. Run `scripts/test-onboarding.py` for each claimed format and architecture.
    A successful build alone does not qualify an application.
 
-`prepare-sumatrapdf-poc.py` derives release/runtime variants from the single
+`prepare-sumatrapdf.py` derives release/runtime variants from the single
 recipe. It does not create separate Flatpak/AppImage/container implementations.
 The generic source command accepts `--source-id` for multi-source recipes and
 `--stage-name` for existing staging conventions. Acquiring restricted installers
@@ -130,8 +130,7 @@ recovery data, never build cleanup candidates. `cage storage` reports them.
   from a recorded v0 prefix also snapshots it before proceeding.
 - Registry-dependent settings, shell extensions, drivers, licensing services,
   runtime upgrades and automatic network updates are outside this qualification.
-  Existing hosted, CFW, external runner and Proton workflows retain their
-  previous behavior. Managed migration applies only to opted-in supported Wine
+  Managed migration applies only to opted-in supported Wine
   execution paths.
 - Hash receipts bind local bytes; they do not authenticate a publisher. AppImage
   retains its explicit host-access trust boundary; Flatpak keeps scoped document

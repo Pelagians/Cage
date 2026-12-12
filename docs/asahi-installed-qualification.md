@@ -68,7 +68,7 @@ preservation without link traversal, rejected arbitrary/internal/relative links,
 linked settings and a changed destination during rollback. The complete source
 suite passed **579 tests and 197 subtests** at `873b7cf`; evidence is
 `.cage/asahi-installed-qualification/unit-tests.log`. Existing container adapters
-reuse the same helper; CFW ownership and hosted execution are unchanged.
+reuse the same helper.
 The same complete suite passed after the driver changes; evidence is
 `unit-tests-with-harness.log` alongside the earlier test log.
 
@@ -202,8 +202,7 @@ other Windows applications and other ARM devices require their own qualification
 
 The earlier intermittent OCI status 247 remains a separate unexplained CI
 failure followed by a strict successful retry. Native desktop qualification
-does not establish its cause. No production publisher key, public binary release,
-CFW change or hosted/container workflow replacement is part of this work.
+does not establish its cause. The proof used a disposable publisher key and private binaries.
 
 The repaired helper's [onboarding matrix](https://github.com/Pelagians/Cage/actions/runs/39898584088)
 and [Flatpak regression](https://github.com/Pelagians/Cage/actions/runs/39898584032)

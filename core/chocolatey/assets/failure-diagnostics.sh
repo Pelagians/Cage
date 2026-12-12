@@ -48,10 +48,10 @@ cage_chocolatey_collect_failure_diagnostics() {
   local diagnostic_json="$1"
   local failure_trigger="${2:-required-check}"
   local wine_prefix="${WINEPREFIX:-$HOME/.wine}"
-  local choco_exe_win="${CFW_CHOCOLATEY_WINDOWS_PATH:?CFW Chocolatey interface is missing}"
-  local -a choco_launcher=("${CFW_CHOCOLATEY_QUERY_LAUNCHER:?CFW Chocolatey query launcher is missing}" "$choco_exe_win")
+  local choco_exe_win="${CAGE_CHOCOLATEY_WINDOWS_PATH:?foundation Chocolatey interface is missing}"
+  local -a choco_launcher=("${CAGE_CHOCOLATEY_QUERY_LAUNCHER:?foundation Chocolatey query launcher is missing}" "$choco_exe_win")
   local canonical_choco_dir
-  canonical_choco_dir="$(dirname "${CFW_CHOCOLATEY_PREFIX_PATH:?CFW Chocolatey interface is missing}")"
+  canonical_choco_dir="$(dirname "${CAGE_CHOCOLATEY_PREFIX_PATH:?foundation Chocolatey interface is missing}")"
   local probe_dir="${CAGE_BUNDLE_MOUNT:-/opt/cage}/logs/chocolatey-diagnostics"
   local inventory_timeout="${CAGE_CHOCOLATEY_FAILURE_INVENTORY_TIMEOUT:-30s}"
   local inventory_limit="${CAGE_CHOCOLATEY_FAILURE_INVENTORY_LIMIT:-20000}"

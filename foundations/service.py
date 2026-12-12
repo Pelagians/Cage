@@ -74,23 +74,23 @@ def select(manifest, *, force: bool = False, mono: bool = False,
 
 def bind(manifest, plan: dict, *, root: Path | None, authorization: Path | None, inputs: Path | None,
          offline: bool, timeout: int) -> tuple:
-    from core.chocolatey.assets.runtime_artifact import MONO_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION
+    from core.chocolatey.assets.runtime_artifact import FRAMEWORK_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION
     from core.manifest.manifest import _validate_foundation_boundary
 
     try:
-        if plan["implementation"] == MONO_IMPLEMENTATION:
-            raise ValueError("proprietary ShimGen foundations are retained for historical verification only")
         if plan["implementation"] == OPEN_MONO_IMPLEMENTATION:
             from foundations.mono import producer as mono_producer
 
             contract = mono_producer.record("contract.json")
             build = lambda stage: mono_producer.build(stage, plan, inputs=inputs,
                                                      offline=offline, timeout=timeout)
-        else:
+        elif plan["implementation"] == FRAMEWORK_IMPLEMENTATION:
             framework_producer.require_authorization(authorization, plan)
             contract = None
             build = lambda stage: framework_producer.build(stage, plan, authorization=authorization, inputs=inputs,
                                                  offline=offline, timeout=timeout)
+        else:
+            raise ValueError("unsupported foundation construction; use the original Cage revision to verify it")
         profile, metrics = cache.ensure(
             plan, cache.root_path(root), recover=producer.recover, build=build, contract=contract,
             lock_timeout=timeout if plan["implementation"] == OPEN_MONO_IMPLEMENTATION else 0,

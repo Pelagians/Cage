@@ -33,7 +33,7 @@ def definitions() -> list[dict]:
         if family == "wine-staging":
             repository += "-staging"
         target = {
-            "schemaVersion": "cfw.runner-target/v1", "family": family, "version": runner["version"],
+            "schemaVersion": "cage.foundation-runner-target/v1", "family": family, "version": runner["version"],
             "wineVersion": runner["version"].split("-")[0],
             "image": f"{repository}@sha256:{runner['manifest']}", "configId": f"sha256:{runner['config']}",
             "candidateId": runner.get("candidateId"), "sourceRevision": runner.get("sourceRevision"),

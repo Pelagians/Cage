@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Acquire the pinned POC source, then reuse Cage's safe media staging."""
+"""Acquire the pinned desktop fixture using Cage's media staging."""
 from pathlib import Path
 import json
 import sys

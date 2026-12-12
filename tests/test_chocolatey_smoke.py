@@ -20,10 +20,11 @@ from core.manifest import Manifest, load_manifest
 ROOT = Path(__file__).resolve().parents[1]
 SMOKE_NUPKG = "cage-chocolatey-smoke.0.1.0.nupkg"
 RUNTIME = {
-    "id": "cfw-runtime-test",
-    "url": "https://example.invalid/cfw-runtime-prefix.tar.gz",
+    "id": "foundation-test",
+    "url": "https://example.invalid/foundation-prefix.tar.gz",
     "evidenceUrl": "https://example.invalid/runtime.json",
-    "manifestUrl": "https://example.invalid/cfw-runtime-manifest.json",
+    "schemaVersion": "cage.foundation-profile/v1",
+    "manifestUrl": "https://example.invalid/foundation-manifest.json",
     "manifestSha256": "c" * 64,
     "wineImage": "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64,
     "wineVersions": ["wine-11.0"], "environment": {"WINEDLLOVERRIDES": ""},
@@ -151,8 +152,8 @@ class ChocolateySmokePackageTests(unittest.TestCase):
         self.assertIn("--source \"$smoke_feed\"", smoke)
         self.assertIn('"${choco_package_launcher[@]}" install \\\n  cage-chocolatey-smoke', smoke)
         self.assertIn('"${choco_package_launcher[@]}" uninstall \\\n  cage-chocolatey-smoke', smoke)
-        self.assertIn("CFW_CHOCOLATEY_QUERY_LAUNCHER", smoke)
-        self.assertIn("CFW_CHOCOLATEY_PACKAGE_LAUNCHER", smoke)
+        self.assertIn("CAGE_CHOCOLATEY_QUERY_LAUNCHER", smoke)
+        self.assertIn("CAGE_CHOCOLATEY_PACKAGE_LAUNCHER", smoke)
         self.assertIn('"${choco_package_launcher[@]}" install', smoke)
         self.assertIn('"${choco_package_launcher[@]}" uninstall', smoke)
         self.assertIn("CAGE_CHOCOLATEY_SMOKE_SETTLE_TIMEOUT:-120s", smoke)
@@ -225,9 +226,9 @@ class ChocolateyDiagnosticTierTests(unittest.TestCase):
                  "bash", str(helper), str(metadata)],
                 env={**os.environ, "PATH": f"{binary}:{os.environ['PATH']}",
                      "WINEPREFIX": str(prefix), "CAGE_BUNDLE_MOUNT": str(root / "bundle"),
-                     "CFW_CHOCOLATEY_WINDOWS_PATH": r"C:\ProgramData\chocolatey\choco.exe",
-                     "CFW_CHOCOLATEY_PREFIX_PATH": str(choco / "choco.exe"),
-                     "CFW_CHOCOLATEY_QUERY_LAUNCHER": "wine",
+                     "CAGE_CHOCOLATEY_WINDOWS_PATH": r"C:\ProgramData\chocolatey\choco.exe",
+                     "CAGE_CHOCOLATEY_PREFIX_PATH": str(choco / "choco.exe"),
+                     "CAGE_CHOCOLATEY_QUERY_LAUNCHER": "wine",
                      "CAGE_CHOCOLATEY_LIVE_SNAPSHOT_DELAY": "0",
                      "CAGE_CHOCOLATEY_FAILURE_INVENTORY_TIMEOUT": "5s",
                      "CAGE_CHOCOLATEY_FAILURE_INVENTORY_LIMIT": "1"},

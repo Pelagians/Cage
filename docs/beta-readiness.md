@@ -8,23 +8,12 @@ gates. This review does not authorize either publication.
 The supported product is Cage on Linux. Eligible Wine Stable 11.0 recipes
 select the reviewed source-XDT foundation. Bare Wine, Mono, authorized
 Framework, and ordered locked construction are distinct; Chocolatey is
-optional. CFW v1.0.7 is the final historical prepared-runtime identity.
-Verification, original carrier digests, and explicit historical controls
-remain available under their existing terms. Unsupported execution fails
-explicitly without choosing a new carrier.
+optional. Foundation profiles bind the exact producer and Wine runtime.
 
-Managed native source-XDT builds and local generation rollback passed before
-the simplification. The Wayland AppImage pair on `814f2b5` also passed signed
-install, update, interruption after generation commit, recovery, and exact
-rollback using FUSE. Those records apply to their original packages. The
-final revision requires fresh managed Wayland and signed transaction evidence
-for both Flatpak and AppImage. Signed V2 fixture qualification below is
-separate.
-
-The freeze changes files in the foundation source lock. New construction keys
-require fresh producer and consumer evidence on the final revision; the
-original #45 keys remain valid for historical verification and are not
-admitted as new build seeds.
+The release gate requires exact-head producer and consumer evidence for
+the Stable OCI foundation and managed Wayland Flatpak and AppImage pairs,
+including AppImage FUSE and signed install, update, interrupted recovery,
+and rollback.
 
 | Area | State | Evidence or next gate |
 | --- | --- | --- |
@@ -35,13 +24,13 @@ admitted as new build seeds.
 | Modern .NET side by side | Qualified for manual x64 runtime layout and managed activation on exact Stable | Official Windows ZIPs `8.0.22` and `10.0.11` were verified against vendor SHA-512 and installed together in a fresh `C:` layout. The host listed both; two no-roll-forward runs chose their exact versions and each reached the managed control's intentional exit `51` (non-Mono). An initial read-only `Z:` control failed and remains in the evidence. This is not a .NET Desktop Runtime or MS installer claim. |
 | Framework 4.8, older → newer Framework, Mono → native Framework, VC++ x86/AMD64, exact private Mono and Chocolatey after transition | Authorization-blocked | [Protected qualification](protected-dependency-qualification.md) lists exact known installer inputs, intended use and evidence. Held current and historical foundation identities are explicit; public fixture success cannot transfer. |
 | Native Eagle and provider tracing | Experimental; exact-carrier diagnostics passed | [Hosted diagnostics](https://github.com/Pelagians/Cage/actions/runs/48763791311/job/149910878692) observed WinRT, DirectWrite, COM and wait on PE32 and AMD64 through the Cage adapter on OCI manifest `f63db8e86ed843653146eade02d764c30af125ef98eea473685763acaeb4b37f`. Two local builds reproduced the standalone PE parser without Intel data. Full-package reproducibility remains open. |
-| Native Eagle binary/data redistribution and historical prepared prefixes | Redistribution-blocked | No native Eagle binary, Bottles catalog, Intel database, Wine runtime or historical CFW prefix in the source package. See [rights notes](licensing/bottles-eagle-rights.md) for the dirty source and data-free build gates. |
+| Native Eagle binary/data redistribution and historical prepared prefixes | Redistribution-blocked | No native Eagle binary, Bottles catalog, Intel database, Wine runtime or prepared foundation in the source package. See [rights notes](licensing/bottles-eagle-rights.md) for the dirty source and data-free build gates. |
 | Source licensing and package assembly | Owner approved; publication held | Cage is GPL-3.0-only. The owner confirmed authority over original code and approved the audited source inventory. Third-party notices remain; the prebuilt ARM64EC guard is excluded from the source release. |
 
 ## Owner actions
 
 **Source licensing:** owner approval covers the transition and audited source
-inventory. No specific unresolved surviving CFW derivative was identified.
+inventory.
 Approval to publish a specific revision is a separate decision.
 
 **Mandatory technical gates:** require successful exact-head hosted native

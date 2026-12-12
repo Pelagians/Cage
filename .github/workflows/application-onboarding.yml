@@ -60,7 +60,7 @@ jobs:
           RUN dnf -y --setopt=install_weak_deps=False install python3 python3-pyyaml python3-cryptography coreutils && dnf clean all
           CONTAINER
       - name: Verify actual failure-only native stack capture and unchanged exit status
-        run: python scripts/test-appimage-observer-poc.py --image localhost/cage-observer-tools --output dist/observer-component
+        run: python scripts/test-appimage-observer.py --image localhost/cage-observer-tools --output dist/observer-component
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -116,7 +116,7 @@ jobs:
           python scripts/record-onboarding-producer.py --store "${{ matrix.store }}" \
             "${options[@]}" --output dist/onboarding-evidence/producer-context.json
       - name: Prepare pinned application sources
-        run: python scripts/prepare-sumatrapdf-poc.py --runtime ${{ matrix.provider }}
+        run: python scripts/prepare-sumatrapdf.py --runtime ${{ matrix.provider }}
       - name: Build shared recipes and Flatpak packages
         id: desktop-build
         run: |
@@ -126,16 +126,16 @@ jobs:
             python -m cage build dist/onboarding-recipes/${{ matrix.provider }}/$version.json --target flatpak --flatpak-store ${{ matrix.store }} --output dist/onboarding-bundles >dist/onboarding-evidence/build-$version.json
           done
           python -m cage export flatpak dist/onboarding-bundles/sumatrapdf-portable-3.6 --flatpak-store ${{ matrix.store }} --output dist/onboarding-3.6.flatpak >dist/onboarding-evidence/flatpak-export-3.6.json
-          python scripts/test-storage-poc.py dist/onboarding-3.6.flatpak.build >dist/onboarding-evidence/storage-flatpak-3.6.json
+          python scripts/test-storage.py dist/onboarding-3.6.flatpak.build >dist/onboarding-evidence/storage-flatpak-3.6.json
           # Independent contexts share only the already prepared SDK. Keep one
           # CLI index writer; the historical fixture uses the producer directly.
           (
             python -m cage export flatpak dist/onboarding-bundles/sumatrapdf-portable-3.6.1 --flatpak-store ${{ matrix.store }} --output dist/onboarding-3.6.1.flatpak >dist/onboarding-evidence/flatpak-export-3.6.1.json
-            python scripts/test-storage-poc.py dist/onboarding-3.6.1.flatpak.build >dist/onboarding-evidence/storage-flatpak-3.6.1.json
+            python scripts/test-storage.py dist/onboarding-3.6.1.flatpak.build >dist/onboarding-evidence/storage-flatpak-3.6.1.json
           ) &
           candidate_pid=$!
-          python scripts/prepare-legacy-poc.py flatpak dist/onboarding-bundles/sumatrapdf-portable-3.6 --flatpak-store ${{ matrix.store }} --output dist/onboarding-legacy.flatpak >dist/onboarding-evidence/legacy-flatpak-export.json
-          python scripts/test-storage-poc.py dist/onboarding-legacy.flatpak.build >dist/onboarding-evidence/storage-legacy-flatpak.json
+          python scripts/prepare-legacy.py flatpak dist/onboarding-bundles/sumatrapdf-portable-3.6 --flatpak-store ${{ matrix.store }} --output dist/onboarding-legacy.flatpak >dist/onboarding-evidence/legacy-flatpak-export.json
+          python scripts/test-storage.py dist/onboarding-legacy.flatpak.build >dist/onboarding-evidence/storage-legacy-flatpak.json
           wait "$candidate_pid"
           python - <<'PY'
           import json
@@ -153,18 +153,18 @@ jobs:
           dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1440x24' bash -eu -o pipefail <<'SH'
           openbox >dist/onboarding-evidence/window-manager-flatpak-proof.log 2>&1 &
           export FLATPAK_USER_DIR="$PWD/${{ matrix.store }}"
-          CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/flatpak" python scripts/test-onboarding-poc.py flatpak dist/onboarding-3.6.flatpak dist/onboarding-3.6.1.flatpak --legacy dist/onboarding-legacy.flatpak
-          CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/trusted-flatpak" python scripts/test-onboarding-poc.py flatpak dist/onboarding-3.6.flatpak dist/onboarding-3.6.1.flatpak --trusted --qualification dist/onboarding-evidence/flatpak/result.json
+          CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/flatpak" python scripts/test-onboarding.py flatpak dist/onboarding-3.6.flatpak dist/onboarding-3.6.1.flatpak --legacy dist/onboarding-legacy.flatpak
+          CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/trusted-flatpak" python scripts/test-onboarding.py flatpak dist/onboarding-3.6.flatpak dist/onboarding-3.6.1.flatpak --trusted --qualification dist/onboarding-evidence/flatpak/result.json
           SH
       - name: Qualify AppImage in a clean consumer without host Wine or Cage installation
         if: ${{ !cancelled() && steps.desktop-build.outcome == 'success' }}
         run: |
           for version in 3.6 3.6.1; do
             python -m cage export appimage dist/onboarding-bundles/sumatrapdf-portable-$version --allow-host-access --flatpak-store ${{ matrix.store }} --output dist/onboarding-$version.AppImage >dist/onboarding-evidence/appimage-export-$version.json
-            python scripts/test-storage-poc.py dist/onboarding-$version.AppImage.build >dist/onboarding-evidence/storage-appimage-$version.json
+            python scripts/test-storage.py dist/onboarding-$version.AppImage.build >dist/onboarding-evidence/storage-appimage-$version.json
           done
-          python scripts/prepare-legacy-poc.py appimage dist/onboarding-bundles/sumatrapdf-portable-3.6 --flatpak-store ${{ matrix.store }} --output dist/onboarding-legacy.AppImage >dist/onboarding-evidence/legacy-appimage-export.json
-          python scripts/test-storage-poc.py dist/onboarding-legacy.AppImage.build >dist/onboarding-evidence/storage-legacy-appimage.json
+          python scripts/prepare-legacy.py appimage dist/onboarding-bundles/sumatrapdf-portable-3.6 --flatpak-store ${{ matrix.store }} --output dist/onboarding-legacy.AppImage >dist/onboarding-evidence/legacy-appimage-export.json
+          python scripts/test-storage.py dist/onboarding-legacy.AppImage.build >dist/onboarding-evidence/storage-legacy-appimage.json
           podman build -t localhost/cage-onboarding-tools -f - . <<'CONTAINER'
           FROM registry.fedoraproject.org/fedora:44
           RUN dnf -y --setopt=install_weak_deps=False install python3 python3-pyyaml python3-cryptography xdotool scrot xdg-utils desktop-file-utils xrdb glibc-langpack-en && dnf clean all
@@ -179,7 +179,7 @@ jobs:
             -e HOME="$PWD/.cage/onboarding-consumer-home" -e APPIMAGE_EXTRACT_AND_RUN=1 \
             -e TMPDIR="$PWD/.cage/onboarding-appimage-tmp" -e CAGE_TEST_DISCARD_PREFIXES=1 -e GITHUB_ACTIONS -e CAGE_TEST_HOST_DIAGNOSTICS=1 \
             -e CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/appimage" \
-            localhost/cage-onboarding-tools python3 scripts/test-onboarding-poc.py appimage dist/onboarding-3.6.AppImage dist/onboarding-3.6.1.AppImage --legacy dist/onboarding-legacy.AppImage
+            localhost/cage-onboarding-tools python3 scripts/test-onboarding.py appimage dist/onboarding-3.6.AppImage dist/onboarding-3.6.1.AppImage --legacy dist/onboarding-legacy.AppImage
           python scripts/observe-appimage-proof.py --cidfile "$RUNNER_TEMP/onboarding-trusted-appimage.cid" --evidence dist/onboarding-evidence/trusted-appimage -- \
           podman run --cidfile "$RUNNER_TEMP/onboarding-trusted-appimage.cid" --rm --net=none --userns=keep-id --user "$(id -u):$(id -g)" --hostname "$(hostname)" \
             --security-opt label=disable -v "$PWD:$PWD" -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
@@ -188,7 +188,7 @@ jobs:
             -e TMPDIR="$PWD/.cage/onboarding-appimage-tmp" -e CAGE_TEST_DISCARD_PREFIXES=1 -e GITHUB_ACTIONS -e CAGE_TEST_HOST_DIAGNOSTICS=1 \
             -e CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/trusted-appimage" \
             -e CAGE_TEST_SOURCE_REVISION -e CAGE_TEST_INITIAL_RELAUNCHES="$CAGE_TEST_APPIMAGE_RELAUNCHES" \
-            localhost/cage-onboarding-tools python3 scripts/test-onboarding-poc.py appimage dist/onboarding-3.6.AppImage dist/onboarding-3.6.1.AppImage --trusted --qualification dist/onboarding-evidence/appimage/result.json
+            localhost/cage-onboarding-tools python3 scripts/test-onboarding.py appimage dist/onboarding-3.6.AppImage dist/onboarding-3.6.1.AppImage --trusted --qualification dist/onboarding-evidence/appimage/result.json
           for trial in $(seq 1 "$CAGE_TEST_FRESH_INSTALLS"); do
             trial_evidence="$PWD/dist/onboarding-evidence/fresh-appimage-$trial"
             trial_home="$PWD/.cage/onboarding-fresh-home-$trial"
@@ -201,7 +201,7 @@ jobs:
               -e TMPDIR="$PWD/.cage/onboarding-appimage-tmp" -e CAGE_TEST_DISCARD_PREFIXES=1 \
               -e GITHUB_ACTIONS -e CAGE_TEST_HOST_DIAGNOSTICS=1 -e CAGE_TEST_SOURCE_REVISION \
               -e CAGE_TEST_INITIAL_RELAUNCHES=0 -e CAGE_TEST_EVIDENCE="$trial_evidence" \
-              localhost/cage-onboarding-tools python3 scripts/test-onboarding-poc.py appimage dist/onboarding-3.6.AppImage dist/onboarding-3.6.1.AppImage \
+              localhost/cage-onboarding-tools python3 scripts/test-onboarding.py appimage dist/onboarding-3.6.AppImage dist/onboarding-3.6.1.AppImage \
                 --trusted --first-launch-only --qualification dist/onboarding-evidence/appimage/result.json
           done
           SH
@@ -249,7 +249,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           mkdir -p "$HOME/.config/containers" dist/onboarding-evidence
           printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > "$HOME/.config/containers/containers.conf"
-          python scripts/prepare-sumatrapdf-poc.py --runtime ${{ matrix.provider }}
+          python scripts/prepare-sumatrapdf.py --runtime ${{ matrix.provider }}
           python - <<'PY'
           from container.manager import build_container
           result = build_container('${{ matrix.provider }}', '${{ matrix.version }}', build_cmd='podman')
@@ -265,22 +265,22 @@ jobs:
           done
           legacy=()
           if [ '${{ matrix.provider }}' = wine-arm64ec ]; then
-            python scripts/prepare-legacy-poc.py container dist/onboarding-containers/sumatrapdf-portable-3.6 --output dist/onboarding-containers/legacy >dist/onboarding-evidence/legacy-container.json
+            python scripts/prepare-legacy.py container dist/onboarding-containers/sumatrapdf-portable-3.6 --output dist/onboarding-containers/legacy >dist/onboarding-evidence/legacy-container.json
             legacy=(--legacy dist/onboarding-containers/legacy)
           fi
-          CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/container" python scripts/test-onboarding-poc.py container dist/onboarding-containers/sumatrapdf-portable-3.6 dist/onboarding-containers/sumatrapdf-portable-3.6.1 "${legacy[@]}"
+          CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/container" python scripts/test-onboarding.py container dist/onboarding-containers/sumatrapdf-portable-3.6 dist/onboarding-containers/sumatrapdf-portable-3.6.1 "${legacy[@]}"
           for version in 3.6 3.6.1; do
             python -m cage export oci dist/onboarding-containers/sumatrapdf-portable-$version --engine podman --graphics desktop --tag localhost/cage-onboarding:$version --context-dir .cage/onboarding-oci-$version >dist/onboarding-evidence/oci-export-$version.json
-            python scripts/test-storage-poc.py .cage/onboarding-oci-$version >dist/onboarding-evidence/storage-oci-$version.json
+            python scripts/test-storage.py .cage/onboarding-oci-$version >dist/onboarding-evidence/storage-oci-$version.json
           done
           legacy_oci=()
           if [ '${{ matrix.provider }}' = wine-arm64ec ]; then
             python -m cage export oci dist/onboarding-containers/legacy --engine podman --graphics desktop --tag localhost/cage-onboarding:legacy --context-dir .cage/onboarding-oci-legacy >dist/onboarding-evidence/oci-export-legacy.json
-            python scripts/test-storage-poc.py .cage/onboarding-oci-legacy >dist/onboarding-evidence/storage-oci-legacy.json
+            python scripts/test-storage.py .cage/onboarding-oci-legacy >dist/onboarding-evidence/storage-oci-legacy.json
             legacy_oci=(--legacy localhost/cage-onboarding:legacy)
           fi
-          CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/oci" python scripts/test-onboarding-poc.py oci localhost/cage-onboarding:3.6 localhost/cage-onboarding:3.6.1 "${legacy_oci[@]}"
-          CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/trusted-oci" python scripts/test-onboarding-poc.py oci localhost/cage-onboarding:3.6 localhost/cage-onboarding:3.6.1 --trusted --qualification dist/onboarding-evidence/oci/result.json
+          CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/oci" python scripts/test-onboarding.py oci localhost/cage-onboarding:3.6 localhost/cage-onboarding:3.6.1 "${legacy_oci[@]}"
+          CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/trusted-oci" python scripts/test-onboarding.py oci localhost/cage-onboarding:3.6 localhost/cage-onboarding:3.6.1 --trusted --qualification dist/onboarding-evidence/oci/result.json
           SH
       - name: Collect records without following Wine drive links
         if: always()

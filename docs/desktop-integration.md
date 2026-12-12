@@ -102,7 +102,7 @@ permanent grant remains inaccessible. Build-staging cleanup retains verified
 packages and provenance before the consumer tests run.
 
 The local suite passed 520 tests and 192 subtests, covering existing export,
-container, CFW-consumer, update and storage contracts. The Asahi proofs used a
+container, update and storage contracts. The Asahi proofs used a
 private X11 desktop at 192 DPI and private application state; the user's normal
 installations, settings, documents and rollback data were not replaced. Both
 exports contained the same 88 font files, byte-identical fontconfig and the same

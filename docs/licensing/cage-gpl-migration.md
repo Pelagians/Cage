@@ -57,7 +57,7 @@ See [the consolidation ledger](foundation-distribution-readiness.md) for current
 
 The source-only beta package contains Cage source, its attributed [Bottles
 adaptations](../../THIRD_PARTY_ACKNOWLEDGEMENTS.md), the Cage Windows service
-helper **source**, reviewed patches and notices, and the existing CFW/Mono
+helper **source**, reviewed patches and notices, and Cage foundation
 bindings and producer code. The audit inventories all tracked files and
 checks both archives member by member. The only packaged non-text container
 is the generated Cage Chocolatey smoke `.nupkg`; it contains the three

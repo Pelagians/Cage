@@ -179,7 +179,7 @@ class DesktopContractTests(unittest.TestCase):
             with self.assertRaises(ManifestError):
                 Manifest.from_dict(candidate)
 
-    def test_target_rejects_cfw_and_unqualified_runtime_features(self):
+    def test_target_rejects_foundation_and_unqualified_runtime_features(self):
         value = app()
         for changed in ({"runtime": {**value["runtime"], "version": "latest"}},
                         {"runtime": {**value["runtime"], "network": "bridge"}},
@@ -187,9 +187,9 @@ class DesktopContractTests(unittest.TestCase):
                         {"launch": {**value["launch"], "env": {"WINEPREFIX": "/tmp/other"}}}):
             with self.assertRaises(DesktopError):
                 validate_desktop_recipe(Manifest.from_dict({**value, **changed}))
-        cfw = load_manifest(ROOT / "recipes/7zip.cage.yaml")
+        foundation = load_manifest(ROOT / "recipes/7zip.cage.yaml")
         with self.assertRaises(DesktopError):
-            validate_desktop_recipe(cfw)
+            validate_desktop_recipe(foundation)
 
     def test_tampered_same_length_executable_is_rejected(self):
         with tempfile.TemporaryDirectory() as td:

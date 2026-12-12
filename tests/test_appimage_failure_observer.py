@@ -44,7 +44,7 @@ def test_host_resolution_requires_exact_container_and_process_identity(tmp_path,
 
 
 def test_failure_request_contains_only_application_identity_and_times_out_boundedly(tmp_path, monkeypatch):
-    proof = load('proof_failure', 'test-onboarding-poc.py', monkeypatch)
+    proof = load('proof_failure', 'test-onboarding.py', monkeypatch)
     monkeypatch.setenv('CAGE_TEST_HOST_DIAGNOSTICS', '1')
     monkeypatch.setenv('GITHUB_ACTIONS', 'false')
     read = Path.read_text

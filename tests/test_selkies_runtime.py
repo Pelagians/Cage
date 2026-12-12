@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import base64
 import copy
-import json
 import os
 import re
 import subprocess
 import tempfile
 import unittest
+from tests.bundle_fixtures import synthetic_foundation_profile
+
 from pathlib import Path
 
 from artifact.bundle import create_bundle
@@ -162,34 +163,26 @@ class SelkiesRunPlanTests(unittest.TestCase):
 
 
 class ProducerRuntimeQualificationTests(unittest.TestCase):
-    def test_cfw_release_declares_selkies_session_contract(self):
+    def test_foundation_release_declares_selkies_session_contract(self):
         import yaml
 
         data = yaml.safe_load(
             (ROOT / "recipes/notepadplusplus.cage.yaml").read_text(encoding="utf-8")
         )
-        artifact = json.loads(
-            (
-                ROOT / "core/chocolatey/assets/cfw-runtime-v1.0.7-wine-11.0.json"
-            ).read_text(encoding="utf-8")
-        )
+        artifact = synthetic_foundation_profile()
         data["modules"][0].setdefault("install", {})["runtimeArtifact"] = artifact
         graph = build_execution_graph(Manifest.from_dict(data))
         self.assertEqual(
             graph["runnerRuntime"]["sessionContract"], "cage.selkies-wayland/v1"
         )
 
-    def test_cfw_rejects_parallel_selkies_image_field(self):
+    def test_foundation_rejects_parallel_selkies_image_field(self):
         import yaml
 
         data = yaml.safe_load(
             (ROOT / "recipes/notepadplusplus.cage.yaml").read_text(encoding="utf-8")
         )
-        artifact = json.loads(
-            (
-                ROOT / "core/chocolatey/assets/cfw-runtime-v1.0.7-wine-11.0.json"
-            ).read_text(encoding="utf-8")
-        )
+        artifact = synthetic_foundation_profile()
         artifact["selkiesImage"] = (
             "ghcr.io/pelagians/cage-wine-selkies@sha256:" + "e" * 64
         )
@@ -199,17 +192,13 @@ class ProducerRuntimeQualificationTests(unittest.TestCase):
         ):
             Manifest.from_dict(data)
 
-    def test_unqualified_cfw_runtime_fails_closed_before_launch(self):
+    def test_unqualified_foundation_runtime_fails_closed_before_launch(self):
         import yaml
 
         data = yaml.safe_load(
             (ROOT / "recipes/notepadplusplus.cage.yaml").read_text(encoding="utf-8")
         )
-        artifact = json.loads(
-            (
-                ROOT / "core/chocolatey/assets/cfw-runtime-v1.0.7-wine-11.0.json"
-            ).read_text(encoding="utf-8")
-        )
+        artifact = synthetic_foundation_profile()
         artifact.pop("sessionContract")
         data["modules"][0].setdefault("install", {})["runtimeArtifact"] = artifact
         manifest = Manifest.from_dict(data)

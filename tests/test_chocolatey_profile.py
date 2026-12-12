@@ -1,4 +1,4 @@
-"""Tests for Cage's prepared CFW runtime consumer boundary."""
+"""Tests for Cage's prepared foundation runtime consumer boundary."""
 from __future__ import annotations
 
 import hashlib
@@ -12,10 +12,11 @@ from core.manifest import Manifest, ManifestError
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = {
-    "id": "cfw-runtime-test",
-    "url": "https://example.invalid/cfw-runtime-prefix.tar.gz",
+    "id": "foundation-test",
+    "url": "https://example.invalid/foundation-prefix.tar.gz",
     "evidenceUrl": "https://example.invalid/runtime.json",
-    "manifestUrl": "https://example.invalid/cfw-runtime-manifest.json",
+    "schemaVersion": "cage.foundation-profile/v1",
+    "manifestUrl": "https://example.invalid/foundation-manifest.json",
     "manifestSha256": "c" * 64,
     "wineImage": "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64,
     "wineVersions": ["wine-11.0"], "environment": {"WINEDLLOVERRIDES": ""},
@@ -39,7 +40,7 @@ def _manifest(**module_overrides):
 
 
 class ChocolateyRuntimeProfileTests(unittest.TestCase):
-    def test_runtime_profile_is_recorded_without_cfw_payload_details(self):
+    def test_runtime_profile_is_recorded_without_foundation_payload_details(self):
         steps = _manifest().modules[0].foundation_steps()
         record = steps[0]
         command = "\n".join(record.commands)
@@ -64,11 +65,11 @@ class ChocolateyRuntimeProfileTests(unittest.TestCase):
                     _manifest(**{field: value})
                 self.assertIn("unknown module field", str(ctx.exception))
 
-    def test_consumer_module_uses_packaged_assets_not_embedded_cfw_installers(self):
+    def test_consumer_module_uses_packaged_assets_not_embedded_foundation_installers(self):
         module_source = (ROOT / "core/modules/chocolatey.py").read_text(encoding="utf-8")
         base_source = (ROOT / "core/modules/base.py").read_text(encoding="utf-8")
 
-        self.assertNotIn("cfw-v0.5c.755-noah", base_source)
+        self.assertNotIn("foundation-v0.5c.755-noah", base_source)
         self.assertNotIn("DEFAULT_BOOTSTRAP_PROFILE_ID", base_source)
         self.assertNotIn("HISTORICAL_FOUNDATION_ID", base_source)
         self.assertNotIn("get_bootstrap_profile", module_source)
@@ -105,15 +106,15 @@ class ChocolateyAssetContractTests(unittest.TestCase):
             "assembly-inventory.cs",
             "assembly-inventory.exe",
             "bootstrap.sh",
-            "finalize-cfw-runtime.sh",
+            "finalize-foundation.sh",
             "install-dpx-helper.sh",
             "install-native-mscoree.sh",
             "install-powershell51.sh",
             "assembly_inventory.py",
             "install-profile-fragments.sh",
             "profile-20-chocolatey.ps1",
-            "profile-30-cfw-winetricks.ps1",
-            "profile-40-cfw-command-adapters.ps1",
+            "profile-30-foundation-winetricks.ps1",
+            "profile-40-foundation-command-adapters.ps1",
             "verify-powershell-layer.sh",
         ):
             self.assertNotIn(f'"{removed}"', module_source)
@@ -122,8 +123,8 @@ class ChocolateyAssetContractTests(unittest.TestCase):
     def test_seed_asset_verifies_archive_evidence_and_prefix_outputs(self):
         seed = load_asset("seed-foundation.sh")
         helper = load_asset("runtime_artifact.py")
-        self.assertIn("CFW_RUNTIME_PROFILE_BASE64", seed)
-        self.assertIn("cfw.prepared-runtime-manifest/v1", helper)
+        self.assertIn("CAGE_FOUNDATION_PROFILE_BASE64", seed)
+        self.assertIn("cage.detached-foundation-manifest/v1", helper)
         self.assertIn("foundation archive does not match manifest", helper)
         self.assertIn("foundation evidence does not match manifest", helper)
         self.assertIn("foundation evidence status is not passed", helper)
@@ -132,8 +133,8 @@ class ChocolateyAssetContractTests(unittest.TestCase):
         self.assertNotIn('REQUIRED_CHECKS = {', helper)
         self.assertIn("extract_prepared_prefix", helper)
         self.assertNotIn("tar -xzf", seed)
-        self.assertIn("CFW_CHOCOLATEY_PREFIX_PATH", seed)
-        self.assertIn("CFW_CHOCOLATEY_WINDOWS_PATH", seed)
+        self.assertIn("CAGE_CHOCOLATEY_PREFIX_PATH", seed)
+        self.assertIn("CAGE_CHOCOLATEY_WINDOWS_PATH", seed)
         self.assertIn('ln -s / "$dosdevices/z:"', seed)
         self.assertIn("ephemeral build prefix", seed)
         self.assertIn(".cage-prefix-seeded", seed)

@@ -185,7 +185,7 @@ class ModuleCacheExecutionTests(unittest.TestCase):
         self.assertEqual(build_args.module_cache_dir, "/tmp/cage-modules")
         self.assertEqual(compat_args.module_cache_dir, "/tmp/cage-modules")
 
-    def test_compat_real_build_uses_cfw_pinned_image(self):
+    def test_compat_real_build_uses_foundation_pinned_image(self):
         image = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
         data = {
             **MANIFEST,
@@ -193,9 +193,10 @@ class ModuleCacheExecutionTests(unittest.TestCase):
             "modules": [{"type": "chocolatey", "install": {
                 "packages": [],
                 "runtimeArtifact": {
-                    "id": "cfw-runtime-test",
+                    "id": "foundation-test",
                     "url": "https://example.invalid/runtime.tar.gz",
                     "evidenceUrl": "https://example.invalid/runtime.json",
+                    "schemaVersion": "cage.foundation-profile/v1",
                     "manifestUrl": "https://example.invalid/manifest.json",
                     "manifestSha256": "c" * 64,
                     "wineImage": image,

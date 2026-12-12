@@ -27,7 +27,7 @@ def plan(definition: dict) -> dict:
     for name in ("runtime_artifact.py", "cage-chocolatey-smoke.0.1.0.nupkg", "fetch-verified.sh"):
         sources["consumer/" + name] = asset_sha256(name)
     construction = {
-        "schemaVersion": "cage.cfw-construction/v1", **definition,
+        "schemaVersion": "cage.foundation-construction/v1", **definition,
         "implementation": record("contract.json")["implementation"],
         "sourceSha256": hashlib.sha256(canonical(sources)).hexdigest(),
         "contractSha256": digest(ASSETS / "contract.json"),

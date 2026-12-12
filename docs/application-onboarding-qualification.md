@@ -7,8 +7,7 @@ boundaries in [application onboarding](application-onboarding.md).
 ## Source checks
 
 Python 3.13: **548 tests and 192 subtests passed**, including isolated wheel
-construction. Unchanged CFW at `18216a01876c509143b86f857fed3f5f72871257`:
-**49 tests passed**.
+construction.
 
 Recovery tests cover independent snapshots, low space, unknown state, runtime
 mismatch, failed trials, retry, partial desktop installation, damaged backups,
@@ -104,4 +103,4 @@ without following Wine drive links or uploading prefixes.
 
 These proofs cover PDF open and Save As. They do not qualify annotation editing,
 printing, every document format, arbitrary old volumes, registry migrations,
-runtime changes, CFW imports or arbitrary Windows applications.
+runtime changes or arbitrary Windows applications.

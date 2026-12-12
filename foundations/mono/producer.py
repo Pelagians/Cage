@@ -55,7 +55,7 @@ def plan(definition: dict, *, references: str = "none") -> dict:
             source = files(package).joinpath(member)
             sources[f"{package}/{member}"] = hashlib.sha256(source.read_bytes()).hexdigest()
     construction = {
-        "schemaVersion": "cage.cfw-construction/v1", **definition, "implementation": contract["implementation"],
+        "schemaVersion": "cage.foundation-construction/v1", **definition, "implementation": contract["implementation"],
         "sourceSha256": hashlib.sha256(identity.canonical(sources)).hexdigest(),
         "contractSha256": identity.digest(HERE / contract_name),
     }

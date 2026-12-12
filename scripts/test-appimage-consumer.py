@@ -12,7 +12,7 @@ import sys
 from appimage_consumer import consumer_glibc, private_runtime_maps
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('gui', ROOT / 'scripts/test-flatpak-poc.py')
+spec = importlib.util.spec_from_file_location('gui', ROOT / 'scripts/test-flatpak.py')
 gui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gui)
 

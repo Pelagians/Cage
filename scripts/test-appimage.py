@@ -13,7 +13,7 @@ import time
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('gui', ROOT / 'scripts/test-flatpak-poc.py')
+spec = importlib.util.spec_from_file_location('gui', ROOT / 'scripts/test-flatpak.py')
 gui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gui)
 APP = gui.APP

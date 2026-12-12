@@ -42,7 +42,7 @@ create = [
     r'"C:\Program Files\7-Zip\7z.exe" t C:\proof.7z >NUL || exit /b 52',
     r'>"C:\state.txt" echo managed-state',
     r'if not exist "C:\CageReceipts" mkdir "C:\CageReceipts"',
-    r'>"C:\CageReceipts\verified.txt" echo CFW_7ZIP_PASS', "exit /b 0",
+    r'>"C:\CageReceipts\verified.txt" echo foundation_7ZIP_PASS', "exit /b 0",
 ]
 restart = [
     "@echo off", registry, r'findstr /x /c:"managed-state" C:\state.txt >NUL || exit /b 54',
@@ -56,7 +56,7 @@ for name in ("first", "second"):
         "desktop": {"id": "io.github.Pelagians.Cage.LocalFoundationProof", "name": name,
                     "summary": "Local foundation proof", "license": "LicenseRef-ProofFixture",
                     "homepage": "https://github.com/Pelagians/Cage", "documentsDirectory": "Cage",
-                    "updates": {"profile": "local-cfw-proof/v1", "settings": [], "documents": []}},
+                    "updates": {"profile": "local-foundation-proof/v1", "settings": [], "documents": []}},
         "modules": [{"type": "chocolatey", "install": {"packages": ["7zip.install"]}},
                     {"type": "files", "mappings": [
                         {"target": "C:/input.txt", "content": "Synthetic archive input\r\n"},
@@ -74,13 +74,13 @@ preload_seconds=null
 transport_sha="$(jq -r --arg family "$family" '
     .foundations[] | select(.target.family == $family) | .carrierArchiveSha256 // empty
 ' definitions.json)"
-if [[ -n "$transport_sha" && -n "${CAGE_CFW_CARRIER_DIR:-}" ]]; then
+if [[ -n "$transport_sha" && -n "${CAGE_FRAMEWORK_CARRIER_DIR:-}" ]]; then
     target="$(jq -ce --arg family "$family" '.foundations[] | select(.target.family == $family) | .target' definitions.json)"
     image="$(jq -er .image <<< "$target")"
     config="$(jq -er .configId <<< "$target")"
     manifest="${image##*@}"
     started=$SECONDS
-    "$cage" container import-oci "$CAGE_CFW_CARRIER_DIR/$family.oci.tar" --config "$config" \
+    "$cage" container import-oci "$CAGE_FRAMEWORK_CARRIER_DIR/$family.oci.tar" --config "$config" \
         --architecture amd64 --archive-sha256 "$transport_sha" > carrier.json
     jq -e --arg manifest "$manifest" '.transportManifest == $manifest and .installedManifest == $manifest' carrier.json
     podman tag "$config" "${image%@*}:local-foundation-proof"
@@ -130,7 +130,7 @@ test ! -e "$first/prefix/drive_c/state.txt" && test ! -e "$second/prefix/drive_c
 test -z "$(podman ps -aq)"
 key="$(jq -er '.modules[0].install.runtimeArtifact.constructionSha256' "$first/manifest.cage.json")"
 foundation="$(jq -er '.modules[0].install.runtimeArtifact.manifestSha256' "$first/manifest.cage.json")"
-archive="$(jq -er '.archive.sha256' "$first/metadata/cfw-runtime-manifest.json")"
+archive="$(jq -er '.archive.sha256' "$first/metadata/foundation-manifest.json")"
 package_evidence=metadata/chocolatey-package-evidence.json
 jq -e --slurpfile warm "$second/$package_evidence" '
     select(.sourceUrl == "https://community.chocolatey.org/api/v2/" and .requested == $warm[0].requested)

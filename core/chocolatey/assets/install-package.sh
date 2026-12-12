@@ -1,9 +1,9 @@
 set -eu
 echo "[cage] Install Chocolatey packages"
 wine_prefix="${WINEPREFIX:-$HOME/.wine}"
-choco_exe="${CFW_CHOCOLATEY_PREFIX_PATH:?CFW Chocolatey interface is missing}"
-choco_exe_win="${CFW_CHOCOLATEY_WINDOWS_PATH:?CFW Chocolatey interface is missing}"
-choco_launcher=("${CFW_CHOCOLATEY_PACKAGE_LAUNCHER:?CFW Chocolatey package launcher is missing}" "$choco_exe_win")
+choco_exe="${CAGE_CHOCOLATEY_PREFIX_PATH:?foundation Chocolatey interface is missing}"
+choco_exe_win="${CAGE_CHOCOLATEY_WINDOWS_PATH:?foundation Chocolatey interface is missing}"
+choco_launcher=("${CAGE_CHOCOLATEY_PACKAGE_LAUNCHER:?foundation Chocolatey package launcher is missing}" "$choco_exe_win")
 export ChocolateyInstall='C:\ProgramData\chocolatey'
 export ChocolateyToolsLocation='C:\tools'
 diagnostic_json="${CAGE_BUNDLE_MOUNT:-/opt/cage}/metadata/chocolatey-diagnostic.json"
@@ -75,7 +75,7 @@ if {{EXACT_INSTALL}} && [ "$install_rc" -eq 0 ]; then
   {{CHOCOLATEY_IDENTITY_CHECK}}
   inventory="$logs_dir/${CAGE_CHOCOLATEY_EVIDENCE_NAME:-chocolatey-package-evidence.json}.inventory"
   timeout "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-120s}" \
-    "${CFW_CHOCOLATEY_QUERY_LAUNCHER:?}" "$choco_exe_win" list --limit-output "${unofficial[@]}" > "$inventory"
+    "${CAGE_CHOCOLATEY_QUERY_LAUNCHER:?}" "$choco_exe_win" list --limit-output "${unofficial[@]}" > "$inventory"
   install_rc="$?"
   if [ "$install_rc" -eq 0 ]; then
     python3 - "$inventory" '{{EXACT_VERSIONS_JSON}}' <<'PY'

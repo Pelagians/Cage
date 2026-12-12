@@ -3,6 +3,8 @@ import io
 import hashlib
 import json
 import os
+from tests.bundle_fixtures import synthetic_foundation_profile
+
 from pathlib import Path
 import stat
 import subprocess
@@ -15,7 +17,6 @@ from artifact.graph import build_execution_graph
 from artifact.inspection import verify_bundle
 from artifact.desktop import desktop_target, validate_desktop_recipe
 from builder.executor import _immutable_image_ref
-from core.chocolatey import load_asset
 from core.manifest import load_manifest, ManifestError
 from runtime.arm64ec import extract_cpio, runtime_target, verify_container_runtime, install_termination_guard, existing_runtime_target
 from runtime.desktop_launch import DesktopError, digest_json
@@ -230,7 +231,7 @@ class ARMRuntimeTests(unittest.TestCase):
         from dataclasses import replace
         manifest = load_manifest(ROOT / "recipes/7zip.cage.yaml")
         module = manifest.modules[0]
-        profile = json.loads(load_asset("cfw-runtime-v1.0.7-wine-11.0.json"))
+        profile = synthetic_foundation_profile()
         bound = replace(module, install={**module.install, "runtimeArtifact": profile})
         manifest = replace(manifest, modules=[bound],
                            runtime=replace(manifest.runtime, provider="wine-arm64ec", version="11.20"))

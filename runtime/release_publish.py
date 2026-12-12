@@ -10,7 +10,7 @@ import sys
 
 from container.oci_transport import verify_archive
 from runtime.release_candidate import LOCK_SCHEMA, identity, write_json
-from runtime.release_report import CFW, REQUIRED, SCHEMA, markdown
+from runtime.release_report import REQUIRED, SCHEMA, markdown
 
 
 REPOSITORY = "ghcr.io/pelagians/cage-wine"
@@ -25,7 +25,7 @@ def version_key(version: str) -> tuple[int, ...]:
 
 def compare(current: dict, previous: dict | None) -> dict:
     if previous is None:
-        return {"previousCandidate": None, "regressions": [], "cfwRegressions": [], "olderVersion": False}
+        return {"previousCandidate": None, "regressions": [], "olderVersion": False}
     if previous["schemaVersion"] != SCHEMA or current["source"]["family"] != previous["source"]["family"]:
         raise ValueError("previous qualification record belongs to another channel")
     return {
@@ -35,8 +35,6 @@ def compare(current: dict, previous: dict | None) -> dict:
         "regressions": [key for key in REQUIRED
                         if previous["capabilities"][key]["status"] == "PASS"
                         and current["capabilities"][key]["status"] != "PASS"],
-        "cfwRegressions": [key for key in CFW if previous["capabilities"].get(key, {}).get("status") == "PASS"
-                           and current["capabilities"][key]["status"] != "PASS"],
     }
 
 

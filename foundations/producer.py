@@ -43,7 +43,7 @@ def acquire(stage: Path, plan: dict, inputs: Path | None, *, offline: bool) -> d
             present = blob.is_file() and digest(blob) == expected
             result = subprocess.run(
                 ["bash", "-c", load_asset("fetch-verified.sh") + '\ncage_fetch_verified "$@"',
-                 "cage-cfw-fetch", dependency["origin"], expected, str(destination), "cage-local-cfw"],
+                 "cage-foundation-fetch", dependency["origin"], expected, str(destination), "cage-foundation-build"],
                 env={**os.environ, "CAGE_MODULE_CACHE_DIR": str(download_cache)},
                 timeout=900, capture_output=True, text=True,
             )
@@ -96,7 +96,7 @@ def recover(stage: Path) -> None:
     if not marker.is_file():
         raise ValueError("interrupted foundation container marker is not a regular file")
     container = marker.read_text().strip()
-    if not re.fullmatch("cage-local-cfw-[0-9a-f]{32}", container):
+    if not re.fullmatch("cage-foundation-build-[0-9a-f]{32}", container):
         raise ValueError("interrupted foundation has an invalid container identity")
     outcome = subprocess.run(["podman", "container", "exists", container], timeout=45, check=False)
     if outcome.returncode == 1:
@@ -111,7 +111,7 @@ def recover(stage: Path) -> None:
 
 def _run_owned(stage: Path, options: tuple[str, ...], image: str, *command: str,
                timeout: int = 180, private_display: bool = True, metrics: dict | None = None) -> str:
-    container = "cage-local-cfw-" + uuid.uuid4().hex
+    container = "cage-foundation-build-" + uuid.uuid4().hex
     owner = hashlib.sha256(os.fsencode(stage)).hexdigest()
     marker = stage / "producer-container"
     marker.write_text(container + "\n")

@@ -78,9 +78,9 @@ Recipe profiles are unsupported; recipes declare modules and compatibility polic
 `core/modules/` implements ordered application operations. Chocolatey package
 actions use `modules[].packages`. Cage verifies and adopts the applicable
 foundation once, proves a package lifecycle, then installs requested packages
-in recipe order. Historical records use the exact detached manifest, carrier
-and evidence from ADR 0024. The current source-XDT construction has its own
-source, input and runtime binding. See [ordered modules](ordered-modules.md)
+in recipe order. The source-XDT construction binds the producer source, inputs
+and Wine carrier. Use the [original verifier](licensing/foundation-distribution-readiness.md#standalone-prepared-runtime-provenance)
+for predecessor artifacts. See [ordered modules](ordered-modules.md)
 for plan, Linux image, media and compatibility operations.
 
 ### 8. Downloadable runner cache

@@ -12,8 +12,6 @@ from runtime.release_discovery import CAPABILITIES
 
 SCHEMA = "cage.runtime-qualification/v1"
 CORE = ("coreExecution", "pe32", "amd64", "filesystem", "persistence", "receipts", "isolation", "lifecycle")
-CFW = ("cfw", "cfwPowerShell", "cfwSynchroX86", "cfwSynchroX64", "cfwChocolatey",
-       "cfwFoundation", "cfwApplication")
 GRAPHICS = {
     "graphicsStartup": "Shell sockets and decoded viewer frames",
     "graphicsReadiness": "Live Notepad view and strict Shell geometry check",
@@ -38,8 +36,7 @@ def markdown(report: dict) -> str:
             lines.extend(("", f"**{field}:** `{cell(report[field])}`"))
     comparison = report.get("regressionComparison")
     if comparison and "regressions" in comparison:
-        lines.extend(("", "Required regressions: " + (", ".join(comparison["regressions"]) or "none"),
-                      "CFW regressions: " + (", ".join(comparison["cfwRegressions"]) or "none")))
+        lines.extend(("", "Required regressions: " + (", ".join(comparison["regressions"]) or "none")))
     return "\n".join(lines) + "\n"
 
 
@@ -49,9 +46,7 @@ def outcome(status: str, owner: str, detail: str) -> dict:
 
 def empty_capabilities() -> dict:
     capabilities = {key: outcome("NOT TESTED", "Cage", "No independent evidence in this run")
-                    for key in (*CAPABILITIES, *REQUIRED, *CFW, *GRAPHICS)}
-    for key in CFW:
-        capabilities[key] = outcome("NOT TESTED", "CFW", "Requires separate producer qualification")
+                    for key in (*CAPABILITIES, *REQUIRED, *GRAPHICS)}
     for key, detail in GRAPHICS.items():
         capabilities[key] = outcome("NOT TESTED", "Pelagian Shell / Cage", detail)
     return capabilities

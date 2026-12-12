@@ -30,7 +30,7 @@ def managed_plan(bundle, image=None):
         raise state.DesktopError('persistent generation management requires desktop.updates')
     if desktop.get('updates'):state.validate_update_policy(desktop['updates'])
     if any(desktop.get('updates', {}).get(k) for k in ('runtimeMigrations', 'rollbackRepairs')) and any(module.get('type') == 'chocolatey' for module in manifest.get('modules', [])):
-        raise state.DesktopError('prepared CFW runtime migrations require separate producer qualification; existing workflows remain unchanged')
+        raise state.DesktopError('prepared foundation runtime migrations require separate producer qualification; existing workflows remain unchanged')
     runtime = graph['runnerRuntime']
     if runtime.get('launcher') != 'wine' or runtime.get('runnerUrl'):
         raise state.DesktopError('managed container updates require the carrier’s builtin Wine')

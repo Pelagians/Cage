@@ -11,6 +11,22 @@ from artifact.bundle import update_bundle_execution_metadata
 from core.windows_paths import prefix_target
 
 
+def synthetic_foundation_profile() -> dict:
+    """A detached profile for tests that never fetch a vendor artifact."""
+    return {
+        "id": "foundation-test",
+        "url": "https://example.invalid/foundation-prefix.tar.gz",
+        "evidenceUrl": "https://example.invalid/foundation-evidence.json",
+        "schemaVersion": "cage.foundation-profile/v1",
+        "manifestUrl": "https://example.invalid/foundation-manifest.json",
+        "manifestSha256": "c" * 64,
+        "wineImage": "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64,
+        "wineVersions": ["wine-11.0"],
+        "environment": {"WINEDLLOVERRIDES": ""},
+        "sessionContract": "cage.selkies-wayland/v1",
+    }
+
+
 def record_successful_build_task(bundle: Path, argv: list[str]) -> None:
     """Record the exact status that the normal build wrapper would publish."""
     encoded = next(arg.partition("=")[2] for arg in argv if arg.startswith("CAGE_BUILD_SCRIPT_B64="))
@@ -41,7 +57,7 @@ def materialize_runnable_prefix(
         choco = prefix / "drive_c/ProgramData/chocolatey/choco.exe"
         choco.parent.mkdir(parents=True, exist_ok=True)
         choco.write_bytes(b"MZ-test-chocolatey")
-        (bundle / "metadata/cfw-runtime-manifest.json").write_text(
+        (bundle / "metadata/foundation-manifest.json").write_text(
             json.dumps({
                 "interfaces": {
                     "chocolatey": {

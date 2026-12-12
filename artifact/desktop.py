@@ -85,7 +85,7 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
             raise DesktopError('native Wayland requires its pinned desktop target and matching display selection')
         target = {**target, 'id':target['id']+'-wayland', 'graphics':'wayland'}
     if (manifest.runtime.wine_graphics != "xwayland" and not wayland) or (manifest.schema_version != "cage.app/v1" and manifest.runtime.network != "none") or manifest.build.network != "none":
-        raise DesktopError("the desktop POC supports X11/XWayland and offline build/run only")
+        raise DesktopError("desktop builds require an admitted display backend and offline build/run")
     if manifest.exports:
         raise DesktopError("additional outputs need later desktop qualification")
     # Reuse the suite schema, but qualify only the default application here.
@@ -106,7 +106,7 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
                 and module.type in {"windows-service", "install", "dll"}):
             continue
         if module.type not in {"files", "registry", "check"} or (module.type == "check" and module.command):
-            raise DesktopError(f"desktop POC cannot qualify module {module.type}; CFW and Linux-state workflows remain container-only")
+            raise DesktopError(f"desktop builds do not support module {module.type}; foundation and Linux-state workflows remain container-only")
     if mono:
         from builder.desktop_mono import validate_requests
         validate_requests(manifest)
@@ -114,7 +114,7 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
             _source_xdt_dll_overrides(manifest)
     policy = manifest.compatibility
     if policy.get("arch", "win64") != "win64" or policy.get("graphics", {}).get("backend", "wined3d") not in {"wined3d", "none", "auto"}:
-        raise DesktopError("desktop POC supports win64 prefixes and builtin Wine graphics only")
+        raise DesktopError("desktop builds require win64 prefixes and builtin Wine graphics")
     env = {**compatibility_environment(policy), **manifest.launch.env}
     for key in env:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):

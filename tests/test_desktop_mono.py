@@ -28,7 +28,7 @@ def desktop_mono_recipe(version="1.2.3", pin="a" * 128):
 
 def test_native_mono_opt_in_compiles_no_oci_seed_operation():
     manifest = Manifest.from_dict(desktop_mono_recipe())
-    with pytest.raises(DesktopError, match="cannot qualify module chocolatey"):
+    with pytest.raises(DesktopError, match="do not support module chocolatey"):
         validate_desktop_recipe(manifest)
     assert validate_desktop_recipe(manifest, mono=True) == desktop_target()
     plan = native_plan(manifest, files={"choco.exe": "0" * 64})
@@ -107,22 +107,6 @@ def test_reviewed_lock_change_selects_a_new_key(monkeypatch):
     assert digest_json(before) != digest_json(after)
     with pytest.raises(DesktopError, match="not an approved exact definition"):
         verify_construction({**before, "constructionSha256": digest_json(before)}, target, "flatpak")
-
-
-def test_only_exact_historical_definition_can_verify_an_existing_bundle(monkeypatch):
-    target = desktop_target()
-    old = native_construction(target, "flatpak")
-    old["componentLocks"]["sharedSourceSha256"] = "a" * 64
-    pinned = digest_json(old)
-    monkeypatch.setattr("foundations.desktop_mono.HISTORICAL_CONSTRUCTIONS", {pinned})
-    record = {**old, "constructionSha256": pinned}
-    assert verify_construction(record, target, "flatpak", allow_historical=True) == old
-    for kind, allow in [("flatpak", False), ("appimage", True)]:
-        with pytest.raises(DesktopError, match="not an approved exact definition"):
-            verify_construction(record, target, kind, allow_historical=allow)
-    old["componentLocks"]["sharedSourceSha256"] = "b" * 64
-    with pytest.raises(DesktopError, match="not an approved exact definition"):
-        verify_construction({**old, "constructionSha256": digest_json(old)}, target, "flatpak", allow_historical=True)
 
 
 def test_managed_state_does_not_adopt_a_different_foundation():

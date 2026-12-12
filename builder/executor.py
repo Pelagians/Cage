@@ -668,8 +668,6 @@ def execute_inside_container(
         raise RuntimeError(
             f"requested runtime image {image_ref} does not match foundation image {foundation_image}"
         )
-    if foundation_artifact and "chocolateyFiles" in foundation_artifact and "shimProvider" not in foundation_artifact:
-        raise ManifestError("Proprietary ShimGen foundations are retained for historical verification only")
     engine = _find_engine(engine) if engine == "docker" else (engine or _find_engine())
     foundation_mount = None
     if foundation_artifact and "constructionSha256" in foundation_artifact:

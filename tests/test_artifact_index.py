@@ -1,4 +1,4 @@
-"""Tests for Phase 5D local artifact index and app-name resolution."""
+"""Tests for local artifact index and app-name resolution."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor

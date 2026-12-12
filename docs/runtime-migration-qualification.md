@@ -259,8 +259,8 @@ The native Podman retention check on that machine qualifies metadata behavior
 only. Existing installed settings, documents and rollback data remain untouched.
 
 Only explicit qualified application/runtime pairs are supported. Other apps,
-registry-dependent state, external runners and prepared CFW runtime transitions
-need their own qualification; existing CFW and hosted workflows are unchanged.
+registry-dependent state, external runners and Chocolatey foundation transitions
+need their own qualification.
 No production publisher key or public binary release was created.
 
 XWayland remains the default. Native Wine Wayland with Wine 11 and newer is an

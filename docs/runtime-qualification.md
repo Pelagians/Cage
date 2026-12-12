@@ -1,96 +1,11 @@
-# Automated runtime qualification
+# Qualify Wine runtime carriers
 
-`Build Cage Runtime Containers` uses its existing scheduled discovery job to
-observe upstream Git tag objects and revisions. The scheduled release pipeline
-selects the newest Wine Development and Soda observations independently. No
-catalog edit is required for an observed release or for using a qualified
-release by digest. `qualify_upstream: true` runs the same pipeline manually;
-registry and release publication are available only from Cage `main`.
-The core consolidation and the automation can be reviewed separately in
-[Cage #27](https://github.com/Pelagians/Cage/pull/27) and
-[Cage #28](https://github.com/Pelagians/Cage/pull/28); the producer-owned
-changes from [CFW #10](https://github.com/noahgiroux/CFW/pull/10) are on
-CFW `main`. The pinned producer revision is an ancestor of that merge.
-
-## First qualification
-
-The [first hosted run](https://github.com/Pelagians/Cage/actions/runs/46359656347)
-qualified the plain Wine Development 11.23 and Soda 11.0-10 carriers. Each
-passed clean-store transport, the public core fixtures and normal offline
-Mono initialization and execution. The negative control returned Cage/task/
-container codes `37/37/0` with a valid receipt on both carriers.
-
-The [Wine Development 11.23](https://github.com/Pelagians/Cage/releases/tag/wine-validation-11.23-2a0131408f94)
-and [Soda 11.0-10](https://github.com/Pelagians/Cage/releases/tag/soda-validation-11.0-10-6c9eed4d8d6b)
-validation releases publish the input locks, OCI identities and
-machine-readable results.
-These GitHub Releases records do not move the GHCR qualified channels.
-The local registry upload was denied package-write scope; the main-only
-publication job is pending integration in Cage.
-
-Wine Development's fresh CFW build proved PowerShell 7.6.5, Synchro 4.2.0
-on both architectures and Chocolatey 2.7.4, including package install and
-uninstall. Packaging initially rejected a Shell-provided `/config/Desktop`
-symlink inherited by Wine's `Default` profile. CFW now excludes the two
-known aliases and still rejects other absolute symlinks. Cage also checks
-the explicit Development version against the foundation during sealing.
-The [follow-up hosted run](https://github.com/Pelagians/Cage/actions/runs/46471681070)
-uses both fixes.
-An independent local packaging retry and fresh Cage build passed the real
-`7zip.install` 26.6.0 workload on the same Wine 11.23 manifest. Cage, task
-and container each exited `0`, with the expected archive-integrity receipt.
-
-The earlier direct 7-Zip File Manager timeout on the pinned Wine 11.0
-foundation occurred during `wine reg add` in graphics setup, before
-`7zFM.exe` started. On Wine 11.23 the direct probe reached the File Manager
-process, which was still running when the headless deadline expired. GUI
-startup and clean exit are separate from the bounded `7z.exe` archive
-creation and integrity test.
-
-## Provider and graphics assessment
-
-Soda Experimental can enter the common runner pipeline via
-`qualify_upstream: true` and `include_experimental: true`; it does not
-replace stable Soda or count as a newer Wine Development release.
-The `soda-11.0-39-experimental` release passed the local clean-store core
-and offline Mono checks after selection from authoritative upstream
-metadata. The opt-in [hosted run](https://github.com/Pelagians/Cage/actions/runs/46484836016)
-also selected it without editing the runtime catalog.
-The [Experimental validation release](https://github.com/Pelagians/Cage/releases/tag/soda-experimental-validation-11.0-39-97ff0f5b55c0)
-publishes this candidate's lock and compatibility results.
-Its `local-registry-acquisition.json` records that an installed Cage build
-pulled the exact image from a disposable OCI registry into a second empty
-store and executed the core fixtures. It does not claim a GHCR pull.
-
-In the earlier standalone Soda 11.0-10 probe, prefix initialization, path
-conversion, installation and prerequisite policy passed after isolating a
-wineserver stderr banner. Managed PowerShell did not reach its scripted marker
-([standalone result](https://github.com/noahgiroux/CFW/pull/11)). The original
-[2026-11-30 assessment](https://github.com/Pelagians/Cage/blob/67085149db8c9624662950c3859fbd1efe244d6d/docs/runtime-family-assessment.json)
-records the exact observations, prequalification asset hashes, and gaps.
-
-All 15 existing catalog aliases resolved to the same versions, image
-references and runner identities before and after the integration changes.
-The Wine and Soda validation releases contain the compared alias inventory.
-Existing application recipes and the pinned CFW 11.0 environment were unchanged.
-
-The candidate reports separate hosted startup (Shell sockets and decoded
-viewer frames), readiness (a live Notepad window and its geometry),
-interaction (streamed Ctrl+O and Escape opened and dismissed the Windows
-file dialog), and controlled container shutdown. All four passed on the
-published Soda 11.0-10 OCI manifest. The validation release has separate
-graphics evidence. Native Wayland, browser rendering and other
-applications are outside this probe.
-
-The first Soda CFW producer experiment reached prefix initialization but
-stopped before installation. Its `winepath` returned a path and successful
-statuses, alongside a wineserver synchronization banner on stderr.
-[CFW #11](https://github.com/noahgiroux/CFW/pull/11) is merged and the
-workflow pins its merge commit. It separates those streams without
-relaxing the stdout or exit-status checks. The retry installed
-CFW and reached PowerShell but the managed probe never entered its
-script; no Synchro or Chocolatey result was inferred. CFW owns diagnosis
-of that startup failure before a Soda producer target can be enabled.
+The [container workflow](../.github/workflows/containers.yml) discovers upstream
+releases, builds locked OCI carriers, and qualifies them in a clean store.
+Dispatch it with `qualify_upstream: true`; add `include_experimental: true`
+for Soda Experimental. Publication and channel promotion run only from `main`.
+Cage can use an exact qualified candidate without changing the default catalog.
+Wine Mono and native .NET Framework have [separate qualification](ci-verification.md).
 
 ## Inputs and build
 
@@ -119,13 +34,6 @@ codes, and clean build and launch completion. The Mono fixture runs on a
 fresh offline prefix with Gecko suppressed. It relies on normal Wineboot
 addon behavior and executes a compiled .NET Framework probe under Mono.
 
-The earlier Wine Development job ran the separately pinned CFW producer
-against the exact OCI manifest. It verified the prepared foundation, recorded
-PowerShell, both Synchro architectures and Chocolatey separately, and ran the
-public 7-Zip workload. Plain carrier promotion is independent of this
-historical result. See [standalone runtime provenance](licensing/foundation-distribution-readiness.md#standalone-prepared-runtime-provenance)
-for remaining consumers.
-
 ## Reports and publication
 
 Workflow artifacts contain `candidate.json`, `oci.json` and
@@ -137,16 +45,14 @@ desktop exports and migrations need their own qualification.
 
 Only the publication and promotion jobs have registry and repository write
 privileges. Publication verifies the same OCI bytes again without loading
-or executing the image. It
-publishes the content-locked candidate tag and a GitHub release record keyed
+or executing the image. It publishes the content-locked candidate tag and a GitHub release record keyed
 by OCI manifest digest. A separate read-only worker pulls via an installed
 Cage build in an empty Podman store and compares the manifest, config and
 ordered layer content identities. Promotion requires that receipt and the
 previous qualified channel comparison. A channel never moves backwards or
 promotes a required runtime regression. The release includes both JSON and
 Markdown reports.
-CFW regressions are reported independently. Discovery deduplicates against
-the source and qualification-input identities of completed releases. A
+Discovery deduplicates against the source and qualification-input identities of completed releases. A
 lock or test change can produce a new candidate for the same upstream tag.
 
 Use the `recipeRuntime` block of a published report to opt in. For example:
@@ -192,40 +98,8 @@ cage runners discover > discovery.json
 python3 -m runtime.release_candidate prepare discovery.json ./candidate wine-development "$(git rev-parse HEAD)"
 bash container/runtimes/candidate/build.sh ./candidate
 bash container/runtimes/candidate/qualify.sh ./candidate
-bash container/runtimes/candidate/qualify-cfw.sh ./candidate /path/to/pinned/CFW
 ```
 
-Replace `wine-development` with `soda` in the preparation command, then run
-the same build and qualification commands to exercise Soda.
-The CFW step requires the pinned producer checkout and the AMD64 MinGW
-compiler. Keep candidate workers separate from registry credentials and
+Select `soda` or the explicitly opt-in `soda-experimental` to qualify those carriers.
+Keep candidate workers separate from registry credentials and
 unrelated application state.
-## Runner-bound CFW candidates
-
-CFW's opt-in `cfw.compatibility-contract/v4` adds an exact runner target and
-executable identities to its prepared foundation. Cage accepts that format
-through an explicit `runtimeArtifact` carrying the pinned manifest and runner
-binding digests. The recipe must select the same runner family, release and
-image. During adoption, Cage verifies the archived prefix, producer evidence,
-and executable identities against the selected image. That profile cannot use
-the legacy image requalification override.
-
-The candidate workflow passes a freshly discovered Wine Development, Soda or
-Soda Experimental target to the pinned CFW producer. Independent PE32, AMD64,
-native .NET Framework, modern .NET
-and PowerShell receipts gate the prepared foundation before the public 7-Zip
-build and run. That run verifies both filesystem and registry state survived
-seeding, package installation and bundling. The built-in Wine 11.0 foundation
-keeps its exact release pin. CFW results are independent of plain runner
-qualification.
-
-[CFW's five-runner matrix](https://github.com/noahgiroux/CFW/actions/runs/46584461367)
-produced candidate foundations for Wine 11.0, Wine Development 11.23, Soda
-11.0-10, Soda Experimental 11.0-39 and Wine Staging 11.10. These artifacts
-passed the producer and independent managed startup gates. The public-package
-and application receipt is a separate Cage result for each exact image.
-The historical `qualify_cfw_staging` job is disabled on public workers.
-Native foundation construction requires applicable written authorization and
-a private qualification environment. Public plain-runner qualification does
-not construct CFW foundations. Past `cfw-consumer-verified-foundation-*`
-archives remain historical evidence tied to their exact carrier identities.

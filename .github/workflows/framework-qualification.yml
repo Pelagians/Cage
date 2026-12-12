@@ -14,17 +14,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: cage-local-cfw-${{ github.ref }}
+  group: cage-foundation-build-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   qualify:
     # Never execute an arbitrary PR checkout on a worker that holds authorized media.
-    if: github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main' && vars.CAGE_CFW_PRIVATE_WORKERS == 'true'
+    if: github.repository == 'Pelagians/Cage' && github.ref == 'refs/heads/main' && vars.CAGE_FRAMEWORK_PRIVATE_WORKERS == 'true'
     runs-on:
-      group: cage-cfw-authorized
+      group: cage-framework-authorized
       labels: [self-hosted, linux, x64]
-    environment: cfw-authorized-qualification
+    environment: framework-authorized-qualification
     timeout-minutes: 300
     permissions:
       contents: read
@@ -43,7 +43,7 @@ jobs:
           FAMILY: ${{ matrix.family }}
         run: |
           set -euo pipefail
-          work="$(mktemp -d "${RUNNER_TEMP}/local-cfw.XXXXXX")"
+          work="$(mktemp -d "${RUNNER_TEMP}/framework.XXXXXX")"
           printf 'work=%s\n' "$work" >> "$GITHUB_OUTPUT"
           python3 -m venv "$work/venv"
           "$work/venv/bin/python" -m pip install .
@@ -67,7 +67,7 @@ jobs:
           QUALIFICATION_KEY: ${{ steps.plan.outputs.qualification_key }}
         run: |
           set -euo pipefail
-          endpoint="repos/Pelagians/Cage/actions/artifacts?name=cfw-local-pass-$QUALIFICATION_KEY"
+          endpoint="repos/Pelagians/Cage/actions/artifacts?name=framework-pass-$QUALIFICATION_KEY"
           runs="$(gh api --paginate "$endpoint" --jq '.artifacts[] |
             select(.expired == false and .workflow_run.head_branch == "main" and
               .workflow_run.repository_id == .workflow_run.head_repository_id) | .workflow_run.id')"
@@ -85,9 +85,9 @@ jobs:
       - name: Exercise installed Cage with locally approved originals
         if: steps.prior.outputs.passed != 'true'
         env:
-          INPUTS: ${{ vars.CAGE_CFW_AUTHORIZED_INPUTS_PATH }}
-          APPROVALS: ${{ vars.CAGE_CFW_AUTHORIZATION_RECORDS_PATH }}
-          CAGE_CFW_CARRIER_DIR: ${{ vars.CAGE_CFW_CARRIER_ARCHIVES_PATH }}
+          INPUTS: ${{ vars.CAGE_FRAMEWORK_AUTHORIZED_INPUTS_PATH }}
+          APPROVALS: ${{ vars.CAGE_FRAMEWORK_AUTHORIZATION_RECORDS_PATH }}
+          CAGE_FRAMEWORK_CARRIER_DIR: ${{ vars.CAGE_FRAMEWORK_CARRIER_ARCHIVES_PATH }}
           FAMILY: ${{ matrix.family }}
           KEY: ${{ steps.plan.outputs.key }}
           QUALIFICATION_KEY: ${{ steps.plan.outputs.qualification_key }}
@@ -123,7 +123,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: steps.prior.outputs.passed != 'true'
         with:
-          name: cfw-local-pass-${{ steps.plan.outputs.qualification_key }}
+          name: framework-pass-${{ steps.plan.outputs.qualification_key }}
           path: ${{ steps.plan.outputs.work }}/qualification.json
           if-no-files-found: error
           retention-days: 30

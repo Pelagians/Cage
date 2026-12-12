@@ -25,13 +25,14 @@ VALID = {
 
 
 class ManifestAndBundleTests(unittest.TestCase):
-    def test_renderer_policy_is_stored_only(self):
+    def test_renderer_policy_is_rejected_for_recipes_and_bundles(self):
         for graphics in ({"backend": "auto"}, {"backend": "dxvk"}, {"backend": "auto", "fallback": "wined3d"}):
             with self.subTest(graphics=graphics):
                 data = {**VALID, "compatibility": {"graphics": graphics}}
                 with self.assertRaisesRegex(ManifestError, "compatibility: graphics"):
                     Manifest.from_dict(data)
-                self.assertEqual(Manifest.from_dict(data, stored=True).compatibility["graphics"], graphics)
+                with self.assertRaisesRegex(ManifestError, "compatibility: graphics"):
+                    Manifest.from_dict(data, stored=True)
 
     def test_new_recipes_cannot_override_typed_dll_policy_with_raw_environment(self):
         data = {**VALID, "compatibility": {

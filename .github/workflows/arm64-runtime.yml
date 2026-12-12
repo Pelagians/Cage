@@ -40,7 +40,7 @@ jobs:
         run: python scripts/rebuild-fex-shutdown.py --work "$RUNNER_TEMP/cage-fex-rebuild" --jobs 2
       - name: Prepare pinned Windows application and ARM runtime
         run: |
-          python scripts/prepare-flatpak-poc.py
+          python scripts/prepare-flatpak.py
           python - <<'PY'
           from container.manager import build_container
           result = build_container('wine-arm64ec', '11.20', build_cmd='podman')
@@ -56,7 +56,7 @@ jobs:
           printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$HOME/.config/user-dirs.dirs"
           python -m cage build recipes/notepadplusplus-portable-arm64.cage.yaml --engine podman \
             --output dist/arm-container >dist/arm64-evidence/container-build.json
-          python scripts/test-arm-container-poc.py dist/arm-container/notepadplusplus-portable-arm64-8.8.8
+          python scripts/test-arm-container.py dist/arm-container/notepadplusplus-portable-arm64-8.8.8
           python -m cage build recipes/notepadplusplus-portable-arm64.cage.yaml --target flatpak \
             --flatpak-store .cage/flatpak-arm64 --output dist/arm-desktop >dist/arm64-evidence/flatpak-build.json
           python -m cage export flatpak dist/arm-desktop/notepadplusplus-portable-arm64-8.8.8 \
@@ -68,7 +68,7 @@ jobs:
           ! command -v wine
           ! command -v cage
           CAGE_TEST_EVIDENCE="$PWD/dist/arm64-evidence/flatpak" CAGE_TEST_WINE_VERSION='wine-11.20 (Staging)' \
-            python scripts/test-flatpak-poc.py 2>&1 | tee dist/arm64-evidence/flatpak/gui-test.log
+            python scripts/test-flatpak.py 2>&1 | tee dist/arm64-evidence/flatpak/gui-test.log
           SH
       - name: Retain native package and workflow evidence
         if: always()

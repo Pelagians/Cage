@@ -38,7 +38,7 @@ VALID = {
 }
 
 
-class Phase3ExecutionPlanTests(unittest.TestCase):
+class ExecutionPlanTests(unittest.TestCase):
     def _bundle(self, tmp: str) -> Path:
         return create_bundle(Manifest.from_dict(VALID), Path(tmp), dry_run=True)
 

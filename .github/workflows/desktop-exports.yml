@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  flatpak-poc:
+  flatpak:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -29,7 +29,7 @@ jobs:
           # needs them in this disposable CI machine.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Acquire pinned portable application
-        run: python scripts/prepare-flatpak-poc.py
+        run: python scripts/prepare-flatpak.py
       - name: Prepare pinned Wine platform and SDK in isolated store
         run: |
           python - <<'PY'
@@ -56,13 +56,13 @@ jobs:
           ! command -v wine
           ! command -v cage
           flatpak list --user >dist/desktop-evidence/consumer-installed.txt
-          python scripts/test-flatpak-poc.py 2>&1 | tee dist/desktop-evidence/gui-test.log
+          python scripts/test-flatpak.py 2>&1 | tee dist/desktop-evidence/gui-test.log
           SH
       - name: Retain package metadata and behavioral evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-flatpak-poc-${{ github.sha }}
+          name: desktop-flatpak-${{ github.sha }}
           if-no-files-found: warn
           retention-days: 14
           # Generated packages have no distribution approval; retain evidence only.

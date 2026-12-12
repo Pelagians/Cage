@@ -1,4 +1,4 @@
-"""Tests for Phase 6F Wine runner cache and diagnostics."""
+"""Tests for Wine runner cache and diagnostics."""
 from __future__ import annotations
 
 import hashlib

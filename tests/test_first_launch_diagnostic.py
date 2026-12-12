@@ -24,7 +24,7 @@ def test_first_launch_mode_refuses_nonprivate_or_warm_trials(tmp_path,override,e
     env=dict(os.environ,GITHUB_ACTIONS='true',CAGE_TEST_DISCARD_PREFIXES='1',
              CAGE_TEST_INITIAL_RELAUNCHES='0',CAGE_TEST_EVIDENCE=str(tmp_path/'must-not-be-created'))
     env.update(override)
-    result=subprocess.run([sys.executable,str(ROOT/'scripts/test-onboarding-poc.py'),
+    result=subprocess.run([sys.executable,str(ROOT/'scripts/test-onboarding.py'),
         'appimage','absent-baseline','absent-candidate','--trusted','--qualification','absent-evidence',
         '--first-launch-only',*extra],env=env,capture_output=True,text=True)
     assert result.returncode==2 and 'Traceback' not in result.stderr
@@ -42,7 +42,7 @@ def test_first_launch_observation_cannot_qualify_release():
 @pytest.mark.parametrize('invalid',['none','signature','payload','symlink'])
 def test_diagnostic_retirement_preserves_sources_recovery_and_metadata(tmp_path,monkeypatch,invalid):
     monkeypatch.syspath_prepend(str(ROOT/'scripts'))
-    spec=importlib.util.spec_from_file_location('first_launch_proof',ROOT/'scripts/test-onboarding-poc.py')
+    spec=importlib.util.spec_from_file_location('first_launch_proof',ROOT/'scripts/test-onboarding.py')
     proof=importlib.util.module_from_spec(spec);spec.loader.exec_module(proof)
     cache=tmp_path/'private-cache';folder=cache/'releases/one';folder.mkdir(parents=True)
     source=tmp_path/'original.AppImage';source.write_bytes(b'original producer')

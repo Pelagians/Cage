@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT))
 from runtime.desktop_launch import (inventory_tree, _read_generations, _generation, lifecycle_lock,
                                     digest_json, plan_identity, prepare_generation)
 from application_workflows import WORKFLOWS, claim_proof_state, retire_proof_windows, share_test_windows
-spec = importlib.util.spec_from_file_location('gui', ROOT / 'scripts/test-flatpak-poc.py')
+spec = importlib.util.spec_from_file_location('gui', ROOT / 'scripts/test-flatpak.py')
 gui = importlib.util.module_from_spec(spec); spec.loader.exec_module(gui)
 
 

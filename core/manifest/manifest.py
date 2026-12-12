@@ -18,7 +18,6 @@ from .constants import (
     LAUNCH_FIELDS,
     SOURCE_FIELDS,
     SUPPORTED_SCHEMA_VERSIONS,
-    LEGACY_SCHEMA_VERSION,
     ALLOWED_RUNTIME_NETWORK_MODES,
     ALLOWED_WINE_GRAPHICS_MODES,
     ALLOWED_SOURCE_TYPES,
@@ -81,8 +80,8 @@ class RuntimeSpec:
     foundation: str | None = None
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any], *, stored: bool = False) -> RuntimeSpec:
-        _reject_unknown(data, RUNTIME_FIELDS | ({"imageRef"} if stored else set()), "runtime")
+    def from_dict(cls, data: dict[str, Any]) -> RuntimeSpec:
+        _reject_unknown(data, RUNTIME_FIELDS, "runtime")
         provider = _required_str(data, "runtime.provider")
         version = _required_str(data, "runtime.version")
         network = _optional_str(data, "network") or "none"
@@ -126,7 +125,7 @@ class RuntimeSpec:
             channel=_optional_str(data, "channel"),
             digest=_optional_str(data, "digest"),
             runner=_optional_str(data, "runner"),
-            image=_optional_str(data, "image") or _optional_str(data, "imageRef"),
+            image=_optional_str(data, "image"),
             network=network,
             wine_graphics=wine_graphics,
             foundation=foundation,
@@ -215,11 +214,11 @@ class SourceSpec:
     description: str | None = None
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any], index: int, *, stored: bool = False) -> SourceSpec:
+    def from_dict(cls, data: dict[str, Any], index: int) -> SourceSpec:
         if not isinstance(data, dict):
             raise ManifestError(f"sources[{index}] must be an object")
-        _reject_unknown(data, SOURCE_FIELDS | ({"name"} if stored else set()), f"sources[{index}]")
-        sid = _optional_str(data, "id") or _optional_str(data, "name")
+        _reject_unknown(data, SOURCE_FIELDS, f"sources[{index}]")
+        sid = _optional_str(data, "id")
         if not sid:
             raise ManifestError(f"sources[{index}].id is required")
         source_type = _required_str(data, f"sources[{index}].type")
@@ -308,7 +307,7 @@ def _validate_foundation_boundary(
             if not matches_runner_target(target, runtime.provider, runtime.channel, runtime.version, runtime.image):
                 raise ManifestError("Chocolatey foundation must match the explicit runner family, version and image")
         elif not historical_runtime:
-            raise ManifestError("This historical Chocolatey foundation requires Wine 11.0 or its exact candidate image")
+            raise ManifestError("A detached Chocolatey foundation requires Wine 11.0 or its exact candidate image")
         identities.add(profile_identity(artifact))
         producer_environment.update(artifact["environment"])
     if len(identities) > 1:
@@ -360,7 +359,6 @@ class Manifest:
     sources: list[SourceSpec] = field(default_factory=list)
     launch: LaunchSpec | None = None
     compatibility: dict[str, Any] = field(default_factory=dict)
-    config: dict[str, Any] = field(default_factory=dict)
     provenance: dict[str, Any] = field(default_factory=dict)
     exports: list[dict[str, Any]] = field(default_factory=list)
     entrypoints: list[dict[str, Any]] = field(default_factory=list)
@@ -380,7 +378,7 @@ class Manifest:
             raise ManifestError("manifest must be an object")
         v1 = data.get("schemaVersion") == "cage.app/v1"
         fields = ROOT_FIELDS | ({"id", "execution", "permissions"} if v1 else set())
-        _reject_unknown(data, fields | ({"config"} if stored else set()), "manifest")
+        _reject_unknown(data, fields, "manifest")
         capabilities = None
         if v1:
             from core.capabilities import normalize, CapabilityError
@@ -393,7 +391,7 @@ class Manifest:
                 raise ManifestError(str(exc)) from exc
         
         schema_version = _required_str(data, "schemaVersion")
-        if schema_version not in SUPPORTED_SCHEMA_VERSIONS and not (stored and schema_version == LEGACY_SCHEMA_VERSION):
+        if schema_version not in SUPPORTED_SCHEMA_VERSIONS:
             raise ManifestError(
                 "schemaVersion must be one of: " + ", ".join(sorted(SUPPORTED_SCHEMA_VERSIONS))
             )
@@ -406,7 +404,7 @@ class Manifest:
             raise ManifestError("runtime must be a dict")
         if v1:
             runtime_data = {**runtime_data, 'network': 'host' if any(r['kind'] == 'network' for r in capabilities['permissions']['requests']) else 'none'}
-        runtime = RuntimeSpec.from_dict(runtime_data, stored=stored)
+        runtime = RuntimeSpec.from_dict(runtime_data)
         build = BuildSpec.from_dict(data.get("build"))
         
         # Parse modules (first-class, no expansion)
@@ -423,7 +421,7 @@ class Manifest:
         sources_data = data.get("sources", []) or []
         if not isinstance(sources_data, list):
             raise ManifestError("sources must be a list")
-        sources = [SourceSpec.from_dict(s, i, stored=stored) for i, s in enumerate(sources_data)]
+        sources = [SourceSpec.from_dict(s, i) for i, s in enumerate(sources_data)]
         source_ids = [source.id for source in sources]
         duplicate_source_ids = sorted({sid for sid in source_ids if source_ids.count(sid) > 1})
         if duplicate_source_ids:
@@ -435,19 +433,11 @@ class Manifest:
             raise ManifestError("launch must be a dict")
         launch = LaunchSpec.from_dict(launch_data) if launch_data is not None else None
         
-        config = data.get("config", {}) or {}
-        if not isinstance(config, dict):
-            raise ManifestError("config must be a dict")
-
         raw_compatibility = data.get("compatibility", {}) or {}
         if not isinstance(raw_compatibility, dict):
             raise ManifestError("compatibility must be a dict")
         try:
-            compatibility = normalize_compatibility_policy(
-                config=config,
-                compatibility=raw_compatibility,
-                stored=stored,
-            )
+            compatibility = normalize_compatibility_policy(raw_compatibility)
         except CompatibilityPolicyError as exc:
             raise ManifestError(str(exc)) from exc
         if not stored:
@@ -524,7 +514,6 @@ class Manifest:
             sources=sources,
             launch=launch,
             compatibility=compatibility,
-            config=config,
             provenance=provenance,
             exports=exports,
             entrypoints=entrypoints,
@@ -560,9 +549,6 @@ class Manifest:
         
         if self.compatibility:
             result["compatibility"] = self.compatibility
-        
-        if self.config:
-            result["config"] = self.config
         
         if self.provenance:
             result["provenance"] = self.provenance

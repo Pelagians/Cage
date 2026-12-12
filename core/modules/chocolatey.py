@@ -16,7 +16,7 @@ from .base import ModuleBase, ModuleError
 from ..build_step import BuildStep
 
 _PACKAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+\-]*$")
-FOUNDATION_PROVIDER = "cfw-chocolatey-runtime"
+FOUNDATION_PROVIDER = "cage.framework-foundation"
 DEFAULT_CHOCOLATEY_PACKAGE_SOURCE = "https://community.chocolatey.org/api/v2/"
 
 _READINESS_STEPS = (
@@ -72,7 +72,7 @@ class ChocolateyModule(ModuleBase):
     def capabilities(self) -> dict[str, str]:
         return {
             "package-manager": "chocolatey",
-            "prefix-foundation": "cfw-prepared-runtime",
+            "prefix-foundation": "cage-foundation",
         }
 
     def _packages(self) -> list[str]:
@@ -172,9 +172,9 @@ class ChocolateyModule(ModuleBase):
         else:
             profile_json = json.dumps(runtime, sort_keys=True, separators=(",", ":")).encode("utf-8")
             values.update({
-                "CFW_RUNTIME_PROFILE_BASE64": base64.b64encode(profile_json).decode("ascii"),
-                "CFW_RUNTIME_PROFILE_KEY": runtime["manifestSha256"],
-                "CFW_RUNTIME_HELPER_BASE64": base64.b64encode(
+                "CAGE_FOUNDATION_PROFILE_BASE64": base64.b64encode(profile_json).decode("ascii"),
+                "CAGE_FOUNDATION_PROFILE_KEY": runtime["manifestSha256"],
+                "CAGE_FOUNDATION_HELPER_BASE64": base64.b64encode(
                     load_asset_bytes("runtime_artifact.py")
                 ).decode("ascii"),
             })
@@ -193,8 +193,8 @@ class ChocolateyModule(ModuleBase):
                     **common_metadata,
                     "scriptAsset": "core/chocolatey/assets/seed-foundation.sh",
                     "scriptSha256": asset_hashes["seed-foundation.sh"],
-                    "runtimeEvidence": "metadata/cfw-runtime.json",
-                    "runtimeManifest": "metadata/cfw-runtime-manifest.json",
+                    "runtimeEvidence": "metadata/foundation-evidence.json",
+                    "runtimeManifest": "metadata/foundation-manifest.json",
                 },
             ))
         failure_helper = load_asset("failure-diagnostics.sh").rstrip()
@@ -277,7 +277,7 @@ def _identity_check(runtime: dict[str, Any] | None) -> str:
         f'{digest}  {name}\n' for name, digest in sorted(files.items())
     )
     return (
-        '(cd "$(dirname "${CFW_CHOCOLATEY_PREFIX_PATH:?}")" && '
+        '(cd "$(dirname "${CAGE_CHOCOLATEY_PREFIX_PATH:?}")" && '
         f"printf %s {shlex.quote(checksum_file)} | sha256sum --strict --status -c -) || exit 66\n"
         "unofficial=(--allow-unofficial-build)"
     )

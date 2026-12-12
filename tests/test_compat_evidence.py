@@ -1,4 +1,4 @@
-"""Tests for Phase 6B source integrity and compatibility evidence."""
+"""Tests for source integrity and compatibility evidence."""
 from __future__ import annotations
 
 import hashlib

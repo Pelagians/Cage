@@ -1,4 +1,4 @@
-"""Tests for Phase 6C real compatibility evidence and curated corpus."""
+"""Tests for real compatibility evidence and curated corpus."""
 from __future__ import annotations
 
 import hashlib

@@ -47,7 +47,7 @@ def test_collector_refuses_recursive_destination_or_linked_root(tmp_path, linked
 
 def test_shutdown_diagnostics_only_includes_container_with_exact_proof_mount(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    spec = importlib.util.spec_from_file_location('onboarding_proof', ROOT / 'scripts/test-onboarding-poc.py')
+    spec = importlib.util.spec_from_file_location('onboarding_proof', ROOT / 'scripts/test-onboarding.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     state = tmp_path / 'state'; calls = []
     def command(args, **kwargs):
@@ -72,7 +72,7 @@ def test_shutdown_diagnostics_only_includes_container_with_exact_proof_mount(tmp
 @pytest.mark.parametrize('parent', [99999999, 1])
 def test_debugger_only_attaches_to_the_failed_ci_launchers_direct_podman_child(tmp_path, monkeypatch, parent):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    spec = importlib.util.spec_from_file_location('onboarding_dump', ROOT / 'scripts/test-onboarding-poc.py')
+    spec = importlib.util.spec_from_file_location('onboarding_dump', ROOT / 'scripts/test-onboarding.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     real_read = Path.read_text
     def read(path, *args, **kwargs):
@@ -102,7 +102,7 @@ def test_debugger_only_attaches_to_the_failed_ci_launchers_direct_podman_child(t
 ])
 def test_saved_arm_context_only_captured_for_owned_wine_application(tmp_path, monkeypatch, name, maps, expected):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    spec = importlib.util.spec_from_file_location('onboarding_arm_stack', ROOT / 'scripts/test-onboarding-poc.py')
+    spec = importlib.util.spec_from_file_location('onboarding_arm_stack', ROOT / 'scripts/test-onboarding.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     real_read = Path.read_text
     def read(path, *args, **kwargs):
@@ -130,7 +130,7 @@ def test_saved_arm_context_only_captured_for_owned_wine_application(tmp_path, mo
 @pytest.mark.parametrize('ci', ['true', 'false'])
 def test_failure_kernel_records_are_bounded_and_ci_only(tmp_path, monkeypatch, ci):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    spec = importlib.util.spec_from_file_location('onboarding_kernel', ROOT / 'scripts/test-onboarding-poc.py')
+    spec = importlib.util.spec_from_file_location('onboarding_kernel', ROOT / 'scripts/test-onboarding.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     destination = tmp_path / 'failure'
     with patch.object(module.subprocess, 'run', return_value=SimpleNamespace(stdout='x' * (300 * 1024), stderr='warning')) as command, \
@@ -149,7 +149,7 @@ def test_failure_kernel_records_are_bounded_and_ci_only(tmp_path, monkeypatch, c
 
 def test_shutdown_trace_is_ci_only_and_opt_in(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    spec = importlib.util.spec_from_file_location('onboarding_trace', ROOT / 'scripts/test-onboarding-poc.py')
+    spec = importlib.util.spec_from_file_location('onboarding_trace', ROOT / 'scripts/test-onboarding.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     monkeypatch.delenv('CAGE_TEST_TRACE_SHUTDOWN', raising=False)
     with patch.object(module.subprocess, 'Popen') as launch:
@@ -164,7 +164,7 @@ def test_shutdown_trace_is_ci_only_and_opt_in(tmp_path, monkeypatch):
 
 def test_shutdown_trace_attaches_only_owned_wine_and_detaches_on_failure(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    spec = importlib.util.spec_from_file_location('onboarding_trace_owned', ROOT / 'scripts/test-onboarding-poc.py')
+    spec = importlib.util.spec_from_file_location('onboarding_trace_owned', ROOT / 'scripts/test-onboarding.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     monkeypatch.setenv('CAGE_TEST_TRACE_SHUTDOWN', '1'); monkeypatch.setenv('GITHUB_ACTIONS', 'true')
     names = {101: 'SumatraPDF.exe', 102: 'wineserver64', 103: 'podman', 104: 'python3'}
@@ -211,7 +211,7 @@ def test_shutdown_trace_attaches_only_owned_wine_and_detaches_on_failure(tmp_pat
 
 def test_shutdown_trace_refuses_ambiguous_container_ownership(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    spec = importlib.util.spec_from_file_location('onboarding_trace_ambiguous', ROOT / 'scripts/test-onboarding-poc.py')
+    spec = importlib.util.spec_from_file_location('onboarding_trace_ambiguous', ROOT / 'scripts/test-onboarding.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     monkeypatch.setenv('CAGE_TEST_TRACE_SHUTDOWN', '1'); monkeypatch.setenv('GITHUB_ACTIONS', 'true')
     with patch.object(module, 'proof_container_processes', return_value=([{'id': 'one'}, {'id': 'two'}], [])), \
@@ -223,7 +223,7 @@ def test_shutdown_trace_refuses_ambiguous_container_ownership(tmp_path, monkeypa
 
 def test_idle_failure_finds_detached_proof_lock_holder_and_preserves_failure(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    spec = importlib.util.spec_from_file_location('onboarding_idle', ROOT / 'scripts/test-onboarding-poc.py')
+    spec = importlib.util.spec_from_file_location('onboarding_idle', ROOT / 'scripts/test-onboarding.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     monkeypatch.setenv('GITHUB_ACTIONS', 'false')
     state = tmp_path / 'proof'; state.mkdir()
@@ -261,7 +261,7 @@ def test_idle_failure_finds_detached_proof_lock_holder_and_preserves_failure(tmp
 @pytest.mark.parametrize('linked_state', [False, True])
 def test_proof_lock_discovery_refuses_linked_state_or_lock(tmp_path, monkeypatch, linked_state):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    spec = importlib.util.spec_from_file_location('onboarding_linked_lock', ROOT / 'scripts/test-onboarding-poc.py')
+    spec = importlib.util.spec_from_file_location('onboarding_linked_lock', ROOT / 'scripts/test-onboarding.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     state = tmp_path / 'proof'; state.mkdir(); (state / 'launch.lock').write_text('')
     if linked_state:
@@ -274,7 +274,7 @@ def test_proof_lock_discovery_refuses_linked_state_or_lock(tmp_path, monkeypatch
 
 def test_idle_diagnostic_error_does_not_replace_original_failure(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    spec = importlib.util.spec_from_file_location('onboarding_idle_error', ROOT / 'scripts/test-onboarding-poc.py')
+    spec = importlib.util.spec_from_file_location('onboarding_idle_error', ROOT / 'scripts/test-onboarding.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     with patch.object(module.gui, 'wait_for', side_effect=AssertionError('original idle timeout')), \
          patch.object(module, 'shutdown_diagnostics', side_effect=OSError('collector unavailable')):

@@ -1,6 +1,6 @@
 {
-  "schemaVersion": "cfw.compatibility-contract/v4",
-  "implementation": "cage.local-cfw/v1",
+  "schemaVersion": "cage.framework-contract/v1",
+  "implementation": "cage.framework-foundation/v1",
   "publication": "local-only",
   "requiredProofs": [
     "wineIdentity", "installer", "prePwshPolicy", "pathConversions", "pwsh",

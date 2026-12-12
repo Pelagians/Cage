@@ -32,7 +32,7 @@ def recipe(target, *, image=None):
     channel = {"wine-development": "development", "soda": "soda", "soda-experimental": "soda-experimental"}
     family = target["family"]
     return Manifest.from_dict({
-        "schemaVersion": "cage.app/v0", "name": "local-cfw-test", "version": "1",
+        "schemaVersion": "cage.app/v0", "name": "local-foundation-test", "version": "1",
         "runtime": {"provider": "staging" if family == "wine-staging" else "wine",
                     "version": target["version"], "image": image or target["image"],
                     **({"channel": channel[family]} if family in channel else {})},
@@ -202,7 +202,7 @@ def test_missing_or_mismatched_authorization_fails_before_acquisition(tmp_path, 
     monkeypatch.setattr(producer, "ensure_runner_image", lambda *_args, **_kwargs: pytest.fail("accessed container engine"))
     plan = framework_identity.plan(identity.definitions()[0])
     path = tmp_path / "wrong-authorization.json"
-    path.write_text(json.dumps({"schemaVersion": "cage.cfw-local-authorization/v1", "constructionSha256": "0" * 64,
+    path.write_text(json.dumps({"schemaVersion": "cage.framework-authorization/v1", "constructionSha256": "0" * 64,
                                 "operation": "install-and-run-on-linux-wine", "reviewReference": "test only"}))
     for authorization in (None, path):
         with pytest.raises(ValueError, match="authorization"):
@@ -210,7 +210,7 @@ def test_missing_or_mismatched_authorization_fails_before_acquisition(tmp_path, 
 
 
 def test_interrupted_producer_removal_requires_its_owned_container_label(tmp_path, monkeypatch):
-    name = "cage-local-cfw-" + "1" * 32
+    name = "cage-foundation-build-" + "1" * 32
     container_id = "c" * 64
     (tmp_path / "producer-container").write_text(name)
     monkeypatch.setattr(producer.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(

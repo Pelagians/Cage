@@ -4,7 +4,7 @@ Cage has an explicit experimental `wine-arm64ec` runtime for Linux ARM64 hosts,
 including Fedora Asahi Remix with 16 KB pages. It combines native ARM64 Wine
 11.20 with FEX 2610 Windows translation modules. The first qualified application
 is the same pinned x64 Notepad++ 8.8.8 portable archive used by the x86_64 proof.
-This does not qualify arbitrary Windows applications or CFW prefixes.
+This does not qualify arbitrary Windows applications.
 
 Wine implements Windows APIs; FEX translates the application's x86/x64 code.
 The Linux Wine loader and shared libraries remain ARM64. No Linux x86 rootfs,
@@ -47,7 +47,7 @@ Build on Linux ARM64 with Flatpak, Python/PyYAML and `rpm2cpio`. On Fedora,
 These are producer dependencies, not installed-application requirements.
 
 ```bash
-python3 scripts/prepare-flatpak-poc.py
+python3 scripts/prepare-flatpak.py
 python3 -m cage build recipes/notepadplusplus-portable-arm64.cage.yaml \
   --target flatpak --flatpak-store .cage/flatpak-arm64 --output dist/arm-desktop
 python3 -m cage export flatpak dist/arm-desktop/notepadplusplus-portable-arm64-8.8.8 \
@@ -140,9 +140,9 @@ Kubernetes/hosted ARM deployment is not part of this qualification.
 Exact local artifact identities, CI links and observed acceptance results are
 recorded in the [ARM64 qualification snapshot](arm64-qualification.md).
 
-`scripts/test-arm-container-poc.py` exercises Cage's real container CLI with a
+`scripts/test-arm-container.py` exercises Cage's real container CLI with a
 writable document, GUI zoom change, close, relaunch, second edit/save, identical
-state generation and unchanged source seed. `scripts/test-flatpak-poc.py` exercises
+state generation and unchanged source seed. `scripts/test-flatpak.py` exercises
 the corresponding installed desktop-entry workflow, and records the actual
 Wine/platform version, installed app reference and kernel page size.
 
@@ -153,8 +153,8 @@ on Asahi's real 16 KB kernel. The existing x86_64 Flatpak workflow remains activ
 Initial ARM application build modules are `files`, `registry` and `check`.
 The desktop proof still accepts only an x64 PE entrypoint; the container runtime
 also includes the FEX WoW64 module, with a separate 32-bit command-shell smoke
-test. This is not a claim of general 32-bit application compatibility. CFW,
-Chocolatey foundations, Proton, custom runners, suites, native Wayland, Selkies,
+test. This is not a claim of general 32-bit application compatibility. Chocolatey foundations,
+custom runners, suites, native Wayland, Selkies,
 GPU acceleration, audio, printing and broader distribution/page-size matrices
 need their own qualification. Supported kernel page sizes are currently 4 KB
 and 16 KB; other sizes fail explicitly.

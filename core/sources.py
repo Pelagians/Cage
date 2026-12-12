@@ -275,7 +275,7 @@ def verify_manifest_sources(manifest: Manifest, *, workspace: Path | str | None 
     # Check modules for source references
     for index, module in enumerate(manifest.modules):
         if module.type == "chocolatey":
-            # CFW assets are resolved and checksum-verified through the detached
+            # foundation assets are resolved and checksum-verified through the detached
             # prepared-runtime manifest, not as recipe-local sources.
             continue
         if hasattr(module, 'source') and module.source:
@@ -468,7 +468,7 @@ def audit_manifest_sources(manifest: Manifest, *, workspace: Path | str | None =
     # Check modules for source references
     for index, module in enumerate(manifest.modules):
         if module.type == "chocolatey":
-            # CFW assets are resolved and checksum-verified through the detached
+            # foundation assets are resolved and checksum-verified through the detached
             # prepared-runtime manifest, not as recipe-local sources.
             continue
         if hasattr(module, 'source') and module.source:

@@ -16,7 +16,6 @@ ALLOWED_ARCHES = {"win32", "win64"}
 ALLOWED_WINDOWS_VERSIONS = {
     "winxp", "winxp64", "win7", "win8", "win81", "win10", "win11",
 }
-ALLOWED_GRAPHICS_BACKENDS = {"auto", "wined3d", "dxvk", "vkd3d", "vkd3d-proton", "none"}
 DLL_OVERRIDE_VALUES = {
     "disabled": "",
     "native": "n",
@@ -32,17 +31,10 @@ class CompatibilityPolicyError(ValueError):
     """Raised when a compatibility policy is invalid."""
 
 
-def normalize_compatibility_policy(
-    *,
-    config: dict[str, Any] | None = None,
-    compatibility: dict[str, Any] | None = None,
-    stored: bool = False,
-) -> dict[str, Any]:
-    """Normalize authored policy or read a stored artifact's recorded policy."""
-    explicit = _object(compatibility or {}, "compatibility")
-    fields = ALLOWED_FIELDS | {"graphics"} if stored else ALLOWED_FIELDS
-    _reject_unknown(explicit, fields, "compatibility")
-    merged = {**_legacy_policy_from_config(config or {}), **explicit} if stored else explicit
+def normalize_compatibility_policy(compatibility: dict[str, Any]) -> dict[str, Any]:
+    """Normalize the current recipe's compatibility policy."""
+    merged = _object(compatibility, "compatibility")
+    _reject_unknown(merged, ALLOWED_FIELDS, "compatibility")
 
     if not merged:
         return {}
@@ -52,10 +44,6 @@ def normalize_compatibility_policy(
         normalized["arch"] = _arch(merged["arch"])
     if "windowsVersion" in merged:
         normalized["windowsVersion"] = _windows_version(merged["windowsVersion"])
-    if "graphics" in merged:
-        graphics = _graphics(merged["graphics"])
-        if graphics:
-            normalized["graphics"] = graphics
     if "dllPolicy" in merged:
         dll_policy = _dll_policy(merged["dllPolicy"])
         if dll_policy:
@@ -94,29 +82,6 @@ def compile_wine_dll_overrides(policy: dict[str, str] | None) -> str:
     return ";".join(parts)
 
 
-def _legacy_policy_from_config(config: dict[str, Any]) -> dict[str, Any]:
-    policy: dict[str, Any] = {}
-    wine = config.get("wine")
-    if isinstance(wine, dict):
-        if "arch" in wine:
-            policy["arch"] = wine["arch"]
-        if "windowsVersion" in wine:
-            policy["windowsVersion"] = wine["windowsVersion"]
-        if "dllOverrides" in wine:
-            policy["dllPolicy"] = wine["dllOverrides"]
-    elif wine is not None:
-        raise CompatibilityPolicyError("config.wine must be an object when present")
-
-    graphics = config.get("graphics")
-    if graphics is not None:
-        policy["graphics"] = graphics
-
-    env = config.get("env")
-    if env is not None:
-        policy["env"] = env
-    return policy
-
-
 def _arch(value: Any) -> str:
     if not isinstance(value, str) or value not in ALLOWED_ARCHES:
         raise CompatibilityPolicyError("compatibility.arch must be one of: " + ", ".join(sorted(ALLOWED_ARCHES)))
@@ -129,23 +94,6 @@ def _windows_version(value: Any) -> str:
             "compatibility.windowsVersion must be one of: " + ", ".join(sorted(ALLOWED_WINDOWS_VERSIONS))
         )
     return value
-
-
-def _graphics(value: Any) -> dict[str, str]:
-    graphics = _object(value, "compatibility.graphics")
-    _reject_unknown(graphics, {"backend", "fallback"}, "compatibility.graphics")
-    normalized: dict[str, str] = {}
-    for key in ("backend", "fallback"):
-        if key not in graphics:
-            continue
-        backend = graphics[key]
-        if not isinstance(backend, str) or backend not in ALLOWED_GRAPHICS_BACKENDS:
-            raise CompatibilityPolicyError(
-                f"compatibility.graphics.{key} must be one of: "
-                + ", ".join(sorted(ALLOWED_GRAPHICS_BACKENDS))
-            )
-        normalized[key] = backend
-    return normalized
 
 
 def _dll_policy(value: Any) -> dict[str, str]:

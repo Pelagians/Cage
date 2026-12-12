@@ -11,7 +11,7 @@
     "provenance.json": "original-cage",
     "qualification.py": "original-cage"
   },
-  "licenseReview": "GPL-3.0-only for Cage; separate CFW artifact terms and distribution holds remain in effect",
+  "licenseReview": "GPL-3.0-only for Cage; separate historical artifact terms and distribution holds remain in effect",
   "sharedClassification": {
     "cache.py": "original-cage",
     "identity.py": "original-cage",

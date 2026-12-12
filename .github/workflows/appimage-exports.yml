@@ -51,7 +51,7 @@ jobs:
           podman pull registry.fedoraproject.org/fedora:44
       - name: Build shared recipe, export and exercise clean consumers
         run: |
-          python scripts/prepare-flatpak-poc.py
+          python scripts/prepare-flatpak.py
           mkdir -p dist/appimage-evidence
           dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' bash -eu -o pipefail <<'SH'
           openbox >dist/appimage-evidence/window-manager.log 2>&1 &
@@ -71,13 +71,13 @@ jobs:
           # Prove the private runtime on the old 2.35 host ABI as well as
           # contemporary userlands; these share only X11 and test paths.
           CAGE_TEST_EXPECT_GLIBC=2.35 CAGE_TEST_EVIDENCE="$PWD/dist/appimage-evidence/ubuntu22-consumer" \
-            python scripts/test-appimage-consumer-poc.py dist/notepadplusplus-8.8.8-${{ matrix.arch }}.AppImage \
+            python scripts/test-appimage-consumer.py dist/notepadplusplus-8.8.8-${{ matrix.arch }}.AppImage \
             ${{ matrix.ubuntu22 }}
           CAGE_TEST_EVIDENCE="$PWD/dist/appimage-evidence/ubuntu-consumer" \
-            python scripts/test-appimage-consumer-poc.py dist/notepadplusplus-8.8.8-${{ matrix.arch }}.AppImage \
+            python scripts/test-appimage-consumer.py dist/notepadplusplus-8.8.8-${{ matrix.arch }}.AppImage \
             ${{ matrix.ubuntu }}
           CAGE_TEST_EVIDENCE="$PWD/dist/appimage-evidence/fedora-consumer" \
-            python scripts/test-appimage-consumer-poc.py dist/notepadplusplus-8.8.8-${{ matrix.arch }}.AppImage \
+            python scripts/test-appimage-consumer.py dist/notepadplusplus-8.8.8-${{ matrix.arch }}.AppImage \
             registry.fedoraproject.org/fedora:44
           SH
       - name: Retain package and bounded qualification evidence

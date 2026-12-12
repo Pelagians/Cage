@@ -3,7 +3,7 @@
 Qualified implementation source: `cb45cba9da2814e292e99abe0130d15e45a34c65`.
 The ARM64EC shutdown repair is `156263e`; `cb45cba` also preserves the exact
 previous runtime pin for existing sealed native bundles. Trusted delivery builds
-on `a3f710c` and the existing Cage/CFW baseline at `ba80078`. See
+on `a3f710c` and the existing baseline at `ba80078`. See
 [trusted releases](trusted-releases.md) for usage and scope.
 
 The subsequent [installed Asahi qualification](asahi-installed-qualification.md)

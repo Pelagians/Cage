@@ -1,4 +1,4 @@
-"""Tests for Phase 5E OCI push digest recording and image verification."""
+"""Tests for OCI push digest recording and image verification."""
 from __future__ import annotations
 
 import json

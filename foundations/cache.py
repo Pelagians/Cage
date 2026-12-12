@@ -13,16 +13,16 @@ import time
 
 from artifact.storage import build_lock, real_path
 from core.chocolatey.assets.runtime_artifact import (
-    MONO_CHOCOLATEY_FILES, MONO_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION, XDT_ASSEMBLY_FILES, validate_records,
+    MONO_CHOCOLATEY_FILES, OPEN_MONO_IMPLEMENTATION, PROFILE_SCHEMA, XDT_ASSEMBLY_FILES, validate_records,
 )
 from core.wine_prefix import registry_architecture
 from foundations.framework.identity import record
 from foundations.identity import canonical, digest, verify_observation
 
 
-ARCHIVE = "cfw-runtime-prefix.tar.gz"
-MANIFEST = "cfw-runtime-manifest.json"
-EVIDENCE = "runtime.json"
+ARCHIVE = "foundation-prefix.tar.gz"
+MANIFEST = "foundation-manifest.json"
+EVIDENCE = "foundation-evidence.json"
 MOUNT = "/opt/cage-foundation"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 READY_RECEIPTS = {"status.txt", "mono-installed.txt", "mono-payload.sha256", "shim-build.log",
@@ -51,6 +51,7 @@ def asset(directory: Path, name: str) -> Path:
 def profile_for(directory: Path, manifest: dict) -> dict:
     binding = manifest["runnerBinding"]
     profile = {
+        "schemaVersion": PROFILE_SCHEMA,
         "id": manifest["runtimeId"], "manifestSha256": digest(asset(directory, MANIFEST)),
         "wineImage": binding["target"]["image"], "wineVersions": [binding["observed"]["wineVersion"]],
         "sessionContract": binding["target"]["sessionContract"], "environment": manifest["interfaces"]["environment"],
@@ -146,11 +147,11 @@ def seal(output: Path, prefix: Path, construction: dict, observed: dict, proofs:
     if not executable.is_file():
         raise ValueError("constructed foundation lacks the Chocolatey interface")
     implementation = construction.get("implementation")
-    mono = implementation in (MONO_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION)
+    mono = implementation == OPEN_MONO_IMPLEMENTATION
     if mono:
-        names = MONO_CHOCOLATEY_FILES | XDT_ASSEMBLY_FILES if "sourceXdt" in construction else MONO_CHOCOLATEY_FILES
+        names = MONO_CHOCOLATEY_FILES | XDT_ASSEMBLY_FILES
         files = {name: digest(asset(executable.parent, name)) for name in sorted(names)}
-        if "sourceXdt" in construction and construction["sourceXdt"]["assemblies"] != {
+        if construction["sourceXdt"]["assemblies"] != {
                 name: files[name] for name in XDT_ASSEMBLY_FILES}:
             raise ValueError("constructed source-XDT assemblies do not match their input lock")
         if files["tools/shimgen.exe"] != contract["shimgenSha256"]:
@@ -158,8 +159,8 @@ def seal(output: Path, prefix: Path, construction: dict, observed: dict, proofs:
         interface["chocolatey"]["files"] = files
     key = hashlib.sha256(canonical(construction)).hexdigest()
     source = construction["sourceSha256"][:40]  # legacy revision field; full content identity below
-    binding = {"schemaVersion": "cfw.runner-binding/v1", "target": construction["target"], "observed": observed,
-               "cfwRevision": source, "dependencyLockSha256": construction["dependencyLockSha256"]}
+    binding = {"schemaVersion": "cage.foundation-runner-binding/v1", "target": construction["target"], "observed": observed,
+               "producerRevision": source, "dependencyLockSha256": construction["dependencyLockSha256"]}
     common = {
         "contract": contract["schemaVersion"], "contractSha256": construction["contractSha256"],
         "status": "passed", "runtimeId": f"cage-local-{key}", "sourceRevision": source,
@@ -170,15 +171,15 @@ def seal(output: Path, prefix: Path, construction: dict, observed: dict, proofs:
         "construction": construction, "constructionSha256": key,
     }
     output.mkdir(mode=0o700)
-    provider = implementation if mono else "cfw-chocolatey-runtime"
-    evidence = {"schemaVersion": "cfw.runtime-build/v3", "provider": provider, **common, "checks": proofs}
+    provider = implementation if mono else "cage.framework-foundation"
+    evidence = {"schemaVersion": "cage.foundation-evidence/v1", "provider": provider, **common, "checks": proofs}
     if mono:
         receipts = output / "receipts"
         shutil.copytree(prefix.parent / "proofs", receipts)
         evidence["producerReceipts"] = {path.name: digest(asset(receipts, path.name))
                                         for path in sorted(receipts.iterdir())}
     (output / EVIDENCE).write_bytes(canonical(evidence))
-    metadata = prefix / ".cfw"
+    metadata = prefix / ".cage-foundation"
     metadata.mkdir(mode=0o700)
     (metadata / EVIDENCE).write_bytes(canonical(evidence))
     archive = output / ARCHIVE
@@ -193,7 +194,7 @@ def seal(output: Path, prefix: Path, construction: dict, observed: dict, proofs:
         for child in sorted(prefix.iterdir()):
             add(child)
     manifest = {
-        "schemaVersion": "cfw.prepared-runtime-manifest/v2", **common, "requiredProofs": required, "interfaces": interface,
+        "schemaVersion": "cage.foundation-manifest/v1", **common, "requiredProofs": required, "interfaces": interface,
         "archive": {"filename": ARCHIVE, "sha256": digest(archive), "bytes": archive.stat().st_size},
         "runtimeEvidence": {"filename": EVIDENCE, "sha256": digest(output / EVIDENCE)},
     }

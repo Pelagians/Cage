@@ -29,7 +29,7 @@ Generate a candidate recipe from the shared recipe, real baseline receipts and
 candidate dry-run export plans:
 
 ```sh
-python scripts/prepare-runtime-migration-poc.py shared-recipe.json \
+python scripts/prepare-runtime-migration.py shared-recipe.json \
   --pair baseline.flatpak.json candidate-flatpak-plan.json \
   --pair baseline.AppImage.json candidate-appimage-plan.json \
   --output candidate-runtime-recipe.json
@@ -48,9 +48,8 @@ transition, not a combined runtime/application change. The already retained
 runtime-upgrade packages and their signed rules stay unchanged for rollback.
 
 One recipe can contain separate exact rules for each adapter/architecture, whose
-runtime and contract identities differ. CFW construction remains producer-owned:
-Chocolatey recipes cannot opt into this portable-runtime migration path. Existing
-prepared CFW, hosted, external-runner and Proton workflows remain unchanged.
+runtime and contract identities differ. Chocolatey foundations use their own
+qualified update paths.
 
 After qualification use the existing update commands: `cage update flatpak`,
 AppImage `--cage-update`, `cage run --state-dir ... --state-action update`, or
@@ -111,16 +110,15 @@ the old package's plan and a guarded candidate with the same application version
 executable, adapter, architecture/backend and declared data policy:
 
 ```sh
-python scripts/prepare-runtime-migration-poc.py shared-recipe.json \
+python scripts/prepare-runtime-migration.py shared-recipe.json \
   --rollback-repair \
   --pair original.flatpak.json guarded-flatpak-plan.json \
   --pair original.AppImage.json guarded-appimage-plan.json \
   --output repair-recipe.json
 ```
 
-Build/export that recipe normally and qualify each exact pair. No new Wine or
-CFW payload is downloaded at application launch, and no existing package or
-prefix is patched in place. The current repaired ARM target is
+Build/export that recipe normally and qualify each exact pair. Cage does not download a Wine payload at launch or patch the installed package
+or prefix in place. The current repaired ARM target is
 `wine-arm64ec-11.20-exit1-fex-2610-cage1-aarch64`; it combines the translator
 guard with [native process-exit ordering](arm64-shutdown.md#native-exit-ordering).
 Earlier original and `cage1` targets retain their own exact recovery identities.
@@ -151,7 +149,7 @@ the trial. Explicit reuse of the exact retained repair release does not lower
 that mark or duplicate history. Failed trials require explicit recovery using
 the existing recovery command.
 
-`scripts/test-onboarding-poc.py --rollback-repair` exercises repair of active
+`scripts/test-onboarding.py --rollback-repair` exercises repair of active
 original state, normal relaunch, a changed preference, restoration from the
 retained previous generation, current document carry-forward and another normal
 relaunch. Source prefix bytes and generations must remain unchanged/retained.
@@ -195,11 +193,10 @@ fetch of the repaired target only; it cannot use that proof to sign an original
 baseline. End-to-end trusted repair GUI tests require independent matching
 original-package evidence via `--baseline-qualification`, alongside the repair's
 `--qualification`. Ledger/signature/recovery behavior is also covered by tests.
-Existing CFW, hosted, external-runner and Proton paths are unchanged.
 
 ## Qualification
 
-`scripts/test-onboarding-poc.py --runtime-migration` requires identical application
+`scripts/test-onboarding.py --runtime-migration` requires identical application
 executable hashes, different runtime identities and the actual committed
 migration record. Five GUI sessions cover baseline preference/save, migration,
 relaunch, rollback and relaunch. Saved files, latest prefix documents, preferences

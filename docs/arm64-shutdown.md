@@ -3,8 +3,7 @@
 The shared ARM runtime includes `fex-2610-cage1`, a small source patch to FEX
 2610's ARM64EC termination callback. Flatpak, AppImage and native containers
 consume the same checked DLL. The current target also includes Wine's native
-exit-order repair described below. FEX's WoW64 module, application archives,
-CFW and the x86_64 runtime retain their existing implementations.
+exit-order repair described below.
 
 ## Native exit ordering
 

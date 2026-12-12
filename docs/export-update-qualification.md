@@ -2,7 +2,7 @@
 
 This report separates source checks from packaged GUI behavior. The update
 workflow is limited to the qualified portable Notepad++ profile; it does not
-certify arbitrary application, runtime, registry, CFW or Proton migrations.
+certify arbitrary application, runtime, or registry migrations.
 This report records that earlier qualification snapshot. The second portable
 application and explicit same-version legacy adoption are described in
 [application onboarding](application-onboarding.md).
@@ -13,7 +13,7 @@ The isolated Python 3.13 suite passes **492 tests and 185 subtests**, including
 wheel construction and reproducible Chocolatey smoke-package checks. Four
 Docker-specific fixtures now explicitly model Docker instead of accidentally
 testing the Asahi host's Docker-to-Podman alias; the dedicated alias-normalization
-test remains active. The unchanged CFW checkout passes **49 tests**.
+test remains active.
 
 The transaction tests exercise real subprocesses and saved prefix contents,
 including failure before commit, failed application exit, cleanup failure,
@@ -121,8 +121,7 @@ were retained. No user settings or documents were removed.
 
 This qualifies the tested Notepad++ profile and version pair. It does not qualify
 registry migrations, arbitrary plugins or applications, Wine/FEX runtime changes,
-system Flatpak installations, signed release distribution, or external Proton/CFW
-updates. The builtin Wine container adapter has source/contract coverage; the
+system Flatpak installations or signed release distribution. The builtin Wine container adapter has source/contract coverage; the
 real container GUI update proofs use the native ARM64EC/FEX adapter, including
 its separately exported OCI images. This does not qualify
 container orchestrator rollouts or a different Wine/runtime image.

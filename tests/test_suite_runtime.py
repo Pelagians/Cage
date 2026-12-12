@@ -1,4 +1,4 @@
-"""Tests for Phase 6E suite entrypoint runtime UX."""
+"""Tests for suite entrypoint runtime UX."""
 from __future__ import annotations
 
 import json

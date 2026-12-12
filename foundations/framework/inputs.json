@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "cage.cfw-dependencies/v1",
+  "schemaVersion": "cage.framework-inputs/v1",
   "versions": {"frameworkRelease": 528049, "dotnet": "10.0.11", "powershell": "7.6.5", "synchro": "4.2.0", "chocolatey": "2.7.4"},
   "inputs": {
     "framework": {

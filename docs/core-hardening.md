@@ -117,7 +117,7 @@ then checks the engine's installed config and rootfs. The archive checksum,
 source manifest, transport manifest, config, and layer identities are separate.
 Application launch by an imported config needs an explicit immutable config
 binding. There is no tag fallback for an absent registry digest, and a
-CFW producer's manifest-digest contract cannot be replaced with a config
+foundation manifest-digest contract cannot be replaced with a config
 reference.
 
 The existing runtime workflow has a scheduled source-discovery job for Wine
@@ -153,5 +153,4 @@ Revision `8afc3e6c15b58c06883e3f0d8e9298242713d0aa`, 2026-11-29.
 
 | Capability | Status | Recorded result |
 | --- | --- | --- |
-| CFW 1.0.7 on the pinned public Wine 11.0 producer | PASS for the bounded workload | With identical `NO_PROXY`/`no_proxy` aliases present, Cage verified and adopted the foundation, queried Chocolatey, installed and uninstalled the real local nupkg, installed `7zip.install` 26.6.0, and sealed. The installed 7-Zip then created and tested an archive through the installed Cage CLI, with CLI/task/container **0/0/0** and exact output SHA256 `05a92502315de0098c70e0d877feb84f370c16670a87e76a3fb4b9181b36f1cc`. A separate direct headless launch did not complete in 90 seconds. The advisory Chocolatey version query through CMD returned 1; direct query passed. |
 | OCI transport | PASS for the native fixture; PARTIAL for Wine | Cage exported a four-layer native control by exact config ID, verified it, imported into a genuinely empty rootless store and executed the exact config. Corrupted/missing layers, diff-ID mismatch, wrong platform/config and mutable import tag are covered by negative tests. Public Wine 11.0 also built and executed after a clean-store OCI load using the resulting config explicitly; its OCI manifest and all 39 installed layer identities were verified. Docker-to-OCI conversion changed its original config digest, so this is not an identity-preserving export of the original producer. The transport helper rejected that substitution. |

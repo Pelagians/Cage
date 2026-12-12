@@ -8,7 +8,7 @@ import pytest
 
 from builder.executor import _write_host_chocolatey_package_evidence
 from cage.cli import main
-from core.chocolatey.assets.runtime_artifact import MONO_CHOCOLATEY_FILES, MONO_IMPLEMENTATION, extract_prepared_prefix
+from core.chocolatey.assets.runtime_artifact import MONO_CHOCOLATEY_FILES, extract_prepared_prefix
 from core.manifest import Manifest, ManifestError, load_manifest
 from core.modules.base import ModuleError
 from core.modules.chocolatey import ChocolateyModule, _identity_check
@@ -112,9 +112,9 @@ def test_declared_mono_selects_exact_stable_without_legacy_prefix():
 
 
 def test_historical_mono_construction_is_not_admitted_to_the_producer(tmp_path, monkeypatch):
-    construction = {**plan(definitions()[0]), "implementation": MONO_IMPLEMENTATION}
+    construction = {**plan(definitions()[0]), "implementation": "cage.mono-chocolatey/v1"}
     monkeypatch.setattr("foundations.cache.ensure", lambda *_args, **_kwargs: pytest.fail("cache or Podman reached"))
-    with pytest.raises(ManifestError, match="historical verification only"):
+    with pytest.raises(ManifestError, match="unsupported foundation construction"):
         bind(None, construction, root=tmp_path / "cache", authorization=None, inputs=None, offline=True, timeout=1)
     assert not (tmp_path / "cache").exists()
 
@@ -148,7 +148,7 @@ def test_unofficial_argument_requires_all_local_hashes(tmp_path):
         file.write_text(name)
     script = _identity_check({"chocolateyFiles": files}) + '\nprintf "%s\\n" "${unofficial[@]}"'
     command = ["bash", "-ec", script]
-    environment = {"CFW_CHOCOLATEY_PREFIX_PATH": str(tmp_path / "choco.exe")}
+    environment = {"CAGE_CHOCOLATEY_PREFIX_PATH": str(tmp_path / "choco.exe")}
     assert subprocess.check_output(command, env=environment, text=True).strip() == "--allow-unofficial-build"
     (tmp_path / "tools/shimgen.exe").write_text("different")
     rejected = subprocess.run(command, env=environment, capture_output=True)

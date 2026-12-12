@@ -19,7 +19,7 @@ def require_authorization(path: Path | None, construction: dict) -> None:
     if path is None:
         raise ValueError("no local .NET Framework use authorization; supply --foundation-authorization for this exact plan")
     approval = json.loads(real_path(path).read_bytes())
-    if (approval.get("schemaVersion") != "cage.cfw-local-authorization/v1"
+    if (approval.get("schemaVersion") != "cage.framework-authorization/v1"
             or approval.get("constructionSha256") != construction["constructionSha256"]
             or approval.get("operation") != "install-and-run-on-linux-wine"
             or not isinstance(approval.get("reviewReference"), str) or not approval["reviewReference"].strip()):

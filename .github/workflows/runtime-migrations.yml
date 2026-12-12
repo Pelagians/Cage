@@ -134,15 +134,15 @@ jobs:
           assert prepared == expected, 'prefetched dependencies differ from the historical checkout'
           PY
           fi
-          python scripts/prepare-sumatrapdf-poc.py --runtime ${{ matrix.provider }}
+          python scripts/prepare-sumatrapdf.py --runtime ${{ matrix.provider }}
           mkdir -p dist/runtime-migration
           dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1440x24' bash -eu -o pipefail <<'SH'
           openbox >dist/onboarding-evidence/baseline-window-manager.log 2>&1 &
           python -m cage build dist/onboarding-recipes/${{ matrix.provider }}/3.6.json --target flatpak --flatpak-store .cage/flatpak-migration --output dist/runtime-migration/baseline >dist/onboarding-evidence/baseline-build.json
           python -m cage export flatpak dist/runtime-migration/baseline/sumatrapdf-portable-3.6 --flatpak-store .cage/flatpak-migration --output dist/runtime-migration/baseline.flatpak >dist/onboarding-evidence/baseline-flatpak-export.json
-          python scripts/test-storage-poc.py dist/runtime-migration/baseline.flatpak.build >dist/onboarding-evidence/baseline-flatpak-storage.json
+          python scripts/test-storage.py dist/runtime-migration/baseline.flatpak.build >dist/onboarding-evidence/baseline-flatpak-storage.json
           python -m cage export appimage dist/runtime-migration/baseline/sumatrapdf-portable-3.6 --allow-host-access --flatpak-store .cage/flatpak-migration --output dist/runtime-migration/baseline.AppImage >dist/onboarding-evidence/baseline-appimage-export.json
-          python scripts/test-storage-poc.py dist/runtime-migration/baseline.AppImage.build >dist/onboarding-evidence/baseline-appimage-storage.json
+          python scripts/test-storage.py dist/runtime-migration/baseline.AppImage.build >dist/onboarding-evidence/baseline-appimage-storage.json
           SH
           python - <<'PY'
           from pathlib import Path
@@ -163,18 +163,18 @@ jobs:
           clean: false
       - name: Build and bind the candidate from the shared recipe
         run: |
-          python scripts/prepare-sumatrapdf-poc.py --runtime ${{ matrix.provider }}
+          python scripts/prepare-sumatrapdf.py --runtime ${{ matrix.provider }}
           dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1440x24' bash -eu -o pipefail <<'SH'
           openbox >dist/onboarding-evidence/candidate-window-manager.log 2>&1 &
           python -m cage build dist/onboarding-recipes/${{ matrix.provider }}/3.6.json --target flatpak --flatpak-store .cage/flatpak-migration --output dist/runtime-migration/probe >dist/onboarding-evidence/probe-build.json
           python -m cage export flatpak dist/runtime-migration/probe/sumatrapdf-portable-3.6 --dry-run >dist/onboarding-evidence/candidate-flatpak-plan.json
           python -m cage export appimage dist/runtime-migration/probe/sumatrapdf-portable-3.6 --allow-host-access --dry-run >dist/onboarding-evidence/candidate-appimage-plan.json
-          python scripts/prepare-runtime-migration-poc.py $CAGE_RUNTIME_PROPOSAL_FLAG dist/onboarding-recipes/${{ matrix.provider }}/3.6.json --pair dist/runtime-migration/baseline.flatpak.json dist/onboarding-evidence/candidate-flatpak-plan.json --pair dist/runtime-migration/baseline.AppImage.json dist/onboarding-evidence/candidate-appimage-plan.json --output dist/runtime-migration/candidate-recipe.json >dist/onboarding-evidence/migration-proposal.json
+          python scripts/prepare-runtime-migration.py $CAGE_RUNTIME_PROPOSAL_FLAG dist/onboarding-recipes/${{ matrix.provider }}/3.6.json --pair dist/runtime-migration/baseline.flatpak.json dist/onboarding-evidence/candidate-flatpak-plan.json --pair dist/runtime-migration/baseline.AppImage.json dist/onboarding-evidence/candidate-appimage-plan.json --output dist/runtime-migration/candidate-recipe.json >dist/onboarding-evidence/migration-proposal.json
           python -m cage build dist/runtime-migration/candidate-recipe.json --target flatpak --flatpak-store .cage/flatpak-migration --output dist/runtime-migration/candidate >dist/onboarding-evidence/candidate-build.json
           python -m cage export flatpak dist/runtime-migration/candidate/sumatrapdf-portable-3.6 --flatpak-store .cage/flatpak-migration --output dist/runtime-migration/candidate.flatpak >dist/onboarding-evidence/candidate-flatpak-export.json
-          python scripts/test-storage-poc.py dist/runtime-migration/candidate.flatpak.build >dist/onboarding-evidence/candidate-flatpak-storage.json
+          python scripts/test-storage.py dist/runtime-migration/candidate.flatpak.build >dist/onboarding-evidence/candidate-flatpak-storage.json
           python -m cage export appimage dist/runtime-migration/candidate/sumatrapdf-portable-3.6 --allow-host-access --flatpak-store .cage/flatpak-migration --output dist/runtime-migration/candidate.AppImage >dist/onboarding-evidence/candidate-appimage-export.json
-          python scripts/test-storage-poc.py dist/runtime-migration/candidate.AppImage.build >dist/onboarding-evidence/candidate-appimage-storage.json
+          python scripts/test-storage.py dist/runtime-migration/candidate.AppImage.build >dist/onboarding-evidence/candidate-appimage-storage.json
           SH
           python - <<'PY'
           from pathlib import Path
@@ -200,9 +200,9 @@ jobs:
           if [ "$CAGE_RUNTIME_PROOF_MODE" = rollback-repair ]; then
             repair_options=(--repair-source-bundle dist/runtime-migration/baseline/sumatrapdf-portable-3.6)
           fi
-          CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/flatpak" python scripts/test-onboarding-poc.py flatpak dist/runtime-migration/baseline.flatpak dist/runtime-migration/candidate.flatpak --"$CAGE_RUNTIME_PROOF_MODE" "${repair_options[@]}"
+          CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/flatpak" python scripts/test-onboarding.py flatpak dist/runtime-migration/baseline.flatpak dist/runtime-migration/candidate.flatpak --"$CAGE_RUNTIME_PROOF_MODE" "${repair_options[@]}"
           if [ "$CAGE_RUNTIME_PROOF_MODE" = runtime-migration ]; then
-            CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/trusted-flatpak" python scripts/test-onboarding-poc.py flatpak dist/runtime-migration/baseline.flatpak dist/runtime-migration/candidate.flatpak --"$CAGE_RUNTIME_PROOF_MODE" --trusted --qualification dist/onboarding-evidence/flatpak/result.json
+            CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/trusted-flatpak" python scripts/test-onboarding.py flatpak dist/runtime-migration/baseline.flatpak dist/runtime-migration/candidate.flatpak --"$CAGE_RUNTIME_PROOF_MODE" --trusted --qualification dist/onboarding-evidence/flatpak/result.json
           fi
           SH
       - name: Qualify AppImage runtime migration without host Wine
@@ -228,7 +228,7 @@ jobs:
               -w "$PWD" -e DISPLAY -e XAUTHORITY -e HOME="$PWD/.cage/migration-consumer-home" -e APPIMAGE_EXTRACT_AND_RUN=1 \
               -e CAGE_RUNTIME_PROOF_MODE -e TMPDIR="$PWD/.cage/migration-appimage-tmp" -e CAGE_TEST_DISCARD_PREFIXES=1 -e CAGE_TEST_SOURCE_REVISION \
               -e CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/$directory" \
-              localhost/cage-migration-tools python3 scripts/test-onboarding-poc.py appimage dist/runtime-migration/baseline.AppImage dist/runtime-migration/candidate.AppImage --"$CAGE_RUNTIME_PROOF_MODE" "${options[@]}"
+              localhost/cage-migration-tools python3 scripts/test-onboarding.py appimage dist/runtime-migration/baseline.AppImage dist/runtime-migration/candidate.AppImage --"$CAGE_RUNTIME_PROOF_MODE" "${options[@]}"
           done
           SH
       - name: Collect records without following Wine drive links
@@ -283,7 +283,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           mkdir -p "$HOME/.config/containers" dist/onboarding-evidence dist/runtime-migration
           printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > "$HOME/.config/containers/containers.conf"
-          python scripts/prepare-sumatrapdf-poc.py --runtime ${{ matrix.provider }}
+          python scripts/prepare-sumatrapdf.py --runtime ${{ matrix.provider }}
           python - <<'PY'
           from pathlib import Path
           import json,time
@@ -314,8 +314,8 @@ jobs:
           # baseline with that same helper while retaining the old Wine image.
           # Native ARM bundles retain their own sealed historical helper.
           python -m cage export oci dist/runtime-migration/baseline/sumatrapdf-portable-3.6 --engine podman --graphics desktop --tag localhost/cage-runtime-migration:baseline --context-dir .cage/migration-oci-baseline >dist/onboarding-evidence/oci-baseline-export.json
-          python scripts/test-storage-poc.py .cage/migration-oci-baseline >dist/onboarding-evidence/oci-baseline-storage.json
-          python scripts/prepare-sumatrapdf-poc.py --runtime ${{ matrix.provider }}
+          python scripts/test-storage.py .cage/migration-oci-baseline >dist/onboarding-evidence/oci-baseline-storage.json
+          python scripts/prepare-sumatrapdf.py --runtime ${{ matrix.provider }}
           python - <<'PY'
           import time
           from container.manager import build_container
@@ -345,10 +345,10 @@ jobs:
           previous,_,_,_=oci_metadata('localhost/cage-runtime-migration:baseline','podman')
           (evidence/'baseline-oci-plan.json').write_text(json.dumps(previous))
           PY
-          python scripts/prepare-runtime-migration-poc.py $CAGE_RUNTIME_PROPOSAL_FLAG dist/onboarding-recipes/${{ matrix.provider }}/3.6.json --pair dist/onboarding-evidence/baseline-container-plan.json dist/onboarding-evidence/candidate-container-plan.json --pair dist/onboarding-evidence/baseline-oci-plan.json dist/onboarding-evidence/candidate-container-plan.json --output dist/runtime-migration/candidate-recipe.json >dist/onboarding-evidence/migration-proposal.json
+          python scripts/prepare-runtime-migration.py $CAGE_RUNTIME_PROPOSAL_FLAG dist/onboarding-recipes/${{ matrix.provider }}/3.6.json --pair dist/onboarding-evidence/baseline-container-plan.json dist/onboarding-evidence/candidate-container-plan.json --pair dist/onboarding-evidence/baseline-oci-plan.json dist/onboarding-evidence/candidate-container-plan.json --output dist/runtime-migration/candidate-recipe.json >dist/onboarding-evidence/migration-proposal.json
           python -m cage build dist/runtime-migration/candidate-recipe.json --engine podman --output dist/runtime-migration/candidate >dist/onboarding-evidence/container-candidate-build.json
           python -m cage export oci dist/runtime-migration/candidate/sumatrapdf-portable-3.6 --engine podman --graphics desktop --tag localhost/cage-runtime-migration:candidate --context-dir .cage/migration-oci-candidate >dist/onboarding-evidence/oci-candidate-export.json
-          python scripts/test-storage-poc.py .cage/migration-oci-candidate >dist/onboarding-evidence/oci-candidate-storage.json
+          python scripts/test-storage.py .cage/migration-oci-candidate >dist/onboarding-evidence/oci-candidate-storage.json
           SH
       - name: Qualify persistent container, OCI and trusted runtime upgrades
         run: |
@@ -358,10 +358,10 @@ jobs:
           if [ "$CAGE_RUNTIME_PROOF_MODE" = rollback-repair ]; then
             repair_options=(--repair-source-bundle dist/runtime-migration/baseline/sumatrapdf-portable-3.6)
           fi
-          CAGE_TEST_RELAUNCHES="${{ inputs.capture_shutdown && '0' || env.CAGE_TEST_RELAUNCHES }}" CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/container" python scripts/test-onboarding-poc.py container dist/runtime-migration/baseline/sumatrapdf-portable-3.6 dist/runtime-migration/candidate/sumatrapdf-portable-3.6 --"$CAGE_RUNTIME_PROOF_MODE" "${repair_options[@]}"
-          CAGE_TEST_INITIAL_RELAUNCHES="${{ matrix.arch == 'aarch64' && inputs.original_oci_relaunches || '0' }}" CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/oci" python scripts/test-onboarding-poc.py oci localhost/cage-runtime-migration:baseline localhost/cage-runtime-migration:candidate --"$CAGE_RUNTIME_PROOF_MODE" "${repair_options[@]}"
+          CAGE_TEST_RELAUNCHES="${{ inputs.capture_shutdown && '0' || env.CAGE_TEST_RELAUNCHES }}" CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/container" python scripts/test-onboarding.py container dist/runtime-migration/baseline/sumatrapdf-portable-3.6 dist/runtime-migration/candidate/sumatrapdf-portable-3.6 --"$CAGE_RUNTIME_PROOF_MODE" "${repair_options[@]}"
+          CAGE_TEST_INITIAL_RELAUNCHES="${{ matrix.arch == 'aarch64' && inputs.original_oci_relaunches || '0' }}" CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/oci" python scripts/test-onboarding.py oci localhost/cage-runtime-migration:baseline localhost/cage-runtime-migration:candidate --"$CAGE_RUNTIME_PROOF_MODE" "${repair_options[@]}"
           if [ "$CAGE_RUNTIME_PROOF_MODE" = runtime-migration ]; then
-            CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/trusted-oci" python scripts/test-onboarding-poc.py oci localhost/cage-runtime-migration:baseline localhost/cage-runtime-migration:candidate --"$CAGE_RUNTIME_PROOF_MODE" --trusted --qualification dist/onboarding-evidence/oci/result.json
+            CAGE_TEST_EVIDENCE="$PWD/dist/onboarding-evidence/trusted-oci" python scripts/test-onboarding.py oci localhost/cage-runtime-migration:baseline localhost/cage-runtime-migration:candidate --"$CAGE_RUNTIME_PROOF_MODE" --trusted --qualification dist/onboarding-evidence/oci/result.json
           fi
           SH
       - name: Collect records without following Wine drive links

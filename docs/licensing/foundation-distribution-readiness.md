@@ -164,10 +164,13 @@ publication holds remain in force.
 no producer checks out the standalone tree. The final standalone release,
 [`cfw-runtime-v1.0.7`](https://github.com/noahgiroux/CFW/releases/tag/cfw-runtime-v1.0.7),
 retains its detached manifest, evidence, and prefix archive. The
-[original pins](../../core/chocolatey/assets/cfw-runtime-v1.0.7-wine-11.0.json)
-bind its manifest SHA-256 and exact carrier. Archived bundles bind their
-own release and payload identities; an unavailable original is not a
-reason to substitute an image or mirror a restricted archive.
+[original pins](https://github.com/Pelagians/Cage/blob/22ec0a53ecada61bdf236de87c4fcc8216a64d9e/core/chocolatey/assets/cfw-runtime-v1.0.7-wine-11.0.json)
+bind its manifest SHA-256 and exact carrier. Verify sealed artifacts from before Cage's foundation contract using the
+[original Cage verifier](https://github.com/Pelagians/Cage/tree/22ec0a53ecada61bdf236de87c4fcc8216a64d9e)
+and its exact inputs. Preserve the original files and the producer revision.
+An unavailable original does not authorize substituting an image or mirroring
+a restricted archive. The [bounded package and launch results](https://github.com/Pelagians/Cage/blob/22ec0a53ecada61bdf236de87c4fcc8216a64d9e/docs/core-hardening.md#retained-exact-runtime-evidence)
+remain bound to their original identities.
 
 The standalone installer, upstream bootstrap scripts, registry dumps,
 embedded DLLs, and mixed Wine workarounds were not imported. PietJankbal's

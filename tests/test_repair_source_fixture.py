@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture
 def proof(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    spec = importlib.util.spec_from_file_location('repair_fixture_proof', ROOT / 'scripts/test-onboarding-poc.py')
+    spec = importlib.util.spec_from_file_location('repair_fixture_proof', ROOT / 'scripts/test-onboarding.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     return module
 
@@ -92,7 +92,7 @@ def test_offline_fixture_never_overwrites_existing_recovery_data(proof, case):
 
 
 def test_offline_fixture_cannot_be_used_to_set_up_original_trusted_release():
-    result = subprocess.run([sys.executable, str(ROOT / 'scripts/test-onboarding-poc.py'),
+    result = subprocess.run([sys.executable, str(ROOT / 'scripts/test-onboarding.py'),
         'appimage', 'original.AppImage', 'repair.AppImage', '--rollback-repair', '--trusted',
         '--qualification', 'repair.json', '--baseline-qualification', 'original.json',
         '--repair-source-bundle', 'producer'], capture_output=True, text=True)

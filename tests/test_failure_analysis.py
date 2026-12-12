@@ -185,7 +185,7 @@ class FailureAnalysisTests(unittest.TestCase):
             (bundle / "metadata").mkdir(parents=True)
             (bundle / "logs").mkdir()
             (bundle / "logs" / "build.log").write_text(
-                "[cage] Seed verified CFW prepared prefix\ncurl: (56) Connection died\n",
+                "[cage] Seed verified foundation prefix\ncurl: (56) Connection died\n",
                 encoding="utf-8",
             )
 

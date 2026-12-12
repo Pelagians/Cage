@@ -1,4 +1,4 @@
-"""Tests for Phase 5F Kubernetes manifest export."""
+"""Tests for Kubernetes manifest export."""
 from __future__ import annotations
 
 import json

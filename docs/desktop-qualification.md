@@ -47,7 +47,7 @@ matching libc/loader, source receipts, and host graphics boundary.
 
 This qualifies pinned Notepad++ 8.8.8, using the existing x86 Wine 11.0 and ARM
 Wine 11.20/FEX 2610 targets. It does not establish general Windows application,
-GPU, CFW, or ARM hardware compatibility. The recipe files are shared with the
+GPU or ARM hardware compatibility. The recipe files are shared with the
 Flatpak and container builds; no AppImage-specific application recipe was added.
 
 ## Qualified artifacts and inputs
@@ -137,10 +137,6 @@ process exit; the test drivers clean only their own scratch directories. User
 state, documents, receipts and screenshots are retained. FUSE avoids that
 extraction overhead.
 
-CFW was not modified; its existing **49 Python tests passed**. Existing container
-and hosted contracts remain covered by Cage's regression suite. ARM hosted
-Selkies/CFW support remains outside this AppImage milestone.
-
 ## Remaining limits
 
 Both architectures require glibc **2.43 or newer**, X11/XWayland and either FUSE
@@ -150,7 +146,7 @@ and network access via `--allow-host-access`; it cannot enforce the recipe's
 offline container/Flatpak policy.
 
 Automatic application updates, state migration/rollback, MIME defaults, native
-Wayland, broad audio/video/printing/IME/GPU support, CFW, arbitrary installers,
+Wayland, broad audio/video/printing/IME/GPU support, arbitrary installers,
 older glibc, ARM32 and macOS remain unqualified. Artifacts are unsigned local/CI
 proofs; no public package or container release was performed. See
 [usage and architecture](appimage-exports.md).
@@ -183,8 +179,8 @@ Subsequent documentation-only changes do not change this tested source snapshot.
 The build runtime lock also pins the SDK commit and links the Wine base's build
 source, including dependency recipes. The package retains the base payload and
 application notices; it records application sources and runtime source references
-under `/app/share/cage/<app-id>/component-sources.json`. This is a local unsigned
-POC, not a public release or a completed corresponding-source distribution.
+under `/app/share/cage/<app-id>/component-sources.json`. The qualification used
+a local unsigned export.
 
 ### Observed acceptance results
 

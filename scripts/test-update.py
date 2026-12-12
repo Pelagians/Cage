@@ -19,7 +19,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-spec = importlib.util.spec_from_file_location('gui', ROOT / 'scripts/test-flatpak-poc.py')
+spec = importlib.util.spec_from_file_location('gui', ROOT / 'scripts/test-flatpak.py')
 gui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gui)
 from application_workflows import claim_proof_state, retire_proof_windows, share_test_windows

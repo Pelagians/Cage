@@ -76,12 +76,10 @@ class CiWorkflowTests(unittest.TestCase):
                 text = (ROOT / f".github/workflows/{name}.yml").read_text()
                 self.assertNotIn("uses: actions/cache", text)
 
-    def test_public_runner_workflow_cannot_construct_native_cfw(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/containers.yml").read_text())
-        for job in workflow["jobs"].values():
-            for step in job["steps"]:
-                self.assertNotEqual(step.get("with", {}).get("repository"), "noahgiroux/CFW")
-                self.assertNotIn("qualify-cfw.sh", step.get("run", ""))
+    def test_public_runner_workflow_cannot_construct_native_framework(self):
+        path = ROOT / ".github/workflows/containers.yml"
+        self.assertNotIn("smoke-native-framework.sh", path.read_text())
+        self.assertNotIn("--local-foundation", path.read_text())
 
     def test_python_tests_workflow_runs_full_suite_for_core_changes(self):
         root = Path(__file__).resolve().parents[1]

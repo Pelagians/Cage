@@ -8,6 +8,8 @@ import io
 import json
 import tempfile
 import unittest
+from tests.bundle_fixtures import synthetic_foundation_profile
+
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -704,7 +706,7 @@ class ExecutorVerificationTests(unittest.TestCase):
 
     def test_container_success_fails_when_host_cannot_bind_package_bytes(self):
         qualified = {
-            **json.loads((ROOT / "core/chocolatey/assets/cfw-runtime-v1.0.7-wine-11.0.json").read_text()),
+            **synthetic_foundation_profile(),
             "sessionContract": "cage.selkies-wayland/v1",
         }
         manifest = Manifest.from_dict({
@@ -793,12 +795,13 @@ class OCIExportGateTests(unittest.TestCase):
 
 
 class BuildSourcePreflightTests(unittest.TestCase):
-    def test_cfw_launch_cannot_override_producer_environment(self):
+    def test_foundation_launch_cannot_override_producer_environment(self):
         image = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
         runtime = {
-            "id": "cfw-runtime-test",
+            "id": "foundation-test",
             "url": "https://example.invalid/runtime.tar.gz",
             "evidenceUrl": "https://example.invalid/runtime.json",
+            "schemaVersion": "cage.foundation-profile/v1",
             "manifestUrl": "https://example.invalid/manifest.json",
             "manifestSha256": "c" * 64,
             "wineImage": image,
@@ -819,16 +822,17 @@ class BuildSourcePreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "foundation-owned environment"):
             Manifest.from_dict(data)
 
-    def test_cfw_build_uses_pinned_image_for_execution_graph_and_oci_base(self):
+    def test_foundation_build_uses_pinned_image_for_execution_graph_and_oci_base(self):
         image = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
         data = {
             **APP,
             "modules": [{"type": "chocolatey", "install": {
                 "packages": [],
                 "runtimeArtifact": {
-                    "id": "cfw-runtime-test",
+                    "id": "foundation-test",
                     "url": "https://example.invalid/runtime.tar.gz",
                     "evidenceUrl": "https://example.invalid/runtime.json",
+                    "schemaVersion": "cage.foundation-profile/v1",
                     "manifestUrl": "https://example.invalid/manifest.json",
                     "manifestSha256": "c" * 64,
                     "wineImage": image,
@@ -872,16 +876,17 @@ class BuildSourcePreflightTests(unittest.TestCase):
         self.assertEqual(runtime["ociImage"], image)
         self.assertEqual(runtime["environment"], {"WINEDLLOVERRIDES": ""})
 
-    def test_cfw_environment_reaches_run_plan_and_oci_export(self):
+    def test_foundation_environment_reaches_run_plan_and_oci_export(self):
         image = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
         data = {
             **APP,
             "modules": [{"type": "chocolatey", "install": {
                 "packages": [],
                 "runtimeArtifact": {
-                    "id": "cfw-runtime-test",
+                    "id": "foundation-test",
                     "url": "https://example.invalid/runtime.tar.gz",
                     "evidenceUrl": "https://example.invalid/runtime.json",
+                    "schemaVersion": "cage.foundation-profile/v1",
                     "manifestUrl": "https://example.invalid/manifest.json",
                     "manifestSha256": "c" * 64,
                     "wineImage": image,

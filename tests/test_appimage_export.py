@@ -47,7 +47,7 @@ class AppImageTests(unittest.TestCase):
             self.assertFalse((root/'rejected').exists())
 
     def test_legacy_fixture_retains_old_lifecycle_with_current_private_transport(self):
-        prepare = runpy.run_path(str(ROOT / 'scripts/prepare-legacy-poc.py'))['main']
+        prepare = runpy.run_path(str(ROOT / 'scripts/prepare-legacy.py'))['main']
         fixture = ROOT / 'tests/fixtures/legacy-desktop/runtime'
         historical = {name: (fixture / name).read_bytes()
                       for name in ('desktop_launch.py', 'appimage_launch.py')}
@@ -68,7 +68,7 @@ class AppImageTests(unittest.TestCase):
                 self.assertIn('usr/lib/cage-native', appimage.apprun_script(plan))
                 return {'plan': plan}
             output = io.StringIO()
-            with patch.object(sys, 'argv', ['prepare-legacy-poc.py', 'appimage', str(bundle),
+            with patch.object(sys, 'argv', ['prepare-legacy.py', 'appimage', str(bundle),
                                           '--output', str(Path(td) / 'legacy.AppImage')]), \
                     patch('artifact.appimage.export_appimage', side_effect=export) as producer, \
                     contextlib.redirect_stdout(output):

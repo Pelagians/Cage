@@ -1,4 +1,4 @@
-# AppImage desktop proof of concept
+# AppImage desktop exports
 
 Cage exports sealed desktop application bundles as Flatpak and AppImage, using
 the existing ordered build pipeline and shared Wine-prefix launcher. There is no
@@ -64,7 +64,7 @@ binutils, `patchelf`, and `mksquashfs` with zstd support. ARM also uses the exis
 or relabeling an x86 package as ARM is unsupported.
 
 ```sh
-python3 scripts/prepare-flatpak-poc.py
+python3 scripts/prepare-flatpak.py
 python3 -m cage build recipes/notepadplusplus-portable-arm64.cage.yaml \
   --target appimage --flatpak-store .cage/flatpak-arm64 --output dist/appimage-bundles
 python3 -m cage export appimage \
@@ -155,13 +155,13 @@ package update mechanism.
 
 ## Qualification
 
-`scripts/test-appimage-poc.py` checks actual menu installation, a Unicode file,
+`scripts/test-appimage.py` checks actual menu installation, a Unicode file,
 edit/save/close, settings persistence, package relocation, relaunch/second save,
 unchanged package identity and uninstall retaining data. Its FUSE and
 extract-and-run modes run in a private X11 desktop. The driver uses Python/GUI
 test tools; these are not consumer application dependencies.
 
-`scripts/test-appimage-consumer-poc.py` executes the actual package in a clean
+`scripts/test-appimage-consumer.py` executes the actual package in a clean
 Fedora/Ubuntu userland without installed Wine or Python, sharing only the test
 X server and dedicated writable test paths. CI builds both architectures and
 checks save/relaunch and relocation on both distro families, including pinned

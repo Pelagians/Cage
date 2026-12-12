@@ -1,4 +1,4 @@
-"""Tests for Phase 5B/5C OCI application image export."""
+"""Tests for OCI application image export."""
 from __future__ import annotations
 
 import json

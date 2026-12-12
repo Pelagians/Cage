@@ -6,11 +6,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from tests.bundle_fixtures import synthetic_foundation_profile
+
 from pathlib import Path
 
 from artifact.bundle import create_bundle
 from artifact.inspection import inspect_bundle, verify_bundle
-from core.chocolatey import load_asset
 from core.manifest import Manifest
 
 
@@ -78,10 +79,10 @@ class BundleInspectionTests(unittest.TestCase):
         self.assertFalse(check["ok"])
         self.assertIn("image", "; ".join(result["errors"]))
 
-    def _ordered_cfw_bundle(self, temporary):
-        profile = json.loads(load_asset("cfw-runtime-v1.0.7-wine-11.0.json"))
+    def _ordered_foundation_bundle(self, temporary):
+        profile = synthetic_foundation_profile()
         return create_bundle(Manifest.from_dict({
-            "schemaVersion": "cage.app/v0", "name": "ordered-cfw", "version": "1.0.0",
+            "schemaVersion": "cage.app/v0", "name": "ordered-foundation", "version": "1.0.0",
             "runtime": {"provider": "wine", "version": "11.0"},
             "modules": [{"type": "chocolatey", "install": {"packages": [package], "runtimeArtifact": profile}}
                         for package in ("7zip", "git")],
@@ -90,13 +91,13 @@ class BundleInspectionTests(unittest.TestCase):
 
     def test_ordered_chocolatey_modules_share_one_verifiable_trust_root(self):
         with tempfile.TemporaryDirectory() as temporary:
-            bundle = self._ordered_cfw_bundle(temporary)
+            bundle = self._ordered_foundation_bundle(temporary)
             result = verify_bundle(bundle)
         self.assertTrue(result["valid"], result["errors"])
 
     def test_ordered_chocolatey_trust_root_rejects_missing_or_conflicting_artifacts(self):
         with tempfile.TemporaryDirectory() as temporary:
-            bundle = self._ordered_cfw_bundle(temporary)
+            bundle = self._ordered_foundation_bundle(temporary)
             path = bundle / "manifest.cage.json"
             original = json.loads(path.read_text())
             for changes in (None, {"manifestSha256": "a" * 64},
@@ -111,23 +112,24 @@ class BundleInspectionTests(unittest.TestCase):
                         install["runtimeArtifact"].update(changes)
                     path.write_text(json.dumps(record))
                     result = verify_bundle(bundle)
-                    trust = next(check for check in result["checks"] if check["id"] == "cfw-runtime-trust-root")
+                    trust = next(check for check in result["checks"] if check["id"] == "foundation-trust-root")
                     self.assertFalse(trust["ok"])
 
-    def test_verify_bundle_rejects_coherent_runtime_image_tampering_against_cfw_pin(self):
+    def test_verify_bundle_rejects_coherent_runtime_image_tampering_against_foundation_pin(self):
         pinned = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
         tampered = "ghcr.io/pelagians/cage-wine@sha256:" + "e" * 64
         data = {
             "schemaVersion": "cage.app/v0",
-            "name": "cfw-bundle",
+            "name": "foundation-bundle",
             "version": "1.0.0",
             "runtime": {"provider": "wine", "version": "11.0"},
             "modules": [{"type": "chocolatey", "install": {
                 "packages": [],
                 "runtimeArtifact": {
-                    "id": "cfw-runtime-test",
+                    "id": "foundation-test",
                     "url": "https://example.invalid/runtime.tar.gz",
                     "evidenceUrl": "https://example.invalid/runtime.json",
+                    "schemaVersion": "cage.foundation-profile/v1",
                     "manifestUrl": "https://example.invalid/manifest.json",
                     "manifestSha256": "c" * 64,
                     "wineImage": pinned,
@@ -153,22 +155,23 @@ class BundleInspectionTests(unittest.TestCase):
             result = verify_bundle(bundle)
 
         self.assertFalse(result["valid"])
-        check = next(check for check in result["checks"] if check["id"] == "cfw-runtime-trust-root")
+        check = next(check for check in result["checks"] if check["id"] == "foundation-trust-root")
         self.assertFalse(check["ok"])
 
     def test_verify_bundle_rejects_coherent_runtime_environment_tampering(self):
         pinned = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
         data = {
             "schemaVersion": "cage.app/v0",
-            "name": "cfw-environment",
+            "name": "foundation-environment",
             "version": "1.0.0",
             "runtime": {"provider": "wine", "version": "11.0"},
             "modules": [{"type": "chocolatey", "install": {
                 "packages": [],
                 "runtimeArtifact": {
-                    "id": "cfw-runtime-test",
+                    "id": "foundation-test",
                     "url": "https://example.invalid/runtime.tar.gz",
                     "evidenceUrl": "https://example.invalid/runtime.json",
+                    "schemaVersion": "cage.foundation-profile/v1",
                     "manifestUrl": "https://example.invalid/manifest.json",
                     "manifestSha256": "c" * 64,
                     "wineImage": pinned,
@@ -192,7 +195,7 @@ class BundleInspectionTests(unittest.TestCase):
             result = verify_bundle(bundle)
 
         self.assertFalse(result["valid"])
-        check = next(check for check in result["checks"] if check["id"] == "cfw-runtime-trust-root")
+        check = next(check for check in result["checks"] if check["id"] == "foundation-trust-root")
         self.assertFalse(check["ok"])
 
     def test_verify_bundle_rejects_graph_launch_environment_tampering(self):
@@ -215,9 +218,10 @@ class BundleInspectionTests(unittest.TestCase):
     def test_pinned_foundation_profile_rejects_coherent_tampering(self):
         pinned = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
         artifact = {
-            "id": "cfw-runtime-default",
+            "id": "foundation-default",
             "url": "https://example.invalid/runtime.tar.gz",
             "evidenceUrl": "https://example.invalid/runtime.json",
+            "schemaVersion": "cage.foundation-profile/v1",
             "manifestUrl": "https://example.invalid/manifest.json",
             "manifestSha256": "c" * 64,
             "wineImage": pinned,
@@ -226,7 +230,7 @@ class BundleInspectionTests(unittest.TestCase):
         }
         data = {
             "schemaVersion": "cage.app/v0",
-            "name": "default-cfw",
+            "name": "default-foundation",
             "version": "1.0.0",
             "runtime": {"provider": "wine", "version": "11.0"},
             "modules": [{"type": "chocolatey", "install": {"packages": [], "runtimeArtifact": artifact}}],
@@ -253,7 +257,7 @@ class BundleInspectionTests(unittest.TestCase):
     def test_unbound_foundation_is_valid_only_as_non_runnable_dry_run_placeholder(self):
         data = {
             "schemaVersion": "cage.app/v0",
-            "name": "missing-cfw",
+            "name": "missing-foundation",
             "version": "1.0.0",
             "runtime": {"provider": "wine", "version": "11.0"},
             "modules": [{"type": "chocolatey", "install": {"packages": []}}],

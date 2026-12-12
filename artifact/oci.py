@@ -1,7 +1,6 @@
 '''OCI application image export for Cage bundles.
 
-Phase 5B/5C turns a verified Cage execution bundle into a runnable
-application OCI image. The image remains application-first: it embeds the
+The application OCI image embeds the
 sealed bundle under /opt/cage/bundle and separates mutable runtime
 state and exports under dedicated paths.
 '''

@@ -28,13 +28,13 @@ UNSAFE_SOURCE_RE = re.compile(r"[\x00-\x1f\x7f$`';&|<>]")
 HOSTNAME_RE = re.compile(
     r"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$"
 )
-PROFILE_FIELDS = {"id", "url", "evidenceUrl", "manifestUrl", "manifestSha256",
+PROFILE_SCHEMA = "cage.foundation-profile/v1"
+PROFILE_FIELDS = {"schemaVersion", "id", "url", "evidenceUrl", "manifestUrl", "manifestSha256",
                   "wineImage", "wineVersions", "environment", "sessionContract",
                   "runnerTarget", "runnerBindingSha256", "constructionSha256", "chocolateyFiles", "shimProvider"}
-MONO_CONTRACT = "cage.mono-chocolatey-contract/v1"
-MONO_IMPLEMENTATION = "cage.mono-chocolatey/v1"
 OPEN_MONO_CONTRACT = "cage.mono-chocolatey-scoop/v1"
 OPEN_MONO_IMPLEMENTATION = "cage.mono-chocolatey-scoop/v1"
+FRAMEWORK_IMPLEMENTATION = "cage.framework-foundation/v1"
 OPEN_SHIM_PROVIDER = "cage.scoop-shim/v1"
 MONO_CHOCOLATEY_FILES = {"choco.exe", "chocolatey.dll", "tools/shimgen.exe"}
 XDT_ASSEMBLY_FILES = {"Microsoft.Web.XmlTransform.dll", "Chocolatey.NuGet.PackageManagement.dll", "chocolatey.dll"}
@@ -88,6 +88,7 @@ def validate_profile(profile: dict[str, Any]) -> None:
     unknown = sorted(set(profile) - PROFILE_FIELDS)
     if unknown:
         raise ValueError(f"unknown Chocolatey runtimeArtifact field: {unknown[0]}")
+    _require(profile.get("schemaVersion") == PROFILE_SCHEMA, "unsupported foundation profile schema")
     for field in ("id", "url", "evidenceUrl", "manifestUrl", "manifestSha256", "wineImage"):
         value = profile.get(field)
         _require(isinstance(value, str) and bool(value),
@@ -108,15 +109,14 @@ def validate_profile(profile: dict[str, Any]) -> None:
         _require(runner_bound and isinstance(key, str) and SHA256_RE.fullmatch(key)
                  and profile["id"] == f"cage-local-{key}", "invalid local foundation construction identity")
         _require(all(profile[field] == f"file:///opt/cage-foundation/{name}" for field, name in (
-            ("url", "cfw-runtime-prefix.tar.gz"), ("manifestUrl", "cfw-runtime-manifest.json"),
-            ("evidenceUrl", "runtime.json"),
+            ("url", "foundation-prefix.tar.gz"), ("manifestUrl", "foundation-manifest.json"),
+            ("evidenceUrl", "foundation-evidence.json"),
         )), "local foundation must use the isolated read-only cache mount")
     if "chocolateyFiles" in profile:
         files = profile["chocolateyFiles"]
         _require("constructionSha256" in profile and isinstance(files, dict)
-                 and (set(files) == MONO_CHOCOLATEY_FILES or (
-                     profile.get("shimProvider") == OPEN_SHIM_PROVIDER
-                     and set(files) == MONO_CHOCOLATEY_FILES | XDT_ASSEMBLY_FILES))
+                 and profile.get("shimProvider") == OPEN_SHIM_PROVIDER
+                 and set(files) == MONO_CHOCOLATEY_FILES | XDT_ASSEMBLY_FILES
                  and all(isinstance(value, str) and SHA256_RE.fullmatch(value) for value in files.values()),
                  "unofficial Chocolatey requires local construction and all tool digests")
     if "shimProvider" in profile:
@@ -132,7 +132,7 @@ def validate_profile(profile: dict[str, Any]) -> None:
     else:
         _require(isinstance(versions, list) and len(versions) == 1 and isinstance(versions[0], str)
                  and re.fullmatch(r"wine-11\.(?:0|[1-9][0-9]*)", versions[0]) is not None,
-                 "This historical Chocolatey foundation requires exactly one Wine 11 version")
+                 "A detached Chocolatey foundation requires exactly one Wine 11 version")
     _require(profile.get("sessionContract") in (None, "cage.selkies-wayland/v1"),
              "chocolatey runtimeArtifact.sessionContract must be cage.selkies-wayland/v1")
     _require(profile.get("environment") == {"WINEDLLOVERRIDES": ""},
@@ -142,7 +142,7 @@ def validate_profile(profile: dict[str, Any]) -> None:
 def validate_runner_target(profile: dict[str, Any], target: Any) -> None:
     digest = profile.get("runnerBindingSha256")
     _require(isinstance(digest, str) and SHA256_RE.fullmatch(digest), "missing pinned foundation runner binding digest")
-    _require(isinstance(target, dict) and target.get("schemaVersion") == "cfw.runner-target/v1",
+    _require(isinstance(target, dict) and target.get("schemaVersion") == "cage.foundation-runner-target/v1",
              "unexpected foundation runner target schema")
     family = target.get("family")
     _require(family in ("wine", "wine-development", "wine-staging", "soda", "soda-experimental"),
@@ -223,12 +223,11 @@ def _validate_bound_fields(record: dict[str, Any], label: str, image_pattern=IMA
 def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None:
     validate_profile(profile)
     runner_bound = "runnerTarget" in profile
-    manifest_schema = "cfw.prepared-runtime-manifest/v2" if runner_bound else "cfw.prepared-runtime-manifest/v1"
-    contract_schema = "cfw.compatibility-contract/v4" if runner_bound else "cfw.compatibility-contract/v3"
+    manifest_schema = "cage.foundation-manifest/v1" if runner_bound else "cage.detached-foundation-manifest/v1"
+    contract_schema = "cage.framework-contract/v1" if runner_bound else "cage.foundation-contract/v1"
     mono = "chocolateyFiles" in profile
-    open_shim = profile.get("shimProvider") == OPEN_SHIM_PROVIDER
     if mono:
-        contract_schema = OPEN_MONO_CONTRACT if open_shim else MONO_CONTRACT
+        contract_schema = OPEN_MONO_CONTRACT
     _require(manifest.get("schemaVersion") == manifest_schema,
              "unexpected foundation manifest schema")
     _require(manifest.get("contract") == contract_schema,
@@ -256,8 +255,7 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
         "foundation manifest requiredProofs is missing or invalid",
     )
     if mono:
-        proof_names = MONO_PROOFS | ({"sourceXdt"} if set(profile["chocolateyFiles"]) != MONO_CHOCOLATEY_FILES else set())
-        _require(set(proofs) == proof_names, "Mono foundation omits required behavioral proofs")
+        _require(set(proofs) == MONO_PROOFS | {"sourceXdt"}, "Mono foundation omits required behavioral proofs")
     elif runner_bound:
         _require(RUNNER_PROOFS <= set(proofs), "foundation runner manifest omits a required behavioral proof")
     interfaces = manifest.get("interfaces")
@@ -301,14 +299,14 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
     _validate_bound_fields(manifest, "manifest", image_pattern)
     if runner_bound:
         binding = manifest.get("runnerBinding")
-        _require(isinstance(binding, dict) and binding.get("schemaVersion") == "cfw.runner-binding/v1",
+        _require(isinstance(binding, dict) and binding.get("schemaVersion") == "cage.foundation-runner-binding/v1",
                  "missing foundation runner binding")
         encoded = (json.dumps(binding, indent=2, sort_keys=True) + "\n").encode("utf-8")
         _require(hashlib.sha256(encoded).hexdigest() == profile["runnerBindingSha256"] == manifest.get("runnerBindingSha256"),
                  "foundation runner binding digest mismatch")
         observed = binding.get("observed")
         _require(binding.get("target") == profile["runnerTarget"]
-                 and binding.get("cfwRevision") == manifest["sourceRevision"]
+                 and binding.get("producerRevision") == manifest["sourceRevision"]
                  and binding.get("dependencyLockSha256") == manifest["runtimeInputsSha256"]
                  and manifest.get("sessionContract") == profile["sessionContract"]
                  and isinstance(observed, dict) and observed.get("wineVersion") == manifest["wine"]["version"]
@@ -317,7 +315,7 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
                   "foundation does not match its exact runner target and producer inputs")
     if "constructionSha256" in profile:
         construction = manifest.get("construction")
-        _require(isinstance(construction, dict) and construction.get("schemaVersion") == "cage.cfw-construction/v1",
+        _require(isinstance(construction, dict) and construction.get("schemaVersion") == "cage.foundation-construction/v1",
                  "missing Cage foundation construction identity")
         encoded = (json.dumps(construction, indent=2, sort_keys=True) + "\n").encode()
         _require(hashlib.sha256(encoded).hexdigest() == profile["constructionSha256"] == manifest.get("constructionSha256")
@@ -327,22 +325,19 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
                  and construction.get("contractSha256") == manifest["contractSha256"],
                  "Cage foundation construction does not bind its runner, source, contract and inputs")
         if mono:
-            implementation = OPEN_MONO_IMPLEMENTATION if open_shim else MONO_IMPLEMENTATION
-            _require(construction.get("implementation") == implementation,
+            _require(construction.get("implementation") == OPEN_MONO_IMPLEMENTATION,
                      "invalid Mono Chocolatey construction implementation")
             files = profile["chocolateyFiles"]
-            if "sourceXdt" in construction:
-                source_xdt = construction["sourceXdt"]
-                _require(open_shim and isinstance(source_xdt, dict)
-                         and set(source_xdt) == {"lockSha256", "assemblies"}
-                         and isinstance(source_xdt["lockSha256"], str)
-                         and SHA256_RE.fullmatch(source_xdt["lockSha256"])
-                         and set(files) == MONO_CHOCOLATEY_FILES | XDT_ASSEMBLY_FILES
-                         and source_xdt["assemblies"] == {name: files[name] for name in XDT_ASSEMBLY_FILES},
-                         "source-XDT assembly digests do not match the construction")
-            else:
-                _require(set(files) == MONO_CHOCOLATEY_FILES, "historical Mono cannot carry a source-XDT interface")
+            source_xdt = construction.get("sourceXdt")
+            _require(isinstance(source_xdt, dict)
+                     and set(source_xdt) == {"lockSha256", "assemblies"}
+                     and isinstance(source_xdt["lockSha256"], str)
+                     and SHA256_RE.fullmatch(source_xdt["lockSha256"])
+                     and source_xdt["assemblies"] == {name: files[name] for name in XDT_ASSEMBLY_FILES},
+                     "source-XDT assembly digests do not match the construction")
         else:
+            _require(construction.get("implementation") == FRAMEWORK_IMPLEMENTATION,
+                     "invalid Framework foundation construction implementation")
             _require({"nativePe32", "nativeAmd64", "nativeFramework", "modernDotnet"} <= set(proofs),
                      "Cage foundation omits a required independent native or managed proof")
 
@@ -356,14 +351,14 @@ def validate_records(
 ) -> None:
     validate_manifest(profile, manifest)
     runner_bound = "runnerTarget" in profile
-    evidence_schema = "cfw.runtime-build/v3" if runner_bound else "cfw.runtime-build/v2"
+    evidence_schema = "cage.foundation-evidence/v1" if runner_bound else "cage.detached-foundation-evidence/v1"
     _require(evidence.get("schemaVersion") == evidence_schema,
              "unexpected foundation evidence schema")
     _require(evidence.get("contract") == manifest.get("contract"),
              "foundation evidence contract does not match manifest")
-    provider = "cfw-chocolatey-runtime"
+    provider = "cage.framework-foundation"
     if "chocolateyFiles" in profile:
-        provider = OPEN_MONO_IMPLEMENTATION if profile.get("shimProvider") == OPEN_SHIM_PROVIDER else MONO_IMPLEMENTATION
+        provider = OPEN_MONO_IMPLEMENTATION
     _require(evidence.get("provider") == provider, "unexpected foundation provider")
     _require(evidence.get("status") == "passed", "foundation evidence status is not passed")
     _require(evidence.get("runtimeId") == profile["id"], "foundation evidence identity mismatch")
@@ -419,7 +414,7 @@ def extract_prepared_prefix(
     archive_path = Path(archive_path)
     prefix = Path(prefix)
     prefix.parent.mkdir(parents=True, exist_ok=True)
-    staging_parent = Path(tempfile.mkdtemp(prefix=".cage-cfw-", dir=prefix.parent))
+    staging_parent = Path(tempfile.mkdtemp(prefix=".cage-foundation-", dir=prefix.parent))
     staging = staging_parent / "prefix"
     staging.mkdir()
     promotion_completed = False
@@ -437,9 +432,9 @@ def extract_prepared_prefix(
                 if not parts:
                     _require(member.isdir(), "foundation archive root entry must be a directory")
                     continue
-                if parts[0] == ".cfw":
-                    allowed_metadata = parts == (".cfw",) and member.isdir()
-                    allowed_evidence = parts == (".cfw", "runtime.json") and member.isfile()
+                if parts[0] == ".cage-foundation":
+                    allowed_metadata = parts == (".cage-foundation",) and member.isdir()
+                    allowed_evidence = parts == (".cage-foundation", "foundation-evidence.json") and member.isfile()
                     _require(allowed_metadata or allowed_evidence,
                              f"reserved Cage metadata path in foundation archive: {member.name}")
                 _require(parts not in seen, f"duplicate path in foundation archive: {member.name}")

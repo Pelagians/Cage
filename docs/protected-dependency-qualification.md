@@ -40,7 +40,7 @@ row does not imply a grant in another.
 Use `cage plan RECIPE --local-foundation` to identify the exact construction
 and `cage build RECIPE --local-foundation --foundation-offline` with the
 verified vendor inputs and an explicit `--foundation-authorization` record.
-The Framework record uses `cage.cfw-local-authorization/v1`, an exact
+The Framework record uses `cage.framework-authorization/v1`, an exact
 `constructionSha256`, `operation: install-and-run-on-linux-wine`, and a
 `reviewReference`. The record stays local and describes an independent
 approval; it is not a grant. The input stack is verified before execution,
@@ -49,6 +49,9 @@ independent CoreCLR, PowerShell/wrapper receipts and a package lifecycle.
 
 The protected `framework-qualification.yml` workflow runs
 `tests/smoke-native-framework.sh` on a dedicated rootless Podman worker.
+Enroll the worker in `cage-framework-authorized`, restrict the
+`framework-authorized-qualification` environment, and set the
+`CAGE_FRAMEWORK_*` variables in that workflow for the authorized inputs.
 Keep its local authorization and input directories off public CI. The
 Framework 4.8 installer terms require an applicable Windows license and
 restrict non-Windows redistribution; the source release grants neither.
