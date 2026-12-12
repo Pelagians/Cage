@@ -34,7 +34,7 @@ version: 0.1.0
 runtime:
   provider: wine
   version: '11.0'
-  image: ghcr.io/pelagians/cage-wine@sha256:a6c97a7122ca8626d3ee0cf808dd50e37f5b3eb0235d2790c50007c25811fba8
+  image: ghcr.io/pelagians/cage-wine@sha256:768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f
 launch:
   entrypoint: C:/windows/system32/cmd.exe
   args: ['/c', 'echo Hello from Cage']
