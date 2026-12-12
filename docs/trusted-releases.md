@@ -47,8 +47,8 @@ existing stable desktop menu entry; updates retain versioned packages and its
 launcher dispatches to the package matching the committed prefix. Flatpak uses
 its existing menu/file integration. Neither format changes default file handlers.
 An application signature authenticates the package. Confinement is provided
-separately by the managed v2 adapter and its capability policy; standalone
-AppImage launches and v1 releases have ordinary host-user access. Managed v2
+separately by the managed v2 adapter and its capability policy. Standalone
+AppImage launches and v1 AppImage releases have ordinary host-user access. Managed v2
 Flatpak requires the exact platform commit before installation; Cage does
 not add a remote or silently downgrade a shared platform. Qualification
 does not freeze the host kernel or drivers.

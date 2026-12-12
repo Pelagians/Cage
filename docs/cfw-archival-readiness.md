@@ -48,9 +48,10 @@ redownload or an authorization to mirror the archives.
 
 ## Ordinary CI and beta recipe defaults
 
-Follow the [private worker runbook](mono-worker-runbook.md). First pass
-the protected manual Stable qualification; then dispatch with
-`replay_ordinary_chocolatey=true`. The installed comparison harness,
+The source-XDT default and the explicit public historical controls are
+separate. Before replacing a public historical assertion, follow the
+[private worker runbook](mono-worker-runbook.md) and dispatch the protected
+Stable comparison with `replay_ordinary_chocolatey=true`. The installed harness,
 `scripts/qualify-ordinary-mono.py`, writes producer, lifecycle,
 bundle, public-package and launch receipts to private storage. Compare
 each public assertion to a corresponding observed result. Keep any
@@ -83,7 +84,7 @@ plans with `cage foundations --mono-foundation --exact-image IMAGE` for each
 approved carrier and native plans with `cage build --dry-run --target FORMAT`
 using the native offline/verified options. A fresh build and matching
 producer, cold/warm consumer and restart receipts are required for each new
-key. Published native v2 definitions from #39 and #43 remain verifiable by
+key. Retained native v2 definitions from #39, #43 and #45 remain verifiable by
 their exact historical digests; they cannot seed a new construction.
 
 Qualify the exact promoted Stable OCI carrier selected by the beta default
