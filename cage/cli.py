@@ -1109,7 +1109,7 @@ def build_parser():
             target.add_argument("--output", help="Create a new normalized drive_c tree at this path")
         p.set_defaults(func=cmd_prefix_audit)
 
-    p = sub.add_parser("foundations", help="List exact local CFW construction definitions offline")
+    p = sub.add_parser("foundations", help="List exact local foundation construction definitions offline")
     p.add_argument("--mono-foundation", action="store_true", help="List local Wine Mono candidates instead")
     p.add_argument("--include-experimental", action="store_true", help="Include the Soda Experimental definition")
     p.add_argument("--exact-image", help="Select one reviewed Mono carrier by its immutable OCI reference")

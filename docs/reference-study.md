@@ -3,8 +3,6 @@
 Cage borrows from nearby systems without inheriting their wrong assumptions.
 
 - Steam Runtime / pressure-vessel: execution envelope separation.
-- UMU Launcher: Proton-style runtime selection outside Steam.
-- umu-protonfixes: per-application fixups and Winetricks verbs, made declarative and auditable.
 - Bottles: prefix lifecycle language, not GUI-first mutable bottle management.
 - Lutris: declarative install ordering and runner configuration, not game-only mutable output.
 - PlayOnLinux: Wine app scriptability, not undocumented scripts as the primary contract.

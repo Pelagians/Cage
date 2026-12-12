@@ -93,7 +93,7 @@ def bind(manifest, plan: dict, *, root: Path | None, authorization: Path | None,
             lock_timeout=timeout if plan["implementation"] == OPEN_MONO_IMPLEMENTATION else 0,
         )
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
-        raise ManifestError(f"Local CFW foundation {plan['constructionSha256']}: {error}") from error
+        raise ManifestError(f"Local foundation {plan['constructionSha256']}: {error}") from error
     runtime = replace(manifest.runtime, image=plan["target"]["image"], version=plan["target"]["version"],
                       foundation=None)
     modules = [

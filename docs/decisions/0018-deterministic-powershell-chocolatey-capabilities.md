@@ -5,9 +5,8 @@ Date: 2026-07-08
 Owner: Noah Giroux / CTO
 
 > Update note (2026-07-17): ADRs 0019–0023 tested subsequent approaches. ADR
-> 0024 is current: CFW owns and publishes the prepared compatibility runtime;
-> Cage verifies and consumes it without reconstructing PowerShell, Synchro,
-> CLR, or Chocolatey compatibility.
+> 0024 recorded the standalone prepared-runtime contract. Cage still verifies
+> those historical artifacts against that contract.
 
 ## Decision
 

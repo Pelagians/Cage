@@ -37,9 +37,8 @@ runtime:
   wineGraphics: xwayland
 ```
 
-The existing `wine`, `staging` and `umu-proton-ge` defaults and aliases remain
-unchanged. Selecting ARM is explicit; Cage does not substitute a different Wine
-version for an existing recipe or reuse its prefix under another architecture.
+Selecting ARM is explicit. Cage does not substitute a different Wine version
+for an existing recipe or reuse its prefix under another architecture.
 
 ## Flatpak
 
