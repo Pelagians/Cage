@@ -5,13 +5,14 @@ are explicit, local operations: there is no account, commercial service, remote
 updater, or additional runtime dependency. Keep the exact previous package or
 bundle and runtime available until its rollback generation is no longer needed.
 
-This release starts with the pinned portable Notepad++ recipe and the
-8.8.8 → 8.8.9 → 8.8.8 proof. A matching profile is an application author's
+This guide follows local updates for the pinned portable Notepad++ recipe
+and its 8.8.8 → 8.8.9 → 8.8.8 proof. A matching profile is an application author's
 compatibility declaration, not a claim that arbitrary Windows programs or
 versions migrate safely. Unlisted runtime changes remain refused. Explicit
 same-application transitions use the separate [runtime migration policy and
-qualification](runtime-migrations.md). External Proton runners and CFW retain their existing workflows;
-they do not acquire an unqualified migration policy.
+qualification](runtime-migrations.md). Managed v2 source-XDT uses the
+[separate exact-generation contract](managed-mono-qualification.md), with
+the prior package and prior writable generation restored as a pair.
 
 ## Shared recipe policy
 

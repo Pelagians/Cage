@@ -4,8 +4,8 @@ Cage's trusted release client verifies publisher signatures and exact package
 bytes **before** deployment. It delegates updates and rollback to the existing
 Flatpak package transactions and shared Wine generation manager. It does not
 introduce a second prefix format, compatibility implementation or hosted service.
-The existing local export, migration, hosted, CFW and external-runner commands
-keep their behavior.
+Local exports and migrations remain available through their existing
+commands. Historical prepared runtimes retain their original bindings.
 
 ## Install and use a release
 
@@ -46,12 +46,12 @@ Use `--format appimage` for the same workflow. AppImage installation creates the
 existing stable desktop menu entry; updates retain versioned packages and its
 launcher dispatches to the package matching the committed prefix. Flatpak uses
 its existing menu/file integration. Neither format changes default file handlers.
-AppImage has ordinary host-user filesystem/network access; a signature does not
-sandbox an application. Flatpak dependencies use the user's configured Flatpak
-remotes and their trust policy. Cage does not add a remote or silently downgrade
-a shared platform. Release metadata records the build runtime and qualification;
-it does not freeze the host OS, graphics drivers or independently updated Flatpak
-platforms.
+An application signature authenticates the package. Confinement is provided
+separately by the managed v2 adapter and its capability policy; standalone
+AppImage launches and v1 releases have ordinary host-user access. Managed v2
+Flatpak requires the exact platform commit before installation; Cage does
+not add a remote or silently downgrade a shared platform. Qualification
+does not freeze the host kernel or drivers.
 
 Installation does not launch unless document arguments are supplied. A baseline
 must have initialized its managed state before updating. An already-installed exact signed
@@ -86,9 +86,8 @@ container must be within its explicit exports directory. Launches reuse the
 qualified caller-UID desktop adapter, offline networking, explicit X11/Xauthority
 mounts and persistent Wine state. Sharing an X11 display remains a desktop trust
 grant. This client currently requires rootless Podman for its keep-id semantics;
-existing Docker, hosted, headless, CFW and Proton workflows remain available
-through their existing commands. Native container bundles are distributed through
-their existing OCI export, rather than a new archive/prefix layout.
+existing Docker, hosted and headless workflows use their existing commands.
+Container bundles use the existing OCI export and prefix layout.
 
 ## Recovery, persistence and storage
 
@@ -123,10 +122,11 @@ operations require no network connection. Interrupted downloads retain only an
 unverified `.partial`; retry restarts that private partial, verifies size/hash,
 then atomically promotes it. Completed cached assets are never truncated.
 
-Rollback preserves the previous generation's settings and carries the **latest
-qualified documents** forward. Newer settings remain in the retained newer
-prefix. Legacy snapshots, failed candidates, old packages, image IDs and signed
-release history are not automatically pruned. Existing storage controls protect
+Legacy generation rollback preserves the previous settings and carries the
+**latest qualified documents** forward. A managed native source-XDT rollback
+reselects the exact previous generation and retains the candidate's separate
+settings and documents. Legacy snapshots, failed candidates, old packages,
+image IDs and signed history are not automatically pruned. Storage controls protect
 the default release cache; `cage storage status --package-dir CUSTOM_CACHE`
 reports custom caches and pending recovery. Keep the ledger, public key, cached
 artifacts and application state when making a recovery backup.
