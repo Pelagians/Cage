@@ -17,8 +17,11 @@ Windows commands. `cage foundations` lists the installed definitions;
 `--include-experimental` also lists Soda Experimental. Exact out-of-catalog runners use the existing
 `runtime.channel`, `runtime.version`, and `runtime.image` fields. A reviewed
 Staging catalog definition can supply the immutable image when no digest was
-specified. The existing Wine 11.0 default remains the historical pin;
-`--local-foundation` opts into the candidate for that runner.
+specified. Eligible Wine Stable 11.0 Chocolatey recipes select the reviewed
+source-XDT Mono construction by default; see the
+[beta selection rules](cfw-archival-readiness.md#beta-foundation-selection).
+Explicit historical pins remain valid, and `--local-foundation` selects the
+separate authorized native Framework candidate.
 
 On a cold build, the local Framework input requires an authorization record:
 

@@ -3,13 +3,15 @@
 from foundations.cfw.identity import definitions
 
 
+STABLE_MONO_IMAGE = "ghcr.io/pelagians/cage-wine@sha256:768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f"
+
 # Each entry explicitly names its supported provisioning template and observed
 # loader inventory. A plain promotion cannot automatically add an entry here.
 PROMOTED = (
     {
         "family": "wine",
         "version": "11.0",
-        "image": "ghcr.io/pelagians/cage-wine@sha256:768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f",
+        "image": STABLE_MONO_IMAGE,
         "configId": "sha256:ad8f7516d97a393a7bbfe86289db3c2713d502f0be80f37362560b9c38d76e48",
         "runnerFilesSha256": "ef8006f924195519f100b1cc757b9b3a82bfbea46fb8eb3363dce9c715e5b46c",
     },

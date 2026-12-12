@@ -27,8 +27,8 @@ Cage's ordered subsystem; they cannot mutate an admitted prepared foundation.
 
 No ordinary Cage construction or maintenance job requires a **new** CFW
 release. The active external dependency is the existing legacy detached release triple.
-Unmodified Wine 11.0 Chocolatey recipes, the public lifecycle and package
-workflows, and historical verification still use it. `runtime/release_cfw.py`
+Explicit legacy Wine 11.0 Chocolatey bindings, the public lifecycle and
+package workflows, and historical verification still use it. `runtime/release_cfw.py`
 and `container/runtimes/candidate/qualify-cfw.sh` retain compatibility with
 historical producer evidence; they are not gates on current carrier promotion.
 Verify downstream users outside Cage before archival.
@@ -40,7 +40,7 @@ and 962,050,186 bytes. Releases v1.0.1 through v1.0.6 also remain listed.
 These are availability observations from the release API, not a current
 redownload or an authorization to mirror the archives.
 
-## Ordinary CI and future recipe defaults
+## Ordinary CI and beta recipe defaults
 
 Follow the [private worker runbook](mono-worker-runbook.md). First pass
 the protected manual Stable qualification; then dispatch with
@@ -57,15 +57,19 @@ verification lanes and impact map rather than duplicate them.
 | Starting configuration | How to select it |
 | --- | --- |
 | Bare Wine | Use a normal recipe without Chocolatey or managed-runtime installation. No prepared prefix or mandatory PowerShell is added. |
-| Wine Mono | A standalone application can install a reviewed, pinned Wine Mono input through Cage's ordered installer operations without Chocolatey. For apps that need Chocolatey, `runtime.foundation: mono-chocolatey` selects the open local producer explicitly. OCI also requires the exact reviewed runner image or digest; desktop uses its pinned Flatpak runtime and verified offline package feed. |
+| Wine Mono | A standalone application can install a reviewed, pinned Wine Mono input through Cage's ordered installer operations without Chocolatey. For apps that need Chocolatey, the beta default selects the open local producer on qualified Stable OCI and native targets. `runtime.foundation: mono-chocolatey` can select it explicitly; an explicit OCI request requires an exact reviewed image or digest. |
 | Native Framework | Use an authorized ordered installer sequence for the application. `--local-foundation` remains the separate explicit native candidate for Chocolatey and still needs the exact Framework authorization. Neither path substitutes Mono. |
 | Custom ordered | Compile a format-specific lock and use its SHA-256 with `cage build`. Preserve explicit order, inputs, architecture and servicing proofs. A lock cannot adopt or modify a prepared foundation. |
 
-For a new Chocolatey recipe, prefer the explicit Mono request once its
-producer and workload are qualified. Keep the existing public recipe
-defaults until the owner approves a cutover. Existing explicit
-`runtimeArtifact` bindings retain their original meaning. The new request
-rejects an explicit artifact and will not fall back to a historical prefix.
+New Wine Stable 11.0 Chocolatey builds without a custom runner or an
+explicit historical binding default to the exact promoted carrier
+`768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f`.
+Managed Wine 11.0 Flatpak and AppImage Chocolatey builds select their
+qualified native construction and still require verified offline inputs.
+The public historical verification jobs continue to select their legacy
+carrier explicitly. Explicit `runtimeArtifact` bindings retain their
+original meaning, and a failed Mono construction does not fall back to a
+historical prefix.
 
 The protected replay checks the declared recipe against the reviewed
 construction key before it consumes any private inputs. Recompute the OCI
@@ -107,10 +111,20 @@ Redistribution is a separate decision.
 3. Verify the candidate bundle and exercise install, launch, restart,
    data access and isolation. Use app-level export/import for data if
    supported. Do not copy a Wine prefix into a different foundation.
-4. Roll back by stopping the candidate and launching the retained verified
-   bundle or installed release with its original state. Keep the candidate's
-   state separate for investigation. A cross-foundation in-place transition
-   is unsupported.
+4. For OCI, rehearse stopping the candidate and relaunching the retained
+   verified bundle with its original state. For the native replacement,
+   qualify a same-construction update and exact rollback per format. The
+   predecessor and candidate must use the same foundation seal, and rollback
+   must restore the original writable generation and its settings and
+   documents while retaining the candidate's separate state.
+
+The retained historical desktop packages are verification and refusal
+controls. On admitted Ubuntu, the historical AppImage and resealed Flatpak
+run 7-Zip and jq, but their existing launchers disable the Wine component
+needed by their bundled PowerShell. The first historical Flatpak export also
+has a serialized seed mode mismatch. Keep all three exact packages and
+their existing verification contracts. Repairing those workloads is not a
+cutover requirement, and a cross-foundation in-place transition is unsupported.
 
 ### Draft archival README (for owner review)
 
@@ -122,7 +136,8 @@ Redistribution is a separate decision.
 > licenses, notices, and redistribution constraints.
 
 Do not apply this notice or archive CFW until the approved replacements,
-historical rollback, external consumers and owner sign-off are accounted for.
+their rollback evidence, the historical limitations, external consumers
+and owner sign-off are accounted for.
 
 ## Archival checklist
 

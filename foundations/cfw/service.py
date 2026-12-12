@@ -11,7 +11,8 @@ from runtime.providers import resolve_runtime
 from foundations.cfw import cache, identity, producer
 
 
-def select(manifest, *, force: bool = False, mono: bool = False) -> dict | None:
+def select(manifest, *, force: bool = False, mono: bool = False,
+           runtime_image: str | None = None, default_mono: bool = True) -> dict | None:
     declared_mono = manifest.runtime.foundation == "mono-chocolatey"
     mono = mono or declared_mono
     if force and mono:
@@ -35,8 +36,18 @@ def select(manifest, *, force: bool = False, mono: bool = False) -> dict | None:
                             "for native planning use cage build --target flatpak or appimage --dry-run")
     binding = resolve_runtime(runtime)
     if not force and not mono and (runtime.provider, binding.version) == ("wine", "11.0"):
-        # Existing recipes and historical bundle pins retain the qualified foundation.
-        return None
+        from foundations.mono.producer import plan
+        from foundations.runner_contracts import STABLE_MONO_IMAGE, promoted_definitions
+
+        # Exact non-Stable carriers, custom runners and legacy replay retain
+        # their existing paths. An implicit Stable build has one reviewed pin.
+        if (not default_mono or binding.channel != "stable" or runtime.runner or runtime.source
+                or runtime_image not in (None, STABLE_MONO_IMAGE)
+                or runtime.image not in (None, STABLE_MONO_IMAGE)
+                or (runtime.digest and runtime.digest.removeprefix("sha256:") != STABLE_MONO_IMAGE.split("@sha256:")[1])):
+            return None
+        stable = next(row for row in promoted_definitions() if row["target"]["image"] == STABLE_MONO_IMAGE)
+        return plan(stable)
     definitions = identity.definitions()
     if mono and (runtime.image or runtime.digest):
         from foundations.runner_contracts import promoted_definitions

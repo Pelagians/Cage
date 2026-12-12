@@ -89,7 +89,19 @@ and hash-locked wheelhouse separately, plus retention of the compact
 result and any sanitized diagnostics. No public redistribution
 authorization is needed for this request.
 
-The source-XDT cutover exports staged for admission are:
+The source-XDT cutover fixtures start the two PowerShell workloads in
+their own Windows consoles. The refreshed archive and receipt pairs are:
+
+| Format / display | Archive SHA-256 | Export receipt SHA-256 |
+| --- | --- | --- |
+| Flatpak / X11 | `ba40a885f178f539b64b11420b14939166f1decdb62146732ee8ee6452ba5ea4` | `2d6e625933fd52c65897b29e12d635b124b4c3f017d5cf84bbe1308b046771b1` |
+| AppImage / X11 | `b4e4ace3fde8ada326d0711f96c8d4c3d8033b037bffb7d70772c79d6b14f4c2` | `83142b77f503e08a8b091a914b7d10b997eb42e607d4ccd756efeb0feb99d7a1` |
+| Flatpak / Wayland | `6f268b5465bb7073544696e9156c6ee8474ec0e8f06472166a57c5778e735ad6` | `62a63ebeb6892e795e9a9726119c28bff5c3d04c3e6e09584caa3c61913f0e30` |
+| AppImage / Wayland | `ba6a52465d234ed7b42cc275be155032f1409076808413e7c4de5bb934f3a85d` | `80cd95f9e5892a7d4b15a8b890b8df1172b8840d140f4ece2010186a353f94fe` |
+
+Earlier source-XDT exports are retained as exact verification controls.
+They reached 7-Zip and jq in the guest but did not pass the PowerShell
+workloads:
 
 | Format / display | Archive SHA-256 | Export receipt SHA-256 |
 | --- | --- | --- |
@@ -117,11 +129,14 @@ The source-XDT cutover exports staged for admission are:
   receipt covers managed launch/restart and isolation; collect the separate
   Wayland observer evidence below for native display attribution.
 
-For the beta cutover rehearsal, keep old and new foundations in separate
-app IDs or disposable state roots. Re-launch the unchanged predecessor
-to test rollback. `nativeFoundationUpdateFrom` is for a reviewed
-same-construction version pair; it does not authorize an in-place
-historical-to-source-XDT prefix update.
+For the beta cutover, keep the historical and replacement foundations in
+separate app IDs or state roots. Preserve the exact historical exports as
+verification and refusal controls; see the
+[known limitations](cfw-archival-readiness.md#migration-and-rollback).
+Exercise rollback between two versions of the source-XDT replacement.
+`nativeFoundationUpdateFrom` binds a reviewed same-construction version
+pair; it does not authorize an in-place historical-to-source-XDT prefix
+update.
 
 #### Temporary local KVM option
 
