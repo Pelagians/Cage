@@ -84,8 +84,8 @@ def _native_mono_receipt(bundle):
         manifest = _load_json(bundle, "manifest.cage.json")
         if "compatibility" in manifest:
             manifest["compatibility"].pop("schemaVersion", None)
-        recipe = Manifest.from_dict(manifest)
-        target = validate_desktop_recipe(recipe, mono=True)
+        recipe = Manifest.from_dict(manifest, stored=True)
+        target = validate_desktop_recipe(recipe, mono=True, stored=True)
         construction = foundation["construction"]
         definition = verify_construction(construction, target, construction["format"], allow_historical=True)
         if (receipt["target"] != target or receipt["runtimeEvidence"]["commits"] != definition["targetCommits"]
@@ -924,8 +924,14 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
         and prefix_verification.get("materialized") is True
     )
     has_default_launch = structural_valid and status.get("hasDefaultLaunch") is True
+    from runtime.catalog import execution_error
+
+    runtime_error = execution_error(graph.get("runnerRuntime") or {}) if structural_valid else None
+    if runtime_error:
+        warnings.append(runtime_error)
     runnable = (
         structural_valid
+        and not runtime_error
         and status.get("runnable") is True
         and materialized_prefix
         and has_default_launch

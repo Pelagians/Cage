@@ -63,7 +63,7 @@ DEPENDENCIES = (
      ("oci", *DESKTOP, "installed")),
     (("runtime/catalog.json", "runtime/catalog.py", "runtime/providers.py",
       "runtime/ci_selection.py"), INTEGRATION),
-    (("container/runtimes/wine/Dockerfile", "container/runtimes/umu-proton-ge/Dockerfile",
+    (("container/runtimes/wine/Dockerfile",
       "container/common/", "container/selkies/", "container/manager.py", "container/build.sh",
       "container/docker-compose.yml", "tests/smoke-shell-runtime.sh"), INTEGRATION),
     (("artifact/oci.py", "runtime/container_init.py", "runtime/container_state.py"),

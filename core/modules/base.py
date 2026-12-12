@@ -179,7 +179,8 @@ def _validate_common_module_data(module_type: str, data: dict[str, Any], index: 
             raise ModuleError(f"{location}.timeout must be a positive integer")
         codes = data.get("expectedExitCodes", [0])
         if not isinstance(codes, list) or not codes or any(type(code) is not int or code < 0 or code > 255 for code in codes):
-            raise ModuleError(f"{location}.expectedExitCodes must be a non-empty list of exit codes 0..255")
+            raise ModuleError(f"{location}.expectedExitCodes must be Unix process statuses 0..255; "
+                              "use windows-service for verified Windows servicing and restart codes")
         if data.get("timeout") and set(codes) & {124, 137}:
             raise ModuleError(f"{location}.expectedExitCodes cannot accept timeout exit codes 124 or 137")
         if "settleWine" in data and type(data["settleWine"]) is not bool:

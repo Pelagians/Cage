@@ -374,7 +374,7 @@ class Manifest:
     permissions: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Manifest:
+    def from_dict(cls, data: dict[str, Any], *, stored: bool = False) -> Manifest:
         """Parse a manifest from a dict.
         
         This is the new simplified parser that handles modules directly.
@@ -453,6 +453,15 @@ class Manifest:
             )
         except CompatibilityPolicyError as exc:
             raise ManifestError(str(exc)) from exc
+        if not stored:
+            graphics = compatibility.get("graphics", {})
+            if graphics.get("backend", "auto") != "auto" or "fallback" in graphics:
+                raise ManifestError("only compatibility.graphics.backend: auto is supported; renderer selection and fallback are unavailable")
+            if compatibility.get("dllPolicy") and (
+                "WINEDLLOVERRIDES" in compatibility.get("env", {})
+                or (launch is not None and "WINEDLLOVERRIDES" in launch.env)
+            ):
+                raise ManifestError("compatibility.dllPolicy cannot be combined with a raw WINEDLLOVERRIDES")
         if runtime.foundation == "mono-chocolatey":
             chocolatey = [module for module in modules if module.type == "chocolatey"]
             if not chocolatey:
@@ -489,6 +498,8 @@ class Manifest:
                 raise ManifestError(f"entrypoints[{index}].args must be a list of strings")
             if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
                 raise ManifestError(f"entrypoints[{index}].env must be an object with string keys and values")
+            if not stored and compatibility.get("dllPolicy") and "WINEDLLOVERRIDES" in env:
+                raise ManifestError("compatibility.dllPolicy cannot be combined with a raw WINEDLLOVERRIDES")
             _optional_str(entrypoint, "workingDirectory")
             if entrypoint["id"] in ids:
                 raise ManifestError(f"entrypoints[{index}].id is duplicated: {entrypoint['id']}")

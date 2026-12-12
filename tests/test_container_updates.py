@@ -58,7 +58,7 @@ class ContainerUpdateTests(unittest.TestCase):
             self.assertIn('container_state.py', (context / 'cage-app-launch').read_text())
             legacy = (context / 'lifecycle/legacy.sh').read_text()
             self.assertIn('CAGE_MANAGED_PREFIX', legacy)
-            self.assertIn('_compatibility_env', legacy)
+            self.assertIn('os.environ.update(', legacy)
             self.assertIn('cage-select-wine-graphics', legacy)
             self.assertTrue((context / 'lifecycle/desktop_launch.py').is_file())
 
@@ -110,7 +110,7 @@ class ContainerUpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(DesktopError, 'digest-pinned'):
                 managed_plan(bundle)
             graph['runnerRuntime']['image'] = 'example/wine@sha256:' + 'b' * 64
-            graph['runnerRuntime']['launcher'] = 'umu'
+            graph['runnerRuntime']['launcher'] = 'obsolete'
             path.write_text(json.dumps(graph))
             with self.assertRaisesRegex(DesktopError, 'builtin Wine'):
                 managed_plan(bundle)

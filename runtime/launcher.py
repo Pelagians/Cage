@@ -72,6 +72,12 @@ def build_run_plan(
     verification = verify_bundle(bundle)
     if not verification.get("valid"):
         raise RunError("invalid Cage bundle: " + _verification_error_text(verification))
+    from runtime.catalog import execution_error
+
+    graph = _load_json(bundle / "metadata" / "graph.json")
+    runtime = dict(graph.get("runnerRuntime") or {})
+    if error := execution_error(runtime):
+        raise RunError(error)
     if not verification.get("runnable") and not allow_non_runnable:
         status = dict(verification.get("status") or {})
         classification = verification.get("classification") or "unknown"
@@ -84,8 +90,6 @@ def build_run_plan(
 
     if _load_json(bundle/'manifest.cage.json').get('schemaVersion') == 'cage.app/v1':
         raise RunError('v1 requires a verified managed release; export and use cage release install/run')
-    graph = _load_json(bundle / "metadata" / "graph.json")
-    runtime = dict(graph.get("runnerRuntime") or {})
     launch = dict(graph.get("launch") or {})
     suite_entrypoints = list(graph.get("entrypoints") or [])
     file_associations = list(graph.get("fileAssociations") or [])
@@ -336,6 +340,10 @@ def build_run_plan(
 
 def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dict[str, Any]:
     """Execute a run plan and return a machine-readable process result."""
+    from runtime.catalog import execution_error
+
+    if error := execution_error(plan.get("runtime", {})):
+        raise RunError(error)
     if plan.get("verification", {}).get("runnable") is False:
         raise RunError("a plan for a non-runnable bundle cannot be executed")
     argv = plan.get("container", {}).get("argv")
@@ -807,13 +815,8 @@ def _launch_command(runtime: dict[str, Any], launch: dict[str, Any], file_args: 
     if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
         raise RunError("bundle graph launch.args must be a list of strings")
 
-    launcher = str(runtime.get("launcher") or "wine")
     extra_args = list(file_args or [])
-    if launcher == "proton":
-        return ["/opt/proton-ge/proton", "run", entrypoint, *args, *extra_args]
-    if launcher == "umu":
-        return ["umu-run", entrypoint, *args, *extra_args]
-    if launcher == "wine" and entrypoint.replace("\\", "/").lower().endswith("/wineconsole.exe"):
+    if entrypoint.replace("\\", "/").lower().endswith("/wineconsole.exe"):
         # wineconsole is a Unix-side Wine helper. Running it as
         # `wine C:/windows/system32/wineconsole.exe ...` exits with usage-like
         # code 2 and no useful stderr in containerized VNC launches. Invoke the
@@ -822,7 +825,7 @@ def _launch_command(runtime: dict[str, Any], launch: dict[str, Any], file_args: 
         # so drop that legacy option for both old bundles and new recipes.
         console_args = [arg for arg in args if not arg.startswith("--backend=")]
         return ["wineconsole", *console_args, *extra_args]
-    return [launcher, entrypoint, *args, *extra_args]
+    return ["wine", entrypoint, *args, *extra_args]
 
 
 def _runtime_image(runtime: dict[str, Any]) -> str:

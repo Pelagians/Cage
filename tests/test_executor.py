@@ -265,22 +265,29 @@ class Phase3ExecutionPlanTests(unittest.TestCase):
         self.assertEqual(payload["graphics"]["mode"], "headless")
         self.assertEqual(payload["container"]["engine"], "podman")
 
-    def test_umu_proton_ge_run_plan_uses_umu_launcher(self):
-        data = dict(VALID)
-        data["runtime"] = {"provider": "umu-proton-ge", "version": "GE-Proton9-27"}
-        with tempfile.TemporaryDirectory() as tmp:
-            bundle = create_bundle(Manifest.from_dict(data), Path(tmp), dry_run=True)
-            plan = build_run_plan(
-                bundle, graphics="headless", engine="podman", allow_non_runnable=True
-            )
+    def test_bundle_with_unsupported_runtime_verifies_but_cannot_run_or_export(self):
+        from artifact.inspection import verify_bundle
+        from artifact.oci import OCIExportError, create_oci_export_plan
 
-        self.assertEqual(plan["runtime"]["provider"], "umu-proton-ge")
-        self.assertEqual(plan["runtime"]["launcher"], "umu")
-        self.assertEqual(
-            plan["runtime"]["image"],
-            "ghcr.io/pelagians/cage-umu-proton-ge:GE-Proton9-27",
-        )
-        self.assertIn("umu-run", plan["launchCommand"])
+        provider = "obsolete"
+        version = "1.0"
+        image = "example.org/obsolete:1.0"
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = create_bundle(Manifest.from_dict(VALID), Path(tmp), dry_run=True)
+            def update(relative, *keys):
+                path = bundle / relative
+                value = json.loads(path.read_text())
+                for target in (value[key] for key in keys) if keys else (value,):
+                    target.update(provider=provider, version=version, launcher="obsolete", image=image, ociImage=image)
+                path.write_text(json.dumps(value))
+            update("metadata/graph.json", "builderRuntime", "runnerRuntime")
+            update("runtime/runtime.json")
+            update("manifest.cage.json", "runtime")
+            self.assertTrue(verify_bundle(bundle)["valid"])
+            with self.assertRaisesRegex(RunError, "unsupported Cage execution runtime"):
+                build_run_plan(bundle, graphics="headless", engine="podman", allow_non_runnable=True)
+            with self.assertRaisesRegex(OCIExportError, "unsupported Cage execution runtime"):
+                create_oci_export_plan(bundle, tag="retired:test")
 
 
     def test_builder_maps_abc_to_the_host_user_for_bundle_writes(self):

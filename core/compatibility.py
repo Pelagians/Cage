@@ -104,11 +104,6 @@ def compatibility_environment(policy: dict[str, Any] | None) -> dict[str, str]:
     env: dict[str, str] = {}
     if arch := policy.get("arch"):
         env["WINEARCH"] = str(arch)
-    graphics = policy.get("graphics") or {}
-    if backend := graphics.get("backend"):
-        env["CAGE_GRAPHICS_BACKEND"] = str(backend)
-    if fallback := graphics.get("fallback"):
-        env["CAGE_GRAPHICS_FALLBACK"] = str(fallback)
     for key, value in (policy.get("env") or {}).items():
         env[str(key)] = str(value)
     overrides = compile_wine_dll_overrides(policy.get("dllPolicy") or {})

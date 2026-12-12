@@ -75,6 +75,8 @@ class KubeExportPlanTests(unittest.TestCase):
         deployment_index = next(i for i, resource in enumerate(plan["resources"]) if resource["kind"] == "Deployment")
         self.assertLess(policy_index, deployment_index)
         deployment = next(resource for resource in plan["resources"] if resource["kind"] == "Deployment")
+        self.assertEqual(deployment["spec"]["strategy"], {"type": "Recreate"})
+        self.assertEqual(deployment["spec"]["replicas"], 1)
         policy = next(resource for resource in plan["resources"] if resource["kind"] == "NetworkPolicy")
         self.assertFalse(deployment["spec"]["template"]["spec"]["hostNetwork"])
         self.assertEqual(policy["spec"]["policyTypes"], ["Egress"])
@@ -94,6 +96,16 @@ class KubeExportPlanTests(unittest.TestCase):
         self.assertIn("kind: NetworkPolicy", yaml_text)
         self.assertIn("policyTypes:", yaml_text)
         self.assertIn("egress: []", yaml_text)
+
+    def test_persistent_state_refuses_multiple_replicas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = _bundle(tmp)
+            with self.assertRaisesRegex(KubeExportError, "persistent Cage state requires exactly one replica"):
+                create_kube_export_plan(bundle, image=DIGEST_IMAGE, replicas=2)
+            plan = create_kube_export_plan(bundle, image=DIGEST_IMAGE, replicas=2, no_pvc=True)
+        deployment = plan["resources"][-1]
+        self.assertEqual(deployment["spec"]["replicas"], 2)
+        self.assertNotIn("strategy", deployment["spec"])
 
 
     def test_create_kube_export_plan_uses_host_network_when_bundle_requests_it(self):

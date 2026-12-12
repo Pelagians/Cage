@@ -111,7 +111,6 @@ class OCIExportPlanTests(unittest.TestCase):
             self.assertIn("/var/lib/cage/state", launcher_text)
             self.assertIn("/exports", launcher_text)
             self.assertIn("wine", launcher_text)
-            self.assertIn("umu-run", launcher_text)
 
     def test_prepare_oci_build_context_rejects_existing_non_empty_directory(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -53,7 +53,7 @@ def _write_fixture_workspace(root: Path) -> Path:
         "compatibility": {
             "arch": "win64",
             "windowsVersion": "win10",
-            "graphics": {"backend": "wined3d"},
+            "graphics": {"backend": "auto"},
             "dllPolicy": {"mscoree": "disabled"},
         },
         "launch": {

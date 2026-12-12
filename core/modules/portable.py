@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import shlex
-from typing import Any
-
 from .base import ModuleBase, ModuleError
+from .extract import ExtractModule
 from ..build_step import BuildStep
 
 @dataclass
@@ -22,14 +20,14 @@ class PortableModule(ModuleBase):
         if not self.target:
             raise ModuleError("portable module requires 'target' field")
 
-        commands = [
-            f"printf '  Extracting portable app to %s\\n' {shlex.quote(self.target)}",
-            f"mkdir -p -- {shlex.quote(self.target)}",
-            f"unzip -o -- {shlex.quote(self.source)} -d {shlex.quote(self.target)}",
-        ]
+        if not self.source.lower().endswith(".zip"):
+            raise ModuleError("portable requires a ZIP source; use extract for other archive formats")
+        from core.windows_paths import WindowsPathError, split_path
 
-        return [BuildStep(
-            commands=commands,
-            description=f"Extract portable: {self.source} → {self.target}",
-            kind="extract",
-        )]
+        try:
+            drive, parts = split_path(self.target)
+        except WindowsPathError as exc:
+            raise ModuleError(str(exc)) from exc
+        if drive != "C" or not parts:
+            raise ModuleError("portable requires a non-root C: destination; use extract for Linux output")
+        return ExtractModule(source=self.source, target=self.target).build()

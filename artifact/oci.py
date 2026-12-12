@@ -21,6 +21,7 @@ from typing import Any
 from artifact.storage import build_lock, record_export
 from artifact.inspection import verify_bundle
 from artifact.linux_state import declared_outputs, linux_state_identity
+from core.compatibility import compatibility_environment
 
 ARTIFACT_IMAGE_SCHEMA_VERSION = 'cage.artifact-image/v0'
 OCI_EXPORT_PLAN_SCHEMA_VERSION = 'cage.oci-export-plan/v0'
@@ -47,6 +48,12 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
     verification = verify_bundle(bundle)
     if not verification.get('valid'):
         raise OCIExportError('invalid Cage bundle: ' + _verification_error_text(verification))
+    graph = _load_json(bundle, 'metadata/graph.json')
+    runtime = dict(graph.get('runnerRuntime') or {})
+    from runtime.catalog import execution_error
+
+    if error := execution_error(runtime):
+        raise OCIExportError(error)
     if not verification.get('runnable'):
         classification = verification.get('classification', 'non-runnable-artifact')
         state = (verification.get('status') or {}).get('state')
@@ -58,8 +65,6 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
         )
 
     manifest = _load_json(bundle, 'manifest.cage.json')
-    graph = _load_json(bundle, 'metadata/graph.json')
-    runtime = dict(graph.get('runnerRuntime') or {})
     native = runtime.get('sessionContract') == 'cage.native-wine/v1'
     if native:
         from runtime.arm64ec import native_launch_script
@@ -201,7 +206,7 @@ def prepare_oci_build_context(
         if plan['managedState']['state'].get('managerVersion') == 2:
             shutil.copyfile(Path(container_state.__file__).with_name('capability_guard.py'), lifecycle / 'capability_guard.py')
         _write_json(lifecycle / 'plan.json', plan['managedState'])
-        legacy = _launcher_script()
+        legacy = _launcher_script(plan['artifactMetadata']['compatibility'])
         # Preserve all existing image launch setup, skip its first-use copy only.
         legacy = legacy.replace('if [ ! -d "$WINEPREFIX/drive_c" ]; then',
                                 'if [ -z "${CAGE_MANAGED_PREFIX:-}" ] && [ ! -d "$WINEPREFIX/drive_c" ]; then')
@@ -216,7 +221,7 @@ def prepare_oci_build_context(
         launcher.write_text('#!/bin/sh\nexec /usr/bin/python3 -I /opt/cage-lifecycle/container_state.py '
                             '/opt/cage-lifecycle/plan.json /opt/cage-lifecycle/legacy.sh "$@"\n')
     else:
-        launcher.write_text(_launcher_script(), encoding='utf-8')
+        launcher.write_text(_launcher_script(plan['artifactMetadata']['compatibility']), encoding='utf-8')
     launcher.chmod(0o755)
     return context
 
@@ -709,7 +714,8 @@ def _containerfile(
         f'{lifecycle}'
     )
 
-def _launcher_script() -> str:
+def _launcher_script(compatibility: dict) -> str:
+    environment = compatibility_environment(compatibility.get("requestedPolicy"))
     return f'''#!/usr/bin/env bash
 set -euo pipefail
 
@@ -741,51 +747,10 @@ with open(graph_path, "r", encoding="utf-8") as handle:
     graph = json.load(handle)
 runtime = graph.get("runnerRuntime", {{}})
 launch = graph.get("launch", {{}})
-compatibility = (graph.get("compatibility") or {{}}).get("requestedPolicy") or {{}}
-
-
-def _compile_dll_policy(policy):
-    aliases = {{
-        "disabled": "disabled", "disable": "disabled", "off": "disabled", "none": "disabled",
-        "native": "native", "n": "native",
-        "builtin": "builtin", "b": "builtin",
-        "native,builtin": "native,builtin", "n,b": "native,builtin", "native-first": "native,builtin",
-        "builtin,native": "builtin,native", "b,n": "builtin,native", "builtin-first": "builtin,native",
-    }}
-    values = {{"disabled": "", "native": "n", "builtin": "b", "native,builtin": "n,b", "builtin,native": "b,n"}}
-    parts = []
-    for dll in sorted(policy or {{}}):
-        raw = str(policy[dll]).strip().lower().replace(" ", "")
-        normalized = aliases.get(raw)
-        if normalized:
-            parts.append(f"{{dll}}={{values[normalized]}}")
-    return ";".join(parts)
-
-
-def _compatibility_env(policy):
-    env = {{}}
-    if policy.get("arch"):
-        env["WINEARCH"] = str(policy["arch"])
-    graphics = policy.get("graphics") or {{}}
-    if graphics.get("backend"):
-        env["CAGE_GRAPHICS_BACKEND"] = str(graphics["backend"])
-    if graphics.get("fallback"):
-        env["CAGE_GRAPHICS_FALLBACK"] = str(graphics["fallback"])
-    for key, value in (policy.get("env") or {{}}).items():
-        env[str(key)] = str(value)
-    overrides = _compile_dll_policy(policy.get("dllPolicy") or {{}})
-    if overrides:
-        env["WINEDLLOVERRIDES"] = overrides
-    return env
-
-
-for key, value in _compatibility_env(compatibility).items():
-    os.environ[str(key)] = str(value)
+os.environ.update({environment!r})
 
 launcher = runtime.get("launcher", "wine")
-if launcher == "umu":
-    executable = "umu-run"
-elif launcher == "wine":
+if launcher == "wine":
     executable = "wine"
 else:
     raise SystemExit(f"unsupported Cage launcher: {{launcher}}")
