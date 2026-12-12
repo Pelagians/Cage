@@ -18,7 +18,9 @@ notices. Runtime candidate discovery/production and CI proof scripts require
 a checkout with their build contexts. The ARM64EC guard binary is excluded
 from source distributions: the source-only test covers refusal without it,
 and the exact-input test uses `CAGE_FEX_TERMINATION_GUARD` or the checkout
-artifact. See the [rebuild instructions](arm64-shutdown.md).
+artifact. From an unpacked sdist with pytest and Cage's dependencies, run
+`python -m pytest tests/test_arm64ec_runtime.py -k test_guard`. The full test
+matrix needs a checkout. See the [rebuild instructions](arm64-shutdown.md).
 
 Default-branch pushes repeat source checks on the integrated revision; public
 runtime workloads are selected on PRs and run comprehensively on schedule or
