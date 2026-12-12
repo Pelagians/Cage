@@ -49,9 +49,12 @@ Prefix initialization alone uses Cage's scoped `mscoree,mshtml=` bootstrap overr
 
 Disc A completing, unmounting, then mounting disc B for a *new* installer fits sequential modules. An installer already running and prompting for disc 2 needs a future explicit media-swap or interactive installer mechanism.
 
-## CFW and private-feed follow-up
+## Foundation state and private feeds
 
-Distinguish producer-owned CFW foundation state from application-specific registry, DLL, and shim operations. A future recipe should be able to install a Chocolatey application, deploy a Pelagian shim, configure its registry, and verify it without invalidating the qualified foundation. Keep the current protections until that boundary is implemented. A private feed needs its own authenticated, verifiable package receipts; the public Chocolatey community-feed mechanism cannot simply be disabled. Shim packaging should include application-local deployment, binary architecture inspection, signed/versioned artifacts, paired Linux dependencies, evidence, and private feed delivery.
+Producer-owned foundation state is distinct from application-specific
+registry, DLL and shim operations. Private feeds need their own authenticated,
+verifiable package receipts. The [Chocolatey guide](mono-chocolatey.md)
+describes the verified offline package path and its limits.
 
 ## Deliberately deferred
 

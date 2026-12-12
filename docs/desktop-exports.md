@@ -9,7 +9,14 @@ For Asahi and other Linux ARM64 hosts, see the additive
 [native ARM64 Wine/FEX target](arm64-wine-fex.md). An x86_64 Flatpak cannot be
 made ARM-compatible by installing host Wine or changing its architecture label.
 
-The proof application is Notepad++ **8.8.8 portable x64**, identified by its release ZIP SHA-256. This is a deliberately fixed compatibility case, not a claim about arbitrary Windows applications. CFW, Chocolatey, Proton, Linux filesystem layers, additional graphics libraries and multiple suite entrypoints remain outside this target. Their existing Cage workflows remain available through the default container target. Default-entrypoint MIME handlers, file forwarding and display scaling are covered by the later [desktop integration qualification](desktop-integration.md); [safe updates](export-updates.md) remain explicit and profile-qualified.
+This guide follows Notepad++ **8.8.8 portable x64**, identified by its release
+ZIP SHA-256. Linux filesystem layers, additional graphics libraries and
+multiple suite entrypoints are outside this example. For the separate
+Chocolatey target, see [managed native foundations](managed-mono-qualification.md)
+and the current [beta support gates](beta-readiness.md). Default-entrypoint MIME
+handlers, file forwarding and display scaling are covered by the
+[desktop integration qualification](desktop-integration.md);
+[safe updates](export-updates.md) are profile-qualified.
 
 ## Build and export
 
@@ -64,7 +71,9 @@ Both installed files and metadata are covered by Flatpak's content-addressed pac
 
 `cage build` continues to use its existing container target unless `--target flatpak` is specified. A desktop build records its actual execution target alongside the recipe's original OCI runtime intent. Container run and OCI export reject a desktop-built prefix; users must rebuild with the corresponding target. Existing container-built artifacts are not silently rebound to desktop Wine.
 
-No CFW implementation or runtime pin changes are required. CFW desktop support needs a producer-owned desktop contract and its own proofs. Selecting a different Wine version, a custom runner or a CFW prefix cannot bypass that requirement.
+Managed native foundations have their own construction identities and
+required proofs. Selecting a different Wine version, a custom runner or a
+historical prepared prefix cannot satisfy that contract.
 
 Existing container graphs keep `cage.execution-graph/v0`. Desktop graphs use `cage.execution-graph/v1`, with the actual native runtime in the runtime bindings and the original OCI intent retained as `recipeRuntime`. Older verifiers reject this new graph version rather than assuming a desktop prefix belongs to a container image. Updated bundle verification also checks the desktop seed inventory and target receipts.
 

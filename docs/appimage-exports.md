@@ -4,7 +4,10 @@ Cage exports sealed desktop application bundles as Flatpak and AppImage, using
 the existing ordered build pipeline and shared Wine-prefix launcher. There is no
 second application installer or recipe language. Container builds remain the
 default. AppImage compatibility is qualified per application; the shared private
-runtime applies to every AppImage export.
+runtime applies to every AppImage export. This guide follows the standalone
+portable example. See [managed native foundations](managed-mono-qualification.md)
+for the separate managed adapter and [beta readiness](beta-readiness.md) for
+the signed source-XDT delivery gate.
 
 ## Target and dependencies
 
@@ -42,7 +45,8 @@ Flatpak and container payloads are unchanged. Wine's optional camera, Kerberos
 and packet-capture modules can have unavailable
 libraries, enumerated in `native-dependencies.json`; those features are not
 qualified. Host graphics libraries/drivers remain host-owned. GPU, audio,
-printing, native Wayland, CFW and other apps need separate qualification.
+printing, native Wayland and other apps need separate qualification from
+this standalone proof.
 
 `runtime/appimage-tools.json` pins the Type 2 runtime and standalone Python
 archives by versioned public URL and SHA-256. The exported receipt records those
