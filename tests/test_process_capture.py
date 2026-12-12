@@ -27,3 +27,16 @@ def test_running_engine_times_out_with_partial_evidence():
     with pytest.raises(subprocess.TimeoutExpired) as error:
         _run_container_command([sys.executable, "-c", script], timeout=1)
     assert "initializing" in error.value.stdout
+
+
+def test_large_build_log_keeps_complete_output_and_a_bounded_tail(tmp_path, capsys):
+    script = "print('first'); print('z' * (1024 * 1024)); print('last')"
+    path = tmp_path / "build.log"
+    with path.open("w") as log:
+        result = _run_container_command([sys.executable, "-c", script], timeout=5, log=log)
+    assert result.returncode == 0
+    assert len(result.stdout) <= 64 * 1024
+    assert result.stdout.endswith("last\n")
+    content = path.read_text()
+    assert content == "first\n" + "z" * (1024 * 1024) + "\nlast\n"
+    assert capsys.readouterr().err == content

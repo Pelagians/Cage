@@ -1,6 +1,6 @@
 """Container-executor for real Cage builds.
 
-Runs the Cage build pipeline inside a Cage Wine/Proton OCI
+Runs the Cage build pipeline inside a Cage Wine OCI
 container, producing a real built prefix with installed dependencies
 and applications.
 """
@@ -37,16 +37,26 @@ class _CommandResult:
     stderr: str = ""
 
 
-def _run_container_command(cmd: list[str], *, timeout: int) -> _CommandResult:
+def _run_container_command(cmd: list[str], *, timeout: int, log=None) -> _CommandResult:
     """Run a container command while streaming combined output to stderr.
 
     The CLI's stdout is reserved for machine-readable JSON. Progress therefore
-    streams to stderr and is also returned so the caller can persist build.log.
+    streams to stderr and the build log. Only an output tail is returned.
     """
     deadline = time.monotonic() + timeout
-    chunks = []
+    tail = ""
+    tail_limit = 64 * 1024
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     drain_deadline = None
+
+    def record(text):
+        nonlocal tail
+        if log is not None:
+            log.write(text)
+            log.flush()
+        print(text, end="", file=sys.stderr, flush=True)
+        tail = (tail + text)[-tail_limit:]
+
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc, \
             selectors.DefaultSelector() as ready:
         ready.register(proc.stdout, selectors.EVENT_READ)
@@ -59,30 +69,28 @@ def _run_container_command(cmd: list[str], *, timeout: int) -> _CommandResult:
                     if drain_deadline is None:
                         drain_deadline = min(now + 1, deadline)
                     if now >= drain_deadline:
-                        chunks.append("\n[cage] output pipe remained open after the engine exited; capture ended\n")
+                        record("\n[cage] output pipe remained open after the engine exited; capture ended\n")
                         break
                 remaining = (drain_deadline or deadline) - now
                 if remaining <= 0:
-                    raise subprocess.TimeoutExpired(cmd, timeout, output="".join(chunks))
+                    raise subprocess.TimeoutExpired(cmd, timeout, output=tail)
                 if not ready.get_map():
                     try:
                         proc.wait(timeout=remaining)
                     except subprocess.TimeoutExpired as error:
-                        raise subprocess.TimeoutExpired(cmd, timeout, output="".join(chunks)) from error
+                        raise subprocess.TimeoutExpired(cmd, timeout, output=tail) from error
                     break
                 for key, _ in ready.select(min(0.1, remaining)):
                     data = os.read(key.fd, 65536)
                     if not data:
                         ready.unregister(key.fd)
                         continue
-                    text = decoder.decode(data)
-                    chunks.append(text)
-                    print(text, end="", file=sys.stderr, flush=True)
+                    record(decoder.decode(data))
         finally:
             if proc.poll() is None:
                 proc.kill()
-    chunks.append(decoder.decode(b"", final=True))
-    return _CommandResult(proc.returncode, "".join(chunks), "")
+            record(decoder.decode(b"", final=True))
+    return _CommandResult(proc.returncode, tail, "")
 
 
 
@@ -884,6 +892,8 @@ def execute_inside_container(
 
     cancellation = None
     verified_inputs = None
+    log_path = bundle_path / "logs" / "build.log"
+    log_path.write_text("\n".join(log_lines), encoding="utf-8")
     try:
         for line in log_lines:
             print(line, file=sys.stderr, flush=True)
@@ -901,7 +911,8 @@ def execute_inside_container(
                     error = f"Chocolatey package acquisition failed before build execution: {exc}"
                     update_bundle_execution_metadata(bundle_path, state="build-failed", runnable=False,
                                                      materialized_prefix=False, error=error, log_excerpt=error)
-                    (bundle_path / "logs/build.log").write_text(error + "\n", encoding="utf-8")
+                    with log_path.open("a", encoding="utf-8") as log:
+                        log.write(error + "\n")
                     return BuildResult(success=False, bundle_path=str(host_bundle),
                                        runtime_provider=manifest.runtime.provider, runtime_version=manifest.runtime.version,
                                        image_ref=img, engine=engine, error=error, exit_code=1)
@@ -910,7 +921,9 @@ def execute_inside_container(
                 build_cmd = [*build_cmd, "-v", _volume_mount(feed, MOUNT, engine=engine, read_only=True),
                              "-e", f"CAGE_CHOCOLATEY_VERIFIED_FEED={MOUNT}"]
             try:
-                result = _run_container_command([*build_cmd, "--cidfile", str(cidfile), cmd[-1]], timeout=timeout)
+                with log_path.open("a", encoding="utf-8") as log:
+                    result = _run_container_command([*build_cmd, "--cidfile", str(cidfile), cmd[-1]],
+                                                    timeout=timeout, log=log)
             except (subprocess.TimeoutExpired, KeyboardInterrupt):
                 cancellation = cancel_container(engine, cidfile)
                 raise
@@ -930,7 +943,6 @@ def execute_inside_container(
             log_lines.append("--- stderr ---")
 
         log_text = "\n".join(log_lines)
-        (bundle_path / "logs" / "build.log").write_text(log_text, encoding="utf-8")
 
         prefix_size = None
         prefix_file_count = None
@@ -1044,7 +1056,8 @@ def execute_inside_container(
                  "Install Docker or Podman, or use --dry-run to skip execution.")
         log_lines.append(error)
         log_text = "\n".join(log_lines)
-        (bundle_path / "logs" / "build.log").write_text(log_text, encoding="utf-8")
+        with log_path.open("a", encoding="utf-8") as log:
+            log.write("\n" + error + "\n")
         update_bundle_execution_metadata(
             bundle_path,
             state="build-failed",
@@ -1076,7 +1089,8 @@ def execute_inside_container(
             task_exit_code = None
         log_lines.append(error)
         log_text = "\n".join(log_lines)
-        (bundle_path / "logs" / "build.log").write_text(log_text, encoding="utf-8")
+        with log_path.open("a", encoding="utf-8") as log:
+            log.write("\n" + error + "\n")
         update_bundle_execution_metadata(
             bundle_path,
             state="build-failed",
@@ -1103,7 +1117,8 @@ def execute_inside_container(
         log_lines.append(exc.stdout or "")
         log_lines.append(exc.stderr or "")
         log_text = "\n".join(log_lines)
-        (bundle_path / "logs" / "build.log").write_text(log_text, encoding="utf-8")
+        with log_path.open("a", encoding="utf-8") as log:
+            log.write("\n" + "\n".join(filter(None, (exc.stdout, exc.stderr, error))) + "\n")
         update_bundle_execution_metadata(
             bundle_path,
             state="build-failed",
@@ -1127,7 +1142,8 @@ def execute_inside_container(
         error = str(exc)
         log_lines.append(error)
         log_text = "\n".join(log_lines)
-        (bundle_path / "logs" / "build.log").write_text(log_text, encoding="utf-8")
+        with log_path.open("a", encoding="utf-8") as log:
+            log.write("\n" + error + "\n")
         update_bundle_execution_metadata(
             bundle_path,
             state="build-failed",
