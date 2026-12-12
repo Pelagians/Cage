@@ -189,7 +189,7 @@ class KubeExportCLITests(unittest.TestCase):
             build = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "build",
                     "examples/files-example.cage.yaml",
                     "--dry-run",
@@ -205,7 +205,7 @@ class KubeExportCLITests(unittest.TestCase):
             export = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "export",
                     "kube",
                     "files-example",
@@ -237,7 +237,7 @@ class KubeExportCLITests(unittest.TestCase):
             bad = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "export",
                     "kube",
                     str(bundle),
@@ -257,7 +257,7 @@ class KubeExportCLITests(unittest.TestCase):
             good = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "export",
                     "kube",
                     str(bundle),

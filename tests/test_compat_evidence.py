@@ -163,7 +163,7 @@ class CompatibilityEvidenceTests(unittest.TestCase):
             verify = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "sources",
                     "verify",
                     str(manifest_path),
@@ -178,7 +178,7 @@ class CompatibilityEvidenceTests(unittest.TestCase):
             compat = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "compat",
                     "test",
                     str(manifest_path),

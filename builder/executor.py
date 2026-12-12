@@ -25,7 +25,7 @@ from container.manager import normalize_engine
 from core.chocolatey.assets import load_asset, load_asset_bytes
 from builder.pipeline import generate_build_script
 from core.manifest import Manifest, ManifestError
-from runtime.providers import required_foundation_artifact, required_foundation_image, resolve_manifest_runtime, resolve_runtime
+from runtime.providers import required_foundation_artifact, resolve_manifest_runtime, resolve_runtime
 from runtime.runner_cache import ensure_runner
 from runtime.task_status import cancel_container, read_status, wrap_script
 
@@ -630,7 +630,6 @@ def execute_inside_container(
     module_cache_dir: Path | str | None = None,
     foundation_cache_dir: Path | str | None = None,
     foundation_offline: bool = False,
-    foundation_authorization: Path | None = None,
     verified_chocolatey_inputs: bool = False,
     locked_image_config: str | None = None,
 ) -> BuildResult:
@@ -651,23 +650,27 @@ def execute_inside_container(
     Returns:
         BuildResult with success/failure and metadata.
     """
-    engine = _find_engine(engine) if engine == "docker" else (engine or _find_engine())
     runtime = resolve_manifest_runtime(manifest)
 
-    # Resolve image reference. A CFW prepared runtime binds the build to the
+    # Resolve image reference. A foundation binds the build to the
     # exact producer image digest; explicit caller overrides may not replace it.
     foundation_artifact = required_foundation_artifact(manifest)
-    foundation_image = required_foundation_image(manifest)
+    if foundation_artifact is None and any(module.type == "chocolatey" for module in manifest.modules):
+        raise ManifestError("No Chocolatey foundation is bound; use cage build to select one")
+    foundation_image = foundation_artifact["wineImage"] if foundation_artifact else None
     if foundation_artifact is not None and foundation_artifact.get("sessionContract") != "cage.selkies-wayland/v1":
         raise RuntimeError(
-            "CFW runtime is not a universal Selkies Cage image; publish and pin a qualified producer runtime"
+            "The foundation is not bound to a qualified Selkies producer image"
         )
     if foundation_image and manifest.runtime.runner:
-        raise RuntimeError("CFW prepared runtimes cannot use runtime.runner; the producer image owns Wine identity")
+        raise RuntimeError("Chocolatey foundations cannot use runtime.runner; Wine is bound to the producer image")
     if image_ref and foundation_image and image_ref != foundation_image:
         raise RuntimeError(
-            f"requested runtime image {image_ref} does not match pinned CFW image {foundation_image}"
+            f"requested runtime image {image_ref} does not match foundation image {foundation_image}"
         )
+    if foundation_artifact and "chocolateyFiles" in foundation_artifact and "shimProvider" not in foundation_artifact:
+        raise ManifestError("Proprietary ShimGen foundations are retained for historical verification only")
+    engine = _find_engine(engine) if engine == "docker" else (engine or _find_engine())
     foundation_mount = None
     if foundation_artifact and "constructionSha256" in foundation_artifact:
         from artifact.storage import StorageError
@@ -675,21 +678,16 @@ def execute_inside_container(
         from foundations.producer import ensure_runner_image
 
         if engine != "podman":
-            raise ManifestError("a locally constructed CFW foundation requires rootless Podman")
+            raise ManifestError("a locally constructed foundation requires rootless Podman")
         try:
-            if "chocolateyFiles" in foundation_artifact and "shimProvider" not in foundation_artifact:
-                from foundations.mono.producer import require_shimgen_authorization
-
-                require_shimgen_authorization(foundation_authorization, foundation_artifact["constructionSha256"],
-                                              shimgen_sha256=foundation_artifact["chocolateyFiles"]["tools/shimgen.exe"])
-            elif "shimProvider" in foundation_artifact:
+            if "shimProvider" in foundation_artifact:
                 from foundations.mono.producer import verify_open_shim
 
                 verify_open_shim(foundation_artifact["chocolateyFiles"]["tools/shimgen.exe"])
             ensure_runner_image(foundation_artifact["runnerTarget"], offline=foundation_offline)
             directory = bound_directory(foundation_artifact, foundation_cache_dir)
         except (OSError, ValueError, KeyError, StorageError, subprocess.SubprocessError) as error:
-            raise ManifestError(f"Cannot mount the verified local CFW foundation: {error}") from error
+            raise ManifestError(f"Cannot mount the verified local foundation: {error}") from error
         foundation_mount = _volume_mount(directory, MOUNT, engine=engine, read_only=True)
     img = image_ref or foundation_image or _resolve_image_ref(manifest, engine)
     if not img:

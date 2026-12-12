@@ -244,7 +244,7 @@ class Phase3ExecutionPlanTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "run",
                     "--dry-run",
                     "--graphics",

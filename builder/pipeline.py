@@ -71,7 +71,7 @@ def _export_lines(manifest: Manifest, *, bundle_mount: str) -> list[str]:
     if requires_chocolatey:
         lines.extend([
             'echo "[cage] Verifying manifest-declared Chocolatey executable"',
-            'case "${CFW_CHOCOLATEY_PREFIX_PATH:-}" in "$WINEPREFIX"/*) ;; *) echo "[cage] ERROR: CFW Chocolatey interface is outside the prepared prefix" >&2; exit 72 ;; esac',
+            'case "${CFW_CHOCOLATEY_PREFIX_PATH:-}" in "$WINEPREFIX"/*) ;; *) echo "[cage] ERROR: Chocolatey foundation interface is outside the prepared prefix" >&2; exit 72 ;; esac',
             'CAGE_CHOCOLATEY_PREFIX_RELATIVE="${CFW_CHOCOLATEY_PREFIX_PATH#"$WINEPREFIX"/}"',
             'test -f "$CAGE_PREFIX_PARTIAL/$CAGE_CHOCOLATEY_PREFIX_RELATIVE" || { echo "[cage] ERROR: manifest-declared Chocolatey executable is missing" >&2; exit 72; }',
         ])
@@ -103,7 +103,7 @@ def _export_lines(manifest: Manifest, *, bundle_mount: str) -> list[str]:
 def build_plan(manifest: Manifest) -> list[dict[str, object]]:
     """Compile the ordered operations executed by the build script.
 
-    The CFW foundation is selected before execution, independently of where
+    The Chocolatey foundation is selected before execution, independently of where
     Chocolatey package actions appear in the recipe. All application steps
     retain their recipe position.
     """
@@ -183,11 +183,11 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
         append("init-prefix", "init-prefix", BuildStep([
             'test -d "$WINEPREFIX/drive_c" || { echo "[cage] ERROR: prepared prefix is missing drive_c" >&2; exit 69; }',
             'cfw_interface_file="${CAGE_BUNDLE_MOUNT:-/opt/cage}/build/cfw-interface.env"',
-            'test -f "$cfw_interface_file" || { echo "[cage] ERROR: CFW interface was not materialized" >&2; exit 68; }',
+            'test -f "$cfw_interface_file" || { echo "[cage] ERROR: Chocolatey foundation interface was not materialized" >&2; exit 68; }',
             'source "$cfw_interface_file"',
             'rm -f "$cfw_interface_file"',
             'touch "$WINEPREFIX/.cage-prefix-seeded"',
-        ], "Adopt verified CFW prefix once", kind="prefix-adopt"))
+        ], "Adopt verified foundation once", kind="prefix-adopt"))
     else:
         append("init-prefix", "init-prefix", BuildStep([
             'wineboot_log="${CAGE_BUNDLE_MOUNT:-/opt/cage}/logs/wineboot.log"',

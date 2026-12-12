@@ -18,8 +18,8 @@ from runtime.desktop_launch import DesktopError, verify_inventory
 
 def validate_requests(manifest):
     modules = [module for module in manifest.modules if module.type == "chocolatey"]
-    if len(modules) != 1 or (modules[0].install or {}).get("runtimeArtifact", False) is not None:
-        raise DesktopError("native Mono requires one Chocolatey module with install.runtimeArtifact: null")
+    if len(modules) != 1 or modules[0]._runtime_artifact() is not None:
+        raise DesktopError("native Mono requires one Chocolatey module without an OCI foundation profile")
     try:
         source, _, requests = requests_for(manifest)
     except ValueError as exc:

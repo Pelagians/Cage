@@ -233,7 +233,7 @@ fi
         self.assertEqual([op["moduleIndex"] for op in modules], [1, 2, 3])
         self.assertLess(next(i for i, op in enumerate(plan) if op["kind"] == "prefix-seed"),
                         next(i for i, op in enumerate(plan) if op.get("moduleIndex") == 1))
-        self.assertIn("runtimeArtifact", recipe.to_dict()["modules"][0]["install"])
+        self.assertNotIn("runtimeArtifact", recipe.to_dict()["modules"][0]["install"])
 
     def test_install_inference_options_and_unsupported_fields(self):
         module = manifest([{"type": "install", "source": "setup.EXE", "args": ["/q", "two words"],

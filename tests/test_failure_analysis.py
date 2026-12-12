@@ -421,7 +421,7 @@ class FailureAnalysisTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bundle = _write_bundle_with_logs(Path(tmp))
             proc = subprocess.run(
-                [sys.executable, "cmd/cage.py", "failure", "analyze", str(bundle)],
+                [sys.executable, "-m", "cage", "failure", "analyze", str(bundle)],
                 cwd=repo,
                 text=True,
                 capture_output=True,

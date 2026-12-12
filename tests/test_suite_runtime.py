@@ -114,7 +114,7 @@ class SuiteRunPlanTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "run",
                     str(bundle),
                     "--dry-run",
@@ -144,7 +144,7 @@ class SuiteRunPlanTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "run",
                     str(bundle),
                     "--dry-run",

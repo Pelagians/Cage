@@ -7,10 +7,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from artifact.bundle import create_bundle
 from artifact.inspection import inspect_bundle, verify_bundle
+from core.chocolatey import load_asset
 from core.manifest import Manifest
 
 
@@ -79,10 +79,11 @@ class BundleInspectionTests(unittest.TestCase):
         self.assertIn("image", "; ".join(result["errors"]))
 
     def _ordered_cfw_bundle(self, temporary):
+        profile = json.loads(load_asset("cfw-runtime-v1.0.7-wine-11.0.json"))
         return create_bundle(Manifest.from_dict({
             "schemaVersion": "cage.app/v0", "name": "ordered-cfw", "version": "1.0.0",
             "runtime": {"provider": "wine", "version": "11.0"},
-            "modules": [{"type": "chocolatey", "install": {"packages": [package]}}
+            "modules": [{"type": "chocolatey", "install": {"packages": [package], "runtimeArtifact": profile}}
                         for package in ("7zip", "git")],
             "launch": {"entrypoint": "C:/Program Files/App/App.exe"},
         }), Path(temporary), dry_run=True)
@@ -211,7 +212,7 @@ class BundleInspectionTests(unittest.TestCase):
         check = next(check for check in result["checks"] if check["id"] == "launch-match")
         self.assertFalse(check["ok"])
 
-    def test_default_cfw_profile_serializes_trust_root_and_rejects_coherent_tampering(self):
+    def test_pinned_foundation_profile_rejects_coherent_tampering(self):
         pinned = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
         artifact = {
             "id": "cfw-runtime-default",
@@ -228,10 +229,9 @@ class BundleInspectionTests(unittest.TestCase):
             "name": "default-cfw",
             "version": "1.0.0",
             "runtime": {"provider": "wine", "version": "11.0"},
-            "modules": [{"type": "chocolatey", "install": {"packages": []}}],
+            "modules": [{"type": "chocolatey", "install": {"packages": [], "runtimeArtifact": artifact}}],
         }
-        with patch("core.modules.chocolatey.HISTORICAL_FOUNDATION_PROFILE", artifact), \
-             tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             bundle = create_bundle(Manifest.from_dict(data), Path(tmp), dry_run=True)
             serialized = json.loads((bundle / "manifest.cage.json").read_text(encoding="utf-8"))
             self.assertEqual(serialized["modules"][0]["install"]["runtimeArtifact"], artifact)
@@ -250,7 +250,7 @@ class BundleInspectionTests(unittest.TestCase):
 
         self.assertFalse(result["valid"])
 
-    def test_missing_cfw_release_is_valid_only_as_non_runnable_dry_run_placeholder(self):
+    def test_unbound_foundation_is_valid_only_as_non_runnable_dry_run_placeholder(self):
         data = {
             "schemaVersion": "cage.app/v0",
             "name": "missing-cfw",
@@ -258,13 +258,12 @@ class BundleInspectionTests(unittest.TestCase):
             "runtime": {"provider": "wine", "version": "11.0"},
             "modules": [{"type": "chocolatey", "install": {"packages": []}}],
         }
-        with patch("core.modules.chocolatey.HISTORICAL_FOUNDATION_PROFILE", None):
-            for dry_run, expected_valid in ((True, True), (False, False)):
-                with self.subTest(dry_run=dry_run), tempfile.TemporaryDirectory() as tmp:
-                    bundle = create_bundle(Manifest.from_dict(data), Path(tmp), dry_run=dry_run)
-                    result = verify_bundle(bundle)
-                    self.assertEqual(result["valid"], expected_valid)
-                    self.assertFalse(result["runnable"])
+        for dry_run, expected_valid in ((True, True), (False, False)):
+            with self.subTest(dry_run=dry_run), tempfile.TemporaryDirectory() as tmp:
+                bundle = create_bundle(Manifest.from_dict(data), Path(tmp), dry_run=dry_run)
+                result = verify_bundle(bundle)
+                self.assertEqual(result["valid"], expected_valid)
+                self.assertFalse(result["runnable"])
 
     def test_verify_bundle_rejects_missing_graph(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -279,7 +278,7 @@ class BundleInspectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bundle = self._bundle(tmp)
             inspect_proc = subprocess.run(
-                [sys.executable, "cmd/cage.py", "bundle", "inspect", str(bundle)],
+                [sys.executable, "-m", "cage", "bundle", "inspect", str(bundle)],
                 cwd=Path(__file__).resolve().parents[1],
                 text=True,
                 capture_output=True,
@@ -290,7 +289,7 @@ class BundleInspectionTests(unittest.TestCase):
             self.assertEqual(summary["application"]["name"], "sample")
 
             verify_proc = subprocess.run(
-                [sys.executable, "cmd/cage.py", "bundle", "verify", str(bundle)],
+                [sys.executable, "-m", "cage", "bundle", "verify", str(bundle)],
                 cwd=Path(__file__).resolve().parents[1],
                 text=True,
                 capture_output=True,
@@ -304,7 +303,7 @@ class BundleInspectionTests(unittest.TestCase):
             bundle = self._bundle(tmp)
             (bundle / "metadata" / "graph.json").unlink()
             proc = subprocess.run(
-                [sys.executable, "cmd/cage.py", "bundle", "verify", str(bundle)],
+                [sys.executable, "-m", "cage", "bundle", "verify", str(bundle)],
                 cwd=Path(__file__).resolve().parents[1],
                 text=True,
                 capture_output=True,

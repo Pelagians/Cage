@@ -60,7 +60,7 @@ separate opt-in Experimental runner. Candidate definitions are not
 qualification claims. `cage plan RECIPE --mono-foundation` exposes the
 exact runner and complete input lock without contacting a registry.
 
-`foundations/mono/inputs.json`, `open-inputs.json` and `nuget-lock.json`
+`foundations/mono/inputs.json`, `open-inputs.json` and `source-xdt-chain-lock.json`
 bind the source, toolchain and dependencies. From an installed wheel,
 prepare the filtered source and helper inputs:
 
@@ -120,8 +120,8 @@ arguments. Its launchers use an embedded configuration and Windows
 console and GUI subsystems. Both automatic shims and `Install-BinFile`
 are supported; requested icons and proprietary `--shimgen-*` launcher
 switches are outside this interface. Package uninstall removes the shim
-executable. The legacy Mono profile still requires an exact written
-`cage.mono-shimgen-authorization/v1` record when used in a package build.
+executable. Retained Mono profiles using proprietary ShimGen can still be
+verified; they cannot seed new package builds.
 
 The producer verifies the Wine image and loaders, provisions Wine Mono
 and PowerShell ZIP in a clean prefix, and verifies the wrapper, compiler,

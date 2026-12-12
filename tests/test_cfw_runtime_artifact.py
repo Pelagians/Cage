@@ -407,7 +407,7 @@ class CfwRuntimeArtifactTests(unittest.TestCase):
             })
             seed = next(
                 step for step in cage_manifest.modules[0].foundation_steps()
-                if step.description == "Seed CFW prepared prefix"
+                if step.description == "Seed Chocolatey foundation"
             )
             command = "\n".join(seed.commands)
             fake_bin = root / "bin"

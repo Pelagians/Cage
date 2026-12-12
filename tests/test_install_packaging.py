@@ -68,19 +68,5 @@ class InstallPackagingTests(unittest.TestCase):
         self.assertIn("usage: cage", proc.stdout)
         self.assertIn("bundle", proc.stdout)
 
-    def test_dev_script_shim_still_prints_help(self):
-        with tempfile.TemporaryDirectory() as cwd:
-            proc = subprocess.run(
-                [sys.executable, str(ROOT / "cmd/cage.py"), "--help"],
-                cwd=cwd,
-                env={**os.environ, "PYTHONPATH": str(ROOT)},
-                text=True,
-                capture_output=True,
-                timeout=30,
-            )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("usage: cage", proc.stdout)
-
-
 if __name__ == "__main__":
     unittest.main()

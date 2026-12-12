@@ -1,4 +1,4 @@
-"""Chocolatey module backed by a verified CFW prepared-prefix artifact."""
+"""Install Chocolatey packages using a verified foundation."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,9 +16,6 @@ from .base import ModuleBase, ModuleError
 from ..build_step import BuildStep
 
 _PACKAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+\-]*$")
-_HISTORICAL_PROFILE_ASSET = "cfw-runtime-v1.0.7-wine-11.0.json"
-HISTORICAL_FOUNDATION_PROFILE: dict[str, Any] = json.loads(load_asset(_HISTORICAL_PROFILE_ASSET))
-HISTORICAL_FOUNDATION_ID = HISTORICAL_FOUNDATION_PROFILE["id"]
 FOUNDATION_PROVIDER = "cfw-chocolatey-runtime"
 DEFAULT_CHOCOLATEY_PACKAGE_SOURCE = "https://community.chocolatey.org/api/v2/"
 
@@ -49,7 +46,7 @@ def _record_command(runtime: dict[str, Any] | None, asset_hashes: dict[str, str]
 
 @dataclass
 class ChocolateyModule(ModuleBase):
-    """Install packages after seeding one CFW-owned compatibility runtime."""
+    """Install packages into a separately selected foundation."""
 
     type: str = "chocolatey"
     install: dict[str, Any] | None = None
@@ -112,7 +109,7 @@ class ChocolateyModule(ModuleBase):
         return requests
 
     def _runtime_artifact(self) -> dict[str, Any] | None:
-        runtime = (self.install or {}).get("runtimeArtifact", HISTORICAL_FOUNDATION_PROFILE)
+        runtime = (self.install or {}).get("runtimeArtifact")
         if runtime is None:
             return None
         try:
@@ -149,30 +146,28 @@ class ChocolateyModule(ModuleBase):
             "cage-chocolatey-smoke.0.1.0.nupkg",
         )
         asset_hashes = {name: asset_sha256(name) for name in asset_names}
-        runtime_id = runtime["id"] if runtime else HISTORICAL_FOUNDATION_ID
         common_metadata: dict[str, Any] = {
-            "runtimeId": runtime_id,
+            "runtimeId": runtime["id"] if runtime else None,
             "runtimeProvider": FOUNDATION_PROVIDER,
             "runtimeAvailable": runtime is not None,
         }
         steps: list[BuildStep] = [BuildStep(
             commands=[_record_command(runtime, asset_hashes)],
-            description="Record CFW prepared runtime profile",
+            description="Record Chocolatey foundation profile",
             kind="metadata",
             metadata={**common_metadata, "output": "metadata/chocolatey-runtime-profile.json"},
         )]
 
         if runtime is None:
             seed_script = (
-                "echo '[cage] ERROR: no released CFW prepared runtime is pinned' >&2\n"
-                "echo '[cage] Supply install.runtimeArtifact or use a Cage release with a built-in CFW runtime profile' >&2\n"
+                "echo '[cage] ERROR: no Chocolatey foundation is bound; use cage build to select one' >&2\n"
                 "exit 65"
             )
             steps.append(BuildStep(
                 commands=[seed_script],
-                description="Require released CFW prepared prefix",
+                description="Require a bound Chocolatey foundation",
                 kind="prefix-seed",
-                metadata={**common_metadata, "status": "unreleased"},
+                metadata={**common_metadata, "status": "unbound"},
             ))
         else:
             profile_json = json.dumps(runtime, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -191,7 +186,7 @@ class ChocolateyModule(ModuleBase):
             fetch_helper = load_asset("fetch-verified.sh").rstrip()
             steps.append(BuildStep(
                 commands=[fetch_helper + "\n\n" + render_asset("seed-foundation.sh", values)],
-                description="Seed CFW prepared prefix",
+                description="Seed Chocolatey foundation",
                 kind="prefix-seed",
                 timeout=1800,
                 metadata={
@@ -247,7 +242,7 @@ class ChocolateyModule(ModuleBase):
             kind="wine-run",
             timeout=1800,
             metadata={
-                "runtimeId": runtime["id"] if runtime else HISTORICAL_FOUNDATION_ID,
+                "runtimeId": runtime["id"] if runtime else None,
                 "runtimeProvider": FOUNDATION_PROVIDER,
                 "runtimeAvailable": runtime is not None,
                 "scriptAsset": "core/chocolatey/assets/install-package.sh",
@@ -290,7 +285,5 @@ def _identity_check(runtime: dict[str, Any] | None) -> str:
 
 __all__ = [
     "ChocolateyModule",
-    "HISTORICAL_FOUNDATION_ID",
-    "HISTORICAL_FOUNDATION_PROFILE",
     "FOUNDATION_PROVIDER",
 ]

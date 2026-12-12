@@ -45,7 +45,7 @@ Strict YAML rules:
 version or alias. Resolved metadata records `requestedVersion` and
 `resolvedVersion`. Use an exact image digest for reproducible execution.
 
-`runtime.runner` is optional and selects a downloadable runner archive alias within the provider. Phase 6F adds `pol-8.2`, `pol-4.3`, and `pol-3.0.3` as Wine runner aliases backed by PlayOnLinux/Phoenicis-hosted upstream Wine x86 tarballs. These are not a separate PlayOnLinux provider; they are cacheable Wine runner archives with pinned URL/SHA-256 provenance. Resolved runtime metadata records `runner`, `runnerVersion`, `runnerSource`, `runnerUrl`, `runnerSha256`, and `runnerArch` when a recipe requests a downloadable runner. A recipe consuming a CFW prepared runtime must not set `runtime.runner`: its Wine binary is bound to the exact producer image digest.
+`runtime.runner` is optional and selects a downloadable runner archive alias within the provider. Cage supports `pol-8.2`, `pol-4.3`, and `pol-3.0.3` as Wine runner aliases backed by PlayOnLinux/Phoenicis-hosted upstream Wine x86 tarballs. These are not a separate PlayOnLinux provider; they are cacheable Wine runner archives with pinned URL/SHA-256 provenance. Resolved runtime metadata records `runner`, `runnerVersion`, `runnerSource`, `runnerUrl`, `runnerSha256`, and `runnerArch` when a recipe requests a downloadable runner. A recipe using a Chocolatey foundation must not set `runtime.runner`: its Wine binary is bound to the exact producer image digest.
 
 `runtime.network` is optional and defaults to `none`. Supported values are `none`, `bridge`, and `host`. This field records runtime network intent for the sealed application artifact, not build-container networking: build containers use explicit `build.network` (`none` by default, or `bridge`/`host` when downloads are needed). The resolved execution graph records network intent under `runnerRuntime.network`, and `cage run --network <mode>` can override it at operator run time.
 
@@ -74,7 +74,7 @@ and `bootstrap` fields are rejected.
 
 Root-level `dependencies`, `install`, `filesystem`, and `registry` are not recipe fields. Use ordered module types `install`, `iso`, `extract`, `registry`, `dll`, `check`, `winetricks`, `files`, `script`, or `chocolatey` as appropriate. `script` is the explicit shell escape hatch and requires declared Linux outputs. The `files` module supports `copy` (replace the target) and `merge` (copy directory contents into the target); file mappings can declare SHA-256 hashes. See [ordered module schemas](ordered-modules.md).
 
-`launch.entrypoint` is required and remains the default app entrypoint. `launch.args`, `launch.env`, and `launch.workingDirectory` are optional. For a CFW prepared runtime, `launch.env` cannot override producer-owned environment keys; the complete launch contract is bound across manifest, graph, and bundle verification.
+`launch.entrypoint` is required and remains the default app entrypoint. `launch.args`, `launch.env`, and `launch.workingDirectory` are optional. For a Chocolatey foundation, `launch.env` cannot override foundation-owned environment keys; the complete launch contract is bound across manifest, graph, and bundle verification.
 
 `entrypoints` optionally records named suite entrypoints such as `word`, `excel`, and `powerpoint`. `fileAssociations` maps extensions/MIME types to those named entrypoints. v0 records this metadata for artifacts/evidence, and `cage run <app> --entrypoint writer <file.docx>` routes host files as read-only `Z:` path arguments.
 

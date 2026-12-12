@@ -67,7 +67,7 @@ def _podman(*args: str, timeout: int = 45) -> str:
 def ensure_runner_image(target: dict, *, offline: bool) -> dict:
     started = time.monotonic()
     if _podman("info", "--format", "{{.Host.Security.Rootless}}").strip() != "true":
-        raise ValueError("local CFW construction requires an isolated rootless Podman store")
+        raise ValueError("local foundation construction requires an isolated rootless Podman store")
     image = target["image"]
     pulled = False
     if not offline:

@@ -1,4 +1,4 @@
-"""Tests for Phase 5A runner catalog aliases and resolved runtime metadata."""
+"""Tests for Downloadable runner catalog aliases and resolved runtime metadata."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ LATEST_WINE = {
 }
 
 
-class Phase5ARunnerCatalogTests(unittest.TestCase):
+class DownloadableRunnerCatalogTests(unittest.TestCase):
     def test_bundle_records_requested_and_resolved_runtime_versions(self):
         with tempfile.TemporaryDirectory() as tmp:
             bundle = create_bundle(

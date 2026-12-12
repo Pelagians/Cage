@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 
 from core.chocolatey.assets.runtime_artifact import matches_runner_target, profile_identity
@@ -289,29 +289,30 @@ def _validate_foundation_boundary(
     launch: LaunchSpec | None,
     compatibility: dict[str, Any],
 ) -> None:
-    """Keep CFW prepared prefixes opaque to Cage compatibility machinery."""
+    """Protect the selected foundation from recipe-level compatibility changes."""
     chocolatey_modules = [module for module in modules if module.type == "chocolatey"]
     if not chocolatey_modules:
         return
     from runtime.catalog import is_release_candidate
 
-    legacy_default = (runtime.provider, runtime.version) == ("wine", "11.0")
-    legacy_runtime = legacy_default or is_release_candidate(runtime.provider, runtime.version, runtime.channel, runtime.image)
+    historical_runtime = (runtime.provider, runtime.version) == ("wine", "11.0") or is_release_candidate(
+        runtime.provider, runtime.version, runtime.channel, runtime.image)
     identities: set[tuple[object, ...]] = set()
+    producer_environment = {}
     for module in chocolatey_modules:
-        explicit = "runtimeArtifact" in (module.install or {})
-        resolver = getattr(module, "_runtime_artifact", None)
-        artifact = resolver() if callable(resolver) else None
-        target = artifact.get("runnerTarget") if isinstance(artifact, dict) else None
+        artifact = module._runtime_artifact()
+        if artifact is None:
+            continue
+        target = artifact.get("runnerTarget")
         if target is not None:
             if not matches_runner_target(target, runtime.provider, runtime.channel, runtime.version, runtime.image):
-                raise ManifestError("CFW foundation must match the explicit runner family, version and image")
-        elif explicit and not legacy_runtime:
-            raise ManifestError("Chocolatey Phase 1 CFW prepared runtimes require Wine 11.0")
-        if (explicit or legacy_default) and isinstance(artifact, dict):
-            identities.add(profile_identity(artifact))
+                raise ManifestError("Chocolatey foundation must match the explicit runner family, version and image")
+        elif not historical_runtime:
+            raise ManifestError("This historical Chocolatey foundation requires Wine 11.0 or its exact candidate image")
+        identities.add(profile_identity(artifact))
+        producer_environment.update(artifact["environment"])
     if len(identities) > 1:
-        raise ManifestError("Chocolatey modules declare conflicting CFW prepared runtimes")
+        raise ManifestError("Chocolatey modules declare conflicting foundations")
     package_sources = {getattr(module, "package_source", None) or "https://community.chocolatey.org/api/v2/"
                        for module in chocolatey_modules}
     if len(package_sources) != 1:
@@ -319,23 +320,18 @@ def _validate_foundation_boundary(
     all_packages = [package.casefold() for module in chocolatey_modules for package in module._packages()]
     if len(all_packages) != len(set(all_packages)):
         raise ManifestError("Chocolatey package names must be unique across ordered modules")
-    producer_environment: dict[str, str] = {}
-    resolver = getattr(chocolatey_modules[0], "_runtime_artifact", None)
-    artifact = resolver() if callable(resolver) else None
-    if isinstance(artifact, dict):
-        producer_environment = dict(artifact.get("environment") or {})
     launch_collisions = sorted(set(launch.env if launch else {}) & set(producer_environment))
     if launch_collisions:
         raise ManifestError(
-            "CFW launch.env cannot override producer-owned environment: "
+            "launch.env cannot override foundation-owned environment: "
             + ", ".join(launch_collisions)
         )
     if runtime.runner is not None:
         raise ManifestError(
-            "CFW prepared runtimes cannot use runtime.runner; the producer image owns Wine identity"
+            "Chocolatey foundations cannot use runtime.runner; Wine is bound to the producer image"
         )
     if compatibility:
-        raise ManifestError("CFW prepared runtimes cannot declare Cage compatibility policy")
+        raise ManifestError("Chocolatey foundations cannot declare Cage compatibility policy")
     mutating = sorted({
         module.type for module in modules
         if module.type in {"winetricks", "script", "dll", "registry", "extract", "windows-service"}
@@ -343,7 +339,7 @@ def _validate_foundation_boundary(
     })
     if mutating:
         raise ManifestError(
-            "CFW prepared runtimes cannot combine with compatibility-mutating module: "
+            "Chocolatey foundations cannot combine with compatibility-mutating module: "
             + ", ".join(mutating)
         )
 
@@ -466,9 +462,6 @@ class Manifest:
                 raise ManifestError("runtime.foundation: mono-chocolatey requires a Chocolatey module")
             if any((module.install or {}).get("runtimeArtifact") is not None for module in chocolatey):
                 raise ManifestError("runtime.foundation cannot replace an explicit runtimeArtifact")
-            # The request must never resolve through the historical default.
-            modules = [replace(module, install={**(module.install or {}), "runtimeArtifact": None})
-                       if module.type == "chocolatey" else module for module in modules]
         _validate_foundation_boundary(runtime, modules, launch, compatibility)
         
         # Parse provenance

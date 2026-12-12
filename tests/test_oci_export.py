@@ -153,7 +153,7 @@ class OCIExportPlanTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "export",
                     "oci",
                     str(bundle),
@@ -230,7 +230,7 @@ class OCIExportBuildTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "export",
                     "oci",
                     str(bundle),

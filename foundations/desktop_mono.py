@@ -104,6 +104,9 @@ HISTORICAL_CONSTRUCTIONS = frozenset({
     "b8ccc68b84123e6928b2abf632e423c44ba724ff4c8fd2e8a27d4245183ce246",
     "5e76dc9010cb9206e7d8ff3624b2b59b803c1aae7bf64c76612dd2e597fb9a27",
     "4b1e5356f9354c3df8f98766d1fc8e65bad3204057ae9febd81aea53414fa98a",
+    # 6abb426: exact Wayland Flatpak and AppImage definitions.
+    "6de15b3a0baa1744b20998c46e0d8edc79fedbf92eefad89c7b45f9bee1de5f0",
+    "b9f31c1e0dfc05021f360d3931bb1d5f1c5987c22b3eaca7e5f3597d61e86d9e",
 })
 
 
@@ -218,7 +221,7 @@ PY"""))
     mono = components["monoRuntime"]
     run_flatpak([*sandbox, "bash", "/work/provision.sh", components["monoReferences"],
                  mono["method"], mono["version"], mono["path"], mono["sha256"]], store=store, timeout=timeout)
-    run_flatpak([*sandbox, "bash", "/work/qualify.sh", "scoop", "2.7.4-cage-source-xdt"],
+    run_flatpak([*sandbox, "bash", "/work/qualify.sh"],
                 store=store, timeout=timeout)
     proofs = json.loads((stage / "proofs.json").read_text())
     proofs["wineIdentity"] = True

@@ -23,10 +23,11 @@ def select(manifest, *, force: bool = False, mono: bool = False,
         if force or mono:
             raise ManifestError("local foundation selection requires a Chocolatey module")
         return None
-    if not declared_mono and any("runtimeArtifact" in (module.install or {}) for module in modules):
+    pinned = [module for module in modules if module._runtime_artifact() is not None]
+    if pinned:
         if force or mono:
             raise ManifestError("local foundation selection cannot replace an explicit runtimeArtifact")
-        if not all("runtimeArtifact" in (module.install or {}) for module in modules):
+        if len(pinned) != len(modules):
             raise ManifestError("pin the same runtimeArtifact on every Chocolatey module, or omit every pin for local construction")
         return None
     runtime = manifest.runtime
@@ -74,16 +75,16 @@ def select(manifest, *, force: bool = False, mono: bool = False,
 def bind(manifest, plan: dict, *, root: Path | None, authorization: Path | None, inputs: Path | None,
          offline: bool, timeout: int) -> tuple:
     from core.chocolatey.assets.runtime_artifact import MONO_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION
+    from core.manifest.manifest import _validate_foundation_boundary
 
     try:
-        if plan["implementation"] in (MONO_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION):
+        if plan["implementation"] == MONO_IMPLEMENTATION:
+            raise ValueError("proprietary ShimGen foundations are retained for historical verification only")
+        if plan["implementation"] == OPEN_MONO_IMPLEMENTATION:
             from foundations.mono import producer as mono_producer
 
-            closed = plan["implementation"] == MONO_IMPLEMENTATION
-            contract = mono_producer.record("contract.json" if closed else "open-contract.json")
-            if closed:
-                mono_producer.require_shimgen_authorization(authorization, plan["constructionSha256"])
-            build = lambda stage: mono_producer.build(stage, plan, inputs=inputs, authorization=authorization,
+            contract = mono_producer.record("open-contract.json")
+            build = lambda stage: mono_producer.build(stage, plan, inputs=inputs,
                                                      offline=offline, timeout=timeout)
         else:
             framework_producer.require_authorization(authorization, plan)
@@ -103,4 +104,5 @@ def bind(manifest, plan: dict, *, root: Path | None, authorization: Path | None,
         if module.type == "chocolatey" else module for module in manifest.modules
     ]
     pinned = replace(manifest, runtime=runtime, modules=modules)
+    _validate_foundation_boundary(pinned.runtime, pinned.modules, pinned.launch, pinned.compatibility)
     return pinned, metrics

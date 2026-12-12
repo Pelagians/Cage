@@ -1,4 +1,4 @@
-"""Regression tests for the Chocolatey MVP Phase 1 artifact contract."""
+"""Regression tests for the Chocolatey foundation and package execution contracts."""
 from __future__ import annotations
 
 import base64
@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 APP = {
     "schemaVersion": "cage.app/v0",
-    "name": "phase1-app",
+    "name": "chocolatey-app",
     "version": "1.0.0",
     "runtime": {"provider": "wine", "version": "11.0", "network": "none"},
     "launch": {"entrypoint": "C:/Program Files/App/App.exe"},
@@ -72,7 +72,7 @@ class CanonicalPrefixScriptTests(unittest.TestCase):
         }
         script = generate_build_script(Manifest.from_dict(data))
 
-        self.assertIn("printf \"[cage] Operation %s: %s\\n\" 'init-prefix' 'Adopt verified CFW prefix once'", script)
+        self.assertIn("printf \"[cage] Operation %s: %s\\n\" 'init-prefix' 'Adopt verified foundation once'", script)
         self.assertIn('touch "$WINEPREFIX/.cage-prefix-seeded"', script)
         self.assertNotIn('wine wineboot -u', script)
         self.assertNotIn('wineboot --init', script)
@@ -789,7 +789,7 @@ class OCIExportGateTests(unittest.TestCase):
             bundle = create_bundle(Manifest.from_dict(APP), Path(tmp), dry_run=True)
 
             with self.assertRaisesRegex(OCIExportError, "not runnable"):
-                create_oci_export_plan(bundle, tag="phase1-app:test")
+                create_oci_export_plan(bundle, tag="chocolatey-app:test")
 
 
 class BuildSourcePreflightTests(unittest.TestCase):
@@ -816,7 +816,7 @@ class BuildSourcePreflightTests(unittest.TestCase):
                 "install": {"packages": [], "runtimeArtifact": runtime},
             }],
         }
-        with self.assertRaisesRegex(Exception, "producer-owned environment"):
+        with self.assertRaisesRegex(Exception, "foundation-owned environment"):
             Manifest.from_dict(data)
 
     def test_cfw_build_uses_pinned_image_for_execution_graph_and_oci_base(self):
@@ -846,7 +846,7 @@ class BuildSourcePreflightTests(unittest.TestCase):
             ])
             failed = BuildResult(
                 success=False,
-                bundle_path=str(output / "phase1-app-1.0.0"),
+                bundle_path=str(output / "chocolatey-app-1.0.0"),
                 runtime_provider="wine",
                 runtime_version="11.0",
                 image_ref=image,
@@ -855,10 +855,10 @@ class BuildSourcePreflightTests(unittest.TestCase):
             )
             with patch("cage.cli.load_manifest", return_value=manifest), \
                  patch("cage.cli.execute_inside_container", return_value=failed) as execute, \
-                 patch("cage.cli.build_oci_image", return_value={"outputTag": "phase1-app:test"}) as oci, \
+                 patch("cage.cli.build_oci_image", return_value={"outputTag": "chocolatey-app:test"}) as oci, \
                  patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()):
                 rc = cmd_build(args)
-            bundle = output / "phase1-app-1.0.0"
+            bundle = output / "chocolatey-app-1.0.0"
             graph = json.loads((bundle / "metadata/graph.json").read_text(encoding="utf-8"))
             runtime = json.loads((bundle / "runtime/runtime.json").read_text(encoding="utf-8"))
 
@@ -899,7 +899,7 @@ class BuildSourcePreflightTests(unittest.TestCase):
                 chocolatey=True,
             )
             run_plan = build_run_plan(bundle, engine="podman")
-            oci_plan = create_oci_export_plan(bundle, tag="phase1-app:test")
+            oci_plan = create_oci_export_plan(bundle, tag="chocolatey-app:test")
 
         self.assertEqual(run_plan["container"]["environment"]["WINEDLLOVERRIDES"], "")
         self.assertIn("WINEDLLOVERRIDES=", run_plan["container"]["argv"])
@@ -934,7 +934,7 @@ class BuildSourcePreflightTests(unittest.TestCase):
                  patch("sys.stderr", io.StringIO()):
                 rc = cmd_build(args)
 
-            bundle = output / "phase1-app-1.0.0"
+            bundle = output / "chocolatey-app-1.0.0"
             integrity = json.loads((bundle / "metadata/source-integrity.json").read_text(encoding="utf-8"))
             policy = json.loads((bundle / "metadata/source-policy.json").read_text(encoding="utf-8"))
             status = json.loads((bundle / "metadata/status.json").read_text(encoding="utf-8"))

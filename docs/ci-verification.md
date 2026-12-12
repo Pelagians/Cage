@@ -45,7 +45,7 @@ revisions. If the planner itself crashes, its workflow fails.
 | Example change | Selected in PR CI |
 | --- | --- |
 | Documentation | Planner only |
-| Chocolatey shim, verified package acquisition or CFW compatibility input | Source/native components and relevant OCI and desktop lanes; protected `mono-foundations.yml` exercises the live source-XDT lifecycle |
+| Chocolatey shim, verified package acquisition or foundation input | Source/native components and relevant OCI and desktop lanes; protected `mono-foundations.yml` exercises the live source-XDT lifecycle |
 | Mono producer | Source/native components and affected OCI and desktop lanes; protected source-XDT proof is separate |
 | AppImage adapter | Source, AppImage, capabilities, onboarding, updates, migration and installed lifecycle |
 | Flatpak producer | Source, Flatpak and downstream AppImage/ARM, capability, state and installed lanes |
@@ -61,38 +61,6 @@ select every row. The local carrier workflow and the independent publication
 workflow use the same carrier probes. An unaffected skip, a cancellation,
 a blocked dependency and a failed workload do not satisfy a qualification
 gate; selection alone never reuses a receipt.
-
-## Before and after
-
-The #32 PR baseline (`7eae966`) executed 11 workflows: 38 successful jobs,
-7 skipped, 410.0 summed active job minutes and 82.2 elapsed minutes from
-first job start to last finish. Its branch push also started eight workflows:
-13 successful and 7 cancelled jobs accounting for 266.1 active job minutes.
-Those durations are from Actions job timestamps, including job setup but not
-queue time before the first job or any billing multiplier. They are not
-charges. Runner labels were `ubuntu-latest`, `ubuntu-24.04`, and
-`ubuntu-24.04-arm`. The sampled 150 pre-change workflow runs comprised 76 PR,
-71 push and 3 scheduled runs.
-
-| Workflow definitions | Prior public scheduling | Consolidated scheduling |
-| --- | --- | --- |
-| Tests | PR + main push + dispatch | Planner or direct dispatch |
-| OCI catalog and runtime maintenance | PR + main push + schedule + dispatch | Local read-only catalog proof via planner/dispatch; original maintenance and eligible publication run independently |
-| Capability parity and signed installed lifecycle | PR + branch push + dispatch | Native component check for source changes; functional and installed jobs separately planned; direct dispatch retained |
-| Flatpak, AppImage, ARM Wine/FEX | PR + branch push + dispatch | Change-driven or full plan; direct dispatch retained |
-| Onboarding, export updates and runtime migration | PR + branch push + dispatch | Change-driven or full plan; historical stress/capture inputs remain direct dispatches |
-| MyHarmony application workload | Branch push + dispatch | Local proof script only; no hosted workload |
-| Private native CFW and Mono | Restricted maintenance schedules/dispatch and existing Mono main trigger | Existing independent gates |
-
-Only one workflow starts for an ordinary PR revision. The previous #32 PR
-executed 14 full Python suites;
-the new cohort executes three, once per supported interpreter.
-
-Release and migration proofs remain expensive: they independently construct
-and run signed installed packages, validate generations and recoveries, and
-exercise both x86_64 and ARM on real workers. Ordinary PR selection can avoid
-irrelevant proofs. Windows workload, signing, state isolation and actual
-adapter behavior remain independently attributable.
 
 ## Public evidence boundary
 

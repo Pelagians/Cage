@@ -6,7 +6,7 @@ import pytest
 from artifact.bundle import create_bundle
 from artifact.inspection import verify_bundle
 from core.manifest import Manifest, ManifestError
-from core.modules.chocolatey import HISTORICAL_FOUNDATION_PROFILE
+from core.chocolatey import load_asset
 from runtime.providers import resolve_manifest_runtime, resolve_runtime
 from runtime.release_candidate import LOCK_SCHEMA, capture_release_metadata, identity, select, write_json
 from runtime.release_discovery import SCHEMA as DISCOVERY
@@ -85,10 +85,12 @@ def test_bottles_metadata_lookup_uses_the_selected_release_endpoint(tmp_path, mo
 def test_development_cfw_requires_the_same_exact_wine_version_and_image(tmp_path):
     definition = recipe()
     definition["modules"] = [{"type": "chocolatey", "install": {"packages": []}}]
-    with pytest.raises(ManifestError, match="explicit runtime image and Wine version"):
-        resolve_manifest_runtime(Manifest.from_dict(definition))
+    from foundations.service import select
+
+    with pytest.raises(ManifestError, match="outside the reviewed Stable default"):
+        select(Manifest.from_dict(definition))
     definition["modules"][0]["install"]["runtimeArtifact"] = {
-        **HISTORICAL_FOUNDATION_PROFILE, "wineVersions": ["wine-11.23"], "wineImage": IMAGE,
+        **json.loads(load_asset("cfw-runtime-v1.0.7-wine-11.0.json")), "wineVersions": ["wine-11.23"], "wineImage": IMAGE,
     }
     assert resolve_manifest_runtime(Manifest.from_dict(definition)).oci_image == IMAGE
     bundle = create_bundle(Manifest.from_dict(definition), tmp_path, dry_run=True)

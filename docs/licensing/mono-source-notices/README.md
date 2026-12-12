@@ -13,4 +13,4 @@ normalized for documentation. Vendor packages, launchers, Windows runtimes,
 and generated binaries are not included here. This source notice record
 does not clear distribution of a wheel, a vendor mirror, a carrier, or a
 prepared foundation or application artifact. See the
-[qualification and rights review](../../mono-foundation-rc.md).
+[qualification and rights review](../../mono-qualification.md#retained-oci-wine-mono-matrix).

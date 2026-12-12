@@ -41,10 +41,10 @@ def build_execution_graph(manifest: Manifest, *, phase_plan=None) -> dict[str, A
     builder_runtime_payload = _runtime_payload(runtime)
     runner_runtime_payload = dict(builder_runtime_payload)
     runner_runtime_payload["network"] = manifest.runtime.network
-    cfw_runtime = required_foundation_artifact(manifest)
+    foundation = required_foundation_artifact(manifest)
     runner_runtime_payload["sessionContract"] = (
-        str(cfw_runtime.get("sessionContract") or "unqualified-producer-runtime")
-        if cfw_runtime is not None
+        str(foundation.get("sessionContract") or "unqualified-producer-runtime")
+        if foundation is not None
         else runtime.session_contract or "cage.selkies-wayland/v1"
     )
     build_payload = {"network": manifest.build.network}

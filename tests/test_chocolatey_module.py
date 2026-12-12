@@ -6,7 +6,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+import json
+
+from core.chocolatey import load_asset
 
 from core.manifest import Manifest
 from core.build_step import BuildStep
@@ -138,14 +140,14 @@ class ChocolateyModuleUnitTests(unittest.TestCase):
         descriptions = [step.description for step in steps]
         script = _all_commands(steps)
         self.assertEqual(descriptions, [
-            "Record CFW prepared runtime profile",
-            "Seed CFW prepared prefix",
+            "Record Chocolatey foundation profile",
+            "Seed Chocolatey foundation",
             "Diagnose Chocolatey readiness",
             "Verify Chocolatey external-host policy",
             "Prove Chocolatey local package lifecycle",
             "Install Chocolatey packages: 7zip notepadplusplus",
         ])
-        seed = next(step for step in steps if step.description == "Seed CFW prepared prefix")
+        seed = next(step for step in steps if step.description == "Seed Chocolatey foundation")
         self.assertEqual(seed.kind, "prefix-seed")
         self.assertIn(_RUNTIME["url"], script)
         self.assertIn(_RUNTIME["evidenceUrl"], script)
@@ -171,7 +173,7 @@ class ChocolateyModuleUnitTests(unittest.TestCase):
 
     def test_runtime_artifact_is_strictly_verified(self):
         steps = _manifest().modules[0].foundation_steps()
-        seed = _commands_for(steps, "Seed CFW prepared prefix")
+        seed = _commands_for(steps, "Seed Chocolatey foundation")
         helper = (Path(__file__).resolve().parents[1] / "core/chocolatey/assets/runtime_artifact.py").read_text(encoding="utf-8")
         self.assertIn("cage_fetch_verified", seed)
         self.assertIn("sha256sum", seed)
@@ -187,13 +189,12 @@ class ChocolateyModuleUnitTests(unittest.TestCase):
         self.assertIn("does not declare compatibility", helper)
         self.assertIn(".cage-prefix-seeded", seed)
 
-    def test_unreleased_runtime_still_plans_but_real_build_fails_before_wineboot(self):
-        with patch("core.modules.chocolatey.HISTORICAL_FOUNDATION_PROFILE", None):
-            steps = _manifest(include_runtime=False).modules[0].foundation_steps()
+    def test_unbound_foundation_has_a_nonexecuting_seed_placeholder(self):
+        steps = _manifest(include_runtime=False).modules[0].foundation_steps()
         seed = next(step for step in steps if step.kind == "prefix-seed")
         script = "\n".join(seed.commands)
-        self.assertEqual(seed.description, "Require released CFW prepared prefix")
-        self.assertIn("no released CFW prepared runtime is pinned", script)
+        self.assertEqual(seed.description, "Require a bound Chocolatey foundation")
+        self.assertIn("no Chocolatey foundation is bound", script)
         self.assertIn("exit 65", script)
         self.assertFalse(seed.metadata["runtimeAvailable"])
 
@@ -229,51 +230,34 @@ class ChocolateyModuleUnitTests(unittest.TestCase):
 
     def test_rendered_seed_embeds_encoded_profile_not_raw_urls(self):
         steps = _manifest().modules[0].foundation_steps()
-        seed = _commands_for(steps, "Seed CFW prepared prefix")
+        seed = _commands_for(steps, "Seed Chocolatey foundation")
         self.assertIn("CFW_RUNTIME_PROFILE_BASE64", seed)
         self.assertIn("CFW_RUNTIME_HELPER_BASE64", seed)
         self.assertNotIn(_RUNTIME["url"], seed)
         self.assertNotIn(_RUNTIME["manifestUrl"], seed)
 
-    def test_default_runtime_profile_resolves_to_its_pinned_image(self):
+    def test_unbound_recipe_does_not_select_or_serialize_a_foundation(self):
         from runtime.providers import required_foundation_image
 
-        with patch("core.modules.chocolatey.HISTORICAL_FOUNDATION_PROFILE", dict(_RUNTIME)):
-            manifest = _manifest(include_runtime=False)
-            self.assertEqual(required_foundation_image(manifest), _RUNTIME["wineImage"])
+        manifest = _manifest(include_runtime=False)
+        self.assertIsNone(required_foundation_image(manifest))
+        self.assertNotIn("runtimeArtifact", manifest.to_dict()["modules"][0]["install"])
 
-    def test_default_runtime_profile_is_materialized_in_serialized_manifest(self):
-        with patch("core.modules.chocolatey.HISTORICAL_FOUNDATION_PROFILE", dict(_RUNTIME)):
-            manifest = _manifest(include_runtime=False)
-            serialized = manifest.to_dict()
-
-        artifact = serialized["modules"][0]["install"]["runtimeArtifact"]
-        self.assertEqual(artifact, _RUNTIME)
-
-    def test_released_default_runtime_profile_is_pinned_to_cfw_v107(self):
-        from core.modules.chocolatey import (
-            HISTORICAL_FOUNDATION_PROFILE,
-            HISTORICAL_FOUNDATION_ID,
-        )
-
-        self.assertIsNotNone(HISTORICAL_FOUNDATION_PROFILE)
-        assert HISTORICAL_FOUNDATION_PROFILE is not None
+    def test_stored_profile_asset_keeps_its_exact_v107_identity(self):
+        profile = json.loads(load_asset("cfw-runtime-v1.0.7-wine-11.0.json"))
+        self.assertEqual(profile["id"],
+                         "cfw-chocolatey-2.7.4-powershell-7.6.5-synchro-4.2.0")
         self.assertEqual(
-            HISTORICAL_FOUNDATION_ID,
-            "cfw-chocolatey-2.7.4-powershell-7.6.5-synchro-4.2.0",
-        )
-        self.assertEqual(HISTORICAL_FOUNDATION_PROFILE["id"], HISTORICAL_FOUNDATION_ID)
-        self.assertEqual(
-            HISTORICAL_FOUNDATION_PROFILE["manifestSha256"],
+            profile["manifestSha256"],
             "75d2e2449400070c4daf3bf0ab9b8283008f93202e073f9b9ab2c16bf09efe61",
         )
         self.assertEqual(
-            HISTORICAL_FOUNDATION_PROFILE["wineImage"],
+            profile["wineImage"],
             "ghcr.io/pelagians/cage-wine@sha256:eb6a7cb5eb53f830a2659ac3784a8a0dd03637dba73f19e3d6da8d6a39bf30f0",
         )
         for field in ("url", "evidenceUrl", "manifestUrl"):
-            self.assertIn("github.com/noahgiroux/CFW/releases/", HISTORICAL_FOUNDATION_PROFILE[field])
-            self.assertIn("/cfw-runtime-v1.0.7/", HISTORICAL_FOUNDATION_PROFILE[field])
+            self.assertIn("github.com/noahgiroux/CFW/releases/", profile[field])
+            self.assertIn("/cfw-runtime-v1.0.7/", profile[field])
 
     def test_multiple_chocolatey_modules_seed_once_and_install_in_order(self):
         data = {
@@ -353,7 +337,7 @@ class ChocolateyModuleUnitTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "runtimeArtifact.environment"):
             _manifest([], runtimeArtifact=runtime)
 
-    def test_phase_one_rejects_non_wine_11_cfw_runtime(self):
+    def test_historical_profile_rejects_non_wine_11(self):
         runtime = dict(_RUNTIME)
         runtime["wineVersions"] = ["wine-9.0"]
         data = {
@@ -365,7 +349,7 @@ class ChocolateyModuleUnitTests(unittest.TestCase):
                 "packages": [], "runtimeArtifact": runtime,
             }}],
         }
-        with self.assertRaisesRegex(Exception, "Phase 1.*Wine 11"):
+        with self.assertRaisesRegex(Exception, "historical Chocolatey foundation requires exactly one Wine 11"):
             Manifest.from_dict(data)
 
     def test_multiple_chocolatey_modules_require_one_identical_cfw_artifact(self):
@@ -381,7 +365,7 @@ class ChocolateyModuleUnitTests(unittest.TestCase):
                 {"type": "chocolatey", "install": {"packages": ["git"], "runtimeArtifact": second}},
             ],
         }
-        with self.assertRaisesRegex(Exception, "conflicting CFW prepared runtimes"):
+        with self.assertRaisesRegex(Exception, "conflicting foundations"):
             Manifest.from_dict(data)
 
     def test_chocolatey_rejects_option_like_package_names(self):

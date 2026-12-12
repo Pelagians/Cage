@@ -320,7 +320,7 @@ class SourcePolicyAuditTests(unittest.TestCase):
             }), encoding="utf-8")
 
             proc = subprocess.run(
-                [sys.executable, "cmd/cage.py", "sources", "audit", str(manifest), "--workspace", str(root)],
+                [sys.executable, "-m", "cage", "sources", "audit", str(manifest), "--workspace", str(root)],
                 cwd=Path(__file__).resolve().parents[1],
                 text=True,
                 capture_output=True,
@@ -343,7 +343,7 @@ class SourcePolicyAuditTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "media",
                     "stage",
                     str(source),

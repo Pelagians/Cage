@@ -44,7 +44,7 @@ class ChocolateyRuntimeProfileTests(unittest.TestCase):
         record = steps[0]
         command = "\n".join(record.commands)
 
-        self.assertEqual(record.description, "Record CFW prepared runtime profile")
+        self.assertEqual(record.description, "Record Chocolatey foundation profile")
         self.assertIn("metadata/chocolatey-runtime-profile.json", command)
         self.assertIn(RUNTIME["id"], command)
         self.assertIn(RUNTIME["manifestSha256"], command)

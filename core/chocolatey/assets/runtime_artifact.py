@@ -132,11 +132,11 @@ def validate_profile(profile: dict[str, Any]) -> None:
     else:
         _require(isinstance(versions, list) and len(versions) == 1 and isinstance(versions[0], str)
                  and re.fullmatch(r"wine-11\.(?:0|[1-9][0-9]*)", versions[0]) is not None,
-                 "Chocolatey Phase 1 requires exactly one Wine 11 version")
+                 "This historical Chocolatey foundation requires exactly one Wine 11 version")
     _require(profile.get("sessionContract") in (None, "cage.selkies-wayland/v1"),
              "chocolatey runtimeArtifact.sessionContract must be cage.selkies-wayland/v1")
     _require(profile.get("environment") == {"WINEDLLOVERRIDES": ""},
-             "chocolatey runtimeArtifact.environment must be exactly {'WINEDLLOVERRIDES': ''} for Phase 1")
+             "chocolatey runtimeArtifact.environment must be exactly {'WINEDLLOVERRIDES': ''}")
 
 
 def validate_runner_target(profile: dict[str, Any], target: Any) -> None:

@@ -83,9 +83,6 @@ def cmd_inspect(args):
         return 0
     construction = select(manifest)
     if construction:
-        for module in payload["modules"]:
-            if module["type"] == "chocolatey":
-                module["install"].pop("runtimeArtifact", None)
         payload["foundationConstruction"] = construction
         payload["resolvedRuntime"] = resolve_runtime(manifest.runtime).to_dict()
         payload["resolvedRuntime"]["ociImage"] = construction["target"]["image"]
@@ -372,13 +369,7 @@ def cmd_build(args):
             and all((module.install or {}).get("runtimeArtifact") is None for module in chocolatey)
         )
         if native_default and runtime.foundation is None:
-            manifest = replace(
-                manifest, runtime=replace(runtime, foundation="mono-chocolatey"),
-                modules=[
-                    replace(module, install={**(module.install or {}), "runtimeArtifact": None})
-                    if module.type == "chocolatey" else module for module in manifest.modules
-                ],
-            )
+            manifest = replace(manifest, runtime=replace(runtime, foundation="mono-chocolatey"))
         mono = args.mono_foundation or manifest.runtime.foundation == "mono-chocolatey"
         if any(getattr(args, name, None) for name in (
             "engine", "runtime_image", "image_tag", "runner_cache_dir", "module_cache_dir",
@@ -537,8 +528,6 @@ def cmd_build(args):
     if foundation_metrics or getattr(args, "foundation_cache_dir", None) or getattr(args, "foundation_offline", False):
         foundation_options = {"foundation_cache_dir": getattr(args, "foundation_cache_dir", None),
                               "foundation_offline": getattr(args, "foundation_offline", False)}
-    if getattr(args, "foundation_authorization", None) is not None:
-        foundation_options["foundation_authorization"] = args.foundation_authorization
     if verified_inputs:
         foundation_options["verified_chocolatey_inputs"] = True
     if locked_config:

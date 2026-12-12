@@ -387,7 +387,7 @@ class CheckpointInspectionTests(unittest.TestCase):
             source_parent.mkdir()
             self._bundle_under_parent(source_parent)
             inspect_proc = subprocess.run(
-                [sys.executable, "cmd/cage.py", "debug", "checkpoint", "inspect", str(source_parent)],
+                [sys.executable, "-m", "cage", "debug", "checkpoint", "inspect", str(source_parent)],
                 cwd=repo,
                 text=True,
                 capture_output=True,
@@ -396,7 +396,7 @@ class CheckpointInspectionTests(unittest.TestCase):
             resume_proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "debug",
                     "checkpoint",
                     "resume",

@@ -160,7 +160,7 @@ class OCIImageVerificationTests(unittest.TestCase):
         proc = subprocess.run(
             [
                 sys.executable,
-                "cmd/cage.py",
+                "-m", "cage",
                 "image",
                 "verify",
                 "local/verify-demo:2.0.0",

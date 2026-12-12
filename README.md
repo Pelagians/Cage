@@ -58,8 +58,7 @@ a recipe without building it. For a graphical example, see the
   bind exact inputs, operations, and checks; Chocolatey is optional.
 - Eligible Wine Stable 11.0 Chocolatey builds select the reviewed source-XDT
   foundation. Managed native builds require verified offline inputs and
-  separate Flatpak and AppImage bindings. Existing CFW v1.0.7 records retain
-  their exact historical identity. See the
+  separate Flatpak and AppImage bindings. See the
   [foundation guide](docs/mono-chocolatey.md).
 - On OCI, Selkies uses the pinned Pelagian Shell carrier. X11, XWayland, and
   native Wine Wayland are separate paths; use the

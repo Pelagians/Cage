@@ -15,6 +15,7 @@ from artifact.graph import build_execution_graph
 from artifact.inspection import verify_bundle
 from artifact.desktop import desktop_target, validate_desktop_recipe
 from builder.executor import _immutable_image_ref
+from core.chocolatey import load_asset
 from core.manifest import load_manifest, ManifestError
 from runtime.arm64ec import extract_cpio, runtime_target, verify_container_runtime, install_termination_guard, existing_runtime_target
 from runtime.desktop_launch import DesktopError, digest_json
@@ -225,11 +226,15 @@ class ARMRuntimeTests(unittest.TestCase):
             graph_path.write_text(json.dumps(graph))
             self.assertFalse(verify_bundle(bundle)["valid"])
 
-    def test_cfw_cannot_be_rebound_to_arm(self):
+    def test_x86_foundation_cannot_be_rebound_to_arm(self):
         from dataclasses import replace
         manifest = load_manifest(ROOT / "recipes/7zip.cage.yaml")
-        manifest = replace(manifest, runtime=replace(manifest.runtime, provider="wine-arm64ec", version="11.20"))
-        with self.assertRaisesRegex(ManifestError, "CFW prepared prefixes"):
+        module = manifest.modules[0]
+        profile = json.loads(load_asset("cfw-runtime-v1.0.7-wine-11.0.json"))
+        bound = replace(module, install={**module.install, "runtimeArtifact": profile})
+        manifest = replace(manifest, modules=[bound],
+                           runtime=replace(manifest.runtime, provider="wine-arm64ec", version="11.20"))
+        with self.assertRaisesRegex(ManifestError, "foundations are not qualified for ARM64EC"):
             resolve_manifest_runtime(manifest)
 
     def test_oci_carrier_must_match_architecture_and_locked_payload(self):

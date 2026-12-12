@@ -110,7 +110,7 @@ class ArtifactIndexCLITests(unittest.TestCase):
             build = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "build",
                     FIXTURE,
                     "--dry-run",
@@ -131,7 +131,7 @@ class ArtifactIndexCLITests(unittest.TestCase):
             listed = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "artifacts",
                     "list",
                     "--index",
@@ -155,7 +155,7 @@ class ArtifactIndexCLITests(unittest.TestCase):
             build = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "build",
                     FIXTURE,
                     "--dry-run",
@@ -173,7 +173,7 @@ class ArtifactIndexCLITests(unittest.TestCase):
             resolved = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "artifacts",
                     "resolve",
                     "indexed-demo",
@@ -188,7 +188,7 @@ class ArtifactIndexCLITests(unittest.TestCase):
             run = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "run",
                     "indexed-demo",
                     "--artifact-index",
@@ -207,7 +207,7 @@ class ArtifactIndexCLITests(unittest.TestCase):
             export = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "export",
                     "oci",
                     "indexed-demo",

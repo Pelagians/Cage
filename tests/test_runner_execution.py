@@ -130,7 +130,7 @@ class RunnerExecutionBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             bundle = create_bundle(manifest, tmp / "dist", dry_run=False)
-            with self.assertRaisesRegex(RuntimeError, "does not match pinned CFW image"):
+            with self.assertRaisesRegex(RuntimeError, "does not match foundation image"):
                 execute_inside_container(
                     manifest,
                     bundle,

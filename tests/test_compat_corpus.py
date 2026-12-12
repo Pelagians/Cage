@@ -163,7 +163,7 @@ class RealCompatibilityEvidenceTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "compat",
                     "test",
                     str(manifest_path),
@@ -197,7 +197,7 @@ class RealCompatibilityEvidenceTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "build",
                     str(manifest_path),
                     "--dry-run",
@@ -225,7 +225,7 @@ class RealCompatibilityEvidenceTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "compat",
                     "test",
                     str(manifest_path),
@@ -271,7 +271,7 @@ class CompatibilityCorpusTests(unittest.TestCase):
     def test_cli_compat_corpus_outputs_default_corpus(self):
         repo = Path(__file__).resolve().parents[1]
         proc = subprocess.run(
-            [sys.executable, "cmd/cage.py", "compat", "corpus"],
+            [sys.executable, "-m", "cage", "compat", "corpus"],
             cwd=repo,
             text=True,
             capture_output=True,

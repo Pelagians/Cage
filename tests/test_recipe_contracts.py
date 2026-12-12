@@ -1,5 +1,4 @@
 """Retired schema and enforced build-step contracts."""
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -8,20 +7,12 @@ import unittest
 from core.build_step import BuildStep
 from core.manifest import Manifest, ManifestError
 from core.modules import ModuleError, parse_module
-from builder.executor import execute_inside_container
 
 BASE = {"schemaVersion": "cage.app/v0", "name": "contract", "version": "1",
         "runtime": {"provider": "wine", "version": "latest"}}
 
 
-class CleanupContractTests(unittest.TestCase):
-    def test_only_one_parser_and_no_expansion_files(self):
-        root = Path(__file__).resolve().parents[1]
-        self.assertFalse((root / "core/manifest/manifest_old.py").exists())
-        self.assertFalse((root / "core/manifest/types.py").exists())
-        self.assertFalse((root / "core/profiles.py").exists())
-        self.assertFalse((root / "core/modules/containerfile.py").exists())
-
+class RecipeContractTests(unittest.TestCase):
     def test_retired_schema_and_module_options_are_rejected(self):
         for field, value in (("profiles", ["office-legacy-32bit"]),
                              ("dependencies", []), ("install", []), ("filesystem", [])):

@@ -139,7 +139,7 @@
       "dockerfile": "container/runtimes/wine-arm64ec/Dockerfile",
       "buildArg": "WINE_VERSION",
       "defaultVersion": "11.20",
-      "notes": "Experimental native Linux ARM64 Wine with pinned FEX Windows translation modules. X11/headless only; no CFW qualification.",
+      "notes": "Experimental native Linux ARM64 Wine with pinned FEX Windows translation modules. X11 and headless; no Chocolatey foundation qualification.",
       "architecture": "aarch64",
       "sessionContract": "cage.native-wine/v1",
       "versions": {
