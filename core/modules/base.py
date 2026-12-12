@@ -65,7 +65,6 @@ MODULE_FIELDS: dict[str, set[str]] = {
     "dll": {"type", "defaults", "install", "overrides", "evidence"},
     "iso": {"type", "defaults", "action", "id", "source", "drive", "backend", "mountPath", "sha256"},
     "winetricks": {"type", "defaults", "verbs"},
-    "portable": {"type", "defaults", "source", "target"},
     "files": {"type", "defaults", "mappings"},
     "script": {"type", "defaults", "run", "file", "sha256", "shell", "workingDirectory", "environment", "timeout", "user", "outputs"},
 }
@@ -267,6 +266,14 @@ def _validate_common_module_data(module_type: str, data: dict[str, Any], index: 
                 raise ModuleError(f"{location}.peArchitecture is only supported for an x86 or amd64 CAB DLL")
         elif "members" in data or "peArchitecture" in data:
             raise ModuleError(f"{location}: member and PE selection is only supported for CAB")
+        elif archive_format == "zip" and target[:2].lower() == "c:":
+            from core.windows_paths import split_path
+            try:
+                _, parts = split_path(target)
+            except ValueError as exc:
+                raise ModuleError(f"{location}.target: {exc}") from exc
+            if not parts:
+                raise ModuleError(f"{location}.target must be a non-root C: path")
         elif not target.startswith("/work/"):
             from .paths import validate_linux_output
             validate_linux_output(target)
@@ -323,9 +330,6 @@ def _validate_common_module_data(module_type: str, data: dict[str, Any], index: 
             raise ModuleError(f"{location}.evidence must contain string id/failure/artifact/runtime fields")
     elif module_type == "winetricks" and data.get("verbs") is not None:
         _string_list(data["verbs"], f"{location}.verbs")
-    elif module_type == "portable":
-        _optional_str(data, "source", location)
-        _optional_str(data, "target", location)
     elif module_type == "files" and data.get("mappings") is not None:
         _validate_files_mappings(data["mappings"], location)
     elif module_type == "script":
@@ -382,7 +386,6 @@ def parse_module(data: dict[str, Any], index: int = 0) -> ModuleBase:
     from .chocolatey import ChocolateyModule
     from .iso import IsoModule
     from .winetricks import WinetricksModule
-    from .portable import PortableModule
     from .files import FilesModule
     from .script import ScriptModule
     from .install import InstallModule
@@ -462,13 +465,6 @@ def parse_module(data: dict[str, Any], index: int = 0) -> ModuleBase:
             type=module_type,
             defaults=defaults,
             verbs=merged_data.get("verbs"),
-        )
-    elif module_type == "portable":
-        return PortableModule(
-            type=module_type,
-            defaults=defaults,
-            source=merged_data.get("source"),
-            target=merged_data.get("target"),
         )
     elif module_type == "files":
         return FilesModule(

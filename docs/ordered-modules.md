@@ -38,8 +38,9 @@ It cannot observe the full Windows MSI return code (for example `3010`). Use
 hashed media installer resolves through the active drive mapping and verifies
 the mounted file before Wine starts.
 
-`portable` uses the bounded ZIP extractor and an empty, non-root `C:`
-destination. Use `extract` for other archive formats or Linux destinations.
+`extract` accepts ZIP archives targeting an empty, non-root `C:` directory.
+It also supports ZIP, TAR and explicitly selected ISO extraction to Linux
+destinations, and pinned CAB member extraction to `C:`.
 
 ## Registry, DLLs, checks
 

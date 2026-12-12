@@ -54,7 +54,7 @@ def verify(selection, cache, vendor, output, source):
                 *cage, "build", str(manifest), "--output", str(output / "bundles"),
                 "--engine", "podman", "--foundation-offline",
                 "--foundation-cache-dir", str(cache), "--foundation-inputs", str(vendor),
-                "--build-timeout", "900", *(["--verified-chocolatey-inputs"] if public else []),
+                "--timeout", "900", *(["--verified-chocolatey-inputs"] if public else []),
             ], stderr=log, timeout=1800))
         bundle = Path(result["bundle"])
         for action in ("inspect", "verify"):

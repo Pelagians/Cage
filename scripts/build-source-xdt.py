@@ -8,7 +8,7 @@ import subprocess
 from zipfile import ZipFile, ZipInfo
 
 from core.media import extract_archive
-from foundations.cfw.identity import digest
+from foundations.identity import digest
 from foundations.mono.producer import record
 
 

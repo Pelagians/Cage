@@ -70,7 +70,7 @@ class ChocolateyRuntimeProfileTests(unittest.TestCase):
 
         self.assertNotIn("cfw-v0.5c.755-noah", base_source)
         self.assertNotIn("DEFAULT_BOOTSTRAP_PROFILE_ID", base_source)
-        self.assertNotIn("DEFAULT_CFW_RUNTIME_PROFILE_ID", base_source)
+        self.assertNotIn("HISTORICAL_FOUNDATION_ID", base_source)
         self.assertNotIn("get_bootstrap_profile", module_source)
         self.assertNotIn("choc_install.ps1", module_source)
         self.assertNotIn("install-powershell51", module_source)
@@ -87,7 +87,7 @@ class ChocolateyAssetContractTests(unittest.TestCase):
         names = [
             "fetch-verified.sh",
             "failure-diagnostics.sh",
-            "seed-cfw-runtime.sh",
+            "seed-foundation.sh",
             "runtime_artifact.py",
             "verify-chocolatey.sh",
             "feature-policy.sh",
@@ -120,7 +120,7 @@ class ChocolateyAssetContractTests(unittest.TestCase):
             self.assertFalse((assets_dir / removed).exists(), removed)
 
     def test_seed_asset_verifies_archive_evidence_and_prefix_outputs(self):
-        seed = load_asset("seed-cfw-runtime.sh")
+        seed = load_asset("seed-foundation.sh")
         helper = load_asset("runtime_artifact.py")
         self.assertIn("CFW_RUNTIME_PROFILE_BASE64", seed)
         self.assertIn("cfw.prepared-runtime-manifest/v1", helper)

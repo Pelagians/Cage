@@ -168,7 +168,7 @@ checks save/relaunch and relocation on both distro families, including pinned
 Ubuntu 22.04 consumers that assert host glibc 2.35. Live process maps verify that
 Wine and wineserver use the private libc. Such container userland checks
 are not booted-device or GPU qualification. Physical Asahi FUSE/fallback checks
-are recorded separately. See [qualification evidence](appimage-qualification.md)
+are recorded separately. See [qualification evidence](desktop-qualification.md)
 for exact tested identities and outstanding limits.
 
 ## Updates and rollback

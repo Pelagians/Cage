@@ -57,7 +57,7 @@ The standalone Mono MSI SHA-256 is
 `071f4b2887e1c97a11d791ff3d65be9429eed6dec4c2708888bfd546ba358e23`;
 Development's carrier Mono payload SHA-256 is
 `df2dfc1665c2511882e7cabd56eafd0c0a3d94e5a7e86f969277f6c189d418d3`.
-See [`runners.json`](../foundations/cfw/runners.json) for exact loader and
+See [`runners.json`](../foundations/runners.json) for exact loader and
 runner bindings, [`inputs.json`](../foundations/mono/inputs.json) and
 [`open-inputs.json`](../foundations/mono/open-inputs.json) for the complete
 input locks, [`nuget-lock.json`](../foundations/mono/nuget-lock.json) for

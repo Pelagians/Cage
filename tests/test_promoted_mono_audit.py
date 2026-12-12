@@ -9,7 +9,7 @@ import pytest
 
 from cage.cli import main
 from core.manifest import Manifest, ManifestError
-from foundations.cfw.service import select
+from foundations.service import select
 from foundations.mono.qualification import construction_index
 from foundations.runner_contracts import promoted_definitions
 

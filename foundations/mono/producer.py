@@ -15,8 +15,8 @@ from artifact.storage import real_path
 from core.chocolatey import asset_sha256
 from core.chocolatey.assets.runtime_artifact import MONO_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION
 from core.media import extract_archive
-from foundations.cfw import identity
-from foundations.cfw.producer import _podman, _run_owned, acquire, ensure_runner_image
+from foundations import identity
+from foundations.producer import _podman, _run_owned, acquire, ensure_runner_image
 
 HERE = Path(__file__).parent
 
@@ -65,7 +65,7 @@ def plan(definition: dict, *, legacy: bool = False, references: str = "none") ->
     sources = {p.name: identity.digest(p) for p in sorted(HERE.iterdir()) if p.is_file()}
     for name in ("identity.py", "cache.py", "producer.py"):
         sources["shared/" + name] = identity.digest(identity.ASSETS / name)
-    for name in ("runtime_artifact.py", "seed-cfw-runtime.sh", "verify-chocolatey.sh",
+    for name in ("runtime_artifact.py", "seed-foundation.sh", "verify-chocolatey.sh",
                  "feature-policy.sh", "smoke-lifecycle.sh", "install-package.sh",
                  "package-evidence.py", "cage-chocolatey-smoke.0.1.0.nupkg"):
         sources["consumer/" + name] = asset_sha256(name)

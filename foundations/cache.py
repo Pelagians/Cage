@@ -16,7 +16,8 @@ from core.chocolatey.assets.runtime_artifact import (
     MONO_CHOCOLATEY_FILES, MONO_IMPLEMENTATION, OPEN_MONO_IMPLEMENTATION, XDT_ASSEMBLY_FILES, validate_records,
 )
 from core.wine_prefix import registry_architecture
-from foundations.cfw.identity import canonical, digest, record, verify_observation
+from foundations.framework.identity import record
+from foundations.identity import canonical, digest, verify_observation
 
 
 ARCHIVE = "cfw-runtime-prefix.tar.gz"

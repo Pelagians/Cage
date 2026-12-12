@@ -88,7 +88,7 @@ if [[ -n "$transport_sha" && -n "${CAGE_CFW_CARRIER_DIR:-}" ]]; then
     preload_seconds=$((SECONDS - started))
 fi
 
-common=(--engine podman --build-timeout 5400 --local-foundation
+common=(--engine podman --timeout 5400 --local-foundation
         --foundation-cache-dir "$work/foundations" --module-cache-dir "$work/modules")
 started=$SECONDS
 "$cage" build first.json "${common[@]}" --foundation-inputs "$inputs" --foundation-authorization "$authorization" > cold.json

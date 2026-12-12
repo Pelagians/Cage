@@ -25,11 +25,11 @@ VALID = {
 
 
 class ManifestAndBundleTests(unittest.TestCase):
-    def test_new_recipes_admit_only_automatic_renderer_selection(self):
-        for graphics in ({"backend": "dxvk"}, {"backend": "auto", "fallback": "wined3d"}):
+    def test_renderer_policy_is_stored_only(self):
+        for graphics in ({"backend": "auto"}, {"backend": "dxvk"}, {"backend": "auto", "fallback": "wined3d"}):
             with self.subTest(graphics=graphics):
                 data = {**VALID, "compatibility": {"graphics": graphics}}
-                with self.assertRaisesRegex(ManifestError, "renderer selection and fallback are unavailable"):
+                with self.assertRaisesRegex(ManifestError, "compatibility: graphics"):
                     Manifest.from_dict(data)
                 self.assertEqual(Manifest.from_dict(data, stored=True).compatibility["graphics"], graphics)
 
@@ -61,7 +61,7 @@ class ManifestAndBundleTests(unittest.TestCase):
 
     def test_runtime_image_ref_overrides_after_catalog_validation_only(self):
         valid = json.loads(json.dumps(VALID))
-        valid["runtime"]["imageRef"] = "registry.example/cage-wine:custom"
+        valid["runtime"]["image"] = "registry.example/cage-wine:custom"
 
         manifest = Manifest.from_dict(valid)
 

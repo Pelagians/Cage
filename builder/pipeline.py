@@ -108,7 +108,7 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
     retain their recipe position.
     """
     steps: list[dict[str, object]] = []
-    root_build = any(module.type == "script" or (module.type == "extract" and not module.members)
+    root_build = any(module.type == "script" or (module.type == "extract" and module.linux_target)
                      for module in manifest.modules)
 
     def append(op_id: str, phase: str, step: BuildStep, *, module_index: int | None = None,
@@ -120,7 +120,7 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
         payload["executionUser"] = (
             "root" if root_build and (op_id == "prepare-build" or step.kind in {"linux-state", "linux-seal"}
                                       or module_type == "script"
-                                      or (module_type == "extract" and step.kind != "extract-cab")) else "application"
+                                      or (step.kind == "extract" and step.metadata["target"].startswith("/"))) else "application"
         )
         if step.kind == "media-mount":
             payload["resourcesCreated"] = [step.metadata["resource"]]
@@ -228,7 +228,7 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
             persistent_paths.extend(module.outputs or [])
         if module.type == "dll" and module.install and module.install["target"] == "syswow64" and manifest.compatibility.get("arch") == "win32":
             raise ModuleError(f"modules[{module_index}] syswow64 requires a 64-bit Wine prefix")
-        if module.type == "extract" and not module.members and module.target and not module.target.startswith("/work/"):
+        if module.type == "extract" and module.linux_target and not module.target.startswith("/work/"):
             persistent_paths.append(module.target)
         for step_index, step in enumerate(build_steps, 1):
             if step.working_dir and step.working_dir[1:2] == ":":
@@ -315,7 +315,7 @@ def generate_build_script(
     """Render the same compiled operations recorded in the bundle plan."""
     if bundle_mount != "/opt/cage" or workspace_mount != "/workspace":
         raise ValueError("custom build mounts are unsupported by the compiled v0 plan")
-    root_build = any(module.type == "script" or (module.type == "extract" and not module.members)
+    root_build = any(module.type == "script" or (module.type == "extract" and module.linux_target)
                      for module in manifest.modules)
     lines = ["#!/bin/bash", "set -euo pipefail", "",
              'CAGE_OPERATION_ID=prepare-build',

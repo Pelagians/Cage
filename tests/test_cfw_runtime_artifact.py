@@ -141,9 +141,9 @@ class CfwRuntimeArtifactTests(unittest.TestCase):
                   "runtime": {"provider": "staging", "version": "11.10", "image": image},
                   "modules": [{"type": "chocolatey", "install": {"packages": []}}],
                   "launch": {"entrypoint": "C:/test.exe"}}
-        from foundations.cfw.service import select
+        from foundations.service import select
 
-        with self.assertRaisesRegex(ValueError, "No local foundation construction matches"):
+        with self.assertRaisesRegex(ValueError, "requires an explicit local foundation"):
             select(Manifest.from_dict(recipe))
         recipe["modules"][0]["install"]["runtimeArtifact"] = {
             **profile, "wineImage": image, "wineVersions": ["wine-11.10 (Staging)"],
@@ -178,13 +178,13 @@ class CfwRuntimeArtifactTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 verify(profile, manifest, evidence, "wine-11.0", IMAGE)
 
-    def test_requalification_validates_prepared_prefix_against_bound_producer_image(self):
+    def test_prepared_prefix_uses_the_actual_runtime_image(self):
         select = _helper()["_producer_image_identity"]
         environment = {
             "CAGE_RUNTIME_IMAGE": "cage-wine-cfw-candidate:test",
             "CAGE_CFW_PRODUCER_IMAGE": IMAGE,
         }
-        self.assertEqual(select(environment), IMAGE)
+        self.assertEqual(select(environment), environment["CAGE_RUNTIME_IMAGE"])
 
     def test_verification_rejects_missing_evidence_schema(self):
         verify = _helper()["validate_records"]

@@ -4,7 +4,7 @@
 is a v0 Wine 11 recipe. Its eligible implicit build uses the reviewed
 source-XDT construction. The public historical control pins CFW v1.0.7
 explicitly and verifies its original carrier. See
-[local foundation inputs and offline use](cfw-consolidation.md#installed-use).
+[local foundation inputs and offline use](mono-chocolatey.md#build-inputs-and-reproducibility).
 
 ## Inspect
 

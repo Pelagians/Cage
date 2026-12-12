@@ -15,10 +15,10 @@ SPEC.loader.exec_module(impact)
 
 @pytest.mark.parametrize(("path", "expected"), [
     ("docs/usage.md", ""),
-    ("docs/proposals/capability-parity/recipe-extension.schema.json", "fast capability installed"),
+    ("docs/capabilities/recipe-extension.schema.json", "fast capability installed"),
     ("docs/new-schema.json", None),
-    ("core/chocolatey/assets/verify-chocolatey.sh", "fast chocolatey"),
-    ("foundations/mono/build-shim.sh", "fast"),
+    ("core/chocolatey/assets/verify-chocolatey.sh", "fast oci flatpak appimage"),
+    ("foundations/mono/build-shim.sh", "fast oci flatpak appimage"),
     ("artifact/appimage.py", "fast appimage capability onboarding updates migration installed arm-wayland"),
     ("builder/flatpak.py", "fast flatpak appimage arm capability onboarding updates migration installed arm-wayland"),
     ("recipes/myharmony.cage.yaml", "fast"),

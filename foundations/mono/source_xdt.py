@@ -8,8 +8,8 @@ from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from core.media import extract_archive
-from foundations.cfw.identity import digest
-from foundations.cfw.producer import _run_owned
+from foundations.identity import digest
+from foundations.producer import _run_owned
 from runtime.desktop_launch import digest_json
 
 

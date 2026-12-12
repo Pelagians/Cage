@@ -1,4 +1,4 @@
-"""Offline construction plans and observation of the installed runner."""
+"""Shared construction identities and exact Wine runner observations."""
 from __future__ import annotations
 
 import hashlib
@@ -13,6 +13,10 @@ ASSETS = Path(__file__).resolve().parent
 SESSION = "cage.selkies-wayland/v1"
 
 
+def runners() -> dict:
+    return json.loads((ASSETS / "runners.json").read_bytes())
+
+
 def canonical(value: dict) -> bytes:
     return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
 
@@ -22,13 +26,9 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def record(name: str) -> dict:
-    return json.loads((ASSETS / name).read_bytes())
-
-
 def definitions() -> list[dict]:
     targets = []
-    for family, runner in record("runners.json").items():
+    for family, runner in runners().items():
         repository = "ghcr.io/pelagians/cage-wine"
         if family == "wine-staging":
             repository += "-staging"
@@ -42,29 +42,6 @@ def definitions() -> list[dict]:
         }
         targets.append({"target": target, "runnerFilesSha256": runner["filesSha256"]})
     return targets
-
-
-def plan(definition: dict) -> dict:
-    from core.chocolatey import asset_sha256
-
-    sources = {
-        name.name: digest(name) for name in sorted(ASSETS.iterdir())
-        if name.is_file() and name.suffix in {".py", ".ps1", ".sh", ".cs"}
-    }
-    for name in ("runtime_artifact.py", "cage-chocolatey-smoke.0.1.0.nupkg", "fetch-verified.sh"):
-        sources["consumer/" + name] = asset_sha256(name)
-    construction = {
-        "schemaVersion": "cage.cfw-construction/v1", **definition,
-        "implementation": record("contract.json")["implementation"],
-        "sourceSha256": hashlib.sha256(canonical(sources)).hexdigest(),
-        "contractSha256": digest(ASSETS / "contract.json"),
-        "dependencyLockSha256": digest(ASSETS / "inputs.json"),
-    }
-    return {
-        **construction, "constructionSha256": hashlib.sha256(canonical(construction)).hexdigest(),
-        "requiredProofs": record("contract.json")["requiredProofs"],
-        "dependencies": record("inputs.json")["inputs"],
-    }
 
 
 def observe_runner() -> dict:

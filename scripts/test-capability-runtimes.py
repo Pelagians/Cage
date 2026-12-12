@@ -146,7 +146,7 @@ def build_candidates(work,store,app,recipe_path,evidence,formats=('oci','flatpak
         oci_bundle=work/'oci-bundles/cage-runtime-parity-1.0.0'
         try:
             command([sys.executable,'-m','cage','build',recipe_path,'--engine','podman','--workspace',work/'workspace',
-                     '--runtime-image',image,'--output',work/'oci-bundles','--build-timeout','900'],evidence/'build-oci.log')
+                     '--runtime-image',image,'--output',work/'oci-bundles','--timeout','900'],evidence/'build-oci.log')
         finally:
             if oci_bundle.is_dir():write(evidence/'oci-bundle-verification.json',verify_bundle(oci_bundle))
         tag='localhost/cage-runtime-parity:'+hashlib.sha256(app.encode()).hexdigest()[:16]

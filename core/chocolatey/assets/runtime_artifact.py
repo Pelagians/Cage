@@ -536,15 +536,7 @@ def _profile_fields(profile_path: Path) -> None:
 
 
 def _producer_image_identity(environment: dict[str, str]) -> str:
-    """Return the producer image binding for prepared-prefix provenance.
-
-    During explicit requalification the executing image is a separately
-    inspected candidate, while the imported prefix remains bound to the
-    published producer image recorded by CFW.
-    """
-    return environment.get("CAGE_CFW_PRODUCER_IMAGE") or environment.get(
-        "CAGE_RUNTIME_IMAGE", ""
-    )
+    return environment.get("CAGE_RUNTIME_IMAGE", "")
 
 
 def _verify_extract(profile_path: Path, manifest_path: Path, evidence_path: Path, archive_path: Path, prefix: Path) -> None:

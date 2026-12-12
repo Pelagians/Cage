@@ -18,6 +18,7 @@ from .constants import (
     LAUNCH_FIELDS,
     SOURCE_FIELDS,
     SUPPORTED_SCHEMA_VERSIONS,
+    LEGACY_SCHEMA_VERSION,
     ALLOWED_RUNTIME_NETWORK_MODES,
     ALLOWED_WINE_GRAPHICS_MODES,
     ALLOWED_SOURCE_TYPES,
@@ -80,8 +81,8 @@ class RuntimeSpec:
     foundation: str | None = None
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> RuntimeSpec:
-        _reject_unknown(data, RUNTIME_FIELDS, "runtime")
+    def from_dict(cls, data: dict[str, Any], *, stored: bool = False) -> RuntimeSpec:
+        _reject_unknown(data, RUNTIME_FIELDS | ({"imageRef"} if stored else set()), "runtime")
         provider = _required_str(data, "runtime.provider")
         version = _required_str(data, "runtime.version")
         network = _optional_str(data, "network") or "none"
@@ -214,13 +215,13 @@ class SourceSpec:
     description: str | None = None
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any], index: int) -> SourceSpec:
+    def from_dict(cls, data: dict[str, Any], index: int, *, stored: bool = False) -> SourceSpec:
         if not isinstance(data, dict):
             raise ManifestError(f"sources[{index}] must be an object")
-        _reject_unknown(data, SOURCE_FIELDS, f"sources[{index}]")
+        _reject_unknown(data, SOURCE_FIELDS | ({"name"} if stored else set()), f"sources[{index}]")
         sid = _optional_str(data, "id") or _optional_str(data, "name")
         if not sid:
-            raise ManifestError(f"sources[{index}].id or sources[{index}].name is required")
+            raise ManifestError(f"sources[{index}].id is required")
         source_type = _required_str(data, f"sources[{index}].type")
         if source_type not in ALLOWED_SOURCE_TYPES:
             raise ManifestError(
@@ -282,7 +283,7 @@ def _validate_module_combinations(modules: list[ModuleBase]) -> None:
     resolve_module_capabilities(modules)
 
 
-def _validate_cfw_boundary(
+def _validate_foundation_boundary(
     runtime: RuntimeSpec,
     modules: list[ModuleBase],
     launch: LaunchSpec | None,
@@ -382,7 +383,8 @@ class Manifest:
         if not isinstance(data, dict):
             raise ManifestError("manifest must be an object")
         v1 = data.get("schemaVersion") == "cage.app/v1"
-        _reject_unknown(data, ROOT_FIELDS | ({"id", "execution", "permissions"} if v1 else set()), "manifest")
+        fields = ROOT_FIELDS | ({"id", "execution", "permissions"} if v1 else set())
+        _reject_unknown(data, fields | ({"config"} if stored else set()), "manifest")
         capabilities = None
         if v1:
             from core.capabilities import normalize, CapabilityError
@@ -395,7 +397,7 @@ class Manifest:
                 raise ManifestError(str(exc)) from exc
         
         schema_version = _required_str(data, "schemaVersion")
-        if schema_version not in SUPPORTED_SCHEMA_VERSIONS:
+        if schema_version not in SUPPORTED_SCHEMA_VERSIONS and not (stored and schema_version == LEGACY_SCHEMA_VERSION):
             raise ManifestError(
                 "schemaVersion must be one of: " + ", ".join(sorted(SUPPORTED_SCHEMA_VERSIONS))
             )
@@ -408,7 +410,7 @@ class Manifest:
             raise ManifestError("runtime must be a dict")
         if v1:
             runtime_data = {**runtime_data, 'network': 'host' if any(r['kind'] == 'network' for r in capabilities['permissions']['requests']) else 'none'}
-        runtime = RuntimeSpec.from_dict(runtime_data)
+        runtime = RuntimeSpec.from_dict(runtime_data, stored=stored)
         build = BuildSpec.from_dict(data.get("build"))
         
         # Parse modules (first-class, no expansion)
@@ -425,7 +427,7 @@ class Manifest:
         sources_data = data.get("sources", []) or []
         if not isinstance(sources_data, list):
             raise ManifestError("sources must be a list")
-        sources = [SourceSpec.from_dict(s, i) for i, s in enumerate(sources_data)]
+        sources = [SourceSpec.from_dict(s, i, stored=stored) for i, s in enumerate(sources_data)]
         source_ids = [source.id for source in sources]
         duplicate_source_ids = sorted({sid for sid in source_ids if source_ids.count(sid) > 1})
         if duplicate_source_ids:
@@ -437,8 +439,6 @@ class Manifest:
             raise ManifestError("launch must be a dict")
         launch = LaunchSpec.from_dict(launch_data) if launch_data is not None else None
         
-        # Parse config before compatibility so legacy config can normalize into
-        # the explicit first-class compatibility policy.
         config = data.get("config", {}) or {}
         if not isinstance(config, dict):
             raise ManifestError("config must be a dict")
@@ -450,13 +450,11 @@ class Manifest:
             compatibility = normalize_compatibility_policy(
                 config=config,
                 compatibility=raw_compatibility,
+                stored=stored,
             )
         except CompatibilityPolicyError as exc:
             raise ManifestError(str(exc)) from exc
         if not stored:
-            graphics = compatibility.get("graphics", {})
-            if graphics.get("backend", "auto") != "auto" or "fallback" in graphics:
-                raise ManifestError("only compatibility.graphics.backend: auto is supported; renderer selection and fallback are unavailable")
             if compatibility.get("dllPolicy") and (
                 "WINEDLLOVERRIDES" in compatibility.get("env", {})
                 or (launch is not None and "WINEDLLOVERRIDES" in launch.env)
@@ -471,7 +469,7 @@ class Manifest:
             # The request must never resolve through the historical default.
             modules = [replace(module, install={**(module.install or {}), "runtimeArtifact": None})
                        if module.type == "chocolatey" else module for module in modules]
-        _validate_cfw_boundary(runtime, modules, launch, compatibility)
+        _validate_foundation_boundary(runtime, modules, launch, compatibility)
         
         # Parse provenance
         provenance = data.get("provenance", {}) or {}

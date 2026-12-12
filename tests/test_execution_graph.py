@@ -21,7 +21,7 @@ VALID = {
     "runtime": {"provider": "wine", "version": "9.0"},
     "modules": [
         {"type": "winetricks", "verbs": ["corefonts"]},
-        {"type": "portable", "source": "file://app.zip", "target": "C:/Program Files/App"},
+        {"type": "extract", "source": "file://app.zip", "target": "C:/Program Files/App"},
     ],
     "launch": {
         "entrypoint": "C:/Program Files/App/App.exe",

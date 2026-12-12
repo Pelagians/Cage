@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from foundations.cfw.identity import digest
+from foundations.identity import digest
 from foundations.mono.producer import record
 from runtime.desktop_launch import digest_json
 

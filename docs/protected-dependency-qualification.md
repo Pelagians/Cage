@@ -9,7 +9,7 @@ installers or a private prefix.
 
 | Case | Exact admission and approved use |
 | --- | --- |
-| Framework 4.8 | `ndp48-x86-x64-allos-enu.exe`, SHA-256 `95889d6de3f2070c07790ad6cf2000d33d9a1bdfc6a381725ab82ab1c314fd53`; origin and policy in `foundations/cfw/inputs.json`. Approve transfer to the protected worker, install and execute under the exact Stable Wine binding, and capture compact activation and removal receipts. |
+| Framework 4.8 | `ndp48-x86-x64-allos-enu.exe`, SHA-256 `95889d6de3f2070c07790ad6cf2000d33d9a1bdfc6a381725ab82ab1c314fd53`; origin and policy in `foundations/framework/inputs.json`. Approve transfer to the protected worker, install and execute under the exact Stable Wine binding, and capture compact activation and removal receipts. |
 | Framework 2.0–3.5 and 4.0 | Require an owner-supplied exact offline installer and prerequisite closure for each admitted target version and host architecture, including language/service pack and SHA-256. Online bootstrap packages and names such as `dotnet35` are not exact inputs. No cleared offline SHA-256 closure was identified here. |
 | Mono → native Framework | Approve transfer and removal of the exact private Mono seed governed by `foundations/mono/qualification-policy.json`, plus the destination Framework input above. Record the seed seal, exact Wine image, MSI ProductCode, detected CLR identity and target architecture before the transition. |
 | Exact private Mono consumer | Approve the specific Mono closure, signed bytes and promotion binding from `docs/managed-mono-qualification.md` and the private qualification workflow. Approval covers transfer to the protected worker and a local exported consumer run; no prefix or installer publication. |
@@ -34,6 +34,24 @@ row does not imply a grant in another.
 | Protected-worker transfer | Name the approved private destination and operator; approve transfer of the exact files and private seals via a protected route. An operator's local-use approval does not permit a hosted CI upload. |
 | Evidence retention | Approve location, access and retention policy. Default evidence consists of compact hashes, versions, observed state, exit/restart receipts and redacted logs. Explicitly approve any additional raw inputs, prefixes or full logs retained privately. |
 | Public redistribution | Separate optional decision per exact release artifact, including notices, bundled binaries, license rights and corresponding-source closure. Leave this unchecked for the protected qualification unless independently cleared. |
+
+## Native Framework construction
+
+Use `cage plan RECIPE --local-foundation` to identify the exact construction
+and `cage build RECIPE --local-foundation --foundation-offline` with the
+verified vendor inputs and an explicit `--foundation-authorization` record.
+The Framework record uses `cage.cfw-local-authorization/v1`, an exact
+`constructionSha256`, `operation: install-and-run-on-linux-wine`, and a
+`reviewReference`. The record stays local and describes an independent
+approval; it is not a grant. The input stack is verified before execution,
+and qualification requires both PE architectures, native Framework and
+independent CoreCLR, PowerShell/wrapper receipts and a package lifecycle.
+
+The protected `framework-qualification.yml` workflow runs
+`tests/smoke-native-framework.sh` on a dedicated rootless Podman worker.
+Keep its local authorization and input directories off public CI. The
+Framework 4.8 installer terms require an applicable Windows license and
+restrict non-Windows redistribution; the source release grants neither.
 
 ## Procedure and acceptance
 

@@ -73,7 +73,7 @@ def cmd_storage(args):
 
 def cmd_inspect(args):
     manifest = load_manifest(Path(args.manifest))
-    from foundations.cfw.service import select
+    from foundations.service import select
 
     payload = manifest.to_dict()
     runtime = manifest.runtime
@@ -97,7 +97,7 @@ def cmd_inspect(args):
 
 def cmd_plan(args):
     manifest = load_manifest(Path(args.manifest))
-    from foundations.cfw.service import select
+    from foundations.service import select
 
     construction = select(manifest, force=getattr(args, "local_foundation", False),
                           mono=getattr(args, "mono_foundation", False))
@@ -143,7 +143,7 @@ def cmd_foundations(args):
     if args.mono_foundation:
         from foundations.mono.qualification import construction_index
     else:
-        from foundations.cfw.qualification import construction_index
+        from foundations.framework.qualification import construction_index
 
     index = construction_index(include_experimental=args.include_experimental)
     if args.exact_image:
@@ -223,9 +223,6 @@ def cmd_failure_analyze(args):
     return 0
 
 def cmd_compat_test(args):
-    if args.stop_before:
-        print("cage: compat error: --stop-before is unsupported: no build phase boundary is implemented", file=sys.stderr)
-        return 2
     result = run_compat_test(
         Path(args.manifest),
         output_dir=Path(args.output),
@@ -242,7 +239,6 @@ def cmd_compat_test(args):
         runner_cache_dir=Path(args.runner_cache_dir) if args.runner_cache_dir else None,
         module_cache_dir=Path(args.module_cache_dir) if args.module_cache_dir else None,
         resume_from_bundle=Path(args.resume_from_bundle) if args.resume_from_bundle else None,
-        stop_before=args.stop_before,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result.get("success") else 9
@@ -344,7 +340,7 @@ def cmd_build(args):
         if ((args.target == 'container' and args.engine not in (None, 'podman'))
                 or (args.target != 'container' and args.engine is not None)
                 or any(getattr(args, name, None) for name in (
-                'runtime_image', 'runner_cache_dir', 'module_cache_dir', 'requalify_cfw_runtime', 'image_tag',
+                'runtime_image', 'runner_cache_dir', 'module_cache_dir', 'image_tag',
                 'mono_foundation', 'local_foundation', 'verified_chocolatey_inputs', 'foundation_offline',
                 'chocolatey_feed_dir', 'foundation_authorization', 'foundation_inputs', 'foundation_cache_dir'))):
             raise ManifestError('locked dependency builds cannot override the locked inputs, runtime or execution backend')
@@ -360,7 +356,7 @@ def cmd_build(args):
         if getattr(args, 'dependency_authorization', None):
             raise ManifestError('--dependency-authorization requires a dependency lock')
         manifest = load_manifest(Path(args.manifest))
-    from foundations.cfw.service import bind, select
+    from foundations.service import bind, select
 
     verified_inputs = getattr(args, "verified_chocolatey_inputs", False)
     if getattr(args, "target", "container") in {"flatpak", "appimage"}:
@@ -385,7 +381,7 @@ def cmd_build(args):
             )
         mono = args.mono_foundation or manifest.runtime.foundation == "mono-chocolatey"
         if any(getattr(args, name, None) for name in (
-            "engine", "runtime_image", "image_tag", "runner_cache_dir", "module_cache_dir", "requalify_cfw_runtime",
+            "engine", "runtime_image", "image_tag", "runner_cache_dir", "module_cache_dir",
             "local_foundation", "foundation_authorization",
         )):
             raise DesktopError("container runtime/cache options do not apply to desktop build targets")
@@ -423,7 +419,7 @@ def cmd_build(args):
     construction = select(manifest, force=getattr(args, "local_foundation", False),
                           mono=getattr(args, "mono_foundation", False),
                           runtime_image=getattr(args, "runtime_image", None),
-                          default_mono=not (getattr(args, "requalify_cfw_runtime", False) or locked_config))
+                          default_mono=not locked_config)
     if verified_inputs:
         from builder.chocolatey_inputs import requests_for
 
@@ -436,7 +432,7 @@ def cmd_build(args):
     if construction:
         if getattr(args, "runtime_image", None) not in (None, construction["target"]["image"]):
             raise ManifestError("--runtime-image cannot replace the local foundation runner")
-        if getattr(args, "requalify_cfw_runtime", False) or getattr(args, "engine", None) not in (None, "podman"):
+        if getattr(args, "engine", None) not in (None, "podman"):
             raise ManifestError("local foundation construction requires rootless Podman and its exact runner")
         if args.dry_run:
             print(json.dumps({"dryRun": True, "foundationConstruction": construction,
@@ -560,7 +556,6 @@ def cmd_build(args):
             workspace=execution_workspace,
             runner_cache_dir=Path(args.runner_cache_dir) if args.runner_cache_dir else None,
             module_cache_dir=Path(args.module_cache_dir) if args.module_cache_dir else None,
-            requalify_cfw_runtime=getattr(args, "requalify_cfw_runtime", False),
             **foundation_options,
         )
 
@@ -1087,7 +1082,7 @@ def build_parser():
     p = sub.add_parser("plan", help="Print deterministic builder phases "
                                     "with OCI image reference")
     p.add_argument("manifest")
-    p.add_argument("--local-foundation", action="store_true", help="Plan local construction for the legacy Wine 11.0 default")
+    p.add_argument("--local-foundation", action="store_true", help="Plan an authorized native .NET Framework construction")
     p.add_argument("--mono-foundation", action="store_true", help="Plan the local Wine Mono Chocolatey foundation")
     p.add_argument("--ordered-history", action="store_true", help="Report ordered OCI construction identities without creating cache entries")
     p.add_argument("--workspace", help="Workspace root for ordered history input verification (default: cwd)")
@@ -1169,7 +1164,7 @@ def build_parser():
     p.add_argument("--engine", default=None,
                    help="Container engine (docker, podman). "
                         "Auto-detect if omitted.")
-    p.add_argument("--build-timeout", "--timeout", dest="build_timeout", type=int, default=7200,
+    p.add_argument("--timeout", dest="build_timeout", type=int, default=7200,
                    help="Max seconds for container build and generated Wine phase timeout (default: 7200)")
     p.add_argument("--runtime-image",
                    help="Explicit container image used to execute the build")
@@ -1179,11 +1174,7 @@ def build_parser():
                    help="Runner cache directory for runtime.runner archives")
     p.add_argument("--module-cache-dir",
                    help="Module payload cache directory for downloads used during builds")
-    p.add_argument("--test-legacy-prepared-prefix", dest="requalify_cfw_runtime", action="store_true",
-                    help="Test the historical prepared prefix against an explicit candidate image")
-    p.add_argument("--requalify-cfw-runtime", dest="requalify_cfw_runtime", action="store_true",
-                    help=argparse.SUPPRESS)
-    p.add_argument("--local-foundation", action="store_true", help="Construct locally instead of selecting the legacy Wine 11.0 profile")
+    p.add_argument("--local-foundation", action="store_true", help="Build or reuse an authorized native .NET Framework foundation")
     p.add_argument("--mono-foundation", action="store_true", help="Build or reuse the local Wine Mono Chocolatey foundation")
     p.add_argument("--verified-chocolatey-inputs", action="store_true",
                    help="Verify every exact nupkg before building and use a read-only local feed")
@@ -1483,7 +1474,6 @@ def build_parser():
     cp.add_argument("--runner-cache-dir", help="Runner cache directory for runtime.runner archives")
     cp.add_argument("--module-cache-dir", help="Module payload cache directory for downloads used during builds")
     cp.add_argument("--resume-from-bundle", help="Prepared checkpoint bundle or output parent to seed into the new attempt")
-    cp.add_argument("--stop-before", choices=["install-apps"], help="Unsupported; retained only to report an explicit error")
     cp.set_defaults(func=cmd_compat_test)
 
     cp = csub.add_parser("corpus", help="Print the default curated compatibility corpus")

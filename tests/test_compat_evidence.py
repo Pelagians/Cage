@@ -80,7 +80,6 @@ def _manifest_data(hashes: dict[str, str]) -> dict[str, object]:
         "compatibility": {
             "arch": "win64",
             "windowsVersion": "win10",
-            "graphics": {"backend": "auto"},
             "dllPolicy": {"mscoree": "disabled"},
         },
         "launch": {

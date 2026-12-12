@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def recipe():
-    return load_manifest(ROOT / 'docs/proposals/capability-parity/examples/myharmony-compat.cage.yaml').to_dict()
+    return load_manifest(ROOT / 'docs/capabilities/examples/myharmony-compat.cage.yaml').to_dict()
 
 
 class CapabilityContractTests(unittest.TestCase):
@@ -40,13 +40,13 @@ class CapabilityContractTests(unittest.TestCase):
         self.assertIn('--filesystem=xdg-documents/Harmony:create', flags)
 
     def test_strict_harmony_is_required_unsupported(self):
-        raw = load_manifest(ROOT / 'docs/proposals/capability-parity/examples/myharmony.cage.yaml')
+        raw = load_manifest(ROOT / 'docs/capabilities/examples/myharmony.cage.yaml')
         p = compile_capabilities(raw, 'flatpak')
         self.assertFalse(p['launchAllowed'])
         with self.assertRaises(CapabilityError): flatpak_permissions(p)
 
     def test_denials_do_not_trigger_broad_fallback(self):
-        r = load_manifest(ROOT / 'docs/proposals/capability-parity/examples/myharmony.cage.yaml').to_dict()
+        r = load_manifest(ROOT / 'docs/capabilities/examples/myharmony.cage.yaml').to_dict()
         r['execution']['fallbacks'] = [{'target':'flatpak','request':'harmony-usb','grant':{'kind':'device-class','class':'all'}}]
         p = compile_capabilities(r, 'flatpak')
         usb = next(x for x in p['requests'] if x['id'] == 'harmony-usb')

@@ -54,7 +54,7 @@ jobs:
             {
               printf '%s\n' "$key"
               git ls-tree -r "$GITHUB_SHA" -- artifact builder cage compat container core foundations runtime pyproject.toml \
-                tests/smoke-local-cfw.sh .github/workflows/local-cfw-qualification.yml
+                tests/smoke-native-framework.sh .github/workflows/framework-qualification.yml
             } | sha256sum | cut -d' ' -f1
           )"
           printf '%s\n' "$work/venv/bin" >> "$GITHUB_PATH"
@@ -73,7 +73,7 @@ jobs:
               .workflow_run.repository_id == .workflow_run.head_repository_id) | .workflow_run.id')"
           for run in $runs; do
             if gh api "repos/Pelagians/Cage/actions/runs/$run" |
-                jq -e '.path == ".github/workflows/local-cfw-qualification.yml" and
+                jq -e '.path == ".github/workflows/framework-qualification.yml" and
                        .head_repository.full_name == "Pelagians/Cage" and .head_branch == "main" and
                        (.event == "schedule" or .event == "workflow_dispatch") and .status == "completed"' >/dev/null &&
                 gh api --paginate "repos/Pelagians/Cage/actions/runs/$run/jobs" --slurp |
@@ -114,7 +114,7 @@ jobs:
             podman unshare find "$lab" -xdev -depth -delete
           }
           trap cleanup EXIT
-          bash tests/smoke-local-cfw.sh "$FAMILY" "$INPUTS" "$APPROVALS/$KEY.json" "$lab/proof"
+          bash tests/smoke-native-framework.sh "$FAMILY" "$INPUTS" "$APPROVALS/$KEY.json" "$lab/proof"
           jq -e --arg key "$KEY" --arg qualification "$QUALIFICATION_KEY" \
             'select(.constructionSha256 == $key and .producer == "PASS" and .consumer == "PASS") |
              .qualificationSha256 = $qualification' "$lab/proof/qualification.json" > "$REPORTS/qualification.json"

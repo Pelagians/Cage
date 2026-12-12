@@ -154,50 +154,29 @@ publication holds remain in force.
 | Vendor caches and wheelhouse | Private, according to input terms | No public mirror clearance; review binary rights per package. |
 | Prepared Mono foundation | Supported for the qualified exact OCI targets | Held: requires complete component grants, notices, corresponding source and explicit owner authorization. |
 | OCI application export | Qualified locally only for its tested exact inputs | Held: inherits the foundation and carrier obligations plus app and installer terms. |
-| Flatpak and AppImage exports | Ordinary desktop proof paths retained; native Mono follow-up unqualified | Held: additionally requires exact desktop runtime/library closure review and applicable app terms. |
+| Flatpak and AppImage exports | Qualified only for the exact tested application and runtime pair | Held: additionally requires exact desktop runtime/library closure review and applicable app terms. |
 | Historical native CFW foundation | Existing authorized use under its exact scope | Held for new redistribution. Neither local validation nor open shim rights authorize native Framework or proprietary ShimGen. |
 
-## CFW migration and retirement
+## Standalone prepared-runtime provenance
 
-`deefbc6b784f4b29912ddc543eb86ba25be8faca` is a historical proposal.
-Its public standalone checkout/build removal is already satisfied by #33;
-do not replay its obsolete Staging-dispatch assumptions. The current
-reference classes are:
+[CFW](https://github.com/noahgiroux/CFW) is read-only at
+`20ca3d27e4ac7f0bb033492acd49ee3127ec0c3c`. Cage builds its own foundations;
+no producer checks out the standalone tree. The final standalone release,
+[`cfw-runtime-v1.0.7`](https://github.com/noahgiroux/CFW/releases/tag/cfw-runtime-v1.0.7),
+retains its detached manifest, evidence, and prefix archive. The
+[original pins](../../core/chocolatey/assets/cfw-runtime-v1.0.7-wine-11.0.json)
+bind its manifest SHA-256 and exact carrier. Archived bundles bind their
+own release and payload identities; an unavailable original is not a
+reason to substitute an image or mirror a restricted archive.
 
-- Release pin `core/chocolatey/assets/cfw-runtime-v1.0.7-wine-11.0.json`,
-  `install.runtimeArtifact`, `runtime/providers.py`, seeding and receipt
-  validation: preserve for historical exact bindings.
-- Chocolatey lifecycle and public-package proof workflows: existing
-  consumers of the released CFW runtime; preserve until their recipe and
-  workload replacements are independently qualified and approved.
-- `foundations/cfw/`, its gated worker and native tests: retain authorized
-  native Framework, CLR servicing, and override capabilities. Mono is not
-  evidence for these paths. Shared cache, verification and owned-container
-  routines are Cage implementation used by both producers.
-- `runtime/release_cfw.py`, legacy candidate scripts and published manifests:
-  historical validation and evidence. Public candidate CI no longer
-  executes the standalone native producer. New Mono constructions are local
-  and do not require remote prepared-prefix discovery.
-
-For each authorized consumer, record the exact old manifest/config,
-foundation and bundle seal, recipe and state layout. Back up documents and
-state separately, and freeze the original install. On a disposable clone,
-use application-native export where necessary, construct the reviewed Mono
-foundation separately, reinstall exact approved packages into new state,
-and verify actual application behavior, restart and document integrity.
-Do not import arbitrary registry hives or native Framework state. Obtain
-consumer opt-in before any deployment cutover. Rollback selects the original
-bundle **and its exact runtime**, and restores the old untouched state or
-verified backup, then verifies identity and runs the original functional check.
-The existing open-shim rollback rehearsal is evidence for the procedure,
-not for importing native Framework state or migrating a live consumer.
-
-Retirement needs independently qualified replacements for supported
-consumers; explicit disposition of native-only functions, including
-standalone interactive tooling and overrides; verified backups and rollback;
-preserved historical bindings and release metadata; rights-holder consent
-where applicable; and repository owner approval. No archive, release
-withdrawal, publication, or migration is authorized by this document.
+The standalone installer, upstream bootstrap scripts, registry dumps,
+embedded DLLs, and mixed Wine workarounds were not imported. PietJankbal's
+[reviewed source](https://github.com/PietJankbal/Chocolatey-for-wine/tree/9e722a12b5181519fb24df96c5a00fce72db20a4)
+has no repository-wide grant; file-level notices apply to their own material.
+The earlier standalone [publication hold](https://github.com/noahgiroux/CFW/pull/14)
+and [Cage migration](https://github.com/Pelagians/Cage/pull/33) preserve the
+rights and source decisions. Standalone interactive installation and repair
+are outside Cage's scope. Public metadata cannot identify private consumers.
 
 The [Cage beta source review](cage-gpl-migration.md) records the
 `GPL-3.0-only` license, applicable third-party notices, and the separate

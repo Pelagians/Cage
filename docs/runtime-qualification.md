@@ -118,7 +118,7 @@ The earlier Wine Development job ran the separately pinned CFW producer
 against the exact OCI manifest. It verified the prepared foundation, recorded
 PowerShell, both Synchro architectures and Chocolatey separately, and ran the
 public 7-Zip workload. Plain carrier promotion is independent of this
-historical result. See [standalone CFW archival assessment](cfw-archival-readiness.md)
+historical result. See [standalone runtime provenance](licensing/foundation-distribution-readiness.md#standalone-prepared-runtime-provenance)
 for remaining consumers.
 
 ## Reports and publication

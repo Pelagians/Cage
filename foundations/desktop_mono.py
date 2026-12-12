@@ -11,8 +11,8 @@ from importlib.resources import files
 from artifact.desktop import desktop_target, normalize_seed
 from builder.flatpak import ensure_target, initialize_flatpak, run_flatpak
 from core.media import extract_archive
-from foundations.cfw.identity import digest, definitions
-from foundations.cfw.producer import acquire
+from foundations.identity import digest, definitions
+from foundations.producer import acquire
 from foundations.mono import producer
 from runtime.desktop_launch import DesktopError, digest_json, verify_inventory
 
@@ -99,6 +99,11 @@ HISTORICAL_CONSTRUCTIONS = frozenset({
     "bc1236cc81afe2e0175b3a3bcbcd04a39c50a3310c997046cfdef22ccad5bd63",
     "1e51f58dc33bb0677c80058c4f5b540bc08c2e649f15758fe6e1e4c18d25b477",
     "e4380596060f01660af247831171cf6b89d61d70b45bf2078cb6391029d4091f",
+    # Pre-simplification beta receipts: X11 Flatpak/AppImage, then Wayland.
+    "044cc868aa07d47e33415f2673c9c854b85eeecde7bbbbf686dd6e02f52d0280",
+    "b8ccc68b84123e6928b2abf632e423c44ba724ff4c8fd2e8a27d4245183ce246",
+    "5e76dc9010cb9206e7d8ff3624b2b59b803c1aae7bf64c76612dd2e597fb9a27",
+    "4b1e5356f9354c3df8f98766d1fc8e65bad3204057ae9febd81aea53414fa98a",
 })
 
 

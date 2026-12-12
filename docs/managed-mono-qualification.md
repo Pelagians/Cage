@@ -132,7 +132,7 @@ workloads:
 For the beta cutover, keep the historical and replacement foundations in
 separate app IDs or state roots. Preserve the exact historical exports as
 verification and refusal controls; see the
-[known limitations](cfw-archival-readiness.md#migration-and-rollback).
+[historical verification scope](licensing/foundation-distribution-readiness.md#standalone-prepared-runtime-provenance).
 Exercise rollback between two versions of the source-XDT replacement.
 `nativeFoundationUpdateFrom` binds a reviewed same-construction version
 pair; it does not authorize an in-place historical-to-source-XDT prefix

@@ -7,7 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_STORED, ZipFile
 
-from foundations.cfw.identity import digest
+from foundations.identity import digest
 from foundations.mono.producer import record
 
 

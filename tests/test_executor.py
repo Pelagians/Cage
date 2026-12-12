@@ -23,7 +23,7 @@ VALID = {
     "modules": [
         {"type": "winetricks", "verbs": ["corefonts"]},
         {
-            "type": "portable",
+            "type": "extract",
             "source": "file://app.zip",
             "target": "C:/Program Files/App",
         },

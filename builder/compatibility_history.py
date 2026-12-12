@@ -8,7 +8,7 @@ from pathlib import Path
 from builder.pipeline import build_plan
 from core.manifest import ManifestError
 from core.sources import sha256_file, verify_manifest_sources
-from foundations.cfw.identity import canonical
+from foundations.identity import canonical
 
 
 def _digest(record):

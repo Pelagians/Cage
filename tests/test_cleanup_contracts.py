@@ -54,11 +54,5 @@ class CleanupContractTests(unittest.TestCase):
             result = subprocess.run(["bash", "-c", "set -e\n" + "\n".join(timed.to_shell_lines())])
             self.assertEqual(result.returncode, 124)
 
-    def test_stop_before_rejected_before_executor_side_effects(self):
-        with self.assertRaisesRegex(ValueError, "unsupported"):
-            execute_inside_container(Manifest.from_dict(BASE), Path("/does-not-exist"),
-                                     stop_before="install-apps")
-
-
 if __name__ == "__main__":
     unittest.main()

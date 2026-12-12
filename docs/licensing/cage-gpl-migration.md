@@ -51,7 +51,7 @@ prefixes, or upstream CFW source without documented permission. For
 clean-room replacements, link the independently reviewed specification and
 record how implementation authors were separated from restricted source.
 
-See [the consolidation ledger](../cfw-consolidation.md) for current decisions.
+See [the consolidation ledger](foundation-distribution-readiness.md) for current decisions.
 
 ## Approved source-package scope
 

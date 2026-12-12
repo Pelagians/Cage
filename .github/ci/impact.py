@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 INTEGRATION = (
-    "oci", "flatpak", "appimage", "arm", "chocolatey", "capability",
+    "oci", "flatpak", "appimage", "arm", "capability",
     "onboarding", "updates", "migration", "installed", "arm-wayland",
 )
 LANES = ("fast", *INTEGRATION, "fex-source")
@@ -26,8 +26,8 @@ DEPENDENCIES = (
       "scripts/test-eagle-carrier.py", "tests/probes/eagle_provider_events.c",
       "scripts/test-ordered-dependencies.py", "tests/probes/dependency_order.c",
       "tests/probes/dependency_service.c", "tests/probes/dependency_service.wxs"), ("fast", "capability")),
-    (("docs/proposals/capability-parity/recipe-extension.schema.json",
-      "docs/proposals/capability-parity/examples/"), ("capability", "installed")),
+    (("docs/capabilities/recipe-extension.schema.json",
+      "docs/capabilities/examples/"), ("capability", "installed")),
     (("tests/test_mono_chocolatey_foundation.py", "tests/test_mono_qualification_receipts.py",
       "tests/qualify-mono-lifecycle.sh", "tests/probes/cage-mono-probe.cs",
       "scripts/audit-promoted-mono.py", "scripts/check-mono-worker.sh",
@@ -42,10 +42,9 @@ DEPENDENCIES = (
     (("scripts/build-source-xdt.py", "scripts/probe-chocolatey-source-xdt.py",
       "scripts/rebuild-source-xdt-chain.py", "scripts/source-xdt-chain-lock.json",
       "scripts/inspect-source-xdt-closure.cs", "scripts/qualify-source-xdt-native.sh"), ("fast",)),
-    (("foundations/cfw/", "core/chocolatey/", "core/modules/chocolatey.py",
-      "builder/chocolatey_inputs.py", "tests/fixtures/chocolatey-feed/",
-      "tests/fixtures/cage-cfw-7zip.cage.json", "tests/test_chocolatey_verified_inputs.py",
-      "tests/test_chocolatey_smoke.py"), ("chocolatey",)),
+    (("foundations/", "core/chocolatey/", "core/modules/chocolatey.py",
+      "builder/chocolatey_inputs.py", ".github/workflows/framework-qualification.yml"),
+     ("fast", "oci", "flatpak", "appimage")),
     (("artifact/appimage.py", "runtime/appimage.py", "runtime/appimage_tools.py",
       "runtime/appimage-tools.json", "scripts/appimage_consumer.py"), ("appimage", *STATE)),
     (("builder/flatpak.py", "artifact/flatpak.py", "scripts/prepare-flatpak-poc.py",
@@ -67,7 +66,7 @@ DEPENDENCIES = (
       "container/common/", "container/selkies/", "container/manager.py", "container/build.sh",
       "container/docker-compose.yml", "tests/smoke-shell-runtime.sh"), INTEGRATION),
     (("artifact/oci.py", "runtime/container_init.py", "runtime/container_state.py"),
-     ("oci", "chocolatey", *STATE)),
+     ("oci", *STATE)),
     (("artifact/storage.py", "artifact/releases.py", "scripts/prepare-runtime-migration-poc.py"),
      ("oci", *DESKTOP, "installed")),
     (("recipes/myharmony.cage.yaml", "scripts/prepare-myharmony.py",
@@ -80,7 +79,6 @@ DEPENDENCIES = (
     ((".github/workflows/desktop-exports.yml",), ("flatpak",)),
     ((".github/workflows/export-updates.yml",), ("updates",)),
     ((".github/workflows/runtime-migrations.yml",), ("migration",)),
-    ((".github/workflows/chocolatey-smoke.yml", ".github/workflows/chocolatey-public-package-proof.yml"), ("chocolatey",)),
     (("core/manifest/", "artifact/graph.py", "artifact/managed_launch.py", "builder/pipeline.py",
       "builder/executor.py", "runtime/launcher.py", "pyproject.toml", "uv.lock",
       "tests/fixtures/"), INTEGRATION),

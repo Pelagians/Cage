@@ -179,7 +179,7 @@ def resolve_runtime(spec: RuntimeSpec) -> RuntimeBinding:
     )
 
 
-def required_cfw_runtime_artifact(manifest) -> dict[str, Any] | None:
+def required_foundation_artifact(manifest) -> dict[str, Any] | None:
     """Return one fully resolved, coherent CFW trust-root artifact."""
     artifacts: list[dict[str, Any]] = []
     identities: set[tuple[object, ...]] = set()
@@ -201,16 +201,16 @@ def required_cfw_runtime_artifact(manifest) -> dict[str, Any] | None:
     return artifacts[0] if artifacts else None
 
 
-def required_cfw_runtime_image(manifest) -> str | None:
+def required_foundation_image(manifest) -> str | None:
     """Return the producer image from one coherent CFW trust-root artifact."""
-    artifact = required_cfw_runtime_artifact(manifest)
+    artifact = required_foundation_artifact(manifest)
     return artifact["wineImage"] if artifact is not None else None
 
 
 def resolve_manifest_runtime(manifest) -> RuntimeBinding:
     """Resolve a manifest runtime, honoring a CFW producer-image lock."""
     binding = resolve_runtime(manifest.runtime)
-    artifact = required_cfw_runtime_artifact(manifest)
+    artifact = required_foundation_artifact(manifest)
     if artifact is None:
         return binding
     if binding.architecture == "aarch64":

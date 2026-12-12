@@ -80,7 +80,7 @@ Existing container graphs keep `cage.execution-graph/v0`. Desktop graphs use `ca
 ## Validation
 
 The first completed proof and exact package/runtime identities are recorded in
-[the qualification snapshot](desktop-flatpak-qualification.md).
+[the qualification snapshot](desktop-qualification.md#flatpak-x11-proof--2026-10-20).
 
 `tests/test_desktop_export.py` covers content tampering, unsafe metadata/paths, runtime mismatch, existing-workflow rejection, source pinning, concurrent initialization, interrupted copying/promotion, persistent settings and generation mismatch. Existing Cage and CFW tests retain their own scope.
 

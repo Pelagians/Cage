@@ -21,7 +21,7 @@ VALID = {
     "runtime": {"provider": "wine", "version": "9.0"},
     "modules": [
         {"type": "winetricks", "verbs": ["corefonts"]},
-        {"type": "portable", "source": "file://app.zip", "target": "C:/Program Files/App"},
+        {"type": "extract", "source": "file://app.zip", "target": "C:/Program Files/App"},
     ],
     "launch": {
         "entrypoint": "C:/Program Files/App/App.exe",
@@ -230,7 +230,7 @@ class BundleInspectionTests(unittest.TestCase):
             "runtime": {"provider": "wine", "version": "11.0"},
             "modules": [{"type": "chocolatey", "install": {"packages": []}}],
         }
-        with patch("core.modules.chocolatey.DEFAULT_CFW_RUNTIME_ARTIFACT", artifact), \
+        with patch("core.modules.chocolatey.HISTORICAL_FOUNDATION_PROFILE", artifact), \
              tempfile.TemporaryDirectory() as tmp:
             bundle = create_bundle(Manifest.from_dict(data), Path(tmp), dry_run=True)
             serialized = json.loads((bundle / "manifest.cage.json").read_text(encoding="utf-8"))
@@ -258,7 +258,7 @@ class BundleInspectionTests(unittest.TestCase):
             "runtime": {"provider": "wine", "version": "11.0"},
             "modules": [{"type": "chocolatey", "install": {"packages": []}}],
         }
-        with patch("core.modules.chocolatey.DEFAULT_CFW_RUNTIME_ARTIFACT", None):
+        with patch("core.modules.chocolatey.HISTORICAL_FOUNDATION_PROFILE", None):
             for dry_run, expected_valid in ((True, True), (False, False)):
                 with self.subTest(dry_run=dry_run), tempfile.TemporaryDirectory() as tmp:
                     bundle = create_bundle(Manifest.from_dict(data), Path(tmp), dry_run=dry_run)

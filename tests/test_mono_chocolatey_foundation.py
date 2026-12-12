@@ -12,10 +12,10 @@ from core.chocolatey.assets.runtime_artifact import MONO_CHOCOLATEY_FILES, extra
 from core.manifest import Manifest, ManifestError, load_manifest
 from core.modules.base import ModuleError
 from core.modules.chocolatey import ChocolateyModule, _identity_check
-from foundations.cfw.service import bind, select
-from foundations.cfw.producer import acquire
+from foundations.service import bind, select
+from foundations.producer import acquire
 from foundations.mono.producer import plan, record, require_shimgen_authorization, verify_open_shim
-from foundations.cfw.identity import definitions
+from foundations.identity import definitions
 from foundations.runner_contracts import promoted_definitions
 from tests.test_capability_contract import recipe as native_recipe
 
@@ -52,15 +52,18 @@ def test_stable_mono_default_preserves_explicit_runner_choices(tmp_path: Path):
     manifest = load_manifest(path)
     stable = next(row for row in promoted_definitions() if row["target"]["family"] == "wine")
     assert select(manifest) == plan(stable)
-    assert select(manifest, runtime_image=target["image"]) is None
-    assert select(manifest, default_mono=False) is None
+    with pytest.raises(ManifestError, match="Chocolatey requires"):
+        select(manifest, runtime_image=target["image"])
+    with pytest.raises(ManifestError, match="Chocolatey requires"):
+        select(manifest, default_mono=False)
     assert select(manifest, mono=True)["target"] == target
     assert select(manifest, mono=True)["constructionSha256"] != select(manifest, force=True)["constructionSha256"]
     with pytest.raises(ManifestError):
         select(manifest, mono=True, force=True)
     recipe["runtime"]["image"] = target["image"].split("@")[0] + "@sha256:" + "a" * 64
     path.write_text(json.dumps(recipe))
-    assert select(load_manifest(path)) is None
+    with pytest.raises(ManifestError, match="Chocolatey requires"):
+        select(load_manifest(path))
     with pytest.raises(ManifestError):
         select(load_manifest(path), mono=True)
 
@@ -110,7 +113,7 @@ def test_declared_mono_selects_exact_stable_without_legacy_prefix():
 
 def test_shimgen_is_blocked_before_cache_or_podman_without_approval(tmp_path, monkeypatch):
     construction = plan(definitions()[0], legacy=True)
-    monkeypatch.setattr("foundations.cfw.cache.ensure", lambda *_args, **_kwargs: pytest.fail("cache or Podman reached"))
+    monkeypatch.setattr("foundations.cache.ensure", lambda *_args, **_kwargs: pytest.fail("cache or Podman reached"))
     with pytest.raises(ManifestError, match="written authorization"):
         bind(None, construction, root=tmp_path / "cache", authorization=None, inputs=None, offline=True, timeout=1)
     assert not (tmp_path / "cache").exists()
@@ -152,7 +155,7 @@ def test_offline_acquisition_reuses_verified_vendor_blob(tmp_path, monkeypatch):
     (directory / checksum).write_bytes(payload)
     stage = tmp_path / "stage"
     stage.mkdir()
-    monkeypatch.setattr("foundations.cfw.producer.subprocess.run", lambda *_a, **_kw: pytest.fail("offline network"))
+    monkeypatch.setattr("foundations.producer.subprocess.run", lambda *_a, **_kw: pytest.fail("offline network"))
     result = acquire(stage, {"dependencies": {"input": {"filename": "vendor.zip", "sha256": checksum}}},
                      None, offline=True)
     assert result["downloadedBytes"] == 0

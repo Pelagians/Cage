@@ -21,6 +21,10 @@ class ExtractModule(ModuleBase):
     members: list[dict[str, str]] | None = None
     pe_architecture: str | None = None
 
+    @property
+    def linux_target(self) -> bool:
+        return bool(self.target and self.target.startswith("/"))
+
     def archive_format(self) -> str:
         lower = (self.source or "").lower()
         if lower.endswith(".zip"): return "zip"

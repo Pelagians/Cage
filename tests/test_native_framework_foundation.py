@@ -11,16 +11,17 @@ import pytest
 from artifact.storage import StorageError, build_lock
 from core.chocolatey.assets.runtime_artifact import extract_prepared_prefix, validate_manifest
 from core.manifest import Manifest
-from foundations.cfw import cache, identity, producer
-from foundations.cfw.service import select
+from foundations import cache, identity, producer
+from foundations.framework import identity as framework_identity, producer as framework_producer
+from foundations.service import select
 
 
 def test_foundation_provenance_inventory_has_no_unreviewed_files():
-    inventory = identity.record("provenance.json")["classification"]
-    files = {path.name for path in identity.ASSETS.iterdir() if path.name != "__pycache__"}
+    inventory = framework_identity.record("provenance.json")["classification"]
+    files = {path.name for path in framework_identity.ASSETS.iterdir() if path.name != "__pycache__"}
     assert files == set(inventory)
-    assert all(path.suffix in {".json", ".py", ".cs"} for path in identity.ASSETS.iterdir() if path.is_file())
-    for path in identity.ASSETS.iterdir():
+    assert all(path.suffix in {".json", ".py", ".cs"} for path in framework_identity.ASSETS.iterdir() if path.is_file())
+    for path in framework_identity.ASSETS.iterdir():
         if path.is_file():
             text = path.read_text()
             assert "Chocolatey-for-wine.7z" not in text
@@ -43,9 +44,9 @@ def recipe(target, *, image=None):
 def test_exact_definitions_are_plannable_offline(definition):
     target = definition["target"]
     parsed = recipe(target)
-    if target["family"] == "wine":
-        assert select(parsed) is None  # Preserve the released legacy default.
-    assert select(parsed, force=True) == identity.plan(definition)
+    with pytest.raises(ValueError, match="Chocolatey requires"):
+        select(parsed)
+    assert select(parsed, force=True) == framework_identity.plan(definition)
     with pytest.raises(ValueError, match="No local foundation construction"):
         select(recipe(target, image=target["image"][:-1] + "0" if not target["image"].endswith("0") else target["image"][:-1] + "1"),
                force=True)
@@ -56,7 +57,7 @@ def synthetic_plan():
     files = {"programs": {"wine": {"path": "/opt/wine/bin/wine", "sha256": "a" * 64}},
              "loaderModules": {"test": "b" * 64}}
     definition["runnerFilesSha256"] = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return identity.plan(definition), {
+    return framework_identity.plan(definition), {
         **files, "wineVersion": "wine-11.0", "wineserverVersion": "Wine 11.0",
         "loaderMode": "split-unix", "platform": "linux/amd64",
     }
@@ -199,13 +200,13 @@ def test_incomplete_published_entry_is_retained_and_not_rebuilt(tmp_path):
 
 def test_missing_or_mismatched_authorization_fails_before_acquisition(tmp_path, monkeypatch):
     monkeypatch.setattr(producer, "ensure_runner_image", lambda *_args, **_kwargs: pytest.fail("accessed container engine"))
-    plan = identity.plan(identity.definitions()[0])
+    plan = framework_identity.plan(identity.definitions()[0])
     path = tmp_path / "wrong-authorization.json"
     path.write_text(json.dumps({"schemaVersion": "cage.cfw-local-authorization/v1", "constructionSha256": "0" * 64,
                                 "operation": "install-and-run-on-linux-wine", "reviewReference": "test only"}))
     for authorization in (None, path):
         with pytest.raises(ValueError, match="authorization"):
-            producer.build(tmp_path, plan, authorization=authorization, inputs=None, offline=True, timeout=1)
+            framework_producer.build(tmp_path, plan, authorization=authorization, inputs=None, offline=True, timeout=1)
 
 
 def test_interrupted_producer_removal_requires_its_owned_container_label(tmp_path, monkeypatch):

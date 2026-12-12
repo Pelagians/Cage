@@ -20,7 +20,6 @@ from .check import CheckModule
 from .dll import DllModule
 from .iso import IsoModule
 from .winetricks import WinetricksModule
-from .portable import PortableModule
 from .files import FilesModule
 from .script import ScriptModule
 
@@ -53,7 +52,6 @@ __all__ = [
     "DllModule",
     "IsoModule",
     "WinetricksModule",
-    "PortableModule",
     "FilesModule",
     "ScriptModule",
 ]

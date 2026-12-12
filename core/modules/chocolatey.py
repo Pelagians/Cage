@@ -16,10 +16,10 @@ from .base import ModuleBase, ModuleError
 from ..build_step import BuildStep
 
 _PACKAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+\-]*$")
-_DEFAULT_CFW_RUNTIME_ASSET = "cfw-runtime-v1.0.7-wine-11.0.json"
-DEFAULT_CFW_RUNTIME_ARTIFACT: dict[str, Any] = json.loads(load_asset(_DEFAULT_CFW_RUNTIME_ASSET))
-DEFAULT_CFW_RUNTIME_PROFILE_ID = DEFAULT_CFW_RUNTIME_ARTIFACT["id"]
-CFW_RUNTIME_PROVIDER = "cfw-chocolatey-runtime"
+_HISTORICAL_PROFILE_ASSET = "cfw-runtime-v1.0.7-wine-11.0.json"
+HISTORICAL_FOUNDATION_PROFILE: dict[str, Any] = json.loads(load_asset(_HISTORICAL_PROFILE_ASSET))
+HISTORICAL_FOUNDATION_ID = HISTORICAL_FOUNDATION_PROFILE["id"]
+FOUNDATION_PROVIDER = "cfw-chocolatey-runtime"
 DEFAULT_CHOCOLATEY_PACKAGE_SOURCE = "https://community.chocolatey.org/api/v2/"
 
 _READINESS_STEPS = (
@@ -35,7 +35,7 @@ def _record_command(runtime: dict[str, Any] | None, asset_hashes: dict[str, str]
         "runtime": runtime,
         "runtimeAvailable": runtime is not None,
         "assets": asset_hashes,
-        "prefixFoundation": CFW_RUNTIME_PROVIDER,
+        "prefixFoundation": FOUNDATION_PROVIDER,
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return (
@@ -112,7 +112,7 @@ class ChocolateyModule(ModuleBase):
         return requests
 
     def _runtime_artifact(self) -> dict[str, Any] | None:
-        runtime = (self.install or {}).get("runtimeArtifact", DEFAULT_CFW_RUNTIME_ARTIFACT)
+        runtime = (self.install or {}).get("runtimeArtifact", HISTORICAL_FOUNDATION_PROFILE)
         if runtime is None:
             return None
         try:
@@ -139,7 +139,7 @@ class ChocolateyModule(ModuleBase):
             "windows-environment.py",
             "fetch-verified.sh",
             "failure-diagnostics.sh",
-            "seed-cfw-runtime.sh",
+            "seed-foundation.sh",
             "runtime_artifact.py",
             "verify-chocolatey.sh",
             "feature-policy.sh",
@@ -149,10 +149,10 @@ class ChocolateyModule(ModuleBase):
             "cage-chocolatey-smoke.0.1.0.nupkg",
         )
         asset_hashes = {name: asset_sha256(name) for name in asset_names}
-        runtime_id = runtime["id"] if runtime else DEFAULT_CFW_RUNTIME_PROFILE_ID
+        runtime_id = runtime["id"] if runtime else HISTORICAL_FOUNDATION_ID
         common_metadata: dict[str, Any] = {
             "runtimeId": runtime_id,
-            "runtimeProvider": CFW_RUNTIME_PROVIDER,
+            "runtimeProvider": FOUNDATION_PROVIDER,
             "runtimeAvailable": runtime is not None,
         }
         steps: list[BuildStep] = [BuildStep(
@@ -190,14 +190,14 @@ class ChocolateyModule(ModuleBase):
             })
             fetch_helper = load_asset("fetch-verified.sh").rstrip()
             steps.append(BuildStep(
-                commands=[fetch_helper + "\n\n" + render_asset("seed-cfw-runtime.sh", values)],
+                commands=[fetch_helper + "\n\n" + render_asset("seed-foundation.sh", values)],
                 description="Seed CFW prepared prefix",
                 kind="prefix-seed",
                 timeout=1800,
                 metadata={
                     **common_metadata,
-                    "scriptAsset": "core/chocolatey/assets/seed-cfw-runtime.sh",
-                    "scriptSha256": asset_hashes["seed-cfw-runtime.sh"],
+                    "scriptAsset": "core/chocolatey/assets/seed-foundation.sh",
+                    "scriptSha256": asset_hashes["seed-foundation.sh"],
                     "runtimeEvidence": "metadata/cfw-runtime.json",
                     "runtimeManifest": "metadata/cfw-runtime-manifest.json",
                 },
@@ -247,8 +247,8 @@ class ChocolateyModule(ModuleBase):
             kind="wine-run",
             timeout=1800,
             metadata={
-                "runtimeId": runtime["id"] if runtime else DEFAULT_CFW_RUNTIME_PROFILE_ID,
-                "runtimeProvider": CFW_RUNTIME_PROVIDER,
+                "runtimeId": runtime["id"] if runtime else HISTORICAL_FOUNDATION_ID,
+                "runtimeProvider": FOUNDATION_PROVIDER,
                 "runtimeAvailable": runtime is not None,
                 "scriptAsset": "core/chocolatey/assets/install-package.sh",
                 "scriptSha256": asset_sha256("install-package.sh"),
@@ -290,7 +290,7 @@ def _identity_check(runtime: dict[str, Any] | None) -> str:
 
 __all__ = [
     "ChocolateyModule",
-    "DEFAULT_CFW_RUNTIME_PROFILE_ID",
-    "DEFAULT_CFW_RUNTIME_ARTIFACT",
-    "CFW_RUNTIME_PROVIDER",
+    "HISTORICAL_FOUNDATION_ID",
+    "HISTORICAL_FOUNDATION_PROFILE",
+    "FOUNDATION_PROVIDER",
 ]

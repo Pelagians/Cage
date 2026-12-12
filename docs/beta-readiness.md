@@ -13,12 +13,13 @@ Verification, original carrier digests, and explicit historical controls
 remain available under their existing terms. Unsupported execution fails
 explicitly without choosing a new carrier.
 
-Managed native source-XDT package construction and local generation rollback
-were demonstrated before this freeze. Signed source-XDT delivery for Flatpak
-and AppImage remains outside the qualified support claim until those exact
-package pairs complete signed install, update, recovery, and rollback. Signed
-V2 fixture qualification below is separate. Repairing broken historical
-workloads and recovering unavailable historical carriers are not release gates.
+Managed native source-XDT builds and local generation rollback passed before
+the simplification. The Wayland AppImage pair on `814f2b5` also passed signed
+install, update, interruption after generation commit, recovery, and exact
+rollback using FUSE. Those records apply to their original packages. The
+final revision requires fresh managed Wayland and signed transaction evidence
+for both Flatpak and AppImage. Signed V2 fixture qualification below is
+separate.
 
 The freeze changes files in the foundation source lock. New construction keys
 require fresh producer and consumer evidence on the final revision; the

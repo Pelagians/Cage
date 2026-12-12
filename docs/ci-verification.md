@@ -9,9 +9,9 @@ the runtime-maintenance workflows have their own lifecycle.
 | Tier | Entry point | Coverage |
 | --- | --- | --- |
 | Source verification | Relevant PR or push to `main`; `Tests` dispatch | Python 3.11–3.13 complete regression, installed-wheel smoke and package data, workflow and shell syntax. The native component job checks the actual namespace boundary on Ubuntu 24.04. |
-| Change-driven integration | `Cage verification` on PRs; individual dispatches | Local OCI carriers, Flatpak, AppImage, ARM Wine/FEX, Chocolatey lifecycle and public packages, capability and compositor probes, onboarding, update, signed installed lifecycle and migration/rollback. |
+| Change-driven integration | `Cage verification` on PRs; individual dispatches | Local OCI carriers, Flatpak, AppImage, ARM Wine/FEX, capability and compositor probes, onboarding, update, signed installed lifecycle and migration/rollback. |
 | Comprehensive public qualification | `Cage verification` with `full: true` (the default), or its weekly schedule | Every public lane, the full six-row universal Wine catalog, separate architecture lanes and the FEX source reproduction. |
-| Runtime maintenance | `containers.yml`, `local-cfw-qualification.yml`, `mono-foundations.yml` | Exact upstream discovery, plain candidate proofs and eligible publication; independent gated Framework and Mono workers, receipt verification, recovery and unchanged-input handling. |
+| Runtime maintenance | `containers.yml`, `framework-qualification.yml`, `mono-foundations.yml` | Exact upstream discovery, plain candidate proofs and eligible publication; independent gated Framework and Mono workers, receipt verification, recovery and unchanged-input handling. |
 
 The wheel and sdist include application build/runtime consumers, metadata and
 notices. Runtime candidate discovery/production and CI proof scripts require
@@ -45,8 +45,8 @@ revisions. If the planner itself crashes, its workflow fails.
 | Example change | Selected in PR CI |
 | --- | --- |
 | Documentation | Planner only |
-| Chocolatey shim, verified package acquisition or CFW compatibility input | Source/native components and Chocolatey lifecycle and public package proofs |
-| Mono producer | Source/native components; private Mono proof is separate |
+| Chocolatey shim, verified package acquisition or CFW compatibility input | Source/native components and relevant OCI and desktop lanes; protected `mono-foundations.yml` exercises the live source-XDT lifecycle |
+| Mono producer | Source/native components and affected OCI and desktop lanes; protected source-XDT proof is separate |
 | AppImage adapter | Source, AppImage, capabilities, onboarding, updates, migration and installed lifecycle |
 | Flatpak producer | Source, Flatpak and downstream AppImage/ARM, capability, state and installed lanes |
 | ARM runtime adapter | Source, ARM, AppImage, onboarding, updates and migration; pinned FEX source inputs also rebuild the guard |
@@ -80,7 +80,6 @@ charges. Runner labels were `ubuntu-latest`, `ubuntu-24.04`, and
 | OCI catalog and runtime maintenance | PR + main push + schedule + dispatch | Local read-only catalog proof via planner/dispatch; original maintenance and eligible publication run independently |
 | Capability parity and signed installed lifecycle | PR + branch push + dispatch | Native component check for source changes; functional and installed jobs separately planned; direct dispatch retained |
 | Flatpak, AppImage, ARM Wine/FEX | PR + branch push + dispatch | Change-driven or full plan; direct dispatch retained |
-| Chocolatey lifecycle and public packages | PR + main push + dispatch | Change-driven or full plan; direct dispatch retained |
 | Onboarding, export updates and runtime migration | PR + branch push + dispatch | Change-driven or full plan; historical stress/capture inputs remain direct dispatches |
 | MyHarmony application workload | Branch push + dispatch | Local proof script only; no hosted workload |
 | Private native CFW and Mono | Restricted maintenance schedules/dispatch and existing Mono main trigger | Existing independent gates |

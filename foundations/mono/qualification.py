@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 
-from foundations.cfw.identity import definitions
+from foundations.identity import definitions
 from foundations.mono.producer import plan
 
 

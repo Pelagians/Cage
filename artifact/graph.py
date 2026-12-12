@@ -15,7 +15,7 @@ from typing import Any
 from builder.pipeline import build_plan
 from core.manifest import Manifest, resolve_module_capabilities
 from runtime.providers import (
-    RuntimeBinding, required_cfw_runtime_artifact, resolve_manifest_runtime,
+    RuntimeBinding, required_foundation_artifact, resolve_manifest_runtime,
 )
 
 SCHEMA_VERSION = "cage.execution-graph/v0"
@@ -41,7 +41,7 @@ def build_execution_graph(manifest: Manifest, *, phase_plan=None) -> dict[str, A
     builder_runtime_payload = _runtime_payload(runtime)
     runner_runtime_payload = dict(builder_runtime_payload)
     runner_runtime_payload["network"] = manifest.runtime.network
-    cfw_runtime = required_cfw_runtime_artifact(manifest)
+    cfw_runtime = required_foundation_artifact(manifest)
     runner_runtime_payload["sessionContract"] = (
         str(cfw_runtime.get("sessionContract") or "unqualified-producer-runtime")
         if cfw_runtime is not None

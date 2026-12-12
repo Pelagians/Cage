@@ -19,7 +19,7 @@ The current bundle directory remains a lower-level internal/debug/staging artifa
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | string | Prefer `cage.app/v0`; legacy JSON may use `cage.dev/v0` |
+| `schemaVersion` | string | `cage.app/v0` |
 | `name` | string | Application artifact name |
 | `version` | string | Application artifact version |
 | `runtime` | object | Build-time runtime provider request |
@@ -72,11 +72,7 @@ the selected construction or historical binding and proves a package
 lifecycle. `packageSource` selects an HTTPS feed; the old ambiguous `source`
 and `bootstrap` fields are rejected.
 
-Root-level `dependencies`, `install`, `filesystem`, and `registry` are not recipe fields. Use ordered module types `install`, `iso`, `extract`, `registry`, `dll`, `check`, `winetricks`, `portable`, `files`, `script`, or `chocolatey` as appropriate. `script` is the explicit shell escape hatch and requires declared Linux outputs. The `files` module supports `copy` (replace the target) and `merge` (copy directory contents into the target); file mappings can declare SHA-256 hashes. See [ordered module schemas](ordered-modules.md).
-
-`config` remains supported for legacy/provider-level configuration. New
-recipes should prefer `compatibility` for architecture, Windows version,
-DLL policy, and compatibility environment.
+Root-level `dependencies`, `install`, `filesystem`, and `registry` are not recipe fields. Use ordered module types `install`, `iso`, `extract`, `registry`, `dll`, `check`, `winetricks`, `files`, `script`, or `chocolatey` as appropriate. `script` is the explicit shell escape hatch and requires declared Linux outputs. The `files` module supports `copy` (replace the target) and `merge` (copy directory contents into the target); file mappings can declare SHA-256 hashes. See [ordered module schemas](ordered-modules.md).
 
 `launch.entrypoint` is required and remains the default app entrypoint. `launch.args`, `launch.env`, and `launch.workingDirectory` are optional. For a CFW prepared runtime, `launch.env` cannot override producer-owned environment keys; the complete launch contract is bound across manifest, graph, and bundle verification.
 
@@ -135,8 +131,6 @@ cage run vendor-suite --entrypoint writer ./document.docx
 compatibility:
   arch: win64
   windowsVersion: win10
-  graphics:
-    backend: auto
   dllPolicy:
     d3d11: native,builtin
     d3dcompiler_47: native
@@ -147,15 +141,13 @@ compatibility:
 ```
 
 `arch` accepts `win32` or `win64` subject to target support. `windowsVersion`
-accepts common Wine targets such as `win7`, `win10`, and `win11`. New recipes
-may omit `graphics` or use `backend: auto`; Cage does not install a renderer
-or select a fallback. `dllPolicy` values normalize to `disabled`, `native`,
+accepts common Wine targets such as `win7`, `win10`, and `win11`.
+`dllPolicy` accepts `disabled`, `native`,
 `builtin`, `native,builtin`, or `builtin,native`. Do not combine a typed
 policy with a raw `WINEDLLOVERRIDES` in compatibility or launch environment.
 
 During build, Cage applies `WINEARCH` before prefix creation and `winecfg -v <windowsVersion>` before ordered modules. It clears inherited `WINEDLLOVERRIDES` so ordered DLL registry operations determine build-time loader behavior. The global `dllPolicy` and compatibility environment apply at launch from the embedded graph, including OCI app-image launch. Move policies needed during installation into ordered `dll` modules; legacy global DLL policy remains launch-only.
 
-Legacy `config.wine.arch`, `config.wine.windowsVersion`, `config.wine.dllOverrides`, `config.graphics`, and `config.env` normalize into the same policy, but explicit `compatibility` fields override legacy config.
 
 
 ## Downloadable runner cache
@@ -180,7 +172,6 @@ If a bundle graph contains `runnerRuntime.runner`, `cage run --runner-cache-dir 
 
 `cage compat test <manifest>` emits `schemaVersion: cage.compat-test/v0`. It supports `--mode dry-run`, `--mode build`, and `--mode run`. Dry-run mode records source integrity, dry-run bundle materialization, bundle verification, and run-plan generation. Build mode performs the real container build after source integrity passes and records `metadata/execution-result.json` plus structured build evidence. Run mode adds bounded `cage.run-result/v0` launch evidence.
 
-`--stop-before` is unsupported and rejected because the build pipeline has no phase boundary at that point. Existing checkpoint inspection and resume commands remain for previously prepared bundles.
 
 `cage debug checkpoint inspect <path>` emits `schemaVersion: cage.checkpoint/v0` and validates a prepared-prefix checkpoint. A checkpoint is valid only when it has `prefix/drive_c`, `manifest.cage.json`, `runtime/runtime.json`, `metadata/provenance.json`, and `logs/build.log`. If `<path>` is a compat-test output parent, inspection locates a single nested valid bundle and reports that actual bundle root. `cage debug checkpoint resume <path> --output <dir> [--name <id>]` copies the checkpoint bundle into a fresh mutable attempt directory and writes `metadata/checkpoint-resume.json` without mutating the source checkpoint.
 

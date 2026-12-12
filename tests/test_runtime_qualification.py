@@ -6,10 +6,9 @@ import pytest
 from artifact.bundle import create_bundle
 from artifact.inspection import verify_bundle
 from core.manifest import Manifest, ManifestError
-from core.modules.chocolatey import DEFAULT_CFW_RUNTIME_ARTIFACT
+from core.modules.chocolatey import HISTORICAL_FOUNDATION_PROFILE
 from runtime.providers import resolve_manifest_runtime, resolve_runtime
 from runtime.release_candidate import LOCK_SCHEMA, capture_release_metadata, identity, select, write_json
-from runtime.release_cfw import stage_baseline
 from runtime.release_discovery import SCHEMA as DISCOVERY
 from runtime.release_publish import compare, gate, promote, version_key
 from runtime.release_report import CFW, REQUIRED, SCHEMA, markdown
@@ -44,22 +43,6 @@ def test_soda_uses_its_own_channel_and_numeric_release_order():
         Manifest.from_dict(recipe(version="11.0-10", channel="development"))
     experimental = Manifest.from_dict(recipe(version="11.0-39", channel="soda-experimental"))
     assert resolve_runtime(experimental.runtime).family == "soda-experimental"
-
-
-def test_staging_foundation_baseline_does_not_claim_plain_runtime_proofs(tmp_path):
-    (tmp_path / "evidence").mkdir()
-    image = "ghcr.io/pelagians/cage-wine-staging@sha256:" + "1" * 64
-    config = "sha256:" + "2" * 64
-    target = {"family": "wine-staging", "version": "11.10", "platform": "linux/amd64",
-              "sourceRevision": None, "candidateId": None, "image": image, "configId": config}
-    selection = tmp_path / "target.json"
-    write_json(selection, target)
-    stage_baseline(tmp_path, selection, REVISION)
-    report = json.loads((tmp_path / "qualification.json").read_text())
-    assert (report["manifest"], report["configId"]) == (image.split("@")[1], config)
-    assert report["capabilities"]["coreExecution"]["status"] == "NOT TESTED"
-    assert report["capabilities"]["cfw"]["status"] == "NOT TESTED"
-    assert json.loads((tmp_path / "evidence/cfw-runner-target.json").read_text()) == target
 
 
 def test_existing_catalog_alias_does_not_follow_qualified_channels():
@@ -105,7 +88,7 @@ def test_development_cfw_requires_the_same_exact_wine_version_and_image(tmp_path
     with pytest.raises(ManifestError, match="explicit runtime image and Wine version"):
         resolve_manifest_runtime(Manifest.from_dict(definition))
     definition["modules"][0]["install"]["runtimeArtifact"] = {
-        **DEFAULT_CFW_RUNTIME_ARTIFACT, "wineVersions": ["wine-11.23"], "wineImage": IMAGE,
+        **HISTORICAL_FOUNDATION_PROFILE, "wineVersions": ["wine-11.23"], "wineImage": IMAGE,
     }
     assert resolve_manifest_runtime(Manifest.from_dict(definition)).oci_image == IMAGE
     bundle = create_bundle(Manifest.from_dict(definition), tmp_path, dry_run=True)

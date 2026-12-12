@@ -60,7 +60,7 @@ a recipe without building it. For a graphical example, see the
   foundation. Managed native builds require verified offline inputs and
   separate Flatpak and AppImage bindings. Existing CFW v1.0.7 records retain
   their exact historical identity. See the
-  [migration and rollback notes](docs/cfw-archival-readiness.md).
+  [foundation guide](docs/mono-chocolatey.md).
 - On OCI, Selkies uses the pinned Pelagian Shell carrier. X11, XWayland, and
   native Wine Wayland are separate paths; use the
   [capability and display documentation](docs/desktop-exports.md) for per-target

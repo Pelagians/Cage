@@ -56,7 +56,7 @@ for app in 7zip jq; do
     /usr/bin/time -f '%e elapsed / %x exit' -o "$output/$app.time" \
         cage build "$output/$app.json" --mono-foundation --verified-chocolatey-inputs --engine podman \
         "${acquisition[@]}" --foundation-inputs "$vendor" --foundation-cache-dir "$cache" \
-        --build-timeout "$build_timeout" --output "$output/bundles" > "$output/$app.build.json" 2> "$output/$app.build.log"
+        --timeout "$build_timeout" --output "$output/bundles" > "$output/$app.build.json" 2> "$output/$app.build.log"
     bundle="$(jq -er '.bundle | select(. != "")' "$output/$app.build.json")"
     cp "$bundle/metadata/cfw-runtime-manifest.json" "$output/$app.foundation.json"
     cp "$bundle/metadata/chocolatey-package-evidence.json" "$output/$app.package.json"

@@ -1,8 +1,8 @@
 """Compatibility policy normalization for Cage recipes.
 
 The compatibility policy is the stable layer above Wine internals. It records
-application/runtime intent such as Windows version, WINEARCH, graphics backend,
-DLL override policy, and environment variables without exposing raw loader-order
+application/runtime intent such as Windows version, WINEARCH, DLL
+override policy, and environment variables without exposing raw loader-order
 or trace internals as primary schema.
 """
 from __future__ import annotations
@@ -11,28 +11,12 @@ import re
 from typing import Any
 
 SCHEMA_VERSION = "cage.compatibility-policy/v0"
-ALLOWED_FIELDS = {"arch", "windowsVersion", "graphics", "dllPolicy", "env"}
+ALLOWED_FIELDS = {"arch", "windowsVersion", "dllPolicy", "env"}
 ALLOWED_ARCHES = {"win32", "win64"}
 ALLOWED_WINDOWS_VERSIONS = {
     "winxp", "winxp64", "win7", "win8", "win81", "win10", "win11",
 }
 ALLOWED_GRAPHICS_BACKENDS = {"auto", "wined3d", "dxvk", "vkd3d", "vkd3d-proton", "none"}
-DLL_POLICY_ALIASES = {
-    "disabled": "disabled",
-    "disable": "disabled",
-    "off": "disabled",
-    "none": "disabled",
-    "native": "native",
-    "n": "native",
-    "builtin": "builtin",
-    "b": "builtin",
-    "native,builtin": "native,builtin",
-    "n,b": "native,builtin",
-    "native-first": "native,builtin",
-    "builtin,native": "builtin,native",
-    "b,n": "builtin,native",
-    "builtin-first": "builtin,native",
-}
 DLL_OVERRIDE_VALUES = {
     "disabled": "",
     "native": "n",
@@ -52,26 +36,13 @@ def normalize_compatibility_policy(
     *,
     config: dict[str, Any] | None = None,
     compatibility: dict[str, Any] | None = None,
+    stored: bool = False,
 ) -> dict[str, Any]:
-    """Return normalized first-class compatibility policy.
-
-    Legacy `config.wine`/`config.graphics` values are accepted and normalized,
-    but explicit `compatibility` fields override them. Returns `{}` when no
-    policy was supplied or derivable so older recipes remain compact.
-    """
-    config = _object(config or {}, "config")
+    """Normalize authored policy or read a stored artifact's recorded policy."""
     explicit = _object(compatibility or {}, "compatibility")
-    _reject_unknown(explicit, ALLOWED_FIELDS, "compatibility")
-
-    merged: dict[str, Any] = {}
-    legacy = _legacy_policy_from_config(config)
-    merged.update(legacy)
-
-    # Explicit top-level fields override legacy config values. Nested objects
-    # replace rather than deep-merge so recipe authors get deterministic intent.
-    for key in ("arch", "windowsVersion", "graphics", "dllPolicy", "env"):
-        if key in explicit:
-            merged[key] = explicit[key]
+    fields = ALLOWED_FIELDS | {"graphics"} if stored else ALLOWED_FIELDS
+    _reject_unknown(explicit, fields, "compatibility")
+    merged = {**_legacy_policy_from_config(config or {}), **explicit} if stored else explicit
 
     if not merged:
         return {}
@@ -185,16 +156,15 @@ def _dll_policy(value: Any) -> dict[str, str]:
             raise CompatibilityPolicyError("compatibility.dllPolicy keys must be DLL/module names")
         if not isinstance(raw_policy, str):
             raise CompatibilityPolicyError(f"compatibility.dllPolicy.{dll} must be a string")
-        key = raw_policy.strip().lower().replace(" ", "")
-        if key not in DLL_POLICY_ALIASES:
+        if raw_policy not in DLL_OVERRIDE_VALUES:
             raise CompatibilityPolicyError(
                 f"compatibility.dllPolicy.{dll} must be one of: "
-                + ", ".join(sorted(set(DLL_POLICY_ALIASES)))
+                + ", ".join(sorted(DLL_OVERRIDE_VALUES))
             )
         name = dll.lower().removesuffix(".dll")
         if not name or name in normalized:
             raise CompatibilityPolicyError(f"duplicate normalized DLL policy name: {dll}")
-        normalized[name] = DLL_POLICY_ALIASES[key]
+        normalized[name] = raw_policy
     return {dll: normalized[dll] for dll in sorted(normalized)}
 
 

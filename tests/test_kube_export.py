@@ -17,7 +17,6 @@ from artifact.kube import (
     export_kube_manifest,
 )
 from core.manifest import Manifest
-from core.modules.chocolatey import DEFAULT_CFW_RUNTIME_ARTIFACT
 
 APP = {
     "schemaVersion": "cage.app/v0",
@@ -192,10 +191,8 @@ class KubeExportCLITests(unittest.TestCase):
                     sys.executable,
                     "cmd/cage.py",
                     "build",
-                    "examples/notepad-plus-plus.cage.yaml",
+                    "examples/files-example.cage.yaml",
                     "--dry-run",
-                    "--runtime-image",
-                    DEFAULT_CFW_RUNTIME_ARTIFACT["wineImage"],
                     "--output",
                     str(output_dir),
                 ],
@@ -211,7 +208,7 @@ class KubeExportCLITests(unittest.TestCase):
                     "cmd/cage.py",
                     "export",
                     "kube",
-                    "notepad-plus-plus",
+                    "files-example",
                     "--artifact-index",
                     str(output_dir / ".cage" / "artifacts.json"),
                     "--image",
@@ -229,7 +226,7 @@ class KubeExportCLITests(unittest.TestCase):
         self.assertEqual(export.returncode, 0, export.stderr)
         payload = json.loads(export.stdout)
         self.assertEqual(payload["schemaVersion"], KUBE_EXPORT_SCHEMA_VERSION)
-        self.assertEqual(payload["application"]["name"], "notepad-plus-plus")
+        self.assertEqual(payload["application"]["name"], "files-example")
         self.assertIn("kind: Deployment", payload["manifestYaml"])
         self.assertIn("ghcr.io/acme/notepad@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", payload["manifestYaml"])
 

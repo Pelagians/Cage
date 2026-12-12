@@ -1,6 +1,6 @@
 """Reviewed additional Mono runner definitions, addressable only by exact image."""
 
-from foundations.cfw.identity import definitions
+from foundations.identity import definitions
 
 
 STABLE_MONO_IMAGE = "ghcr.io/pelagians/cage-wine@sha256:768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f"

@@ -8,7 +8,8 @@ import subprocess
 from core.chocolatey.assets.runtime_artifact import matches_runner_target
 from core.manifest import ManifestError
 from runtime.providers import resolve_runtime
-from foundations.cfw import cache, identity, producer
+from foundations import cache, identity, producer
+from foundations.framework import identity as framework_identity, producer as framework_producer
 
 
 def select(manifest, *, force: bool = False, mono: bool = False,
@@ -25,9 +26,7 @@ def select(manifest, *, force: bool = False, mono: bool = False,
     if not declared_mono and any("runtimeArtifact" in (module.install or {}) for module in modules):
         if force or mono:
             raise ManifestError("local foundation selection cannot replace an explicit runtimeArtifact")
-        if not all("runtimeArtifact" in (module.install or {}) for module in modules) and (
-            manifest.runtime.provider, manifest.runtime.version
-        ) != ("wine", "11.0"):
+        if not all("runtimeArtifact" in (module.install or {}) for module in modules):
             raise ManifestError("pin the same runtimeArtifact on every Chocolatey module, or omit every pin for local construction")
         return None
     runtime = manifest.runtime
@@ -39,15 +38,18 @@ def select(manifest, *, force: bool = False, mono: bool = False,
         from foundations.mono.producer import plan
         from foundations.runner_contracts import STABLE_MONO_IMAGE, promoted_definitions
 
-        # Exact non-Stable carriers, custom runners and legacy replay retain
-        # their existing paths. An implicit Stable build has one reviewed pin.
+        # An implicit Stable build has one reviewed pin.
         if (not default_mono or binding.channel != "stable" or runtime.runner or runtime.source
                 or runtime_image not in (None, STABLE_MONO_IMAGE)
                 or runtime.image not in (None, STABLE_MONO_IMAGE)
                 or (runtime.digest and runtime.digest.removeprefix("sha256:") != STABLE_MONO_IMAGE.split("@sha256:")[1])):
-            return None
+            raise ManifestError("Chocolatey requires the reviewed Stable carrier, an explicit local foundation, "
+                                "or an exact runtimeArtifact on every Chocolatey module")
         stable = next(row for row in promoted_definitions() if row["target"]["image"] == STABLE_MONO_IMAGE)
         return plan(stable)
+    if not (force or mono):
+        raise ManifestError("Chocolatey requires an explicit local foundation or an exact runtimeArtifact "
+                            "outside the reviewed Stable default")
     definitions = identity.definitions()
     if mono and (runtime.image or runtime.digest):
         from foundations.runner_contracts import promoted_definitions
@@ -65,7 +67,7 @@ def select(manifest, *, force: bool = False, mono: bool = False,
             if mono:
                 from foundations.mono.producer import plan
                 return plan(definition)
-            return identity.plan(definition)
+            return framework_identity.plan(definition)
     raise ManifestError(f"No local foundation construction matches {binding.provider} {binding.version} ({binding.oci_image})")
 
 
@@ -84,9 +86,9 @@ def bind(manifest, plan: dict, *, root: Path | None, authorization: Path | None,
             build = lambda stage: mono_producer.build(stage, plan, inputs=inputs, authorization=authorization,
                                                      offline=offline, timeout=timeout)
         else:
-            producer.require_authorization(authorization, plan)
+            framework_producer.require_authorization(authorization, plan)
             contract = None
-            build = lambda stage: producer.build(stage, plan, authorization=authorization, inputs=inputs,
+            build = lambda stage: framework_producer.build(stage, plan, authorization=authorization, inputs=inputs,
                                                  offline=offline, timeout=timeout)
         profile, metrics = cache.ensure(
             plan, cache.root_path(root), recover=producer.recover, build=build, contract=contract,
