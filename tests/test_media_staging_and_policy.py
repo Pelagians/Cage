@@ -18,6 +18,33 @@ from core.sources import audit_manifest_sources
 
 
 class MediaStagingTests(unittest.TestCase):
+    def test_overwrite_resumes_after_interrupted_receipt_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first, second = root / "first", root / "second"
+            for source in (first, second):
+                source.mkdir()
+                (source / "setup.exe").write_bytes(source.name.encode())
+            result = stage_media(first, name="demo", workspace=root)
+            staged, receipt = Path(result["stagedPath"]), Path(result["metadataPath"])
+            original_replace = Path.replace
+
+            def interrupt(path, target):
+                if target == receipt:
+                    raise OSError("interrupted")
+                return original_replace(path, target)
+
+            with mock.patch.object(Path, "replace", interrupt):
+                with self.assertRaisesRegex(MediaStageError, "interrupted"):
+                    stage_media(second, name="demo", workspace=root, overwrite=True)
+            pending = staged.parent / ".media-stage.pending"
+            self.assertEqual((pending / "old" / "setup.exe").read_bytes(), b"first")
+            with self.assertRaisesRegex(MediaStageError, "already exists"):
+                stage_media(second, name="demo", workspace=root)
+            self.assertFalse(pending.exists())
+            self.assertEqual((staged / "setup.exe").read_bytes(), b"second")
+            self.assertEqual(json.loads(receipt.read_text())["sourcePath"], str(second))
+
     def test_stage_media_directory_normalizes_modes_and_writes_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
