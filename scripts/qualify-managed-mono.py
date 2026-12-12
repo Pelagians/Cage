@@ -188,10 +188,15 @@ def qualify(args, release):
         checkout = managed_launch.import_appimage(release, work / "adapter")
         tree = checkout / "usr/share/cage" / app
     verify_checkout(tree, plan)
-    before = digest_json(inventory_tree(checkout))
+    # Flatpak runtime aliases can point to /app, which is inside Flatpak's
+    # sandbox but outside this host checkout. For the mutation comparison,
+    # record link targets without resolving them against the host. The
+    # installed commit and seed above still undergo their exact checks.
+    before = digest_json(inventory_tree(checkout, state_snapshot=kind == "flatpak"))
     results = [exercise_instance(release, work, name, accepted, args.appimage_mode)
                for name in ("first-instance", "isolated-instance")]
-    require(before == digest_json(inventory_tree(checkout)), "installed payload changed")
+    require(before == digest_json(inventory_tree(checkout, state_snapshot=kind == "flatpak")),
+            "installed payload changed")
     verify_checkout(tree, plan)
     require(releases.hash_file(args.package) == args.sha256, "archive changed")
     tamper_refused = None

@@ -108,9 +108,11 @@ def import_appimage(release, folder):
         raise r.ReleaseError('trusted extraction requires host squashfs-tools >= 4.6.1')
     offset=squash_offset(source)
     destination.mkdir(parents=True,mode=0o700)
-    # Extraction is unprivileged and xattrs/set-ID ownership are never adopted.
+    # Restore the sealed modes even under a restrictive caller umask. Only the
+    # extractor's umask changes; its output is inside the private destination.
+    # Extraction is unprivileged and the inventory still rejects set-ID files.
     subprocess.run([extractor,'-no-progress','-no-xattrs','-processors','1','-o',str(offset),'-d',str(appdir),str(source)],
-                   check=True,capture_output=True,text=True)
+                   check=True,capture_output=True,text=True,umask=0)
     inventory=inventory_tree(appdir)
     _appimage_metadata(release, appdir)
     _write(ready,inventory)
