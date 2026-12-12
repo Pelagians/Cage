@@ -26,6 +26,7 @@ from artifact.kube import create_kube_export_plan, KubeExportError
 from builder.flatpak import ensure_target, snapshot_sources
 from core.manifest import Manifest, ManifestError, load_manifest
 from core.media import stage_media
+from runtime import desktop_launch
 from runtime.desktop_launch import DesktopError, digest_json, initialize_state, inventory_tree, verify_inventory, windows_path, _run_application
 from runtime.launcher import build_run_plan, RunError
 from tests.bundle_fixtures import materialize_runnable_prefix
@@ -124,6 +125,33 @@ def test_native_mono_flatpak_stages_its_own_seed_inventory(tmp_path):
     assert (metadata / "seed/dosdevices/c:").readlink() == Path("../drive_c")
     verify_inventory(metadata / "seed", inventory)
     verify_inventory(prefix, original)
+
+
+@pytest.mark.parametrize(("locks", "environment", "overrides"), [
+    ({"sourceXdt": {}}, {}, "winemenubuilder.exe=d;mscoree=b;mshtml="),
+    ({}, {}, "winemenubuilder.exe=d;mscoree,mshtml="),
+    ({"sourceXdt": {}}, {"WINEDLLOVERRIDES": ""}, ""),
+])
+def test_desktop_launch_preserves_the_selected_mscoree_policy(tmp_path, locks, environment, overrides):
+    prefix = tmp_path / "prefix"
+    (prefix / "dosdevices").mkdir(parents=True)
+    (prefix / "drive_c").mkdir()
+    (prefix / "drive_c/tool.exe").touch()
+    plan = {
+        "format": "flatpak",
+        "layout": {"runtime": "/app"},
+        "target": {"wine": "bin/wine", "wineserver": "bin/wineserver", "graphics": "x11"},
+        "environment": environment,
+        "foundation": {"construction": {"componentLocks": locks}},
+        "launch": {"entrypoint": r"C:\tool.exe"},
+    }
+    with patch.object(desktop_launch, "assert_quiescent"), \
+            patch.object(desktop_launch, "prepare_generation", return_value=(prefix, None)), \
+            patch.object(desktop_launch, "configure_fonts"), \
+            patch.object(desktop_launch, "configure_display"), \
+            patch.object(desktop_launch, "_run_application", return_value=0) as launch:
+        desktop_launch._launch_locked(None, [], plan, [], tmp_path, None, None, None, None)
+    assert launch.call_args.args[2]["WINEDLLOVERRIDES"] == overrides
 
 
 def initialize_worker(values):
