@@ -10,8 +10,15 @@ the runtime-maintenance workflows have their own lifecycle.
 | --- | --- | --- |
 | Source verification | Relevant PR or push to `main`; `Tests` dispatch | Python 3.11–3.13 complete regression, installed-wheel smoke and package data, workflow and shell syntax. The native component job checks the actual namespace boundary on Ubuntu 24.04. |
 | Change-driven integration | `Cage verification` on PRs; individual dispatches | Local OCI carriers, Flatpak, AppImage, ARM Wine/FEX, Chocolatey lifecycle and public packages, capability and compositor probes, onboarding, update, signed installed lifecycle and migration/rollback. |
-| Comprehensive public qualification | `Cage verification` with `full: true` (the default), or its weekly schedule | Every public lane, the full nine-row container catalog, all existing architecture matrices and the FEX source reproduction. |
-| Runtime maintenance | `containers.yml`, `local-cfw-qualification.yml`, `mono-foundations.yml` | Exact upstream discovery, plain candidate proofs and eligible publication; independent gated native CFW and Mono workers, receipt verification, recovery and unchanged-input handling. |
+| Comprehensive public qualification | `Cage verification` with `full: true` (the default), or its weekly schedule | Every public lane, the full six-row universal Wine catalog, separate architecture lanes and the FEX source reproduction. |
+| Runtime maintenance | `containers.yml`, `local-cfw-qualification.yml`, `mono-foundations.yml` | Exact upstream discovery, plain candidate proofs and eligible publication; independent gated Framework and Mono workers, receipt verification, recovery and unchanged-input handling. |
+
+The wheel and sdist include application build/runtime consumers, metadata and
+notices. Runtime candidate discovery/production and CI proof scripts require
+a checkout with their build contexts. The ARM64EC guard binary is excluded
+from source distributions: the source-only test covers refusal without it,
+and the exact-input test uses `CAGE_FEX_TERMINATION_GUARD` or the checkout
+artifact. See the [rebuild instructions](arm64-shutdown.md).
 
 Default-branch pushes repeat source checks on the integrated revision; public
 runtime workloads are selected on PRs and run comprehensively on schedule or

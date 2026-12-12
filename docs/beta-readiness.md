@@ -3,6 +3,23 @@
 The source release and prebuilt compatibility distributions have separate
 gates. This review does not authorize either publication.
 
+## Freeze scope
+
+The supported product is Cage on Linux. Eligible Wine Stable 11.0 recipes
+select the reviewed source-XDT foundation. Bare Wine, Mono, authorized
+Framework, and ordered locked construction are distinct; Chocolatey is
+optional. CFW v1.0.7 is the final historical prepared-runtime identity.
+Verification, original carrier digests, and explicit historical controls
+remain available under their existing terms. Unsupported execution fails
+explicitly without choosing a new carrier.
+
+Managed native source-XDT package construction and local generation rollback
+were demonstrated before this freeze. Signed source-XDT delivery for Flatpak
+and AppImage remains outside the qualified support claim until those exact
+package pairs complete signed install, update, recovery, and rollback. Signed
+V2 fixture qualification below is separate. Repairing broken historical
+workloads and recovering unavailable historical carriers are not release gates.
+
 | Area | State | Evidence or next gate |
 | --- | --- | --- |
 | Ordered locked dependencies, catalog review, advisory proposal acceptance | Implemented and qualified on exact Stable for cleared fixtures | #43 records input/hash verification, typed operations, interleaving and post-state checks. Local Bottles manifest import is a deliberately limited translator. |

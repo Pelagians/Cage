@@ -1,5 +1,9 @@
 # ADR 0024: CFW prepared runtime is the sole Chocolatey compatibility provider
 
+**Beta update:** This decision governs historical prepared-runtime bindings,
+including the final v1.0.7 identity. The current eligible default is Cage's
+[source-XDT foundation](../cfw-archival-readiness.md).
+
 - Status: Accepted
 - Date: 2026-07-17
 - Owner: Noah Giroux (CTO)

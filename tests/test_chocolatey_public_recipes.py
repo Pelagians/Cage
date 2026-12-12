@@ -78,13 +78,13 @@ class PublicChocolateyRecipeTests(unittest.TestCase):
                 self.assertTrue(impact.plan([path])["chocolatey"])
 
     def test_chocolatey_recipe_docs_state_exact_cfw_release_and_wine_version(self):
-        expected = "CFW v1.0.3"
+        expected = "CFW v1.0.7"
         for path in (DOCS / "README.md", DOCS / "notepadplusplus-chocolatey.md"):
             with self.subTest(path=path):
                 text = path.read_text(encoding="utf-8")
                 self.assertIn(expected, text)
-                self.assertIn("Wine 11", text)
-                self.assertIn("must not declare `runtime.runner` or a Cage `compatibility` block", text)
+                self.assertRegex(text, r"Wine (?:Stable )?11")
+                self.assertIn("source-XDT", text)
 
 
 if __name__ == "__main__":

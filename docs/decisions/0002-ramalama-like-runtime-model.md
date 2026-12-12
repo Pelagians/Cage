@@ -1,5 +1,8 @@
 # Decision 0002: Ramalama-like Runtime Model and Active Providers
 
+**Beta update:** The runtime/artifact model remains. The provider examples are
+historical; see the [current architecture](../architecture.md).
+
 Date: 2026-06-27
 
 Status: accepted (amended by Decisions 0003 and 0004)

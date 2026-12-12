@@ -1,5 +1,8 @@
 # Decision 0004: `umu-proton-ge` Runtime Stack Naming
 
+**Historical:** This provider was removed before beta. The original design
+and carrier identities remain in version history.
+
 Date: 2026-06-28
 
 Status: accepted

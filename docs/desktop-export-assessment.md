@@ -1,5 +1,8 @@
 # Cage desktop export assessment and implementation plan
 
+Historical assessment. See [desktop exports](desktop-exports.md) and
+[beta readiness](beta-readiness.md) for the current support scope.
+
 Assessment date: 19 October 2026, America/Vancouver.
 
 Cage can support standalone Windows application exports without replacing its recipe compiler, module executor, or artifact model. The practical extension is a shared desktop export plan and launcher, with small Flatpak and AppImage packaging adapters. The main engineering work is qualifying Wine and its Linux dependencies outside the existing container session, handling persistent prefixes safely, and completing desktop integration.

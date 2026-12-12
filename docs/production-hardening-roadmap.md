@@ -1,6 +1,7 @@
 # Cage Production Hardening Roadmap
 
-Status: partially implemented — runtime network isolation, immutable CFW v1.0.3/Wine 11 runtime publication, Cage recipe pinning, requested-package evidence, and public-package installation/launch-plan proof implemented; bounded real application execution remains active
+Status: historical design and results. See [beta readiness](beta-readiness.md)
+for the current defaults, release gates, and evidence.
 Date: 2026-08-19
 
 ## Objective

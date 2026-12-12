@@ -1,5 +1,8 @@
 # Decision 0005: Runner Version Aliases and Pinned Runtime Images
 
+**Beta update:** The alias and pinning rules still apply to Wine. The retired
+provider row below is the historical catalog, not a supported build or run lane.
+
 Date: 2026-06-28
 
 Status: accepted

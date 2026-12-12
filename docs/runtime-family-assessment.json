@@ -47,10 +47,6 @@
       "status": "NOT TESTED",
       "blocker": "Existing catalog provider has its own carrier build; an upstream-patch and package lock is needed for scheduled qualification."
     },
-    "umu-proton-ge": {
-      "status": "NOT TESTED",
-      "blocker": "Existing catalog provider needs an UMU/pressure-vessel-specific producer and execution fixture."
-    },
     "wine-arm64ec": {
       "status": "NOT TESTED",
       "blocker": "Use its existing native ARM carrier and FEX contracts; the AMD64 shared qualification does not apply."

@@ -2,10 +2,10 @@
 
 ## Public Chocolatey recipes
 
-The public Chocolatey examples use the built-in **CFW v1.0.3** prepared runtime
-with **Wine 11**. CFW owns the compatibility prefix and Wine identity, so a
-CFW-backed recipe must not declare `runtime.runner` or a Cage `compatibility` block. See [Notepad++ Chocolatey Recipe](notepadplusplus-chocolatey.md) and
-`recipes/7zip.cage.yaml` for the supported examples.
+Eligible unpinned Wine Stable 11.0 recipes use Cage's reviewed source-XDT
+foundation. The public historical controls explicitly use CFW v1.0.7 with its
+original Wine carrier. See the [Notepad++ recipe](notepadplusplus-chocolatey.md)
+and [beta readiness](beta-readiness.md) for the current evidence and limits.
 
 ## Quick Start
 
@@ -30,7 +30,7 @@ Architecture Decision Records (ADRs) in chronological order:
 
 1. [Boundaries: Artifacts vs Runtime](decisions/0001-boundaries-artifacts-runtime.md)
 2. [Ramalama-like Runtime Model](decisions/0002-ramalama-like-runtime-model.md)
-3. [Application-First Recipes, Artifacts, State](decisions/0003-application-first-recipes-artifacts-runtime.md)
+3. [Application-First Recipes, Artifacts, State](decisions/0003-application-first-recipes-artifacts-state.md)
 4. [UMU-Proton-GE Runtime Stack](decisions/0004-umu-proton-ge-runtime-stack.md)
 5. [Runner Version Aliases and Pinning](decisions/0005-runner-version-aliases-and-pinning.md)
 6. [Runnable Application OCI Export](decisions/0006-runnable-application-oci-export.md)
@@ -51,7 +51,7 @@ Architecture Decision Records (ADRs) in chronological order:
 21. [Upstream-first Chocolatey-for-Wine bootstrap](decisions/0021-upstream-first-chocolatey-bootstrap.md) — superseded
 22. [Deterministic Chocolatey-for-Wine fork](decisions/0022-deterministic-chocolatey-fork.md) — superseded
 23. [Synchro PowerShell layer](decisions/0023-synchro-powershell-layer.md) — superseded
-24. [CFW Prepared Runtime Provider](decisions/0024-cfw-prepared-runtime-provider.md) — current
+24. [CFW Prepared Runtime Provider](decisions/0024-cfw-prepared-runtime-provider.md) — historical verification contract
 
 ## Roadmaps
 

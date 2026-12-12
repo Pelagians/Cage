@@ -22,7 +22,14 @@ Normal `cage run` constructs and caches a derived application runtime image from
 
 For a locally built, unpublished CI candidate, Cage records its content-addressed image ID as the base identity. Docker BuildKit cannot use that bare ID in `FROM`, so export stages a local tag and verifies that it resolves to the recorded ID before building. Published runtimes continue to use their repository digest directly.
 
-`install.expectedExitCodes` matches every result, including zero; a missing zero rejects a successful process. A hashed media installer resolves through the active drive mapping and verifies the actual mounted file immediately before Wine starts. Traversal, missing files, and linked paths fail the install operation.
+`install.expectedExitCodes` matches every Unix process status, including zero.
+It cannot observe the full Windows MSI return code (for example `3010`). Use
+`windows-service` for supported checked servicing and restart evidence. A
+hashed media installer resolves through the active drive mapping and verifies
+the mounted file before Wine starts.
+
+`portable` uses the bounded ZIP extractor and an empty, non-root `C:`
+destination. Use `extract` for other archive formats or Linux destinations.
 
 ## Registry, DLLs, checks
 

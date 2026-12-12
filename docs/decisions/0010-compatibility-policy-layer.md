@@ -6,7 +6,8 @@ Status: accepted
 
 ## Decision
 
-Cage supports a first-class `compatibility` recipe block for harder Wine/Proton application images. This block is a high-level app/runtime policy layer above Wine internals, not a raw Wine loader-control DSL.
+Cage supports a first-class `compatibility` recipe block for Wine application
+images. It describes policy above Wine's loader internals.
 
 Supported v0 fields:
 
@@ -15,8 +16,7 @@ compatibility:
   arch: win64
   windowsVersion: win10
   graphics:
-    backend: dxvk
-    fallback: wined3d
+    backend: auto
   dllPolicy:
     d3d11: native,builtin
     d3dcompiler_47: native
@@ -35,9 +35,8 @@ Cage now:
 - normalizes compatibility policy into `schemaVersion: cage.compatibility-policy/v0`;
 - rejects unsupported graphics backends, DLL policy values, env names, and architecture/window-version values;
 - compiles DLL policy to deterministic `WINEDLLOVERRIDES`;
-- applies `WINEARCH`, compatibility env, and DLL overrides during prefix build;
+- applies `WINEARCH` before prefix creation on supported targets;
 - applies `winecfg -v <windowsVersion>` after prefix initialization;
-- installs requested `dxvk` or `vkd3d` graphics backend into the prefix through winetricks during build;
 - records the requested policy in `manifest.cage.json`, `metadata/graph.json`, provenance, OCI artifact metadata, run plans, and the OCI app launcher path;
 - propagates the same policy when running bundles and exported app images.
 
@@ -45,7 +44,16 @@ Cage now:
 
 Cage should expose compatibility intent, not raw implementation internals. `dllPolicy` supports stable native/builtin/disabled choices. Explicit DLL load ordering, loader traces, COM timing controls, per-function hooks, and automatic fixup engines remain advanced/debug/research territory until concrete app failures require them.
 
-Graphics backend selection is now part of the artifact contract, but runtime-image capability metadata is still future work. For v0, `dxvk` and `vkd3d` use winetricks during prefix build; runtime images still need host/container graphics capability to execute those apps correctly.
+New builds accept only the default renderer (`graphics` omitted or `backend:
+auto`). The old backend and fallback values remain readable as stored requests.
+They did not install or select a renderer. Renderer intent is separate from
+X11, XWayland, native Wayland, and Selkies display support. A planned grant,
+installed input, observed driver, and exact-target qualification are different
+facts.
+
+The typed global DLL policy applies at launch. New recipes cannot combine it
+with raw `WINEDLLOVERRIDES`. Build-time changes belong in ordered `dll` modules.
+The native source-XDT construction keeps its builtin `mscoree` requirement.
 
 ## Reasoning
 

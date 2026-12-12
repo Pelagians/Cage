@@ -95,7 +95,7 @@ options. Read-only inputs are mounted individually and mapped under
 `I:\<index>\<filename>`. Cage refuses an already occupied I: drive. The
 existing `--writable-files` option explicitly grants each supplied file's
 parent directory and permits applications that save by replacing a file.
-Persistent generations, UMU, ARM64EC and desktop exports retain their own
+Persistent generations, ARM64EC and desktop exports retain their own
 document contracts. Their equivalent I: and concurrent-launch qualification is
 outstanding.
 

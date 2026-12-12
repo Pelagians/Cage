@@ -34,17 +34,25 @@ The primary shareable authoring format is strict YAML (`cage.app/v0`). JSON rema
 
 ### 3. Runtime abstraction layer
 
-Providers are pluggable through `runtime/catalog.json`; active v0 providers are `wine`, `staging`, and `umu-proton-ge`. `wine` and `staging` launch directly with Wine; `umu-proton-ge` launches the GE-Proton runner through UMU (`umu-run`). The catalog distinguishes mutable aliases (`latest`, `previous`, etc.) from pinned runtime image versions and writes both requested/resolved versions into bundle metadata. Providers must not know about Nereus, Kubernetes, or customer tenancy.
+`runtime/catalog.json` lists Wine Stable, Wine Staging, and the separate
+experimental ARM64EC carrier. The catalog distinguishes mutable aliases
+(`latest`, `previous`, etc.) from pinned runtime image versions and writes both
+requested and resolved versions into bundle metadata.
 
 Downloadable runner archives are modeled separately from runtime image providers. `runtime.runner` can request a cacheable Wine runner alias such as `pol-8.2`; `runtime/runner_catalog.py` resolves that alias to a pinned PlayOnLinux/Phoenicis upstream Wine tarball URL/SHA-256, while `runtime/runner_cache.py` downloads, verifies, extracts, and diagnoses the local runner cache. The `pol-*` labels are not a separate PlayOnLinux provider.
 
 ### 4. Builder pipeline
 
-The pipeline initializes the Wine prefix, executes module build steps in declaration order, writes launch metadata, and exports the prefix. CFW prefix seeding runs before Wine initialization.
+The pipeline initializes bare Wine or adopts a verified foundation, then
+executes ordered module steps, writes launch metadata, and exports the prefix.
 
 ### 5. Compatibility policy layer
 
-`core/compatibility.py` normalizes high-level Wine/Proton compatibility intent into `cage.compatibility-policy/v0`. The builder applies WINEARCH, Windows version emulation, compatibility env, deterministic DLL override policy, and requested DXVK/vkd3d prefix backend installation. The runtime launcher and OCI app-image launcher re-export the same policy from `metadata/graph.json`, so build-time and run-time compatibility intent do not drift.
+`core/compatibility.py` normalizes compatibility intent into
+`cage.compatibility-policy/v0`. The builder applies prefix architecture and
+Windows version; ordered DLL operations can change loader policy during the
+build. The launchers compile the global DLL policy and environment for launch.
+Renderer installation and fallback selection are not implemented.
 
 This layer intentionally avoids raw loader-order and trace-control schema. Those stay debug/research-only until hard app failures justify them.
 

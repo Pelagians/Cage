@@ -40,7 +40,10 @@ Strict YAML rules:
 
 ## Application recipe fields
 
-`runtime.provider` must be one of `wine`, `staging`, or `umu-proton-ge`. `runtime.version` is required and may be either a pinned runtime image version or a catalog alias such as `latest`, `stable`, `previous`, `legacy`, or `baseline`. Provider/version are selected at build time and enforced at run time; changing providers should require rebuilding. For `umu-proton-ge`, the provider identifies the UMU-backed Proton-family stack while `runtime.version` selects or resolves to the GE-Proton runner tag. Resolved runtime metadata records both `requestedVersion` and `resolvedVersion`; future production artifacts should use the resolved image digest, not a mutable alias, as identity.
+`runtime.provider` selects `wine`, `staging`, or the separate, limited
+`wine-arm64ec` target. `runtime.version` is required and may be a catalog
+version or alias. Resolved metadata records `requestedVersion` and
+`resolvedVersion`. Use an exact image digest for reproducible execution.
 
 `runtime.runner` is optional and selects a downloadable runner archive alias within the provider. Phase 6F adds `pol-8.2`, `pol-4.3`, and `pol-3.0.3` as Wine runner aliases backed by PlayOnLinux/Phoenicis-hosted upstream Wine x86 tarballs. These are not a separate PlayOnLinux provider; they are cacheable Wine runner archives with pinned URL/SHA-256 provenance. Resolved runtime metadata records `runner`, `runnerVersion`, `runnerSource`, `runnerUrl`, `runnerSha256`, and `runnerArch` when a recipe requests a downloadable runner. A recipe consuming a CFW prepared runtime must not set `runtime.runner`: its Wine binary is bound to the exact producer image digest.
 
@@ -50,7 +53,9 @@ Strict YAML rules:
 
 `profiles` is unsupported. Declare required modules and compatibility policy explicitly.
 
-`modules` is an ordered application build list. Chocolatey declares package actions at their recipe positions while its CFW foundation is resolved once before application modules. Example:
+`modules` is an ordered application build list. An applicable foundation is
+resolved before application modules; Chocolatey package actions stay at their
+declared recipe positions. Example:
 
 ```yaml
 modules:
@@ -60,11 +65,18 @@ modules:
       - 7zip.install
 ```
 
-The Chocolatey module is a small consumer of one immutable CFW prepared-runtime release. Cage verifies the pinned detached manifest, evidence, prefix archive, source/installer/input provenance, and exact digest-pinned Wine producer image before adopting the prepared prefix. CFW owns CLR, PowerShell, Synchro, Chocolatey bootstrap, profiles, and compatibility policy; Cage verifies producer-declared proofs and interfaces, proves a local package lifecycle, installs requested packages in order, and exports the application artifact. A missing released runtime fails the real lifecycle check rather than appearing green. Package names and runtime-profile fields are validated before build-script generation. `packageSource` may select an HTTPS Chocolatey package feed; the ambiguous legacy `source` and `bootstrap` fields are rejected.
+Eligible Wine Stable 11.0 builds select Cage's source-XDT foundation by
+default. An explicit historical profile still uses its exact carrier,
+manifest, prefix, and evidence. Before package installation, Cage verifies
+the selected construction or historical binding and proves a package
+lifecycle. `packageSource` selects an HTTPS feed; the old ambiguous `source`
+and `bootstrap` fields are rejected.
 
 Root-level `dependencies`, `install`, `filesystem`, and `registry` are not recipe fields. Use ordered module types `install`, `iso`, `extract`, `registry`, `dll`, `check`, `winetricks`, `portable`, `files`, `script`, or `chocolatey` as appropriate. `script` is the explicit shell escape hatch and requires declared Linux outputs. The `files` module supports `copy` (replace the target) and `merge` (copy directory contents into the target); file mappings can declare SHA-256 hashes. See [ordered module schemas](ordered-modules.md).
 
-`config` remains supported for legacy/provider-level configuration. New harder-app recipes should prefer first-class `compatibility` policy for architecture, Windows version, graphics backend, DLL policy, and compatibility environment.
+`config` remains supported for legacy/provider-level configuration. New
+recipes should prefer `compatibility` for architecture, Windows version,
+DLL policy, and compatibility environment.
 
 `launch.entrypoint` is required and remains the default app entrypoint. `launch.args`, `launch.env`, and `launch.workingDirectory` are optional. For a CFW prepared runtime, `launch.env` cannot override producer-owned environment keys; the complete launch contract is bound across manifest, graph, and bundle verification.
 
@@ -124,8 +136,7 @@ compatibility:
   arch: win64
   windowsVersion: win10
   graphics:
-    backend: dxvk
-    fallback: wined3d
+    backend: auto
   dllPolicy:
     d3d11: native,builtin
     d3dcompiler_47: native
@@ -135,7 +146,12 @@ compatibility:
     WINEDEBUG: "-all"
 ```
 
-`arch` currently accepts `win32` or `win64`. `windowsVersion` accepts common Wine version targets such as `win7`, `win10`, and `win11`. `graphics.backend` accepts `auto`, `wined3d`, `dxvk`, `vkd3d`, `vkd3d-proton`, or `none`. `dllPolicy` values normalize to Wine override modes: `disabled`, `native`, `builtin`, `native,builtin`, or `builtin,native`.
+`arch` accepts `win32` or `win64` subject to target support. `windowsVersion`
+accepts common Wine targets such as `win7`, `win10`, and `win11`. New recipes
+may omit `graphics` or use `backend: auto`; Cage does not install a renderer
+or select a fallback. `dllPolicy` values normalize to `disabled`, `native`,
+`builtin`, `native,builtin`, or `builtin,native`. Do not combine a typed
+policy with a raw `WINEDLLOVERRIDES` in compatibility or launch environment.
 
 During build, Cage applies `WINEARCH` before prefix creation and `winecfg -v <windowsVersion>` before ordered modules. It clears inherited `WINEDLLOVERRIDES` so ordered DLL registry operations determine build-time loader behavior. The global `dllPolicy` and compatibility environment apply at launch from the embedded graph, including OCI app-image launch. Move policies needed during installation into ordered `dll` modules; legacy global DLL policy remains launch-only.
 
