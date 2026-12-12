@@ -86,4 +86,4 @@ formats. V1 requires host Cage, an explicitly accepted capability contract and
 its qualified native Ubuntu 24.04 x86_64 launch path. It does not use
 `--allow-host-access`, AppRun or a Wine virtual desktop. Host uaccess rules
 remain a separate explicit administrative prerequisite. See the
-[implementation/qualification status](../../docs/capabilities/implementation-status.md).
+[capability contract and qualification](../../docs/capabilities/README.md).

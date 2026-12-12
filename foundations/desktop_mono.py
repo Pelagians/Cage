@@ -69,7 +69,7 @@ def native_construction(target, format):
             "mono": components["monoRuntime"],
             "monoReferences": components["monoReferences"],
             "managedSdk": producer.record("inputs.json")["sdk"],
-            "openShimContract": producer.record("open-contract.json"),
+            "openShimContract": producer.record("contract.json"),
             "sourceXdt": components["sourceXdt"],
         },
         "dependencies": components["dependencies"],
@@ -107,6 +107,9 @@ HISTORICAL_CONSTRUCTIONS = frozenset({
     # 6abb426: exact Wayland Flatpak and AppImage definitions.
     "6de15b3a0baa1744b20998c46e0d8edc79fedbf92eefad89c7b45f9bee1de5f0",
     "b9f31c1e0dfc05021f360d3931bb1d5f1c5987c22b3eaca7e5f3597d61e86d9e",
+    # 6708514: exact Wayland Flatpak and AppImage definitions.
+    "cb8216089c42ba20b5bd191cd4fe6d960abf0fe0a53651a9d8dbc900a6915937",
+    "16a9faebc04e76db5a1b2958fc2540547af5573c4c6ffaee84246aef0751b6dc",
 })
 
 

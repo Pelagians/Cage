@@ -49,8 +49,6 @@ creation and integrity test.
 
 ## Provider and graphics assessment
 
-See the [family assessment](runtime-family-assessment.json) for observed
-upstream revisions, available asset hashes and gaps against this contract.
 Soda Experimental can enter the common runner pipeline via
 `qualify_upstream: true` and `include_experimental: true`; it does not
 replace stable Soda or count as a newer Wine Development release.
@@ -63,6 +61,13 @@ publishes this candidate's lock and compatibility results.
 Its `local-registry-acquisition.json` records that an installed Cage build
 pulled the exact image from a disposable OCI registry into a second empty
 store and executed the core fixtures. It does not claim a GHCR pull.
+
+In the earlier standalone Soda 11.0-10 probe, prefix initialization, path
+conversion, installation and prerequisite policy passed after isolating a
+wineserver stderr banner. Managed PowerShell did not reach its scripted marker
+([standalone result](https://github.com/noahgiroux/CFW/pull/11)). The original
+[2026-11-30 assessment](https://github.com/Pelagians/Cage/blob/67085149db8c9624662950c3859fbd1efe244d6d/docs/runtime-family-assessment.json)
+records the exact observations, prequalification asset hashes, and gaps.
 
 All 15 existing catalog aliases resolved to the same versions, image
 references and runner identities before and after the integration changes.

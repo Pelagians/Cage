@@ -295,34 +295,6 @@ class RuntimeProviderOCITests(unittest.TestCase):
         self.assertEqual(d["runner"], "winehq-stable")
         self.assertTrue(d["runtimeUsable"])
 
-    def test_to_dict_omits_none_oci(self):
-        """Custom providers without OCI mapping should omit the field."""
-        from core.manifest import RuntimeSpec
-        from runtime.providers import register_provider, resolve_runtime
-
-        class CustomProvider:
-            name = "custom-test"
-
-            def resolve(self, spec):
-                from runtime.providers import RuntimeBinding
-
-                return RuntimeBinding(
-                    spec.provider,
-                    spec.version,
-                    "wine",
-                )
-
-        register_provider(CustomProvider())
-        binding = resolve_runtime(
-            RuntimeSpec(
-                provider="custom-test",
-                version="1.0",
-            )
-        )
-        d = binding.to_dict()
-        self.assertIsNone(binding.oci_image)
-        self.assertNotIn("ociImage", d)
-
 
 if __name__ == "__main__":
     unittest.main()

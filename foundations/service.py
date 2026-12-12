@@ -83,7 +83,7 @@ def bind(manifest, plan: dict, *, root: Path | None, authorization: Path | None,
         if plan["implementation"] == OPEN_MONO_IMPLEMENTATION:
             from foundations.mono import producer as mono_producer
 
-            contract = mono_producer.record("open-contract.json")
+            contract = mono_producer.record("contract.json")
             build = lambda stage: mono_producer.build(stage, plan, inputs=inputs,
                                                      offline=offline, timeout=timeout)
         else:

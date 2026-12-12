@@ -11,8 +11,7 @@ The six universal catalog entries cover Wine Stable and Wine Staging. Each image
 - starts the Wayland/Labwc session as `abc` after bounded root initialization;
 - includes Selkies HTTPS on container port `3001`;
 - includes internal PixelFlux support;
-- supports build, headless application, and visible interactive modes through environment-delivered supervised scripts;
-- contains no retired virtual-display or browser-proxy session contract.
+- supports build, headless application, and visible interactive modes through environment-delivered supervised scripts.
 
 ```text
 recipe

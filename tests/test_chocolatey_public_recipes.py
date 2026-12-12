@@ -41,9 +41,6 @@ class PublicChocolateyRecipeTests(unittest.TestCase):
         self.assertNotIn("runner", recipe["runtime"])
         self.assertEqual(select(Manifest.from_dict(recipe))["target"]["image"], STABLE_MONO_IMAGE)
 
-    def test_legacy_pwschoco_recipe_is_not_public(self):
-        self.assertFalse((RECIPES / "pwschoco.cage.yaml").exists())
-
 
 if __name__ == "__main__":
     unittest.main()

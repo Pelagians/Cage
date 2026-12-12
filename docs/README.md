@@ -7,6 +7,7 @@
   [qualification reference](mono-qualification.md)
 - Package for [Flatpak](desktop-exports.md), [AppImage](appimage-exports.md),
   or [OCI and Kubernetes](container-architecture.md)
+- [Managed desktop capabilities](capabilities/README.md)
 - [Manage signed releases](trusted-releases.md), [runtime upgrades](runtime-migrations.md),
   and [local storage](storage-controls.md)
 - [Test and maintain Cage](ci-verification.md), check [beta readiness](beta-readiness.md),

@@ -1,8 +1,8 @@
-"""Pluggable runtime provider abstraction with runtime catalog binding."""
+"""Resolve runtime bindings from the catalog and exact candidates."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any, Protocol
+from typing import Any
 
 from core.chocolatey.assets.runtime_artifact import matches_runner_target, profile_identity
 
@@ -74,13 +74,6 @@ class RuntimeBinding:
         return d
 
 
-class RuntimeProvider(Protocol):
-    name: str
-    def resolve(self, spec: RuntimeSpec) -> RuntimeBinding: ...
-
-
-_EXTRA_PROVIDERS: dict[str, RuntimeProvider] = {}
-
 def resolve_oci_image(provider: str, version: str,
                       channel: str | None = None,
                       *, published: bool = True) -> str | None:
@@ -99,13 +92,7 @@ def resolve_local_oci_image(provider: str, version: str,
                             channel: str | None = None) -> str | None:
     return resolve_oci_image(provider, version, channel, published=False)
 
-def register_provider(provider: RuntimeProvider):
-    _EXTRA_PROVIDERS[provider.name] = provider
-
 def resolve_runtime(spec: RuntimeSpec) -> RuntimeBinding:
-    if spec.provider in _EXTRA_PROVIDERS:
-        return _EXTRA_PROVIDERS[spec.provider].resolve(spec)
-
     if is_release_candidate(spec.provider, spec.version, spec.channel, spec.image):
         if spec.runner:
             raise ManifestError("runtime.runner cannot replace the Wine inside a locked release candidate")
@@ -231,7 +218,7 @@ def resolve_manifest_runtime(manifest) -> RuntimeBinding:
 
 
 def list_providers() -> list[str]:
-    return sorted(set(list_catalog_providers()) | set(_EXTRA_PROVIDERS))
+    return list_catalog_providers()
 
 
 def resolve_image(provider: str, version: str) -> str | None:

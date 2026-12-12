@@ -1,12 +1,11 @@
-# Practical v1 implementation and qualification status
+# Managed desktop capabilities
 
-25 October 2026. Implementation is opt-in through `cage.app/v1`. This is a source
-implementation with gated launch paths; **MyHarmony parity is not qualified**.
-No installed user prefix, native override, host udev rule or native trust record
-was adopted/reset during development. The current machine is ARM Fedora Asahi;
-it cannot establish the initial native Ubuntu 24.04 x86_64 tuple.
+Cage uses `cage.app/v1` capability requests for managed local desktops. Required
+capabilities must be granted for export and launch. See the
+[recipe schema](recipe-extension.schema.json), [examples](examples/), and
+[signed release guide](../trusted-releases.md).
 
-## Implemented contract
+## Capability and state contracts
 
 - Strict v1 parsing and semantic normalization, preserving v0 parsing and launch
   paths. The supported subset is local desktop, filesystem folders, shared
@@ -38,13 +37,13 @@ it cannot establish the initial native Ubuntu 24.04 x86_64 tuple.
   State-affecting transitions refuse pending a qualified migration. Existing
   v1 signed releases and records retain their original interpretation.
 
-## Adapter paths
+## Runtime boundaries
 
 | Adapter | Implementation | Still needs native qualification |
 | --- | --- | --- |
 | OCI | Existing build/image resolution and generation lifecycle; emitted v1 capability contract; rootless Podman/crun, keep-id, dropped capabilities, no-new-privileges, explicit host-generated seccomp, private process/IPC namespaces and read-only image. No privileged fallback, SELinux disabling or mount relabeling. | Supplementary device group/LSM behavior, real USB enumeration/reconnect, and the MyHarmony application workflow. Generic Wine window/child, folder, network and isolation probes passed below. |
 | Flatpak | Native finish metadata, private IPC, effective native permission inspection, pinned app/runtime commits. Host Cage's guard runs through pinned runtime Python before `/app` code and checks actual policy, runtime, app commit and host folder identities. Ordinary Cage launch never rewrites overrides. Direct raw v1 payload launch refuses; the installed host desktop entry routes through Cage. | Flatseal UI, native concurrent-edit integration, real Wine USB enumeration/reconnect, and managed desktop entry behavior. Native permission denial/rebinding and generic probes passed below. |
-| AppImage | Host SquashFS extraction without AppRun/self-extraction/FUSE; package and inventory verification; private ELF materializer ABI with fixed `/app` and `/run/cage/native`; independent permitted-byte transform checks; both runtime trees mounted read-only by Bubblewrap before artifact execution. | Physical device group/LSM behavior, real USB enumeration/reconnect, and the full installed desktop/MIME route. Extracted private Wine/native-child loading, Unicode paths, isolation and generic probes passed below. |
+| AppImage | Cage verifies the package and inventory and uses SquashFS extraction or a managed read-only FUSE mount. The private ELF materializer verifies transforms and Bubblewrap mounts the runtime trees read-only at `/app` and `/run/cage/native` before execution. | Physical device group/LSM behavior and real USB enumeration/reconnect. The exact extraction and isolation results are below; see the [AppImage guide](../appimage-exports.md) for launch modes. |
 
 All Devices exposes a live host device directory while shared memory remains
 separate. OCI and AppImage add read-only sysfs and udev metadata. Flatpak uses its native All Devices surface; CI exposed USB sysfs but no `/run/udev/data`. Real Wine USB enumeration remains unqualified across all three formats. Shared
@@ -57,8 +56,8 @@ selected-device broker, portal bridge or world-writable device rule was added.
 The initial managed launch gate requires Ubuntu 24.04, native x86_64, a regular
 user, enabled AppArmor and local X11. Namespace authorization must be scoped to
 host tools; `packaging/apparmor/cage-v1-userns.profile.in` is an administrative
-example, not a policy automatically applied by Cage. Existing Docker, ARM,
-Wayland and CFW v0 paths remain separate.
+example, not a policy automatically applied by Cage. The retained qualification
+results below identify the format, compositor, and host policy actually tested.
 
 Host desktop integration uses a canonical owned entry invoking host Cage. It
 preserves modified/untracked desktop files and keeps the first installed format
@@ -167,14 +166,6 @@ canaries, host TCP/abstract endpoints, immutable package/runtime mounts, dropped
 capabilities, no-new-privileges, seccomp, and hidden host process/shared-memory
 canaries. Owned synthetic null nodes exercised live removal and reappearance.
 
-Runtime failures found and fixed during qualification included legacy v0 network
-verification applied to v1, OCI shared-memory copy-up and private-network Xauthority
-lookup, Flatpak resource-directory defaults from its pinned runtime, and the
-AppImage extractor's version exit convention and missing private UTF-8 locale.
-The harness now reads initial compact state through the existing generation
-manager without rewriting it. The managed AppImage locale belongs to the hashed
-private closure; existing user prefixes were not migrated or reset.
-
 The tuple was Ubuntu 24.04.5 x86_64, kernel 6.17.0-1022-azure, X11/Xvfb,
 Wine 11.0, Podman 4.9.3/crun 1.14.1, Flatpak 1.14.6 and Bubblewrap 0.9.0.
 AppArmor stayed enabled and its global unprivileged namespace restriction stayed
@@ -192,59 +183,14 @@ login, synchronization or every Harmony model. These producer-candidate launches
 also do not qualify signed release installation/adoption or every acceptance
 specification. No qualified v1 MyHarmony release was issued.
 
-## Earlier source/component CI result, 25 October 2026
+## Other retained evidence
 
-The new [Ubuntu x86_64 workflow completed successfully](https://github.com/Pelagians/Cage/actions/runs/40171367024)
-on source commit `584f5ae`: **679 tests passed, one opt-in component test skipped**
-in the general suite, plus **260 passing subtests**. The dedicated native
-namespace component then passed separately. The Windows x86_64 probe compiled
-with warnings treated as errors. The reference checker accepted 16 field
-projections, rejected 47 structural negatives, and retained the 45 acceptance
-specifications without treating them as runtime passes.
-
-CI fixes installed the wheel-test backend explicitly, guarded the compiler's
-Unicode definitions, and made signature tests respect the optional releases
-dependency in existing base packaging jobs. The new workflow installs that
-dependency and executes the signature tests. AppArmor stayed enabled, its global
-unprivileged namespace restriction stayed at `1`, and only the disposable test
-executable received scoped namespace permission.
-
-The [CI receipt](ci-evidence.json) binds the run, exact tested source, artifact,
-OS/tool versions and retained evidence hashes. Existing local app state, USB
-rules and recovery data were not changed. The earlier local receipt below is
-retained as development history.
-
-**That earlier uploaded report marked every adapter case blocked.**
-This successful source/component job does not qualify full OCI/Flatpak/AppImage
-runtime parity, MyHarmony login or physical USB synchronization. Real dedicated
-hardware and retained backups are still required before synchronization can be
-qualified. No qualified v1 MyHarmony release was issued.
-
-## Local execution result
-
-The full suite ran with Python 3.14.8 / zlib-ng on ARM: 677 passed, 2 skipped,
-and one unchanged Chocolatey smoke-package byte-reproducibility failure. Its
-source, fixture and test match baseline commit `06bff7a`; decompressed package
-members match, while recompression differs with this host's zlib-ng. The isolated native Bubblewrap namespace component probe also passed on ARM;
-this is not native x86_64 or Wine qualification. Subsequent focused checks cover
-host desktop integration, legacy authority pins and isolated imports.
-The final verification counts and retained logs are recorded in the
-[local evidence receipt](local-evidence.json).
-
-This earlier local receipt did not run three-format enforcement. The later CI
-result above covers generic runtime probes; MyHarmony service/login and physical
-device synchronization remain unqualified. No qualified v1 MyHarmony release or
-production parity claim has been issued.
-
-## Installed release follow-up
-
-The [installed-release qualification specification](installed-release-qualification.md)
-adds independent OCI, Flatpak and AppImage CI cells for fresh signed installation,
-explicit policy-contract updates, exact release rollback with current revocations,
-native folder rebinding, recovery/relaunch, installed desktop Exec/document
-forwarding and verified adoption with state preservation. It retains the existing
-All Devices producer runtime job. The signed installed fixture requests no devices;
-controlled Windows device/hotplug cases remain blocked and the signing gate is
-unchanged. Harness presence is not a pass: consult the exact commit's retained
-`installed/installed-release.json` for results. Physical USB synchronization and
-the actual MyHarmony workflow remain unqualified.
+- [Source and component run 40171367024](ci-evidence.json): parser, Windows
+  probe compilation, and the namespace component passed; all runtime adapter
+  cases were blocked in that report.
+- [Local ARM evidence](local-evidence.json): the native Bubblewrap component
+  passed. Python 3.14.8/zlib-ng recompression differed for the Chocolatey
+  smoke fixture while decompressed members matched the baseline.
+- [Installed release qualification](installed-release-qualification.md): exact
+  signed install, policy updates, rollback, recovery, and adoption are tested
+  separately. The signed fixture does not qualify physical USB devices.

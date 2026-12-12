@@ -8,7 +8,7 @@ import pytest
 
 from builder.executor import _write_host_chocolatey_package_evidence
 from cage.cli import main
-from core.chocolatey.assets.runtime_artifact import MONO_CHOCOLATEY_FILES, extract_prepared_prefix
+from core.chocolatey.assets.runtime_artifact import MONO_CHOCOLATEY_FILES, MONO_IMPLEMENTATION, extract_prepared_prefix
 from core.manifest import Manifest, ManifestError, load_manifest
 from core.modules.base import ModuleError
 from core.modules.chocolatey import ChocolateyModule, _identity_check
@@ -112,7 +112,7 @@ def test_declared_mono_selects_exact_stable_without_legacy_prefix():
 
 
 def test_historical_mono_construction_is_not_admitted_to_the_producer(tmp_path, monkeypatch):
-    construction = {**plan(definitions()[0]), "implementation": record("contract.json")["implementation"]}
+    construction = {**plan(definitions()[0]), "implementation": MONO_IMPLEMENTATION}
     monkeypatch.setattr("foundations.cache.ensure", lambda *_args, **_kwargs: pytest.fail("cache or Podman reached"))
     with pytest.raises(ManifestError, match="historical verification only"):
         bind(None, construction, root=tmp_path / "cache", authorization=None, inputs=None, offline=True, timeout=1)
@@ -120,9 +120,9 @@ def test_historical_mono_construction_is_not_admitted_to_the_producer(tmp_path, 
 
 
 def test_open_shim_cannot_claim_the_proprietary_binary():
-    verify_open_shim(record("open-contract.json")["shimgenSha256"])
+    verify_open_shim(record("contract.json")["shimgenSha256"])
     with pytest.raises(ValueError, match="Scoop shim provider"):
-        verify_open_shim(record("contract.json")["shimgenSha256"])
+        verify_open_shim("ab4b626415b1eaa9eec94fca82a40bd882e7e9213191daf07c847bfa383686f7")
 
 
 def test_offline_acquisition_reuses_verified_vendor_blob(tmp_path, monkeypatch):

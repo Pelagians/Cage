@@ -24,22 +24,19 @@ def record(name: str) -> dict:
 
 
 def verify_open_shim(digest: str) -> None:
-    if digest != record("open-contract.json")["shimgenSha256"]:
+    if digest != record("contract.json")["shimgenSha256"]:
         raise ValueError("unexpected executable for the Scoop shim provider")
 
 
 def plan(definition: dict, *, references: str = "none") -> dict:
     if references not in {"none", "matched"}:
         raise ValueError("unknown Wine Mono compiler reference profile")
-    contract_name = "open-contract.json"
+    contract_name = "contract.json"
     contract = record(contract_name)
     inputs = record("inputs.json")
     from foundations.mono import source_xdt
 
-    overlay = record("open-inputs.json")
-    dependencies = {name: row for name, row in inputs["inputs"].items() if not name.startswith("nuget:")}
-    dependencies.update(overlay["inputs"])
-    dependencies.update(source_xdt.dependencies())
+    dependencies = {**inputs["inputs"], **source_xdt.dependencies()}
     sources = {p.name: identity.digest(p) for p in sorted(HERE.iterdir()) if p.is_file()}
     for name in ("identity.py", "cache.py", "producer.py"):
         sources["shared/" + name] = identity.digest(identity.ASSETS / name)
@@ -64,7 +61,7 @@ def plan(definition: dict, *, references: str = "none") -> dict:
     }
     construction["sourceXdt"] = source_xdt.identity()
     construction["monoReferences"] = references
-    profiles = overlay["monoProfiles"]
+    profiles = inputs["monoProfiles"]
     mono = dict(profiles.get(definition["target"]["family"], profiles["default"]))
     if mono["method"] == "standalone-msi":
         mono.update(path="/work/dependencies/" + dependencies["mono"]["filename"],
@@ -86,7 +83,7 @@ def build_open_shim(stage: Path, definition: dict, *, timeout: int) -> Path:
     toolchain, = (stage / "zig").iterdir()
     zig = toolchain / "zig"
     zig.chmod(0o755)
-    lock = record("open-inputs.json")
+    lock = record("inputs.json")
     if subprocess.check_output([zig, "version"], text=True, timeout=30).strip() != lock["zigVersion"]:
         raise ValueError("unexpected Zig version")
     work = stage / "shim-build"
@@ -101,7 +98,7 @@ def build_open_shim(stage: Path, definition: dict, *, timeout: int) -> Path:
                             HERE / "shim-probe.c", "-o", work / f"probe{bits}.exe"],
                            cwd=work, env=environment, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
     verify_open_shim(identity.digest(work / "shimgen.exe"))
-    for name, digest in record("open-contract.json")["launchers"].items():
+    for name, digest in record("contract.json")["launchers"].items():
         if identity.digest(work / name) != digest:
             raise ValueError(f"unexpected Scoop launcher build: {name}")
     for component, path in (("Scoop-LICENSE", stage / "scoop/LICENSE"),

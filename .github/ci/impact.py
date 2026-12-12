@@ -39,7 +39,7 @@ DEPENDENCIES = (
     (("foundations/desktop_mono.py", "foundations/desktop_cache.py", "builder/desktop_mono.py",
       "tests/test_desktop_mono.py", "tests/test_managed_appimage_fuse.py", "tests/test_native_v2_generation.py",
       "scripts/qualify-managed-mono.py", "scripts/qualify-native-v2-lifecycle.py"), ("flatpak", "appimage", "capability")),
-    (("scripts/build-source-xdt.py", "scripts/probe-chocolatey-source-xdt.py",
+    (("scripts/build-source-xdt.py",
       "scripts/rebuild-source-xdt-chain.py", "scripts/source-xdt-chain-lock.json",
       "scripts/inspect-source-xdt-closure.cs", "scripts/qualify-source-xdt-native.sh"), ("fast",)),
     (("foundations/", "core/chocolatey/", "core/modules/chocolatey.py",

@@ -224,10 +224,10 @@ The standalone Mono MSI SHA-256 is
 Development's carrier Mono payload SHA-256 is
 `df2dfc1665c2511882e7cabd56eafd0c0a3d94e5a7e86f969277f6c189d418d3`.
 See [`runners.json`](../foundations/runners.json) for exact loader and
-runner bindings, [`inputs.json`](../foundations/mono/inputs.json) and
-[`open-inputs.json`](../foundations/mono/open-inputs.json) for the complete
-input locks, [`nuget-lock.json`](../foundations/mono/nuget-lock.json) for
-restore closure, and [`workloads.json`](../foundations/mono/workloads.json)
+runner bindings. The original [input pins](https://github.com/Pelagians/Cage/blob/67085149db8c9624662950c3859fbd1efe244d6d/foundations/mono/inputs.json),
+[restore lock](https://github.com/Pelagians/Cage/blob/67085149db8c9624662950c3859fbd1efe244d6d/foundations/mono/nuget-lock.json)
+and [historical contract](https://github.com/Pelagians/Cage/blob/67085149db8c9624662950c3859fbd1efe244d6d/foundations/mono/contract.json)
+remain available by revision. See [`workloads.json`](../foundations/mono/workloads.json)
 for the exact 7-Zip 26.6.0, extension 1.3.3, and jq 1.8.1 SHA-512 pins.
 
 ### Observed results

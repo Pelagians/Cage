@@ -61,7 +61,7 @@ assembly SHA-256:
 The authentic assembly is `Microsoft.Web.XmlTransform`, version
 `0.0.0.0`, with no public key token. See `scripts/build-source-xdt.py`.
 
-`scripts/probe-chocolatey-source-xdt.py` rebuilt the reviewed external-host
+The [historical research probe](https://github.com/Pelagians/Cage/blob/67085149db8c9624662950c3859fbd1efe244d6d/scripts/probe-chocolatey-source-xdt.py) rebuilt the reviewed external-host
 Chocolatey research source tree against that assembly in the pinned
 SDK. The generated research restore record is keyed
 `cf2ed9fbd54cdad7829c8c5ab863a6edaa741a367cb1a265e972af776992aceb`.
