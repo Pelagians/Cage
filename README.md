@@ -46,8 +46,8 @@ cage run wine-hello --graphics headless
 ```
 
 The verification result should show `"runnable": true`, and the run should
-print `Hello from Cage`. Use `cage plan` to preview a recipe without building
-it. For a graphical example, see the
+report `"success": true` and `"taskExitCode": 0`. Use `cage plan` to preview
+a recipe without building it. For a graphical example, see the
 [Notepad++ Chocolatey recipe](docs/notepadplusplus-chocolatey.md).
 
 ## Runtime and release scope
