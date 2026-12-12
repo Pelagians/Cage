@@ -74,6 +74,9 @@ cp /work/notices/Chocolatey-{LICENSE,NOTICE} ProgramData/chocolatey/notices/
 if [[ -f /work/notices/Scoop-LICENSE ]]; then
     cp /work/notices/{Scoop-LICENSE,Scoop-UNLICENSE,Zig-LICENSE} ProgramData/chocolatey/notices/
 fi
+if [[ -f /work/notices/XDT-LICENSE ]]; then
+    cp /work/notices/XDT-LICENSE ProgramData/chocolatey/notices/
+fi
 test "$(find . -iname System.Management.Automation.dll -printf '%P\n')" = \
     'Program Files/PowerShell/7/System.Management.Automation.dll'
 test -z "$(find . -iname clr.dll)"

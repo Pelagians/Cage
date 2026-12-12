@@ -10,8 +10,14 @@ It does not satisfy or impersonate the signed vendor assembly identity.
 
 The offline restore pins SDK image/config, upstream revisions, 20
 archives and 16 project-resolution digests in
-[`scripts/source-xdt-chain-lock.json`](../../scripts/source-xdt-chain-lock.json)
+[`foundations/mono/source-xdt-chain-lock.json`](../../foundations/mono/source-xdt-chain-lock.json)
 (SHA-256 `9e17cdf4355ca24ab243ab22a556ae598f652776e8fb80de3a47f210cbb26e42`).
+The maintained open OCI and native producers use this lock and verify
+the resulting assemblies before accepting a new construction. Put its
+original archives and package feed in the private `--foundation-inputs`
+directory along with the ordinary Mono inputs. Historical seals retain
+their original assembly and construction identities.
+
 Read the lock for the complete per-project dependency closure and source
 archives. The intermediary `Chocolatey.NuGet.PackageManagement.dll`
 (`02e2bb84b7a8e5735c778dc6c3ace969036f2947c5d45b3c2a95ab2ad4e53bc4`)
@@ -38,12 +44,12 @@ the shared source. Its `cold` path provisions a fresh prefix.
 `resume` reuses that exact provisioned prefix with a new probe clone;
 `packages` reuses successful producer probes and runs only the transform
 cases. Preserve original logs and do not mix evidence from these stages.
-The native SDK result does not bind an exported AppImage/Flatpak or
-authorize reuse of a prior publisher package. The other OCI profiles
-still point to their original closures; qualify each new exact identity
-before selecting source-XDT for a different runner.
+The earlier native SDK result does not qualify exported AppImage or
+Flatpak consumers. Producer and workload receipts are needed for each
+new exact runner or desktop construction.
 
-XDT upstream is MIT. Apply source and binary notices for Chocolatey,
+The [pinned XDT source](https://github.com/dotnet/xdt/blob/d4d088b6a9c793525b1a27a119cb66ba4587bb39/LICENSE.txt)
+uses Apache-2.0. Preserve its license and attribution. Apply source and binary notices for Chocolatey,
 NuGet, Mono, the open shim and toolchain and their respective
 dependencies. Retaining the original vendor-dependent definitions is
 required for historical package resolution. Removing the vendor XDT

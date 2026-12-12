@@ -26,7 +26,7 @@ manifest, sandbox or state machinery.
 | Wine Mono `dotnetfakedlls.inf`, `msi-tables`, `csc-wrapper.cs` and upstream `COPYING` | Minimal report for matching Framework reference assemblies needed by a managed compile; separate actual loader compatibility from reference assembly layout. | Start from exact Mono MSI, compile the tiny PE32/AMD64 test with the observed compiler and reference layout, then run on builtin `mscoree` with assembly/CLR receipts. Do not install unmatched facades or claim native Framework servicing from the result. |
 | Wine `programs/wineconsole`, builtin `mscoree`, Wine server and process interfaces | Submit a minimal console/exit/argument reproduction only after proving a Wine bug without Chocolatey, wrappers or Cage. | Compare a synthetic Windows executable run through `wine` and `wineconsole`, preserving the raw Windows exit value separately from the libc/Unix exit byte. Compare loader identity and retain environment and regression range. |
 | Synchro `powershell-wrapper-for-wine` pinned v4.2.0 wrappers | Review launcher argument forwarding, particularly the observed `-NoProfile` filtering, with upstream before changing compatibility behavior. | Invoke both wrappers and `pwsh.exe` directly with a controlled profile and distinguish all three results; independently verify quoting, return code and process path using the existing Mono probes. |
-| Chocolatey/NuGet and [dotnet/xdt](https://github.com/dotnet/xdt) (MIT) | Propose an explicitly source-built XDT dependency option in a separate patch. Keep the intermediary and test minimal; do not copy Cage's carrier producer. | Use #41's locked graph, the independent PE inspection, and four real `.install.xdt` packages. Exercise preserved XML for invalid/malformed transforms and absent target. Use the real unsigned source identity in the proof; never present it as the signed Microsoft assembly. Offer an XDT patch only for a defect isolated to XDT itself. |
+| Chocolatey/NuGet and [dotnet/xdt](https://github.com/dotnet/xdt) (Apache-2.0 at the pinned revision) | Propose an explicitly source-built XDT dependency option in a separate patch. Keep the intermediary and test minimal; do not copy Cage's carrier producer. | Use #41's locked graph, the independent PE inspection, and four real `.install.xdt` packages. Exercise preserved XML for invalid/malformed transforms and absent target. Use the real unsigned source identity in the proof; never present it as the signed Microsoft assembly. Offer an XDT patch only for a defect isolated to XDT itself. |
 
 These are patch proposals and test contracts. Confirm the actual license
 and contribution rules for each project and file before sharing a diff;
@@ -34,3 +34,19 @@ GitHub's `NOASSERTION` detection for Wine or Chocolatey is not a
 substitute for the repository notices. Cage's license and private research
 receipts do not authorize redistribution of third-party source trees,
 binary closures, or prepared prefixes.
+
+## Local patch staging
+
+- **Chocolatey:** review `foundations/mono/ExternalPowerShellOnly.patch` and
+  `Install-BinFile.open.ps1` separately. Strip Cage-specific packaging from
+  any upstream submission. Review the XDT source lock and build recipe
+  independently of the external host and shim changes.
+- **Wine Mono and Wine:** use `foundations/mono/MonoReceipt.cs` for the
+  PE32/AMD64 runtime control. Isolate a Mono reference or Wine console defect
+  before proposing a fix; retain the negative and bare-Wine controls.
+- **Scoop and Synchro:** separate generator contract behavior from upstream
+  launcher adaptations. Use the existing shim probes and the direct
+  `pwsh`/wrapper comparison for arguments, working directory and native exit.
+- **Fresh Chocolatey-for-Wine fork:** stage only after rights review of the
+  pinned upstream tree and owner approval. No inherited patch stack,
+  opaque binaries or Cage production dependency belongs in the fork.

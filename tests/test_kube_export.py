@@ -17,6 +17,7 @@ from artifact.kube import (
     export_kube_manifest,
 )
 from core.manifest import Manifest
+from core.modules.chocolatey import DEFAULT_CFW_RUNTIME_ARTIFACT
 
 APP = {
     "schemaVersion": "cage.app/v0",
@@ -181,6 +182,8 @@ class KubeExportCLITests(unittest.TestCase):
                     "build",
                     "examples/notepad-plus-plus.cage.yaml",
                     "--dry-run",
+                    "--runtime-image",
+                    DEFAULT_CFW_RUNTIME_ARTIFACT["wineImage"],
                     "--output",
                     str(output_dir),
                 ],

@@ -18,20 +18,22 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts/audit-promoted-mono.py"
 classify = runpy.run_path(str(SCRIPT))["classify"]
 
 
-def test_promoted_stable_requires_the_exact_opt_in_reference(capsys):
+def test_promoted_stable_default_and_explicit_plan_bind_the_same_exact_reference(capsys):
     exact = promoted_definitions()[0]["target"]["image"]
     recipe = {"schemaVersion": "cage.app/v0", "name": "test", "version": "1",
               "runtime": {"provider": "wine", "version": "11.0", "image": exact},
               "modules": [{"type": "chocolatey", "install": {"packages": ["jq"]}}]}
     manifest = Manifest.from_dict(recipe)
-    assert select(manifest) is None
     selected = select(manifest, mono=True)
+    assert select(manifest) == selected
     assert selected["target"]["image"] == exact
     assert main(["foundations", "--mono-foundation", "--exact-image", exact]) == 0
     assert json.loads(capsys.readouterr().out)["foundations"] == [selected]
     recipe["runtime"].pop("image")
+    assert select(Manifest.from_dict(recipe)) == selected
     assert select(Manifest.from_dict(recipe), mono=True)["target"]["image"] != exact
     recipe["runtime"]["digest"] = exact.split("@", 1)[1]
+    assert select(Manifest.from_dict(recipe)) == selected
     assert select(Manifest.from_dict(recipe), mono=True) == selected
     recipe["runtime"]["digest"] = "sha256:" + "a" * 64
     with pytest.raises(ManifestError, match="No local CFW construction definition"):

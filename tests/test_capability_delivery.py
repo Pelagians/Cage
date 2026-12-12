@@ -204,6 +204,31 @@ class CapabilityDeliveryTests(unittest.TestCase):
                     with self.assertRaisesRegex(r.ReleaseError,'trusted extraction'):managed_launch.import_appimage(rel,self.root/'cache')
                     offset.assert_not_called()
 
+    def test_trusted_extractor_preserves_sealed_modes_inside_private_directory(self):
+        import subprocess
+        source = self.root / 'fixture.AppImage'
+        source.write_bytes(b'fixture archive')
+        release = {'directory': str(self.root), 'digest': 'f' * 64,
+                   'entry': {'package': {'name': source.name, 'sha256': r.hash_file(source)}}}
+        cache = self.root / 'cache'
+
+        def extract(args, **options):
+            if '-version' in args:
+                return subprocess.CompletedProcess(args, 1, 'unsquashfs version 4.6.1', '')
+            self.assertEqual(options['umask'], 0)
+            destination = Path(args[args.index('-d') + 1])
+            self.assertEqual(destination.parent.stat().st_mode & 0o777, 0o700)
+            self.assertIn('-no-xattrs', args)
+            destination.mkdir()
+            return subprocess.CompletedProcess(args, 0, '', '')
+
+        with patch.object(managed_launch, '_tool', return_value='/usr/bin/unsquashfs'), \
+             patch.object(managed_launch, 'squash_offset', return_value=4096), \
+             patch.object(managed_launch.subprocess, 'run', side_effect=extract), \
+             patch.object(managed_launch, '_appimage_metadata') as verify:
+            extracted = managed_launch.import_appimage(release, cache)
+        verify.assert_called_once_with(release, extracted)
+
     def test_native_defaults_are_read_from_the_exact_runtime_deployment(self):
         p=plan('flatpak');p['target'].update(platform='org.freedesktop.Platform',branch='26.08',platformCommit='f'*64)
         rel={'entry':{'plan':p,'flatpakCommit':'a'*64}}

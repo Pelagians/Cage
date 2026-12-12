@@ -1,17 +1,17 @@
 # Private managed Mono qualification
 
-Run these checks on a disposable **x86_64 Ubuntu 24.04** host with its own
-Ubuntu kernel and a regular graphical-session user. GitHub-hosted Ubuntu
-is suitable for the public fixture cases below. For the private workload
-run use an authorized environment; keep its consumer separate
-from the hosted OCI worker so the desktop launch has no Podman, Docker or
-construction SDK installed. Suggested guest capacity: 4 vCPUs, 12 GiB RAM
-and 40 GiB exclusive free storage for packages, the Flatpak runtime, two
-writable instances, and retained recovery fixtures. Take a powered-off
-snapshot before introducing private inputs. A conventional Ubuntu container
-does not provide the required host AppArmor or FUSE behavior.
+Run these checks as a non-root user on **x86_64 Ubuntu 24.04** with the
+required host AppArmor and namespace policy. [#39](https://github.com/Pelagians/Cage/pull/39)
+and [#43](https://github.com/Pelagians/Cage/pull/43) exercised managed
+consumers on GitHub-hosted Ubuntu. A private `ubuntu-24.04` job is an
+option for the exact workload; a dedicated VM is optional. Give each
+format, display backend and launch mode fresh writable state. Measure
+free disk before transfer; allow space for the archive, checkout, exact
+Flatpak runtime, two writable instances and AppImage tamper copy.
+A conventional Ubuntu container does not supply the required host
+AppArmor or FUSE behavior.
 
-An owner must approve the guest, kernel/device access and private transfer
+An owner must approve the runner operator, private execution and transfer
 of the installed Cage wheel, dependency wheelhouse, exact archives and their
 adjacent export receipts. Transfer using an approved private channel or
 read-only guest media. No private inputs belong in GitHub Actions artifacts.
@@ -68,6 +68,94 @@ repository, PR run or unprotected ref. Keep stdout and the full
 `--work` tree private; retain only the explicitly approved compact
 receipt. The harness blocks Docker and Podman invocations rather than
 requiring those binaries to be absent from a preconfigured VM.
+
+#### Admission for the source-XDT replacement
+
+Source-built Apache-2.0 XDT and the open Scoop shim remove the vendor
+XDT and proprietary ShimGen restrictions from this construction. They
+do not clear the prepared exports as a whole. Review the exact embedded
+Wine/Mono, PowerShell/.NET, Synchro, runtime libraries, Chocolatey helpers
+and workload binaries against the
+[distribution ledger](licensing/foundation-distribution-readiness.md).
+Use the approved private route for the existing exports. A public
+job-local rebuild of the full workload would still need exact input and
+use clearance, and would not test the retained archive bytes.
+
+The owner must name the private repository, protected branch, runner
+operator, approver and input store, then approve these operations for each
+exact package and export receipt: private transfer, hash verification,
+install/extract, execute and discard. Approve the installed Cage wheel
+and hash-locked wheelhouse separately, plus retention of the compact
+result and any sanitized diagnostics. No public redistribution
+authorization is needed for this request.
+
+The source-XDT cutover fixtures start the two PowerShell workloads in
+their own Windows consoles. The refreshed archive and receipt pairs are:
+
+| Format / display | Archive SHA-256 | Export receipt SHA-256 |
+| --- | --- | --- |
+| Flatpak / X11 | `ba40a885f178f539b64b11420b14939166f1decdb62146732ee8ee6452ba5ea4` | `2d6e625933fd52c65897b29e12d635b124b4c3f017d5cf84bbe1308b046771b1` |
+| AppImage / X11 | `b4e4ace3fde8ada326d0711f96c8d4c3d8033b037bffb7d70772c79d6b14f4c2` | `83142b77f503e08a8b091a914b7d10b997eb42e607d4ccd756efeb0feb99d7a1` |
+| Flatpak / Wayland | `6f268b5465bb7073544696e9156c6ee8474ec0e8f06472166a57c5778e735ad6` | `62a63ebeb6892e795e9a9726119c28bff5c3d04c3e6e09584caa3c61913f0e30` |
+| AppImage / Wayland | `ba6a52465d234ed7b42cc275be155032f1409076808413e7c4de5bb934f3a85d` | `80cd95f9e5892a7d4b15a8b890b8df1172b8840d140f4ece2010186a353f94fe` |
+
+Earlier source-XDT exports are retained as exact verification controls.
+They reached 7-Zip and jq in the guest but did not pass the PowerShell
+workloads:
+
+| Format / display | Archive SHA-256 | Export receipt SHA-256 |
+| --- | --- | --- |
+| Flatpak / X11 | `2951744b273fca6a8c7d92ea8bde6a5fce05fc314f9719d12ca2b36c7ed27812` | `ea3bdb2e976110410e3ff84129c8cb183308681bf0c834f840a7d43e1072816b` |
+| AppImage / X11 | `087d5ee96ced7207f462c65b1d418a462b0b1f57f4f2ba2566d525513a695134` | `e0c1375bf2f64951f6210794e2127da251c221637dda75f219be83c540e2b1f9` |
+| Flatpak / Wayland | `d5be9dc8ad44a3e82cbca410ea6e006e19f7055991e7b5ae9acfbce4cd2dd69a` | `493a04bcdefd093544f7cea972d053857701552d8ac7be8c59cf744758e84a88` |
+| AppImage / Wayland | `78211b7d067b303e2ba90f783d73247a79a0815cae4b223b8cc33e8c983322f1` | `f945c0e6797797cf336fd9b8e941c352b089e636ff6163ae83b176bdbae22859` |
+
+- Admit only protected `workflow_dispatch` on a reviewed commit of the
+  private repository. The plan must support private branch protection:
+  GitHub Free does not meet this requirement. Use a branch-restricted
+  environment with independent reviewers if available; otherwise require
+  equivalent approval at the private input store before issuing a
+  short-lived read credential scoped to the approved immutable objects.
+  GitHub Pro and Team support private branch protection, but their
+  environment required reviewers are public-only.
+- Verify archive, receipt and wheel SHA-256 values against a manifest
+  reviewed on the protected ref, independently of the input store. Download
+  to `RUNNER_TEMP`, install dependencies without an index, and use fresh
+  user stores plus Xvfb or headless Weston as appropriate. No prefix,
+  installer, raw log or signing key goes into Actions artifacts or caches.
+- Reuse the scoped Bubblewrap profile and host checks below. AppImage
+  extraction is the default; require the independent `/dev/fuse` preflight
+  before claiming the additional FUSE result. The harness's compact
+  receipt covers managed launch/restart and isolation; collect the separate
+  Wayland observer evidence below for native display attribution.
+
+For the beta cutover, keep the historical and replacement foundations in
+separate app IDs or state roots. Preserve the exact historical exports as
+verification and refusal controls; see the
+[known limitations](cfw-archival-readiness.md#migration-and-rollback).
+Exercise rollback between two versions of the source-XDT replacement.
+`nativeFoundationUpdateFrom` binds a reviewed same-construction version
+pair; it does not authorize an in-place historical-to-source-XDT prefix
+update.
+
+#### Temporary local KVM option
+
+An existing KVM-capable QEMU can run the same harness in a disposable
+Ubuntu guest without a hosted CI plan or an installed virtualization
+service. Verify hardware acceleration before provisioning; do not
+substitute software emulation when validating the host path. Budget
+4 vCPUs, 8–12 GiB guest RAM and a 48 GiB sparse guest disk for serial
+format runs, plus private host space for the boot image, exact archives,
+read-only transfer media and recovery copies. Use a signed and
+checksum-verified Ubuntu 24.04 image.
+
+Prepare the guest tools and pinned runtime before presenting the workload
+archives. Give QEMU access only to the private scratch directory and
+KVM; attach the verified inputs read-only and keep host directories out
+of the guest. Run as a non-root guest user with the same AppArmor,
+namespace and display checks. Use fresh homes and Flatpak stores for
+each case; retain approved compact receipts and remove the disposable
+guest after the run. This path does not use `--allow-private-ci`.
 
 Install Ubuntu security updates and host tools: `apparmor-utils`,
 `bubblewrap`, `flatpak`, `ostree`, `libseccomp2`, `squashfs-tools`, `7zip`,

@@ -2,6 +2,7 @@
 """Cage CLI — package and run application recipes for Wine/Proton-family runtimes."""
 from __future__ import annotations
 import argparse, json, subprocess, sys
+from dataclasses import replace
 from pathlib import Path
 
 from artifact.bundle import create_bundle, update_bundle_execution_metadata
@@ -74,8 +75,13 @@ def cmd_inspect(args):
     manifest = load_manifest(Path(args.manifest))
     from foundations.cfw.service import select
 
-    construction = select(manifest)
     payload = manifest.to_dict()
+    runtime = manifest.runtime
+    if runtime.foundation == "mono-chocolatey" and not (runtime.image or runtime.digest):
+        # Native requests are bound by the selected desktop build target.
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+    construction = select(manifest)
     if construction:
         for module in payload["modules"]:
             if module["type"] == "chocolatey":
@@ -360,7 +366,24 @@ def cmd_build(args):
     if getattr(args, "target", "container") in {"flatpak", "appimage"}:
         from artifact.desktop import validate_desktop_recipe
         from builder.flatpak import build_flatpak_bundle
-        mono = args.mono_foundation
+        runtime = manifest.runtime
+        chocolatey = [module for module in manifest.modules if module.type == "chocolatey"]
+        native_default = (
+            desktop_lock is None and manifest.schema_version == "cage.app/v1"
+            and (runtime.provider, runtime.version) == ("wine", "11.0")
+            and not any((runtime.image, runtime.digest, runtime.channel, runtime.runner, runtime.source))
+            and bool(chocolatey)
+            and all((module.install or {}).get("runtimeArtifact") is None for module in chocolatey)
+        )
+        if native_default and runtime.foundation is None:
+            manifest = replace(
+                manifest, runtime=replace(runtime, foundation="mono-chocolatey"),
+                modules=[
+                    replace(module, install={**(module.install or {}), "runtimeArtifact": None})
+                    if module.type == "chocolatey" else module for module in manifest.modules
+                ],
+            )
+        mono = args.mono_foundation or manifest.runtime.foundation == "mono-chocolatey"
         if any(getattr(args, name, None) for name in (
             "engine", "runtime_image", "image_tag", "runner_cache_dir", "module_cache_dir", "requalify_cfw_runtime",
             "local_foundation", "foundation_authorization",
@@ -398,7 +421,9 @@ def cmd_build(args):
     if args.chocolatey_feed_dir:
         raise ManifestError("--chocolatey-feed-dir requires a native desktop target")
     construction = select(manifest, force=getattr(args, "local_foundation", False),
-                          mono=getattr(args, "mono_foundation", False))
+                          mono=getattr(args, "mono_foundation", False),
+                          runtime_image=getattr(args, "runtime_image", None),
+                          default_mono=not (getattr(args, "requalify_cfw_runtime", False) or locked_config))
     if verified_inputs:
         from builder.chocolatey_inputs import requests_for
 

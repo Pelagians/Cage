@@ -64,6 +64,14 @@ package("cageresearch.app", "1.0.0", {
 package("cageresearch.app", "2.0.0", {"tools/chocolateyinstall.ps1": "throw 'Wrong version selected'\n"})
 package("cageresearch.failure", "1.0.0", {"tools/chocolateyinstall.ps1": failure})
 package("cageresearch.explicitfailure", "1.0.0", {"tools/chocolateyinstall.ps1": explicit_failure})
+package("cageresearch.xdt", "1.0.0", {
+    "tools/settings.config": '<configuration><appSettings><add key="probe" value="before"/></appSettings></configuration>',
+    "tools/settings.config.install.xdt": (
+        '<configuration xmlns:xdt="http://schemas.microsoft.com/XML-Document-Transform"><appSettings>'
+        '<add key="probe" value="after" xdt:Locator="Match(key)" xdt:Transform="SetAttributes(value)"/>'
+        '</appSettings></configuration>'
+    ),
+})
 
 if len(sys.argv) == 3:
     probes = Path(sys.argv[2])

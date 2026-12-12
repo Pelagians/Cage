@@ -58,6 +58,10 @@ def plan(definition: dict, *, legacy: bool = False, references: str = "none") ->
     if not legacy:
         overlay = record("open-inputs.json")
         dependencies.update(overlay["inputs"])
+        from foundations.mono import source_xdt
+
+        dependencies = {name: row for name, row in dependencies.items() if not name.startswith("nuget:")}
+        dependencies.update(source_xdt.dependencies())
     sources = {p.name: identity.digest(p) for p in sorted(HERE.iterdir()) if p.is_file()}
     for name in ("identity.py", "cache.py", "producer.py"):
         sources["shared/" + name] = identity.digest(identity.ASSETS / name)
@@ -82,6 +86,7 @@ def plan(definition: dict, *, legacy: bool = False, references: str = "none") ->
         "dependencyLockSha256": identity.digest(HERE / "inputs.json"),
     }
     if not legacy:
+        construction["sourceXdt"] = source_xdt.identity()
         construction["monoReferences"] = references
         profiles = overlay["monoProfiles"]
         mono = dict(profiles.get(definition["target"]["family"], profiles["default"]))
@@ -92,7 +97,8 @@ def plan(definition: dict, *, legacy: bool = False, references: str = "none") ->
             del dependencies["mono"]
         construction["monoRuntime"] = mono
         construction["dependencyLockSha256"] = hashlib.sha256(
-            identity.canonical({"base": inputs, "open": overlay})
+            identity.canonical({"dependencies": dependencies, "sdk": inputs["sdk"],
+                                "sourceXdt": construction["sourceXdt"]})
         ).hexdigest()
     return {**construction, "constructionSha256": hashlib.sha256(identity.canonical(construction)).hexdigest(),
              "dependencies": dependencies, "requiredProofs": contract["requiredProofs"]}
@@ -145,6 +151,23 @@ def build_cli(stage: Path, *, offline: bool, timeout: int, shim: Path | None, me
             or (item["Os"], item["Architecture"]) != ("linux", "amd64")):
         raise ValueError("Chocolatey SDK does not match its immutable manifest and config")
     metrics["sdkImageSeconds"] = round(time.monotonic() - started, 3)
+    if shim is not None:
+        from foundations.mono.source_xdt import build_chain
+
+        work = stage / "source-xdt"
+        output = build_chain(stage / "dependencies", shim, work, owner=stage, timeout=timeout, probes=True)
+        source = work / "chocolatey"
+        shutil.copytree(source / "cage-probes", stage / "mono-probes")
+        for name in ("LICENSE", "NOTICE"):
+            shutil.copyfile(source / name, stage / "notices" / ("Chocolatey-" + name))
+        shutil.copyfile(work / "build.log", stage / "notices/chocolatey-build.log")
+        shutil.copyfile(work / "build-identity.json", stage / "notices/source-xdt-build.json")
+        from zipfile import ZipFile
+
+        package, = work.glob("feed/cage.source.xdt.*.nupkg")
+        with ZipFile(package) as archive:
+            (stage / "notices/XDT-LICENSE").write_bytes(archive.read("LICENSE.txt"))
+        return output
     source = stage / "source"
     if (source / "lib/PowerShell").exists():
         raise ValueError("Chocolatey source archive includes the excluded legacy runtime directory")
@@ -153,34 +176,12 @@ def build_cli(stage: Path, *, offline: bool, timeout: int, shim: Path | None, me
     shutil.copyfile(HERE / "SolutionVersion.cs", source / "src/SolutionVersion.cs")
     for name in ("LICENSE", "NOTICE"):
         shutil.copyfile(source / name, stage / "notices" / ("Chocolatey-" + name))
-    if shim is not None:
-        resources = source / "src/chocolatey.resources"
-        tools = resources / "tools"
-        shutil.copyfile(shim, tools / "shimgen.exe")
-        shutil.copyfile(stage / "notices/Scoop-LICENSE", tools / "shimgen.license.txt")
-        helper = resources / "helpers/functions/Install-BinFile.ps1"
-        original = helper.read_text(encoding="utf-8-sig")
-        first = original.index("    $originalPath = $path")
-        end = original.index("\n}\n", first)
-        helper.write_text(original[:first] + (HERE / "Install-BinFile.open.ps1").read_text() + original[end:])
-        metadata = source / "src/SolutionVersion.cs"
-        metadata.write_text(metadata.read_text().replace("2.7.4-research", "2.7.4-cage-scoop"))
-        probes = source / "cage-probes"
-        probes.mkdir()
-        shutil.copyfile(HERE / "MonoReceipt.cs", probes / "MonoReceipt.cs")
     script = r'''
 test "$(dotnet --version)" = "$1"
 project=src/chocolatey.console/chocolatey.console.csproj
 dotnet restore "$project" --source /inputs --packages /tmp/packages -p:NuGetAudit=false -p:ExternalPowerShellOnly=true
  dotnet build "$project" -c Release --no-restore -p:ExternalPowerShellOnly=true \
    -p:ContinuousIntegrationBuild=true -p:PathMap=/source=/_/chocolatey
- if [[ -d cage-probes ]]; then
-   reference=/tmp/packages/microsoft.netframework.referenceassemblies.net48/1.0.3/build/.NETFramework/v4.8/mscorlib.dll
-   for arch in x86 x64; do
-     dotnet "/usr/share/dotnet/sdk/$1/Roslyn/bincore/csc.dll" -nologo -nostdlib -deterministic \
-       -platform:"$arch" -reference:"$reference" -out:"cage-probes/mono-$arch.exe" cage-probes/MonoReceipt.cs
-   done
- fi
 '''
     options = (
         "--rm", "--pull=never", "--read-only", "--network=none", "--userns=keep-id",
@@ -242,7 +243,6 @@ def build(stage: Path, definition: dict, *, inputs: Path | None, authorization: 
         (stage / "vendor-chocolatey/tools/chocolateyInstall/tools/shimgen.exe").unlink()
     else:
         verify_open_shim(generator_digest)
-        shutil.copytree(stage / "source/cage-probes", stage / "mono-probes")
     shutil.copytree(output, stage / "cli")
     metrics["compileSeconds"] = round(time.monotonic() - started, 3)
     for name in ("provision.sh", "qualify.sh", "fixture.py"):
@@ -263,13 +263,15 @@ def build(stage: Path, definition: dict, *, inputs: Path | None, authorization: 
         for name, wall, cpu, peak in (line.split() for line in (stage / "provision-stages.tsv").read_text().splitlines())
     }
     _run_owned(stage, common, target["image"], "/bin/bash", "/work/qualify.sh",
-               "legacy" if legacy else "scoop", timeout=timeout, metrics=stages.setdefault("qualificationContainer", {}))
+               "legacy" if legacy else "scoop", *([] if legacy else ["2.7.4-cage-source-xdt"]),
+               timeout=timeout, metrics=stages.setdefault("qualificationContainer", {}))
     for name in ("wineboot.log", "provision.log", "provision-stages.tsv", "wineserver-ready.log",
                  "qualification.log", "mono-payload.sha256", "mono-installed.txt"):
         shutil.copyfile(stage / name, stage / "proofs" / name)
     shutil.copyfile(stage / "notices/chocolatey-build.log", stage / "proofs/chocolatey-build.log")
     if not legacy:
         shutil.copyfile(stage / "notices/shim-build.log", stage / "proofs/shim-build.log")
+        shutil.copyfile(stage / "notices/source-xdt-build.json", stage / "proofs/source-xdt-build.json")
     return observed, {**json.loads((stage / "proofs.json").read_bytes()), "wineIdentity": True}, {
         **metrics, "stages": stages, "workloadSeconds": round(time.monotonic() - started, 3),
     }

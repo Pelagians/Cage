@@ -1019,7 +1019,13 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
         environment["XLOCALEDIR"] = str(usr / "share/X11/locale")
         environment["XKB_CONFIG_ROOT"] = str(usr / "share/X11/xkb")
     environment.setdefault("WINEDEBUG", "-all")
-    environment.setdefault("WINEDLLOVERRIDES", "winemenubuilder.exe=d;mscoree,mshtml=")
+    component_locks = plan.get("foundation", {}).get("construction", {}).get("componentLocks", {})
+    if "sourceXdt" in component_locks:
+        # This seed includes Wine Mono; PowerShell's bundled CoreCLR also
+        # needs Wine's built-in mscoree to load managed assemblies.
+        environment.setdefault("WINEDLLOVERRIDES", "winemenubuilder.exe=d;mscoree=b;mshtml=")
+    else:
+        environment.setdefault("WINEDLLOVERRIDES", "winemenubuilder.exe=d;mscoree,mshtml=")
     if plan["target"]["graphics"] == "x11":
         environment.pop("WAYLAND_DISPLAY", None)
         environment.pop("WAYLAND_SOCKET", None)

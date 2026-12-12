@@ -84,7 +84,7 @@ remain in force.
 
 ### Offline source-chain rebuild
 
-The separate [source-chain lock](../../scripts/source-xdt-chain-lock.json)
+The [source-chain lock](../../foundations/mono/source-xdt-chain-lock.json)
 records 20 package archives by SHA-256 and NuGet content hash, 16 resolved
 project lock identities, the pinned SDK, the filtered Chocolatey and Scoop
 source archives, and the NuGet.Client revision and all three submodule
@@ -132,14 +132,11 @@ Hash the produced assemblies and inspect references with
 console project using the pinned SDK. Restore the inspector with an empty
 local feed and use the installed SDK reference packs. Keep the
 source/archive attestations, upstream licenses and notices, restored
-project locks and CLI binary hashes. The new offline research lock does
-not alter any historical foundation definition. The build emits an exact,
-local-only Stable OCI construction candidate linked to the reproduced
-CLI output and the reviewed Stable definition. It can be reviewed
-independently of the existing compatibility bindings; a candidate record
-is not an installed foundation. Do not apply its result
-to an OCI or native construction without an explicit separately keyed
-producer profile and actual workload, lifecycle and cache evidence.
+project locks and CLI binary hashes. The standalone build emits
+`build-identity.json` for the compilation. The maintained producers bind
+the lock and assembly hashes to new construction keys and require a
+successful XDT package transform before sealing. Existing foundation
+definitions retain their original binaries and verification contracts.
 
 XDT source licensing and binary provenance, removal of a vendor package
 from a particular closure, and satisfaction of redistribution obligations

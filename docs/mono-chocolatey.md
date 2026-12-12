@@ -103,14 +103,16 @@ cage build RECIPE --mono-foundation --foundation-inputs "$PWD/vendor" \
   --foundation-cache-dir /path/to/private/cache
 ```
 
-Cage checks the exact archive bytes. Remaining ZIP, MSI, wrapper, nupkg
-and NuGet assets can be acquired from their pinned origins or supplied
-in the same directory. `--foundation-offline` uses supplied or previously
+Cage checks the exact archive bytes. Supply the NuGet.Client archive,
+its submodule archives and package feed from the
+[source-XDT lock](licensing/source-xdt-qualification.md) in the same
+directory. The other downloadable runtime assets can be acquired from
+their pinned origins. `--foundation-offline` uses supplied or previously
 verified cached vendor assets and
 preloaded immutable images for construction; it does not disable HTTPS
 in the separate application build. The pinned SDK builds offline with
 only the locked NuGet packages, verifies the `net48` package closure,
-and stages the unofficial `2.7.4-cage-scoop` CLI with component notices.
+and stages the unofficial `2.7.4-cage-source-xdt` CLI with component notices.
 The NuGet targeting pack is build-time reference metadata only.
 
 The generator keeps Chocolatey's tool location and supported generator

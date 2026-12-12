@@ -62,7 +62,6 @@ def native_construction(target, format):
         "componentLocks": {
             "sharedSourceSha256": components["sourceSha256"],
             "dependencyLockSha256": components["dependencyLockSha256"],
-            "managedRestoreLockSha256": digest(producer.HERE / "nuget-lock.json"),
             "consumerContractSha256": components["contractSha256"],
             "nativeProducerSha256": digest(Path(__file__)),
             "nativeConsumerSha256": digest(Path(files("builder").joinpath("desktop_mono.py"))),
@@ -71,6 +70,7 @@ def native_construction(target, format):
             "monoReferences": components["monoReferences"],
             "managedSdk": producer.record("inputs.json")["sdk"],
             "openShimContract": producer.record("open-contract.json"),
+            "sourceXdt": components["sourceXdt"],
         },
         "dependencies": components["dependencies"],
     }
@@ -80,11 +80,34 @@ def native_construction(target, format):
     return definition
 
 
-def verify_construction(record, target, format):
+# Exact native v2 definitions from the merged producer and ordered/GPL
+# transition. These verify existing bundles; cache admission still computes
+# the current definition and requires a fresh receipt after a change.
+HISTORICAL_CONSTRUCTIONS = frozenset({
+    # c617b61: X11 Flatpak/AppImage, then Wayland Flatpak/AppImage.
+    "27495b34001195ac25a594e3a389e8389ceea5650192008b4cd692347050cda5",
+    "415278e913d7fe6fc158bd39bd9cc15e3c016c49386eb2bb3445a9cf889cc12e",
+    "c1c1e86eb67993a824e3d5f59aef73df979bf7158924ccf329672c0ba078820b",
+    "6ab6bf1d68d93a3cd9c4d30ca1f82b8cf176074879f1ef15bd10aa892a737b0c",
+    # 5826dd7: same format and graphics order.
+    "9027b10f7e576837d5d289ac5f4f39de18489036a78698d732fec2d38329e8e6",
+    "12d9356d0488df34b77d384cfb2cd16536af25c46809d6cafa01bc53a13afdb7",
+    "d6723f891cf809f666c61052bc5ca6a3bdbbdae389ceaeb7b2b6227f76baeadd",
+    "049503a064c1cb0eb740b02047b6a75d1c5a52d0345b15c0d215e8efc5fc7ade",
+})
+
+
+def verify_construction(record, target, format, *, allow_historical=False):
     expected = native_construction(target, format)
-    if record != {**expected, "constructionSha256": digest_json(expected)}:
-        raise DesktopError("native Mono construction is not an approved exact definition")
-    return expected
+    if record == {**expected, "constructionSha256": digest_json(expected)}:
+        return expected
+    if allow_historical:
+        definition = {name: value for name, value in record.items() if name != "constructionSha256"}
+        digest_value = digest_json(definition)
+        if (digest_value in HISTORICAL_CONSTRUCTIONS and record.get("constructionSha256") == digest_value
+                and definition.get("target") == target and definition.get("format") == format):
+            return definition
+    raise DesktopError("native Mono construction is not an approved exact definition")
 
 
 def verify_seed_receipt(receipt, definition):
@@ -107,6 +130,9 @@ def verify_seed_receipt(receipt, definition):
             or members.get(root + "tools/shimgen.exe", {}).get("sha256")
             != definition["componentLocks"]["openShimContract"]["shimgenSha256"]):
         raise DesktopError("native Mono seed lacks the approved Chocolatey interface")
+    assemblies = definition["componentLocks"].get("sourceXdt", {}).get("assemblies", {})
+    if any(members.get(root + name, {}).get("sha256") != expected for name, expected in assemblies.items()):
+        raise DesktopError("native Mono seed lacks the approved source-XDT assemblies")
 
 
 def construct(work, store, inputs, *, offline, timeout, target=None, format="flatpak", commits=None):
@@ -158,7 +184,6 @@ def construct(work, store, inputs, *, offline, timeout, target=None, format="fla
     cli = producer.build_cli(stage, offline=offline, timeout=timeout, shim=shim, metrics=metrics)
     producer.verify_open_shim(digest(cli / "tools/shimgen.exe"))
     shutil.copytree(cli, stage / "cli")
-    shutil.copytree(stage / "source/cage-probes", stage / "mono-probes")
     for name in ("provision.sh", "fixture.py"):
         shutil.copyfile(producer.HERE / name, stage / name)
     # The pinned SDK has libX11 but does not ship the xset command. Verify
@@ -183,7 +208,8 @@ PY"""))
     mono = components["monoRuntime"]
     run_flatpak([*sandbox, "bash", "/work/provision.sh", components["monoReferences"],
                  mono["method"], mono["version"], mono["path"], mono["sha256"]], store=store, timeout=timeout)
-    run_flatpak([*sandbox, "bash", "/work/qualify.sh", "scoop"], store=store, timeout=timeout)
+    run_flatpak([*sandbox, "bash", "/work/qualify.sh", "scoop", "2.7.4-cage-source-xdt"],
+                store=store, timeout=timeout)
     proofs = json.loads((stage / "proofs.json").read_text())
     proofs["wineIdentity"] = True
     if set(proofs) != set(components["requiredProofs"]) or any(value is not True for value in proofs.values()):

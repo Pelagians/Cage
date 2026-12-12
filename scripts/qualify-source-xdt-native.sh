@@ -22,7 +22,7 @@ HASHES
 )
 sha256sum "$receipt" "$build" "$0"
 
-python3 - "$stage" "$receipt" "$build" "$here/source-xdt-chain-lock.json" "$here/../foundations/mono" <<'PY'
+python3 - "$stage" "$receipt" "$build" "$here/../foundations/mono/source-xdt-chain-lock.json" "$here/../foundations/mono" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 stage, receipt, build, lock, mono = map(Path, sys.argv[1:])

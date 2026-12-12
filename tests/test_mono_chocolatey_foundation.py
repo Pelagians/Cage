@@ -7,6 +7,7 @@ import tarfile
 import pytest
 
 from builder.executor import _write_host_chocolatey_package_evidence
+from cage.cli import main
 from core.chocolatey.assets.runtime_artifact import MONO_CHOCOLATEY_FILES, extract_prepared_prefix
 from core.manifest import Manifest, ManifestError, load_manifest
 from core.modules.base import ModuleError
@@ -15,6 +16,8 @@ from foundations.cfw.service import bind, select
 from foundations.cfw.producer import acquire
 from foundations.mono.producer import plan, record, require_shimgen_authorization, verify_open_shim
 from foundations.cfw.identity import definitions
+from foundations.runner_contracts import promoted_definitions
+from tests.test_capability_contract import recipe as native_recipe
 
 
 def test_explicit_version_preserves_order_and_does_not_change_confirmation():
@@ -39,7 +42,7 @@ def test_invalid_exact_spec_is_rejected(entry):
         ChocolateyModule(install={"packages": [entry]}).validate()
 
 
-def test_mono_is_opt_in_and_preserves_exact_runner(tmp_path: Path):
+def test_stable_mono_default_preserves_explicit_runner_choices(tmp_path: Path):
     path = tmp_path / "recipe.json"
     target = definitions()[0]["target"]
     recipe = {"schemaVersion": "cage.app/v0", "name": "test", "version": "1",
@@ -47,13 +50,17 @@ def test_mono_is_opt_in_and_preserves_exact_runner(tmp_path: Path):
               "modules": [{"type": "chocolatey", "install": {"packages": ["jq"]}}]}
     path.write_text(json.dumps(recipe))
     manifest = load_manifest(path)
-    assert select(manifest) is None
+    stable = next(row for row in promoted_definitions() if row["target"]["family"] == "wine")
+    assert select(manifest) == plan(stable)
+    assert select(manifest, runtime_image=target["image"]) is None
+    assert select(manifest, default_mono=False) is None
     assert select(manifest, mono=True)["target"] == target
     assert select(manifest, mono=True)["constructionSha256"] != select(manifest, force=True)["constructionSha256"]
     with pytest.raises(ManifestError):
         select(manifest, mono=True, force=True)
     recipe["runtime"]["image"] = target["image"].split("@")[0] + "@sha256:" + "a" * 64
     path.write_text(json.dumps(recipe))
+    assert select(load_manifest(path)) is None
     with pytest.raises(ManifestError):
         select(load_manifest(path), mono=True)
 
@@ -62,6 +69,43 @@ def test_mono_plan_does_not_request_a_native_runtime():
     construction = plan(definitions()[0])
     assert not {"framework", "dotnet"} & construction["dependencies"].keys()
     assert "noNativeFramework" in construction["requiredProofs"]
+
+
+@pytest.mark.parametrize("target", ["flatpak", "appimage"])
+def test_native_chocolatey_default_uses_the_explicit_mono_construction(tmp_path, capsys, target):
+    raw = native_recipe()
+    raw["modules"] = [{"type": "chocolatey", "install": {"packages": [
+        {"id": "jq", "version": "1.8.1", "sha512": "a" * 128},
+    ]}}]
+    path = tmp_path / "native.json"
+    path.write_text(json.dumps(raw))
+    args = ["build", str(path), "--target", target, "--dry-run",
+            "--verified-chocolatey-inputs", "--foundation-offline"]
+    assert main(args) == 0
+    implicit = json.loads(capsys.readouterr().out)
+    raw["runtime"]["foundation"] = "mono-chocolatey"
+    path.write_text(json.dumps(raw))
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out) == implicit
+
+
+def test_declared_mono_selects_exact_stable_without_legacy_prefix():
+    target = next(row["target"] for row in promoted_definitions() if row["target"]["family"] == "wine")
+    raw = {"schemaVersion": "cage.app/v0", "name": "beta", "version": "1",
+           "runtime": {"provider": "wine", "version": "11.0", "image": target["image"],
+                       "foundation": "mono-chocolatey"},
+           "modules": [{"type": "chocolatey", "install": {"packages": ["jq"]}}]}
+    manifest = Manifest.from_dict(raw)
+    assert manifest.modules[0]._runtime_artifact() is None
+    assert select(Manifest.from_dict(manifest.to_dict()))["target"] == target
+    with pytest.raises(ManifestError, match="cannot be combined"):
+        select(manifest, force=True)
+    del raw["runtime"]["image"]
+    with pytest.raises(ManifestError, match="requires an exact runtime image or digest"):
+        select(Manifest.from_dict(raw))
+    raw["modules"] = []
+    with pytest.raises(ManifestError, match="requires a Chocolatey module"):
+        Manifest.from_dict(raw)
 
 
 def test_shimgen_is_blocked_before_cache_or_podman_without_approval(tmp_path, monkeypatch):

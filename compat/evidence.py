@@ -58,6 +58,8 @@ def run_compat_test(
     workspace_path = Path(workspace or Path.cwd()).resolve()
     output_path = Path(output_dir)
     manifest = load_manifest(manifest_file)
+    if manifest.runtime.foundation is not None:
+        raise ValueError("compat test cannot construct a requested foundation; use cage build with its exact inputs")
     runtime = resolve_manifest_runtime(manifest)
     source_integrity = verify_manifest_sources(manifest, workspace=workspace_path)
     requested_entrypoints = _requested_entrypoints(manifest, entrypoints or [], all_entrypoints)
