@@ -153,7 +153,7 @@ class UniversalCfwWorkflowTests(unittest.TestCase):
         self.assertIn("podman build", text)
         self.assertIn("--runtime-image", text)
         self.assertIn("--runtime-image", text)
-        self.assertIn("--requalify-cfw-runtime", text)
+        self.assertIn("--test-legacy-prepared-prefix", text)
         self.assertNotIn("needs.runtime-profile.outputs.qualified == 'true'", text)
 
     def test_public_package_proof_runs_only_for_universal_cfw_runtime(self):

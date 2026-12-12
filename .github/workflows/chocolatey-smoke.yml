@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   lifecycle:
-    name: prove CFW consumer lifecycle
+    name: prove historical v1.0.7 consumer lifecycle
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -67,7 +67,7 @@ jobs:
             --output dist \
             --engine podman \
             --runtime-image "$CAGE_RUNTIME_IMAGE" \
-            --requalify-cfw-runtime \
+            --test-legacy-prepared-prefix \
             --module-cache-dir /tmp/cage-module-cache \
             --build-timeout 7200 2>&1 | tee /tmp/cage-chocolatey-smoke.log
           rc=${PIPESTATUS[0]}

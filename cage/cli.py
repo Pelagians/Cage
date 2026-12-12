@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cage CLI — package and run application recipes for Wine/Proton-family runtimes."""
+"""Cage CLI — package and run Windows applications on Wine."""
 from __future__ import annotations
 import argparse, json, subprocess, sys
 from dataclasses import replace
@@ -437,7 +437,7 @@ def cmd_build(args):
         if getattr(args, "runtime_image", None) not in (None, construction["target"]["image"]):
             raise ManifestError("--runtime-image cannot replace the local foundation runner")
         if getattr(args, "requalify_cfw_runtime", False) or getattr(args, "engine", None) not in (None, "podman"):
-            raise ManifestError("local CFW construction requires rootless Podman and its exact runner")
+            raise ManifestError("local foundation construction requires rootless Podman and its exact runner")
         if args.dry_run:
             print(json.dumps({"dryRun": True, "foundationConstruction": construction,
                               **({"verifiedChocolateyInputs": True} if verified_inputs else {}),
@@ -1056,7 +1056,7 @@ def cmd_providers(args):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="cage",
-        description="Package and run application recipes for Wine/Proton-family runtimes.",
+        description="Package and run Windows applications on Wine.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1179,8 +1179,10 @@ def build_parser():
                    help="Runner cache directory for runtime.runner archives")
     p.add_argument("--module-cache-dir",
                    help="Module payload cache directory for downloads used during builds")
-    p.add_argument("--requalify-cfw-runtime", action="store_true",
-                    help="Test a prepared CFW prefix against an explicit universal candidate image")
+    p.add_argument("--test-legacy-prepared-prefix", dest="requalify_cfw_runtime", action="store_true",
+                    help="Test the historical prepared prefix against an explicit candidate image")
+    p.add_argument("--requalify-cfw-runtime", dest="requalify_cfw_runtime", action="store_true",
+                    help=argparse.SUPPRESS)
     p.add_argument("--local-foundation", action="store_true", help="Construct locally instead of selecting the legacy Wine 11.0 profile")
     p.add_argument("--mono-foundation", action="store_true", help="Build or reuse the local Wine Mono Chocolatey foundation")
     p.add_argument("--verified-chocolatey-inputs", action="store_true",
@@ -1315,7 +1317,7 @@ def build_parser():
                     choices=list_providers(),
                     help="Runtime provider name")
     cp.add_argument("version",
-                    help="Version tag (e.g. 9.0, GE-Proton9-27)")
+                    help="Wine version tag (e.g. 11.0)")
     cp.add_argument("--engine", default="docker",
                     help="Container build engine (docker/podman)")
     cp.add_argument("--registry",

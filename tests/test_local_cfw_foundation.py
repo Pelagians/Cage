@@ -46,7 +46,7 @@ def test_exact_definitions_are_plannable_offline(definition):
     if target["family"] == "wine":
         assert select(parsed) is None  # Preserve the released legacy default.
     assert select(parsed, force=True) == identity.plan(definition)
-    with pytest.raises(ValueError, match="No local CFW construction definition"):
+    with pytest.raises(ValueError, match="No local foundation construction"):
         select(recipe(target, image=target["image"][:-1] + "0" if not target["image"].endswith("0") else target["image"][:-1] + "1"),
                force=True)
 

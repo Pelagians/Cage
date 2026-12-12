@@ -182,7 +182,7 @@ class ChocolateySmokePackageTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/chocolatey-smoke.yml").read_text(encoding="utf-8")
         self.assertIn("CAGE_RUNTIME_IMAGE: cage-wine-cfw-candidate:${{ github.sha }}", workflow)
         self.assertIn("podman build", workflow)
-        self.assertIn("--requalify-cfw-runtime", workflow)
+        self.assertIn("--test-legacy-prepared-prefix", workflow)
         self.assertNotIn("if: needs.runtime-profile.outputs.qualified == 'true'", workflow)
         self.assertNotIn("if: steps.runtime.outputs.available == 'true'", workflow)
         self.assertIn("validate_profile(DEFAULT_CFW_RUNTIME_ARTIFACT)", workflow)

@@ -143,7 +143,7 @@ class CfwRuntimeArtifactTests(unittest.TestCase):
                   "launch": {"entrypoint": "C:/test.exe"}}
         from foundations.cfw.service import select
 
-        with self.assertRaisesRegex(ValueError, "No local CFW construction definition matches"):
+        with self.assertRaisesRegex(ValueError, "No local foundation construction matches"):
             select(Manifest.from_dict(recipe))
         recipe["modules"][0]["install"]["runtimeArtifact"] = {
             **profile, "wineImage": image, "wineVersions": ["wine-11.10 (Staging)"],

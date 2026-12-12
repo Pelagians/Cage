@@ -66,7 +66,7 @@ def select(manifest, *, force: bool = False, mono: bool = False,
                 from foundations.mono.producer import plan
                 return plan(definition)
             return identity.plan(definition)
-    raise ManifestError(f"No local CFW construction definition matches {binding.provider} {binding.version} ({binding.oci_image})")
+    raise ManifestError(f"No local foundation construction matches {binding.provider} {binding.version} ({binding.oci_image})")
 
 
 def bind(manifest, plan: dict, *, root: Path | None, authorization: Path | None, inputs: Path | None,

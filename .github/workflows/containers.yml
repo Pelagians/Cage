@@ -62,7 +62,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Record independent local CFW construction identities
+      - name: Record independent native Framework construction identities
         env:
           INCLUDE_EXPERIMENTAL: ${{ inputs.include_experimental }}
         run: |

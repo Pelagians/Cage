@@ -2,6 +2,7 @@
 import io
 import hashlib
 import json
+import os
 from pathlib import Path
 import stat
 import subprocess
@@ -124,7 +125,7 @@ class ARMRuntimeTests(unittest.TestCase):
             with self.assertRaises(DesktopError):
                 verify_container_runtime('podman', 'old-immutable-image')
 
-    def test_guard_installs_exact_bundled_dll_without_mutating_rpm_hardlink(self):
+    def test_guard_requires_exact_input_and_preserves_rpm_hardlink(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             dll = root / 'lib64/wine-wow64/wine/aarch64-windows/libarm64ecfex.dll'
@@ -135,6 +136,14 @@ class ARMRuntimeTests(unittest.TestCase):
             target = runtime_target()
             target['translation']['terminationGuard']['rpmDllSha256'] = hashlib.sha256(dll.read_bytes()).hexdigest()
             with patch('runtime.arm64ec.runtime_target', return_value=target):
+                archive = Path(os.environ.get('CAGE_FEX_TERMINATION_GUARD') or
+                               ROOT / 'runtime/vendor/fex-2610-cage1/libarm64ecfex.dll.xz')
+                if not archive.is_file():
+                    with self.assertRaisesRegex(DesktopError, 'locally supplied exact guard DLL'):
+                        install_termination_guard(root)
+                    self.assertTrue(dll.samefile(retained))
+                    self.assertEqual(dll.read_bytes(), b'pinned RPM fixture')
+                    return
                 install_termination_guard(root)
             source = json.loads((ROOT / 'runtime/vendor/fex-2610-cage1/source.json').read_text())
             self.assertEqual(hashlib.sha256(dll.read_bytes()).hexdigest(), source['dll']['sha256'])
@@ -148,7 +157,10 @@ class ARMRuntimeTests(unittest.TestCase):
             root = Path(td)
             dll = root / 'lib64/wine-wow64/wine/aarch64-windows/libarm64ecfex.dll'
             dll.parent.mkdir(parents=True); dll.write_bytes(b'foreign')
-            with self.assertRaisesRegex(DesktopError, 'exact pinned RPM'):
+            archive = Path(os.environ.get('CAGE_FEX_TERMINATION_GUARD') or
+                           ROOT / 'runtime/vendor/fex-2610-cage1/libarm64ecfex.dll.xz')
+            reason = 'exact pinned RPM' if archive.is_file() else 'locally supplied exact guard DLL'
+            with self.assertRaisesRegex(DesktopError, reason):
                 install_termination_guard(root)
             target = runtime_target(); target['translation']['terminationGuard']['sourceSha256'] = '0' * 64
             with patch('runtime.arm64ec.runtime_target', return_value=target), self.assertRaisesRegex(DesktopError, 'source/build identity'):
