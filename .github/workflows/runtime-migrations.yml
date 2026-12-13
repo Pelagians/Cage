@@ -23,7 +23,7 @@ jobs:
       - name: Prepare private Podman and X11 test session
         run: |
           sudo apt-get update
-          sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs xvfb xauth apparmor-utils
+          sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs xvfb xauth apparmor-utils gcc-mingw-w64-x86-64
           python -m pip install .
           mkdir -p "$HOME/.config/containers"
           printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > "$HOME/.config/containers/containers.conf"

@@ -18,7 +18,7 @@ RECIPE = ROOT / 'tests/fixtures/runtime-migration/probe.cage.yaml'
 STABLE = 'ghcr.io/pelagians/cage-wine@sha256:768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f'
 SETTINGS = Path('drive_c/users/Public/AppData/Roaming/CageProbe/settings.txt')
 DOCUMENT = Path('drive_c/users/Public/Documents/story.txt')
-PROBE = Path('drive_c/CageProbe/probe.cmd')
+PROBE = Path('drive_c/CageProbe/probe.exe')
 RECEIPT = Path('drive_c/CageProbe/receipt.txt')
 
 
@@ -26,6 +26,8 @@ def main(work):
     work.mkdir(parents=True)
     evidence = work / 'evidence'
     evidence.mkdir()
+    workspace = work / 'workspace'
+    workspace.mkdir()
     cage = [sys.executable, '-m', 'cage']
 
     def run(label, argv, *, rejected=False):
@@ -39,7 +41,7 @@ def main(work):
 
     def build(label, recipe):
         parent = work / label
-        run(f'{label}-build', [*cage, 'build', recipe, '--engine', 'podman', '--workspace', ROOT,
+        run(f'{label}-build', [*cage, 'build', recipe, '--engine', 'podman', '--workspace', workspace,
                                '--output', parent, '--timeout', '420'])
         bundle = parent / 'cage-migration-probe-1'
         report = json.loads(run(f'{label}-verify', [*cage, 'bundle', 'verify', bundle]))
@@ -58,12 +60,20 @@ def main(work):
 
     token = uuid.uuid4().hex
     preferred = load_manifest(RECIPE).to_dict()
+    probe = workspace / 'probe.exe'
+    run('compile-probe', ['x86_64-w64-mingw32-gcc', '-Wall', '-Wextra', '-Werror',
+                          ROOT / 'tests/probes/dependency_order.c', '-o', probe])
+    expected_probe = probe.read_bytes()
+    probe_sha = hashlib.sha256(expected_probe).hexdigest()
+    preferred['modules'][0]['mappings'][0]['sha256'] = probe_sha
     old_runtime = preferred['runtime']['image']
     for label, image, version in (('previous', old_runtime, '10.0'), ('stable', STABLE, '11.0')):
         run(f'{label}-pull', ['podman', 'pull', image])
         assert f'wine-{version}' in run(f'{label}-version', ['podman', 'run', '--rm', '--net=none',
             '--pull=never', '--entrypoint', 'wine', image, '--version'])
-    previous = build('previous', RECIPE)
+    baseline = work / 'baseline.json'
+    baseline.write_text(json.dumps(preferred))
+    previous = build('previous', baseline)
     previous_tag, previous_plan = export('previous', previous)
     preferred['runtime'].update(version='11.0', image=STABLE)
     unbound = work / 'unbound.json'
@@ -77,7 +87,6 @@ def main(work):
     candidate = build('candidate', recipe)
     candidate_tag, candidate_plan = export('candidate', candidate)
     assert plan_identity(candidate_plan)['runtimeDigest'] == rule['toRuntimeDigest']
-    expected_probe = (ROOT / 'tests/fixtures/runtime-migration/probe.cmd').read_bytes()
     assert all((bundle / 'prefix' / PROBE).read_bytes() == expected_probe for bundle in (previous, candidate))
 
     def exercise(adapter):
@@ -119,7 +128,7 @@ def main(work):
                 record = json.loads((root / 'state.json').read_text())
                 entry = next(g for g in record['generations'] if g['prefix'] == record['active'])
                 prefix = root / entry['prefix']
-                assert (prefix / RECEIPT).read_bytes() == b'migration probe complete\r\n'
+                assert (prefix / RECEIPT).read_bytes() == b'migration probe complete'
                 assert (prefix / PROBE).read_bytes() == expected_probe
                 return entry, prefix
 
@@ -149,7 +158,7 @@ def main(work):
         assert inventory_tree(original, state_snapshot=True) == original_inventory
         return {'sourceImageIds': ids, 'migration': rule, 'rollback': rolled['identity'],
                 'documentSha256': hashlib.sha256((restored / DOCUMENT).read_bytes()).hexdigest(),
-                'probeSha256': hashlib.sha256(expected_probe).hexdigest()}
+                'probeSha256': probe_sha}
 
     results = {adapter: exercise(adapter) for adapter in ('bundle', 'oci')}
     (evidence / 'result.json').write_text(json.dumps(results, indent=2) + '\n')

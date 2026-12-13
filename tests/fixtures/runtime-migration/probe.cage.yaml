@@ -9,11 +9,15 @@ runtime:
 modules:
   - type: files
     mappings:
-      - source: tests/fixtures/runtime-migration/probe.cmd
-        target: C:/CageProbe/probe.cmd
+      - source: probe.exe
+        target: C:/CageProbe/probe.exe
+      - content: "original setting\r\n"
+        target: C:/users/Public/AppData/Roaming/CageProbe/settings.txt
+      - content: "original document\r\n"
+        target: C:/users/Public/Documents/story.txt
 launch:
-  entrypoint: C:/windows/system32/cmd.exe
-  args: [/d, /c, 'C:\CageProbe\probe.cmd']
+  entrypoint: C:/CageProbe/probe.exe
+  args: ['-', 'C:\CageProbe\receipt.txt', 'migration probe complete']
 desktop:
   id: io.github.Pelagians.Cage.MigrationProbe
   name: Cage Migration Probe
