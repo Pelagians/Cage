@@ -1,6 +1,6 @@
 """Opt-in generation adapter around the existing Wine container launch script.
 
-The legacy hosted/CFW/Proton launch path stays intact unless a Wine recipe
+The ordinary Wine launch path stays intact unless a recipe
 explicitly declares desktop.updates and requests managed persistence.
 """
 from __future__ import annotations
@@ -30,10 +30,10 @@ def managed_plan(bundle, image=None):
         raise state.DesktopError('persistent generation management requires desktop.updates')
     if desktop.get('updates'):state.validate_update_policy(desktop['updates'])
     if any(desktop.get('updates', {}).get(k) for k in ('runtimeMigrations', 'rollbackRepairs')) and any(module.get('type') == 'chocolatey' for module in manifest.get('modules', [])):
-        raise state.DesktopError('prepared CFW runtime migrations require separate producer qualification; existing workflows remain unchanged')
+        raise state.DesktopError('prepared foundation runtime migrations require separate producer qualification; existing workflows remain unchanged')
     runtime = graph['runnerRuntime']
     if runtime.get('launcher') != 'wine' or runtime.get('runnerUrl'):
-        raise state.DesktopError('managed container updates currently require builtin Wine; external runners/Proton retain their existing workflows')
+        raise state.DesktopError('managed container updates require the carrier’s builtin Wine')
     environment = {**((manifest.get('compatibility') or {}).get('env') or {}),
                    **(graph.get('launch', {}).get('env') or {})}
     if any(key in environment for key in ('WINEPREFIX', 'CAGE_MANAGED_PREFIX', 'CAGE_STATE', 'CAGE_BUNDLE')):

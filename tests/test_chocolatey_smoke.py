@@ -20,10 +20,11 @@ from core.manifest import Manifest, load_manifest
 ROOT = Path(__file__).resolve().parents[1]
 SMOKE_NUPKG = "cage-chocolatey-smoke.0.1.0.nupkg"
 RUNTIME = {
-    "id": "cfw-runtime-test",
-    "url": "https://example.invalid/cfw-runtime-prefix.tar.gz",
+    "id": "foundation-test",
+    "url": "https://example.invalid/foundation-prefix.tar.gz",
     "evidenceUrl": "https://example.invalid/runtime.json",
-    "manifestUrl": "https://example.invalid/cfw-runtime-manifest.json",
+    "schemaVersion": "cage.foundation-profile/v1",
+    "manifestUrl": "https://example.invalid/foundation-manifest.json",
     "manifestSha256": "c" * 64,
     "wineImage": "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64,
     "wineVersions": ["wine-11.0"], "environment": {"WINEDLLOVERRIDES": ""},
@@ -151,8 +152,8 @@ class ChocolateySmokePackageTests(unittest.TestCase):
         self.assertIn("--source \"$smoke_feed\"", smoke)
         self.assertIn('"${choco_package_launcher[@]}" install \\\n  cage-chocolatey-smoke', smoke)
         self.assertIn('"${choco_package_launcher[@]}" uninstall \\\n  cage-chocolatey-smoke', smoke)
-        self.assertIn("CFW_CHOCOLATEY_QUERY_LAUNCHER", smoke)
-        self.assertIn("CFW_CHOCOLATEY_PACKAGE_LAUNCHER", smoke)
+        self.assertIn("CAGE_CHOCOLATEY_QUERY_LAUNCHER", smoke)
+        self.assertIn("CAGE_CHOCOLATEY_PACKAGE_LAUNCHER", smoke)
         self.assertIn('"${choco_package_launcher[@]}" install', smoke)
         self.assertIn('"${choco_package_launcher[@]}" uninstall', smoke)
         self.assertIn("CAGE_CHOCOLATEY_SMOKE_SETTLE_TIMEOUT:-120s", smoke)
@@ -168,51 +169,6 @@ class ChocolateySmokePackageTests(unittest.TestCase):
         self.assertIn("choco --version after uninstall", smoke)
         self.assertIn("initialStateClean", smoke)
         self.assertNotIn("community.chocolatey.org", smoke)
-
-    def test_bootstrap_only_fixture_uses_the_released_default_runtime(self):
-        manifest = load_manifest(ROOT / "tests/fixtures/chocolatey-bootstrap-smoke.cage.yaml")
-        steps = manifest.modules[0].foundation_steps() + manifest.modules[0].build()
-        descriptions = [step.description for step in steps]
-
-        self.assertEqual(manifest.modules[0].install, {"packages": []})
-        self.assertIn("Seed CFW prepared prefix", descriptions)
-        self.assertIn("Prove Chocolatey local package lifecycle", descriptions)
-        self.assertFalse(any(name.startswith("Install Chocolatey packages:") for name in descriptions))
-
-        workflow = (ROOT / ".github/workflows/chocolatey-smoke.yml").read_text(encoding="utf-8")
-        self.assertIn("CAGE_RUNTIME_IMAGE: cage-wine-cfw-candidate:${{ github.sha }}", workflow)
-        self.assertIn("podman build", workflow)
-        self.assertIn("--requalify-cfw-runtime", workflow)
-        self.assertNotIn("if: needs.runtime-profile.outputs.qualified == 'true'", workflow)
-        self.assertNotIn("if: steps.runtime.outputs.available == 'true'", workflow)
-        self.assertIn("validate_profile(DEFAULT_CFW_RUNTIME_ARTIFACT)", workflow)
-        self.assertNotIn("runtime-profile:", workflow)
-        self.assertIn("CFW runtime evidence", workflow)
-        self.assertIn("chocolatey-diagnostic.json", workflow)
-        self.assertIn("chocolatey-feature-policy.json", workflow)
-        self.assertIn("chocolatey-smoke.json", workflow)
-        self.assertLess(
-            workflow.index("echo '--- build tail ---'"),
-            workflow.index("echo '--- wineboot ---'"),
-        )
-        self.assertLess(
-            workflow.index("echo '--- wineboot ---'"),
-            workflow.index("echo '--- Chocolatey version log ---'"),
-        )
-        self.assertLess(
-            workflow.index("echo '--- Chocolatey version log ---'"),
-            workflow.index("echo '--- CFW runtime manifest ---'"),
-        )
-        self.assertIn('tail -30 "$bundle/logs/chocolatey-diagnostics/choco-version.log"', workflow)
-        self.assertIn('tail -40 "$bundle/logs/chocolatey-diagnostics/choco-live-process-tree.log"', workflow)
-        self.assertIn("Upload lifecycle evidence", workflow)
-        self.assertIn("dist/*/metadata/chocolatey-*.json", workflow)
-        self.assertIn("dist/*/metadata/cfw-runtime*.json", workflow)
-        self.assertNotIn("/tmp/cage-lifecycle-bundle.tar.gz", workflow)
-        self.assertNotIn("            dist\n            /tmp/cage-chocolatey-smoke.log", workflow)
-        self.assertNotIn("KB3AIK_EN.iso", workflow)
-        self.assertNotIn("wmf-dpx-extract.log", workflow)
-        self.assertNotIn("powershell-engine.json", workflow)
 
     def test_lifecycle_outer_timeouts_cover_cumulative_inner_probes(self):
         steps = {step.description: step for step in _steps()}
@@ -270,9 +226,9 @@ class ChocolateyDiagnosticTierTests(unittest.TestCase):
                  "bash", str(helper), str(metadata)],
                 env={**os.environ, "PATH": f"{binary}:{os.environ['PATH']}",
                      "WINEPREFIX": str(prefix), "CAGE_BUNDLE_MOUNT": str(root / "bundle"),
-                     "CFW_CHOCOLATEY_WINDOWS_PATH": r"C:\ProgramData\chocolatey\choco.exe",
-                     "CFW_CHOCOLATEY_PREFIX_PATH": str(choco / "choco.exe"),
-                     "CFW_CHOCOLATEY_QUERY_LAUNCHER": "wine",
+                     "CAGE_CHOCOLATEY_WINDOWS_PATH": r"C:\ProgramData\chocolatey\choco.exe",
+                     "CAGE_CHOCOLATEY_PREFIX_PATH": str(choco / "choco.exe"),
+                     "CAGE_CHOCOLATEY_QUERY_LAUNCHER": "wine",
                      "CAGE_CHOCOLATEY_LIVE_SNAPSHOT_DELAY": "0",
                      "CAGE_CHOCOLATEY_FAILURE_INVENTORY_TIMEOUT": "5s",
                      "CAGE_CHOCOLATEY_FAILURE_INVENTORY_LIMIT": "1"},

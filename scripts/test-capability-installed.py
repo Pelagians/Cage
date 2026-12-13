@@ -2,7 +2,7 @@
 
 Called by test-capability-runtimes.py after actual candidate probes pass. Keys
 stay outside uploaded evidence. No installed user application is addressed.
-Synthetic device-view evidence never qualifies physical USB or MyHarmony.
+Synthetic device-view evidence never qualifies physical USB or vendor application behavior.
 """
 from __future__ import annotations
 
@@ -111,7 +111,7 @@ def proof(h, release, host, observations, evidence):
              'qualificationKind': 'synthetic-probe-compatible-policy-relaunch',
              'settingsPreserved': True, 'documentsPreserved': True, 'rollback': True,
              'sessions': observations,
-             'physicalUsbSynchronization': 'unqualified', 'myHarmonyWorkflow': 'not-qualified-by-probe-suite',
+             'physicalUsbSynchronization': 'unqualified', 'applicationWorkflow': 'not-qualified-by-probe-suite',
              'capabilityQualification': {'contractDigest': plan['capabilities']['contractDigest'],
                  'baseline': 'cage.local-desktop/v1', 'host': host,
                  'cases': {name: {'status': 'passed', 'evidence': 'producer',
@@ -160,7 +160,7 @@ def qualify(h, candidates, work, store, paths, port, abstract, device, host_proc
     shutil.copyfile(key, evidence/'publisher-public.pem')
     result = {'schemaVersion': 'cage.installed-release-parity/v1', 'status': 'running', 'format': kind,
               'applicationId': app, 'physicalUsbSynchronization': 'unqualified',
-              'myHarmonyWorkflow': 'not-qualified-by-probe-suite', 'sessions': []}
+              'applicationWorkflow': 'not-qualified-by-probe-suite', 'sessions': []}
     record = {'stateDirectory': str(work/'oci-state')}
     def candidate_run(release, counter, label):
         value, _, _ = h.run_case(release, record, work, paths, 'shared-all', port, abstract, device, host_process, shm,

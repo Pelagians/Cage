@@ -7,10 +7,10 @@ from pathlib import Path
 from uuid import uuid4
 
 from artifact.storage import build_lock, real_path
-from foundations.cfw import cache
+from foundations import cache
 from foundations.mono.producer import plan
 from foundations.runner_contracts import promoted_definitions
-from foundations.cfw.identity import definitions
+from foundations.identity import definitions
 
 
 def prepare(index, root, key):

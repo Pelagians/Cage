@@ -40,7 +40,6 @@ def run_compat_test(
     runner_cache_dir: Path | str | None = None,
     module_cache_dir: Path | str | None = None,
     resume_from_bundle: Path | str | None = None,
-    stop_before: str | None = None,
 ) -> dict[str, Any]:
     """Run a compatibility evidence pass.
 
@@ -51,8 +50,6 @@ def run_compat_test(
     """
     if mode not in {"dry-run", "build", "run"}:
         raise ValueError("mode must be one of: dry-run, build, run")
-    if stop_before is not None:
-        raise ValueError("stop_before is unsupported: no build phase boundary is implemented")
 
     manifest_file = Path(manifest_path)
     workspace_path = Path(workspace or Path.cwd()).resolve()

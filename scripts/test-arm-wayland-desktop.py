@@ -108,7 +108,7 @@ def main():
     if os.environ.get("GITHUB_ACTIONS") != "true" or platform.machine() != "aarch64" or os.getuid() == 0:
         parser.error("requires a disposable ARM64 GitHub-hosted job")
     from importlib.util import module_from_spec, spec_from_file_location
-    spec = spec_from_file_location("desktop_gui", ROOT / "scripts/test-flatpak-poc.py")
+    spec = spec_from_file_location("desktop_gui", ROOT / "scripts/test-flatpak.py")
     gui = module_from_spec(spec)
     spec.loader.exec_module(gui)
     work, evidence = args.workspace.resolve(), args.evidence.resolve()

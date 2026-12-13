@@ -20,7 +20,7 @@ from core.manifest.helpers import _load_strict_yaml
 from core.sources import sha256_file, verify_manifest_sources
 from core.windows_paths import WindowsPathError, split_path
 from compat.static_analysis import AnalysisError, MACHINES, pe_identity
-from foundations.cfw.identity import canonical
+from foundations.identity import canonical
 
 
 CATALOG = 'cage.dependency-catalog/v1'

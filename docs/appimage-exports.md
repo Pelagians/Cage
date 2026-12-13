@@ -1,10 +1,13 @@
-# AppImage desktop proof of concept
+# AppImage desktop exports
 
 Cage exports sealed desktop application bundles as Flatpak and AppImage, using
 the existing ordered build pipeline and shared Wine-prefix launcher. There is no
 second application installer or recipe language. Container builds remain the
 default. AppImage compatibility is qualified per application; the shared private
-runtime applies to every AppImage export.
+runtime applies to every AppImage export. This guide follows the standalone
+portable example. See [managed native foundations](managed-mono-qualification.md)
+for the separate managed adapter and [beta readiness](beta-readiness.md) for
+the signed source-XDT delivery gate.
 
 ## Target and dependencies
 
@@ -42,7 +45,8 @@ Flatpak and container payloads are unchanged. Wine's optional camera, Kerberos
 and packet-capture modules can have unavailable
 libraries, enumerated in `native-dependencies.json`; those features are not
 qualified. Host graphics libraries/drivers remain host-owned. GPU, audio,
-printing, native Wayland, CFW and other apps need separate qualification.
+printing, native Wayland and other apps need separate qualification from
+this standalone proof.
 
 `runtime/appimage-tools.json` pins the Type 2 runtime and standalone Python
 archives by versioned public URL and SHA-256. The exported receipt records those
@@ -60,7 +64,7 @@ binutils, `patchelf`, and `mksquashfs` with zstd support. ARM also uses the exis
 or relabeling an x86 package as ARM is unsupported.
 
 ```sh
-python3 scripts/prepare-flatpak-poc.py
+python3 -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
 python3 -m cage build recipes/notepadplusplus-portable-arm64.cage.yaml \
   --target appimage --flatpak-store .cage/flatpak-arm64 --output dist/appimage-bundles
 python3 -m cage export appimage \
@@ -151,20 +155,20 @@ package update mechanism.
 
 ## Qualification
 
-`scripts/test-appimage-poc.py` checks actual menu installation, a Unicode file,
+`scripts/test-appimage.py` checks actual menu installation, a Unicode file,
 edit/save/close, settings persistence, package relocation, relaunch/second save,
 unchanged package identity and uninstall retaining data. Its FUSE and
 extract-and-run modes run in a private X11 desktop. The driver uses Python/GUI
 test tools; these are not consumer application dependencies.
 
-`scripts/test-appimage-consumer-poc.py` executes the actual package in a clean
+`scripts/test-appimage-consumer.py` executes the actual package in a clean
 Fedora/Ubuntu userland without installed Wine or Python, sharing only the test
 X server and dedicated writable test paths. CI builds both architectures and
 checks save/relaunch and relocation on both distro families, including pinned
 Ubuntu 22.04 consumers that assert host glibc 2.35. Live process maps verify that
 Wine and wineserver use the private libc. Such container userland checks
 are not booted-device or GPU qualification. Physical Asahi FUSE/fallback checks
-are recorded separately. See [qualification evidence](appimage-qualification.md)
+are recorded separately. See [qualification evidence](desktop-qualification.md)
 for exact tested identities and outstanding limits.
 
 ## Updates and rollback

@@ -57,7 +57,7 @@ base_init=$($engine run --rm --entrypoint sha256sum "$image" /init | cut -d ' ' 
 
 python3 -m cage build "$scratch/workspace/recipe.cage.yaml" \
   --workspace "$scratch/workspace" --output "$scratch/dist" \
-  --engine "$engine" --runtime-image "$image" --build-timeout 900 > "$scratch/build.json"
+  --engine "$engine" --runtime-image "$image" --timeout 900 > "$scratch/build.json"
 bundle=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["bundle"])' "$scratch/build.json")
 python3 -m cage bundle verify "$bundle" > "$scratch/verified.json"
 test -s "$bundle/linux-state.tar"

@@ -58,7 +58,7 @@ jobs:
         if: always()
         run: |
           mkdir -p dist/capability-evidence
-          python scripts/check-capability-parity-evidence.py recipes/myharmony-compat.cage.yaml dist/capability-evidence --output dist/capability-evidence/parity.json
+          python scripts/check-capability-parity-evidence.py docs/capabilities/examples/probe-devices.cage.yaml dist/capability-evidence --output dist/capability-evidence/parity.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

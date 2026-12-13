@@ -1,6 +1,7 @@
 """Media staging and source-policy audit helpers for Cage."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -51,62 +52,88 @@ def stage_media(
     media_dir = stage_root / "media"
     metadata_dir = stage_root / "metadata"
     metadata_file = metadata_dir / "media-stage.json"
-    temp_media_dir = stage_root / ".media-stage.tmp"
+    transaction = stage_root / ".media-stage.pending"
+    lock_path = stage_root / ".media-stage.lock"
+    paths = (sources_root, stage_root, media_dir, metadata_dir, metadata_file, transaction, lock_path)
 
     try:
         _reject_recursive_source(source_path, stage_root)
-        _reject_symlinked_staging_paths(workspace_path, sources_root, stage_root, media_dir, metadata_dir, metadata_file, temp_media_dir)
+        _reject_symlinked_staging_paths(workspace_path, *paths)
         sources_root.mkdir(parents=True, exist_ok=True)
-        _reject_symlinked_staging_paths(workspace_path, sources_root, stage_root, media_dir, metadata_dir, metadata_file, temp_media_dir)
+        _reject_symlinked_staging_paths(workspace_path, *paths)
         stage_root.mkdir(parents=True, exist_ok=True)
-        _reject_symlinked_staging_paths(workspace_path, sources_root, stage_root, media_dir, metadata_dir, metadata_file, temp_media_dir)
+        _reject_symlinked_staging_paths(workspace_path, *paths)
+        flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(lock_path, flags, 0o600), "rb+") as lock:
+            if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
+                raise MediaStageError("media stage lock is not a regular file")
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            _reject_symlinked_staging_paths(workspace_path, *paths)
+            if metadata_dir.exists():
+                _reject_symlinks_in_tree(metadata_dir)
+            metadata_dir.mkdir(exist_ok=True)
+            if transaction.exists():
+                _finish_media_stage(transaction, media_dir, metadata_file)
+            if media_dir.exists():
+                _reject_symlinks_in_tree(media_dir)
+                if not overwrite and any(media_dir.iterdir()):
+                    raise MediaStageError(f"staged media already exists: {media_dir}; use --overwrite to replace it")
 
-        if media_dir.exists():
-            _reject_symlinks_in_tree(media_dir)
-            if not overwrite and any(media_dir.iterdir()):
-                raise MediaStageError(f"staged media already exists: {media_dir}; use --overwrite to replace it")
-        if temp_media_dir.exists():
-            _reject_symlinks_in_tree(temp_media_dir)
-            _make_tree_user_writable(temp_media_dir)
-            shutil.rmtree(temp_media_dir)
-        temp_media_dir.mkdir(parents=True, exist_ok=False)
-
-        source_kind = _stage_source(source_path, temp_media_dir)
-        _reject_symlinks_in_tree(temp_media_dir)
-        _make_tree_user_writable(temp_media_dir)
-        if media_dir.exists():
-            _make_tree_user_writable(media_dir)
-            shutil.rmtree(media_dir)
-        temp_media_dir.rename(media_dir)
-        summary = summarize_tree(media_dir)
-        result: dict[str, Any] = {
-            "schemaVersion": MEDIA_STAGE_SCHEMA_VERSION,
-            "success": True,
-            "sourcePath": str(source_path),
-            "sourceKind": source_kind,
-            "workspace": str(workspace_path),
-            "name": safe_name,
-            "stagedPath": str(media_dir),
-            "metadataPath": str(metadata_file),
-            "summary": summary,
-            "createdAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        }
-        if source_path.is_file():
-            result["sourceSha256"] = sha256_file(source_path)
-        _reject_symlinked_staging_paths(workspace_path, sources_root, stage_root, metadata_dir, metadata_file)
-        if metadata_dir.exists():
-            _reject_symlinks_in_tree(metadata_dir)
-        metadata_dir.mkdir(parents=True, exist_ok=True)
-        _write_json_no_symlink(metadata_file, result)
-        return result
+            with tempfile.TemporaryDirectory(prefix=".media-stage-", dir=stage_root) as temporary:
+                prepared = Path(temporary)
+                new_media = prepared / "new"
+                new_media.mkdir()
+                source_kind = _stage_source(source_path, new_media)
+                _reject_symlinks_in_tree(new_media)
+                _make_tree_user_writable(new_media)
+                result = {
+                    "schemaVersion": MEDIA_STAGE_SCHEMA_VERSION,
+                    "success": True,
+                    "sourcePath": str(source_path),
+                    "sourceKind": source_kind,
+                    "workspace": str(workspace_path),
+                    "name": safe_name,
+                    "stagedPath": str(media_dir),
+                    "metadataPath": str(metadata_file),
+                    "summary": summarize_tree(new_media),
+                    "createdAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                }
+                if source_path.is_file():
+                    result["sourceSha256"] = sha256_file(source_path)
+                with (prepared / "receipt.json").open("x", encoding="utf-8") as receipt:
+                    json.dump(result, receipt, indent=2, sort_keys=True)
+                    receipt.write("\n")
+                    receipt.flush()
+                    os.fsync(receipt.fileno())
+                prepared.rename(transaction)
+            _finish_media_stage(transaction, media_dir, metadata_file)
+            return result
     except MediaStageError:
         raise
     except (OSError, RuntimeError, NotImplementedError, subprocess.SubprocessError, zipfile.BadZipFile, tarfile.TarError) as exc:
         raise MediaStageError(f"failed to stage media from {source_path}: {exc}") from exc
-    finally:
-        if temp_media_dir.exists():
-            _make_tree_user_writable(temp_media_dir)
-            shutil.rmtree(temp_media_dir, ignore_errors=True)
+
+
+def _finish_media_stage(transaction: Path, media: Path, metadata: Path) -> None:
+    """Finish a prepared stage after an interruption at any rename."""
+    new, old, receipt = (transaction / name for name in ("new", "old", "receipt.json"))
+    _reject_symlinked_staging_paths(transaction.parent, transaction, new, old, receipt, media, metadata)
+    if new.exists():
+        if not new.is_dir() or not receipt.is_file() or (media.exists() and old.exists()):
+            raise MediaStageError(f"inconsistent media transaction: {transaction}")
+        if media.exists():
+            _reject_symlinks_in_tree(media)
+            media.rename(old)
+        new.rename(media)
+    if not media.is_dir():
+        raise MediaStageError(f"staged media is missing during recovery: {media}")
+    if receipt.exists():
+        receipt.replace(metadata)
+    if old.exists():
+        _reject_symlinks_in_tree(old)
+        _make_tree_user_writable(old)
+        shutil.rmtree(old)
+    transaction.rmdir()
 
 
 def audit_source_path(path: Path | str, *, location: str | None = None) -> dict[str, Any]:
@@ -392,21 +419,6 @@ def _assert_supported_entry(path: Path) -> None:
     if stat.S_ISDIR(mode) or stat.S_ISREG(mode):
         return
     raise MediaStageError(f"unsupported media source entry: {path}")
-
-
-def _write_json_no_symlink(path: Path, payload: dict[str, Any]) -> None:
-    if path.is_symlink():
-        raise MediaStageError(f"metadata path may not be a symlink: {path}")
-    tmp = path.with_name(f".{path.name}.tmp")
-    if tmp.exists() or tmp.is_symlink():
-        if tmp.is_symlink():
-            raise MediaStageError(f"metadata temp path may not be a symlink: {tmp}")
-        tmp.unlink()
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    if path.is_symlink():
-        tmp.unlink(missing_ok=True)
-        raise MediaStageError(f"metadata path may not be a symlink: {path}")
-    tmp.replace(path)
 
 
 def _iter_policy_paths(source: Path) -> Iterable[Path]:

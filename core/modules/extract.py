@@ -21,6 +21,10 @@ class ExtractModule(ModuleBase):
     members: list[dict[str, str]] | None = None
     pe_architecture: str | None = None
 
+    @property
+    def linux_target(self) -> bool:
+        return bool(self.target and self.target.startswith("/"))
+
     def archive_format(self) -> str:
         lower = (self.source or "").lower()
         if lower.endswith(".zip"): return "zip"
@@ -54,7 +58,13 @@ class ExtractModule(ModuleBase):
                             + shlex.join(arguments))
             return [BuildStep(commands, f"Extract pinned CAB members from {self.source}", kind="extract-cab",
                               timeout=110, metadata=self.to_dict())]
-        commands.append(f"python3 /opt/cage/build/media.py {source} {shlex.quote(self.target or '')} --max-bytes {self.max_bytes} --format {kind}"
+        target = shlex.quote(self.target or "")
+        if (self.target or "")[:2].lower() == "c:":
+            commands.extend(['cage_archive_source=' + source])
+            target_setup, target = build_input_path(self.target)
+            commands.extend(target_setup)
+            source = '"$cage_archive_source"'
+        commands.append(f"python3 /opt/cage/build/media.py {source} {target} --max-bytes {self.max_bytes} --format {kind}"
                         + (f" --backend {backend}" if kind == "iso" else ""))
         return [BuildStep(commands, f"Extract {self.source} to {self.target}", kind="extract",
                           metadata={"source": self.source, "sha256": self.sha256, "target": self.target,

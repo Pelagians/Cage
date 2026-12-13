@@ -30,9 +30,7 @@ jobs:
       flatpak: ${{ steps.plan.outputs.flatpak }}
       appimage: ${{ steps.plan.outputs.appimage }}
       arm: ${{ steps.plan.outputs.arm }}
-      chocolatey: ${{ steps.plan.outputs.chocolatey }}
       capability: ${{ steps.plan.outputs.capability }}
-      onboarding: ${{ steps.plan.outputs.onboarding }}
       updates: ${{ steps.plan.outputs.updates }}
       migration: ${{ steps.plan.outputs.migration }}
       installed: ${{ steps.plan.outputs.installed }}
@@ -96,24 +94,6 @@ jobs:
     needs: plan
     if: needs.plan.outputs.arm-wayland == 'true'
     uses: ./.github/workflows/arm-wayland-desktop.yml
-
-  chocolatey-lifecycle:
-    needs: plan
-    if: needs.plan.outputs.chocolatey == 'true'
-    permissions:
-      contents: read
-      packages: read
-    uses: ./.github/workflows/chocolatey-smoke.yml
-
-  chocolatey-public:
-    needs: plan
-    if: needs.plan.outputs.chocolatey == 'true'
-    uses: ./.github/workflows/chocolatey-public-package-proof.yml
-
-  onboarding:
-    needs: plan
-    if: needs.plan.outputs.onboarding == 'true'
-    uses: ./.github/workflows/application-onboarding.yml
 
   updates:
     needs: plan

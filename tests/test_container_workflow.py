@@ -15,6 +15,7 @@ def test_manual_container_publication_is_single_row_and_immutable():
     assert "manual candidate must match exactly one catalog entry" in (
         ROOT / "runtime/ci_selection.py"
     ).read_text(encoding="utf-8")
-    assert "candidate-{2}-{3}-{4}" in workflow
+    assert ("format('{0}:candidate-{1}-{2}-{3}', matrix.published_repository, "
+            "github.run_id, github.run_attempt, matrix.tag)") in workflow
     assert "if: github.event_name == 'push'" in workflow
     assert 'docker buildx imagetools create "${tags[@]}" "$IMAGE_UNDER_TEST"' in workflow

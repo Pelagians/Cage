@@ -71,8 +71,8 @@ def _export_lines(manifest: Manifest, *, bundle_mount: str) -> list[str]:
     if requires_chocolatey:
         lines.extend([
             'echo "[cage] Verifying manifest-declared Chocolatey executable"',
-            'case "${CFW_CHOCOLATEY_PREFIX_PATH:-}" in "$WINEPREFIX"/*) ;; *) echo "[cage] ERROR: CFW Chocolatey interface is outside the prepared prefix" >&2; exit 72 ;; esac',
-            'CAGE_CHOCOLATEY_PREFIX_RELATIVE="${CFW_CHOCOLATEY_PREFIX_PATH#"$WINEPREFIX"/}"',
+            'case "${CAGE_CHOCOLATEY_PREFIX_PATH:-}" in "$WINEPREFIX"/*) ;; *) echo "[cage] ERROR: Chocolatey foundation interface is outside the prepared prefix" >&2; exit 72 ;; esac',
+            'CAGE_CHOCOLATEY_PREFIX_RELATIVE="${CAGE_CHOCOLATEY_PREFIX_PATH#"$WINEPREFIX"/}"',
             'test -f "$CAGE_PREFIX_PARTIAL/$CAGE_CHOCOLATEY_PREFIX_RELATIVE" || { echo "[cage] ERROR: manifest-declared Chocolatey executable is missing" >&2; exit 72; }',
         ])
     if entrypoint:
@@ -103,12 +103,12 @@ def _export_lines(manifest: Manifest, *, bundle_mount: str) -> list[str]:
 def build_plan(manifest: Manifest) -> list[dict[str, object]]:
     """Compile the ordered operations executed by the build script.
 
-    The CFW foundation is selected before execution, independently of where
+    The Chocolatey foundation is selected before execution, independently of where
     Chocolatey package actions appear in the recipe. All application steps
     retain their recipe position.
     """
     steps: list[dict[str, object]] = []
-    root_build = any(module.type == "script" or (module.type == "extract" and not module.members)
+    root_build = any(module.type == "script" or (module.type == "extract" and module.linux_target)
                      for module in manifest.modules)
 
     def append(op_id: str, phase: str, step: BuildStep, *, module_index: int | None = None,
@@ -120,7 +120,7 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
         payload["executionUser"] = (
             "root" if root_build and (op_id == "prepare-build" or step.kind in {"linux-state", "linux-seal"}
                                       or module_type == "script"
-                                      or (module_type == "extract" and step.kind != "extract-cab")) else "application"
+                                      or (step.kind == "extract" and step.metadata["target"].startswith("/"))) else "application"
         )
         if step.kind == "media-mount":
             payload["resourcesCreated"] = [step.metadata["resource"]]
@@ -145,7 +145,7 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
         'export CAGE_PREFIX_FINAL CAGE_PREFIX_PARTIAL CAGE_PREFIX_PREVIOUS CAGE_PREFIX_METADATA_PARTIAL CAGE_PREFIX_METADATA_FINAL',
         'rm -rf "$WINEPREFIX" "$CAGE_PREFIX_PARTIAL" "$CAGE_PREFIX_PREVIOUS" "$CAGE_PREFIX_METADATA_PARTIAL"',
         'mkdir -p "$WINEPREFIX"',
-        'rm -f /opt/cage/build/cfw-interface.env /opt/cage/logs/failed-operation',
+        'rm -f /opt/cage/build/foundation-interface.env /opt/cage/logs/failed-operation',
     ]
     if root_build:
         init_commands.append('chown abc:abc "$WINEPREFIX"')
@@ -182,12 +182,12 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
     if chocolatey is not None:
         append("init-prefix", "init-prefix", BuildStep([
             'test -d "$WINEPREFIX/drive_c" || { echo "[cage] ERROR: prepared prefix is missing drive_c" >&2; exit 69; }',
-            'cfw_interface_file="${CAGE_BUNDLE_MOUNT:-/opt/cage}/build/cfw-interface.env"',
-            'test -f "$cfw_interface_file" || { echo "[cage] ERROR: CFW interface was not materialized" >&2; exit 68; }',
-            'source "$cfw_interface_file"',
-            'rm -f "$cfw_interface_file"',
+            'foundation_interface_file="${CAGE_BUNDLE_MOUNT:-/opt/cage}/build/foundation-interface.env"',
+            'test -f "$foundation_interface_file" || { echo "[cage] ERROR: Chocolatey foundation interface was not materialized" >&2; exit 68; }',
+            'source "$foundation_interface_file"',
+            'rm -f "$foundation_interface_file"',
             'touch "$WINEPREFIX/.cage-prefix-seeded"',
-        ], "Adopt verified CFW prefix once", kind="prefix-adopt"))
+        ], "Adopt verified foundation once", kind="prefix-adopt"))
     else:
         append("init-prefix", "init-prefix", BuildStep([
             'wineboot_log="${CAGE_BUNDLE_MOUNT:-/opt/cage}/logs/wineboot.log"',
@@ -228,7 +228,7 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
             persistent_paths.extend(module.outputs or [])
         if module.type == "dll" and module.install and module.install["target"] == "syswow64" and manifest.compatibility.get("arch") == "win32":
             raise ModuleError(f"modules[{module_index}] syswow64 requires a 64-bit Wine prefix")
-        if module.type == "extract" and not module.members and module.target and not module.target.startswith("/work/"):
+        if module.type == "extract" and module.linux_target and not module.target.startswith("/work/"):
             persistent_paths.append(module.target)
         for step_index, step in enumerate(build_steps, 1):
             if step.working_dir and step.working_dir[1:2] == ":":
@@ -315,7 +315,7 @@ def generate_build_script(
     """Render the same compiled operations recorded in the bundle plan."""
     if bundle_mount != "/opt/cage" or workspace_mount != "/workspace":
         raise ValueError("custom build mounts are unsupported by the compiled v0 plan")
-    root_build = any(module.type == "script" or (module.type == "extract" and not module.members)
+    root_build = any(module.type == "script" or (module.type == "extract" and module.linux_target)
                      for module in manifest.modules)
     lines = ["#!/bin/bash", "set -euo pipefail", "",
              'CAGE_OPERATION_ID=prepare-build',

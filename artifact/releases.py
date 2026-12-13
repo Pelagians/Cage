@@ -177,7 +177,7 @@ def verify_manifest(data, signature, key_path):
                 from core.manifest import Manifest
                 payload = dict(plan['recipe'])
                 if 'compatibility' in payload:payload['compatibility']={k:v for k,v in payload['compatibility'].items() if k!='schemaVersion'}
-                recipe = Manifest.from_dict(payload)
+                recipe = Manifest.from_dict(payload, stored=True)
                 if recipe.schema_version != 'cage.app/v1' or recipe.application_id != app['id']:raise ValueError()
                 if digest_json(recipe.to_dict()) != entry['recipeDigest']:raise ValueError()
                 capabilities = compile_capabilities(recipe, kind)

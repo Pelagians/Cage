@@ -1,8 +1,5 @@
 # Cage core hardening and runtime qualification
 
-See the [qualification results and disposition](core-qualification-results.md)
-for executable coverage and remaining boundaries.
-
 ## Windows paths and recipe files
 
 The builder and bundle verifier resolve Windows path components using existing
@@ -59,9 +56,11 @@ Universal Wine container builds verify that the X11 client can connect before
 starting Wine. The legacy-carrier fallback finds the container-private socket;
 it does not forward a host display. The present compositor contract belongs to
 Pelagian Shell. Cage's build probe is a consumer-side compatibility path for
-already shipped images. CFW builds collapse identical proxy aliases and fail on
-conflicts without including values in diagnostics. CFW still supplies and owns
-the verified foundation described in [ADR 0024](decisions/0024-cfw-prepared-runtime-provider.md).
+already shipped images. The historical prepared-runtime contract collapses
+identical proxy aliases and refuses conflicts without logging their values.
+[Foundation provenance](licensing/foundation-distribution-readiness.md) records that
+verification boundary; [beta readiness](beta-readiness.md) describes current
+foundation selection.
 
 Before sealing a Wine prefix, the builder waits up to 60 seconds for its owned
 wineserver, then checks that `system.reg`, `user.reg` and `userdef.reg` agree on
@@ -95,7 +94,7 @@ options. Read-only inputs are mounted individually and mapped under
 `I:\<index>\<filename>`. Cage refuses an already occupied I: drive. The
 existing `--writable-files` option explicitly grants each supplied file's
 parent directory and permits applications that save by replacing a file.
-Persistent generations, UMU, ARM64EC and desktop exports retain their own
+Persistent generations, ARM64EC and desktop exports retain their own
 document contracts. Their equivalent I: and concurrent-launch qualification is
 outstanding.
 
@@ -118,7 +117,7 @@ then checks the engine's installed config and rootfs. The archive checksum,
 source manifest, transport manifest, config, and layer identities are separate.
 Application launch by an imported config needs an explicit immutable config
 binding. There is no tag fallback for an absent registry digest, and a
-CFW producer's manifest-digest contract cannot be replaced with a config
+foundation manifest-digest contract cannot be replaced with a config
 reference.
 
 The existing runtime workflow has a scheduled source-discovery job for Wine
@@ -148,17 +147,10 @@ The existing Cage Wine boot policy still suppresses interactive Mono and Gecko
 bootstrap. The staged archive is qualified independently of unsuppressed
 fresh-prefix or managed application execution.
 
-## Four development milestones
+## Retained exact runtime evidence
 
-| Milestone | Qualification boundary | Remaining work and owner |
+Revision `8afc3e6c15b58c06883e3f0d8e9298242713d0aa`, 2026-11-29.
+
+| Capability | Status | Recorded result |
 | --- | --- | --- |
-| I. Core consolidation | Portable, non-proprietary regression fixtures for build, run and seal | Cage: qualify interrupted-build durability, checkpoint and import auditing, persisted case-sensitive policy and rootless storage. Pelagian Shell: publish an atomic client-session handoff for newly built carriers. Wine/Shell: qualify the i386 XComposite closure and diagnose rendering/resize independently. |
-| II. Runtime ecosystem | Explicit candidates with immutable producer, runtime and foundation identities | Cage: wire verified assets, Wine Development and Soda candidate production, exact-channel resolution, per-capability evidence and promotion. CFW: qualify an independently produced foundation against each applicable candidate. Raven is a distinct Linux backend requiring its own lifecycle and state adapter. |
-| III. Application portability | Separate qualified state and lifecycle for each export | Cage: integrate PR #24, extend single-entrypoint/single-active-lock restrictions only after native proof, and qualify signing, notarization, relocation, updates and rollback. Keep macOS ordinary host access distinct from container isolation. Shell/Wine/desktop portals own compositor, clipboard and Win32 dialog integration at their respective boundaries. |
-| IV. Continuous compatibility | Generated public results from pinned runtime and recipe work | Cage owns recipe tiers, machine-readable evidence, publishing and retention; per-capability statuses, dates and CI run references must represent individual results. CFW and Shell return independent producer evidence. |
-
-Next milestone: qualify one immutable Wine Development candidate through
-clean-store import and the plain-Wine fixture, then qualify the CFW foundation
-as a separate producer/consumer result. Extend that same workflow to Soda
-once its asset, dependencies and redistribution policy are pinned. Keep the
-production default under its existing release gate.
+| OCI transport | PASS for the native fixture; PARTIAL for Wine | Cage exported a four-layer native control by exact config ID, verified it, imported into a genuinely empty rootless store and executed the exact config. Corrupted/missing layers, diff-ID mismatch, wrong platform/config and mutable import tag are covered by negative tests. Public Wine 11.0 also built and executed after a clean-store OCI load using the resulting config explicitly; its OCI manifest and all 39 installed layer identities were verified. Docker-to-OCI conversion changed its original config digest, so this is not an identity-preserving export of the original producer. The transport helper rejected that substitution. |

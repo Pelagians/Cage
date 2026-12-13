@@ -29,7 +29,7 @@ class WaylandPermissionsTests(unittest.TestCase):
         from artifact.oci import create_oci_export_plan
         from tests.bundle_fixtures import materialize_runnable_prefix
         with tempfile.TemporaryDirectory() as tmp:
-            raw=wayland_recipe();raw.pop('sources');raw.pop('modules')
+            raw=wayland_recipe();raw.pop('sources', None);raw.pop('modules', None)
             raw['runtime']['image']='ghcr.io/pelagians/cage-wine@sha256:'+'a'*64
             manifest=Manifest.from_dict(raw);bundle=create_bundle(manifest,Path(tmp),dry_run=True)
             materialize_runnable_prefix(bundle,entrypoint=manifest.launch.entrypoint)

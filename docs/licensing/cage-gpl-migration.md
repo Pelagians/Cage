@@ -25,9 +25,10 @@ that produced them.
 ## Third-party boundaries
 
 - Keep Cage's [Wine](../../runtime/vendor/wine-11.20-exit1/NOTICE.txt),
-  [FEX](../../runtime/vendor/fex-2610-cage1/LICENSES.txt), and
-  [SumatraPDF](../../recipes/assets/sumatrapdf-notices/SOURCE.txt) notices
-  and source references. Review runtime packaging separately from Cage code.
+  [FEX](../../runtime/vendor/fex-2610-cage1/LICENSES.txt) notices and source
+  references. The [archived SumatraPDF source and notices](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/recipes/assets/sumatrapdf-notices/SOURCE.txt)
+  still apply to any retained package that incorporates those components.
+  Review runtime packaging separately from Cage code.
 - PowerShell and modern .NET ship their own component terms and notices;
   Chocolatey CLI declares Apache-2.0 with additional bundled components.
   Treat the Windows Synchro executables as separate vendor programs (their
@@ -51,13 +52,13 @@ prefixes, or upstream CFW source without documented permission. For
 clean-room replacements, link the independently reviewed specification and
 record how implementation authors were separated from restricted source.
 
-See [the consolidation ledger](../cfw-consolidation.md) for current decisions.
+See [the consolidation ledger](foundation-distribution-readiness.md) for current decisions.
 
 ## Approved source-package scope
 
 The source-only beta package contains Cage source, its attributed [Bottles
 adaptations](../../THIRD_PARTY_ACKNOWLEDGEMENTS.md), the Cage Windows service
-helper **source**, reviewed patches and notices, and the existing CFW/Mono
+helper **source**, reviewed patches and notices, and Cage foundation
 bindings and producer code. The audit inventories all tracked files and
 checks both archives member by member. The only packaged non-text container
 is the generated Cage Chocolatey smoke `.nupkg`; it contains the three

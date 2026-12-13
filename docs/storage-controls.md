@@ -129,18 +129,24 @@ and after; unrelated writes and delayed deallocation can affect that change.
 
 ## Validation
 
+The opt-in GUI proof cleanup is separate from operator pruning. After a saved
+passing result, the test checks that it still owns its fresh state directory
+and takes the runtime lock. It can retire only the recorded generations'
+Windows trees. It keeps documents, settings, receipts, and `proof-cleanup.log`;
+those retired test generations are not for relaunch or rollback.
+
 `tests/test_storage.py` exercises preview/apply, package integrity, live locks,
 changed bytes with restored timestamps, protected generations/candidates,
 symlink and parent-swap attacks, late unknown files, corrupt records, missing
 rollback artifacts, special files, exact OCI IDs, download-cache restrictions,
 and CLI exit codes. The update CI workflow cleans each new export's staging
-with `scripts/test-storage-poc.py`, verifies its retained artifact, then runs
+with `scripts/test-storage.py`, verifies its retained artifact, then runs
 the real application update/rollback proofs using that artifact.
 
 Local validation on the Asahi 16 KB host completed:
 
 - **512 tests and 187 subtests passed**, including wheel packaging and existing
-  container, CFW-consumer, desktop and update contracts.
+  container, desktop and update contracts.
 - Real AppImage, Flatpak and OCI exports passed preview, apply, provenance
   retention, and retained-package/image integrity checks. Receipts are in
   `dist/storage-controls-proof/result.json`; the live read-only doctor check

@@ -1,4 +1,7 @@
 import hashlib
+import json
+from tests.bundle_fixtures import synthetic_foundation_profile
+
 from types import SimpleNamespace
 from zipfile import ZipFile
 
@@ -56,10 +59,12 @@ def test_acquisition_failures_never_start_the_install_container(tmp_path, monkey
     declared = request("item", payload)
     if fault == "hash":
         declared["sha512"] = "0" * 128
+    chocolatey = module([declared]).to_dict()
+    chocolatey["install"]["runtimeArtifact"] = synthetic_foundation_profile()
     manifest = Manifest.from_dict({
         "schemaVersion": "cage.app/v0", "name": "verified-proof", "version": "1",
         "runtime": {"provider": "wine", "version": "11.0"},
-        "modules": [module([declared]).to_dict()],
+        "modules": [chocolatey],
     })
     bundle = create_bundle(manifest, tmp_path / "bundles", dry_run=False)
     monkeypatch.setattr(chocolatey_inputs, "_download", lambda _url, output, _timeout: output.write_bytes(payload))

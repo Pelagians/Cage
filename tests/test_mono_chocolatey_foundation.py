@@ -12,10 +12,10 @@ from core.chocolatey.assets.runtime_artifact import MONO_CHOCOLATEY_FILES, extra
 from core.manifest import Manifest, ManifestError, load_manifest
 from core.modules.base import ModuleError
 from core.modules.chocolatey import ChocolateyModule, _identity_check
-from foundations.cfw.service import bind, select
-from foundations.cfw.producer import acquire
-from foundations.mono.producer import plan, record, require_shimgen_authorization, verify_open_shim
-from foundations.cfw.identity import definitions
+from foundations.service import bind, select
+from foundations.producer import acquire
+from foundations.mono.producer import plan, record, verify_open_shim
+from foundations.identity import definitions
 from foundations.runner_contracts import promoted_definitions
 from tests.test_capability_contract import recipe as native_recipe
 
@@ -52,15 +52,18 @@ def test_stable_mono_default_preserves_explicit_runner_choices(tmp_path: Path):
     manifest = load_manifest(path)
     stable = next(row for row in promoted_definitions() if row["target"]["family"] == "wine")
     assert select(manifest) == plan(stable)
-    assert select(manifest, runtime_image=target["image"]) is None
-    assert select(manifest, default_mono=False) is None
+    with pytest.raises(ManifestError, match="Chocolatey requires"):
+        select(manifest, runtime_image=target["image"])
+    with pytest.raises(ManifestError, match="Chocolatey requires"):
+        select(manifest, default_mono=False)
     assert select(manifest, mono=True)["target"] == target
     assert select(manifest, mono=True)["constructionSha256"] != select(manifest, force=True)["constructionSha256"]
     with pytest.raises(ManifestError):
         select(manifest, mono=True, force=True)
     recipe["runtime"]["image"] = target["image"].split("@")[0] + "@sha256:" + "a" * 64
     path.write_text(json.dumps(recipe))
-    assert select(load_manifest(path)) is None
+    with pytest.raises(ManifestError, match="Chocolatey requires"):
+        select(load_manifest(path))
     with pytest.raises(ManifestError):
         select(load_manifest(path), mono=True)
 
@@ -108,40 +111,18 @@ def test_declared_mono_selects_exact_stable_without_legacy_prefix():
         Manifest.from_dict(raw)
 
 
-def test_shimgen_is_blocked_before_cache_or_podman_without_approval(tmp_path, monkeypatch):
-    construction = plan(definitions()[0], legacy=True)
-    monkeypatch.setattr("foundations.cfw.cache.ensure", lambda *_args, **_kwargs: pytest.fail("cache or Podman reached"))
-    with pytest.raises(ManifestError, match="written authorization"):
+def test_historical_mono_construction_is_not_admitted_to_the_producer(tmp_path, monkeypatch):
+    construction = {**plan(definitions()[0]), "implementation": "cage.mono-chocolatey/v1"}
+    monkeypatch.setattr("foundations.cache.ensure", lambda *_args, **_kwargs: pytest.fail("cache or Podman reached"))
+    with pytest.raises(ManifestError, match="unsupported foundation construction"):
         bind(None, construction, root=tmp_path / "cache", authorization=None, inputs=None, offline=True, timeout=1)
     assert not (tmp_path / "cache").exists()
 
 
-def test_shimgen_grant_schema_binds_plan_and_binary_without_executing(tmp_path):
-    construction = plan(definitions()[0], legacy=True)
-    key = construction["constructionSha256"]
-    approved_sha = record("contract.json")["shimgenSha256"]
-    path = tmp_path / "mock-grant.json"
-    path.write_text(json.dumps({
-        "schemaVersion": "cage.mono-shimgen-authorization/v1",
-        "operation": "use-shimgen-with-unofficial-chocolatey",
-        "constructionSha256": key, "shimgenSha256": approved_sha,
-        "reviewReference": "Synthetic unit test record only",
-    }))
-    require_shimgen_authorization(path, key, shimgen_sha256=approved_sha)
-    with pytest.raises(ValueError, match="unmodified ShimGen"):
-        require_shimgen_authorization(path, key, shimgen_sha256="0" * 64)
-    with pytest.raises(ValueError, match="exact construction"):
-        require_shimgen_authorization(path, "0" * 64)
-
-
 def test_open_shim_cannot_claim_the_proprietary_binary():
-    open_plan = plan(definitions()[0])
-    legacy_plan = plan(definitions()[0], legacy=True)
-    assert open_plan["constructionSha256"] != legacy_plan["constructionSha256"]
-    assert open_plan["dependencies"]["chocolatey"] != legacy_plan["dependencies"]["chocolatey"]
-    verify_open_shim(record("open-contract.json")["shimgenSha256"])
+    verify_open_shim(record("contract.json")["shimgenSha256"])
     with pytest.raises(ValueError, match="Scoop shim provider"):
-        verify_open_shim(record("contract.json")["shimgenSha256"])
+        verify_open_shim("ab4b626415b1eaa9eec94fca82a40bd882e7e9213191daf07c847bfa383686f7")
 
 
 def test_offline_acquisition_reuses_verified_vendor_blob(tmp_path, monkeypatch):
@@ -152,7 +133,7 @@ def test_offline_acquisition_reuses_verified_vendor_blob(tmp_path, monkeypatch):
     (directory / checksum).write_bytes(payload)
     stage = tmp_path / "stage"
     stage.mkdir()
-    monkeypatch.setattr("foundations.cfw.producer.subprocess.run", lambda *_a, **_kw: pytest.fail("offline network"))
+    monkeypatch.setattr("foundations.producer.subprocess.run", lambda *_a, **_kw: pytest.fail("offline network"))
     result = acquire(stage, {"dependencies": {"input": {"filename": "vendor.zip", "sha256": checksum}}},
                      None, offline=True)
     assert result["downloadedBytes"] == 0
@@ -167,7 +148,7 @@ def test_unofficial_argument_requires_all_local_hashes(tmp_path):
         file.write_text(name)
     script = _identity_check({"chocolateyFiles": files}) + '\nprintf "%s\\n" "${unofficial[@]}"'
     command = ["bash", "-ec", script]
-    environment = {"CFW_CHOCOLATEY_PREFIX_PATH": str(tmp_path / "choco.exe")}
+    environment = {"CAGE_CHOCOLATEY_PREFIX_PATH": str(tmp_path / "choco.exe")}
     assert subprocess.check_output(command, env=environment, text=True).strip() == "--allow-unofficial-build"
     (tmp_path / "tools/shimgen.exe").write_text("different")
     rejected = subprocess.run(command, env=environment, capture_output=True)

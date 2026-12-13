@@ -21,12 +21,8 @@ def select(rows: list[dict[str, str]], paths: list[str]) -> list[dict[str, str]]
     for path in paths:
         if path == "container/runtimes/wine/Dockerfile":
             providers.update(("wine", "staging"))
-        elif path == "container/runtimes/umu-proton-ge/Dockerfile":
-            providers.add("umu-proton-ge")
-        elif path in {"tests/smoke-shell-runtime.sh", "container/docker-compose.yml"}:
+        elif path in {"tests/smoke-shell-runtime.sh", "container/docker-compose.yml", "container/build.sh", "container/manager.py"}:
             versions.update((('wine', '11.0'), ('staging', '11.10')))
-        elif path in {"container/build.sh", "container/manager.py"}:
-            versions.update((('wine', '11.0'), ('staging', '11.10'), ('umu-proton-ge', 'GE-Proton11-1')))
         else:
             # Shared overlay, catalog, workflows, and unfamiliar paths retain
             # full coverage. A changed path must never silently lose a gate.

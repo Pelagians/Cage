@@ -1,7 +1,6 @@
 '''OCI application image export for Cage bundles.
 
-Phase 5B/5C turns a verified Cage execution bundle into a runnable
-application OCI image. The image remains application-first: it embeds the
+The application OCI image embeds the
 sealed bundle under /opt/cage/bundle and separates mutable runtime
 state and exports under dedicated paths.
 '''
@@ -21,6 +20,8 @@ from typing import Any
 from artifact.storage import build_lock, record_export
 from artifact.inspection import verify_bundle
 from artifact.linux_state import declared_outputs, linux_state_identity
+from core.compatibility import compatibility_environment
+from runtime.desktop_launch import digest_json, inventory_tree
 
 ARTIFACT_IMAGE_SCHEMA_VERSION = 'cage.artifact-image/v0'
 OCI_EXPORT_PLAN_SCHEMA_VERSION = 'cage.oci-export-plan/v0'
@@ -38,6 +39,22 @@ class OCIExportError(RuntimeError):
     '''Raised when a bundle cannot be exported as an OCI application image.'''
 
 
+def _managed_image_seed(seed: Path, *, stage: bool = False) -> str:
+    """Bind the modes the non-root launcher will read from the image."""
+    inventory = inventory_tree(seed)
+    for entry in inventory:
+        if entry['type'] == 'symlink':
+            continue
+        access = 0o555 if entry['type'] == 'directory' else 0o444
+        mode = entry['mode'] | access
+        if stage and mode != entry['mode']:
+            (seed / entry['path']).chmod(mode)
+        entry['mode'] = mode
+    if stage:
+        seed.chmod(stat.S_IMODE(seed.stat().st_mode) | 0o555)
+    return digest_json(inventory)
+
+
 def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str = 'headless') -> dict[str, Any]:
     '''Return a dry-run plan for exporting *bundle_path* as a runnable OCI image.'''
     if any((Path(bundle_path) / name).exists() or (Path(bundle_path) / name).is_symlink()
@@ -47,6 +64,12 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
     verification = verify_bundle(bundle)
     if not verification.get('valid'):
         raise OCIExportError('invalid Cage bundle: ' + _verification_error_text(verification))
+    graph = _load_json(bundle, 'metadata/graph.json')
+    runtime = dict(graph.get('runnerRuntime') or {})
+    from runtime.catalog import execution_error
+
+    if error := execution_error(runtime):
+        raise OCIExportError(error)
     if not verification.get('runnable'):
         classification = verification.get('classification', 'non-runnable-artifact')
         state = (verification.get('status') or {}).get('state')
@@ -58,8 +81,6 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
         )
 
     manifest = _load_json(bundle, 'manifest.cage.json')
-    graph = _load_json(bundle, 'metadata/graph.json')
-    runtime = dict(graph.get('runnerRuntime') or {})
     native = runtime.get('sessionContract') == 'cage.native-wine/v1'
     if native:
         from runtime.arm64ec import native_launch_script
@@ -98,6 +119,7 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
     if not native and (manifest.get('desktop', {}).get('updates') or manifest.get('schemaVersion') == 'cage.app/v1'):
         from runtime.container_state import managed_plan
         managed_state = managed_plan(bundle, derived_image or base_image)
+        managed_state['seedDigest'] = _managed_image_seed(bundle / 'prefix')
         if managed_state['state'].get('managerVersion') == 2 and graphics != 'desktop':
             raise OCIExportError('managed v1 OCI requires the qualified local desktop path')
     labels = _oci_labels(application, runtime, base_image)
@@ -193,6 +215,20 @@ def prepare_oci_build_context(
 
     if plan.get('managedState'):
         from runtime import desktop_launch, container_state
+        # OCI COPY makes the seed root-owned; any admitted non-root runtime
+        # UID needs read access. Keep the original bundle and symlinks intact.
+        for directory in (staged_bundle, staged_bundle / 'metadata'):
+            mode = directory.lstat().st_mode
+            if not stat.S_ISDIR(mode):
+                raise OCIExportError('managed OCI bundle metadata path must be a directory')
+            directory.chmod(stat.S_IMODE(mode) | 0o111)
+        graph = staged_bundle / 'metadata/graph.json'
+        mode = graph.lstat().st_mode
+        if not stat.S_ISREG(mode):
+            raise OCIExportError('managed OCI graph must be a regular file')
+        graph.chmod(stat.S_IMODE(mode) | 0o444)
+        if _managed_image_seed(staged_bundle / 'prefix', stage=True) != plan['managedState']['seedDigest']:
+            raise OCIExportError('managed OCI seed changed after planning')
         lifecycle = context / 'lifecycle'
         lifecycle.mkdir()
         shutil.copyfile(desktop_launch.__file__, lifecycle / 'desktop_launch.py')
@@ -201,7 +237,7 @@ def prepare_oci_build_context(
         if plan['managedState']['state'].get('managerVersion') == 2:
             shutil.copyfile(Path(container_state.__file__).with_name('capability_guard.py'), lifecycle / 'capability_guard.py')
         _write_json(lifecycle / 'plan.json', plan['managedState'])
-        legacy = _launcher_script()
+        legacy = _launcher_script(plan['artifactMetadata']['compatibility'])
         # Preserve all existing image launch setup, skip its first-use copy only.
         legacy = legacy.replace('if [ ! -d "$WINEPREFIX/drive_c" ]; then',
                                 'if [ -z "${CAGE_MANAGED_PREFIX:-}" ] && [ ! -d "$WINEPREFIX/drive_c" ]; then')
@@ -216,7 +252,7 @@ def prepare_oci_build_context(
         launcher.write_text('#!/bin/sh\nexec /usr/bin/python3 -I /opt/cage-lifecycle/container_state.py '
                             '/opt/cage-lifecycle/plan.json /opt/cage-lifecycle/legacy.sh "$@"\n')
     else:
-        launcher.write_text(_launcher_script(), encoding='utf-8')
+        launcher.write_text(_launcher_script(plan['artifactMetadata']['compatibility']), encoding='utf-8')
     launcher.chmod(0o755)
     return context
 
@@ -709,7 +745,8 @@ def _containerfile(
         f'{lifecycle}'
     )
 
-def _launcher_script() -> str:
+def _launcher_script(compatibility: dict) -> str:
+    environment = compatibility_environment(compatibility.get("requestedPolicy"))
     return f'''#!/usr/bin/env bash
 set -euo pipefail
 
@@ -741,51 +778,10 @@ with open(graph_path, "r", encoding="utf-8") as handle:
     graph = json.load(handle)
 runtime = graph.get("runnerRuntime", {{}})
 launch = graph.get("launch", {{}})
-compatibility = (graph.get("compatibility") or {{}}).get("requestedPolicy") or {{}}
-
-
-def _compile_dll_policy(policy):
-    aliases = {{
-        "disabled": "disabled", "disable": "disabled", "off": "disabled", "none": "disabled",
-        "native": "native", "n": "native",
-        "builtin": "builtin", "b": "builtin",
-        "native,builtin": "native,builtin", "n,b": "native,builtin", "native-first": "native,builtin",
-        "builtin,native": "builtin,native", "b,n": "builtin,native", "builtin-first": "builtin,native",
-    }}
-    values = {{"disabled": "", "native": "n", "builtin": "b", "native,builtin": "n,b", "builtin,native": "b,n"}}
-    parts = []
-    for dll in sorted(policy or {{}}):
-        raw = str(policy[dll]).strip().lower().replace(" ", "")
-        normalized = aliases.get(raw)
-        if normalized:
-            parts.append(f"{{dll}}={{values[normalized]}}")
-    return ";".join(parts)
-
-
-def _compatibility_env(policy):
-    env = {{}}
-    if policy.get("arch"):
-        env["WINEARCH"] = str(policy["arch"])
-    graphics = policy.get("graphics") or {{}}
-    if graphics.get("backend"):
-        env["CAGE_GRAPHICS_BACKEND"] = str(graphics["backend"])
-    if graphics.get("fallback"):
-        env["CAGE_GRAPHICS_FALLBACK"] = str(graphics["fallback"])
-    for key, value in (policy.get("env") or {{}}).items():
-        env[str(key)] = str(value)
-    overrides = _compile_dll_policy(policy.get("dllPolicy") or {{}})
-    if overrides:
-        env["WINEDLLOVERRIDES"] = overrides
-    return env
-
-
-for key, value in _compatibility_env(compatibility).items():
-    os.environ[str(key)] = str(value)
+os.environ.update({environment!r})
 
 launcher = runtime.get("launcher", "wine")
-if launcher == "umu":
-    executable = "umu-run"
-elif launcher == "wine":
+if launcher == "wine":
     executable = "wine"
 else:
     raise SystemExit(f"unsupported Cage launcher: {{launcher}}")

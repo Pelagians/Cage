@@ -60,10 +60,9 @@ require(digest(stage / 'cli/tools/shimgen.exe') == locked['openShimSha256'], "op
 for name in ('provision.sh', 'fixture.py'):
     stage_script(name, (mono / name).read_bytes())
 qualify = (mono / 'qualify.sh').read_text()
-version = 'version=2.7.4-cage-scoop'
 display = 'xset q > /work/proofs/display.log'
-require(qualify.count(version) == qualify.count(display) == 1, "unexpected shared qualification script")
-stage_script('qualify-native-source-xdt.sh', qualify.replace(version, 'version=2.7.4-cage-source-xdt').replace(
+require(qualify.count(display) == 1, "unexpected shared qualification script")
+stage_script('qualify-native-source-xdt.sh', qualify.replace(
     display, """python3 - <<'X11' > /work/proofs/display.log
 import ctypes
 x11 = ctypes.CDLL('libX11.so.6')
@@ -115,7 +114,7 @@ for name, expected in assemblies.items():
 assert list((stage / 'prefix').rglob('Microsoft.Web.XmlTransform.dll')) == [install / 'Microsoft.Web.XmlTransform.dll']
 PY
 if [[ "$mode" != packages ]]; then
-    "${sandbox[@]}" bash /work/qualify-native-source-xdt.sh scoop
+    "${sandbox[@]}" bash /work/qualify-native-source-xdt.sh
 fi
 
 "${sandbox[@]}" bash -ec '

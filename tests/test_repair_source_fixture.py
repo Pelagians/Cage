@@ -4,8 +4,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -20,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture
 def proof(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
-    spec = importlib.util.spec_from_file_location('repair_fixture_proof', ROOT / 'scripts/test-onboarding-poc.py')
+    spec = importlib.util.spec_from_file_location('repair_fixture_proof', ROOT / 'scripts/proof_diagnostics.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     return module
 
@@ -47,7 +45,7 @@ def test_offline_original_fixture_repairs_with_real_manager_without_launching_or
     bundle, source, workflow = original(case)
     before = inventory_tree(bundle / 'prefix')
     data = case.root / 'fresh-data'; state = data / source['desktop']['id']
-    fixture = proof.prepare_repair_source_fixture(bundle, state, source, workflow)
+    fixture = proof.prepare_repair_source_fixture(bundle, state, source, workflow.app_id, workflow.recovery_settings_fixture)
     retained = state / 'prefix'
     case.write(retained, 'Documents/story.txt', 'current retained document')
     original_inventory = inventory_tree(retained, state_snapshot=True)
@@ -78,23 +76,14 @@ def test_offline_fixture_refuses_changed_seed_before_creating_state(proof, case)
     (bundle / 'prefix/drive_c/App.exe').write_text('changed')
     state = case.root / 'unused-state'
     with pytest.raises(RuntimeError, match='seed differs'):
-        proof.prepare_repair_source_fixture(bundle, state, plan, workflow)
+        proof.prepare_repair_source_fixture(bundle, state, plan, workflow.app_id, workflow.recovery_settings_fixture)
     assert not state.exists()
 
 
 def test_offline_fixture_never_overwrites_existing_recovery_data(proof, case):
     bundle, plan, workflow = original(case); state = case.root / 'retained-state'
-    proof.prepare_repair_source_fixture(bundle, state, plan, workflow)
+    proof.prepare_repair_source_fixture(bundle, state, plan, workflow.app_id, workflow.recovery_settings_fixture)
     before = inventory_tree(state, state_snapshot=True)
     with pytest.raises(RuntimeError, match='existing state retained'):
-        proof.prepare_repair_source_fixture(bundle, state, plan, workflow)
+        proof.prepare_repair_source_fixture(bundle, state, plan, workflow.app_id, workflow.recovery_settings_fixture)
     assert inventory_tree(state, state_snapshot=True) == before
-
-
-def test_offline_fixture_cannot_be_used_to_set_up_original_trusted_release():
-    result = subprocess.run([sys.executable, str(ROOT / 'scripts/test-onboarding-poc.py'),
-        'appimage', 'original.AppImage', 'repair.AppImage', '--rollback-repair', '--trusted',
-        '--qualification', 'repair.json', '--baseline-qualification', 'original.json',
-        '--repair-source-bundle', 'producer'], capture_output=True, text=True)
-    assert result.returncode != 0
-    assert 'cannot qualify an original signed release' in result.stderr

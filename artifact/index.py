@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from artifact.inspection import inspect_bundle, verify_bundle
@@ -70,9 +72,6 @@ def register_bundle(
     if not name or not version:
         raise ArtifactIndexError(f"bundle is missing application name/version: {bundle}")
 
-    index = list_artifacts(path)
-    index.pop("indexPath", None)
-    now = datetime.now(timezone.utc).isoformat()
     entry = {
         "application": {"name": name, "version": version},
         "bundle": str(bundle),
@@ -85,15 +84,21 @@ def register_bundle(
             "valid": verification.get("valid"),
             "warnings": verification.get("warnings", []),
         },
-        "registeredAt": now,
     }
+    from artifact.storage import StorageError, build_lock
 
-    artifacts = index.setdefault("artifacts", {})
-    versions = artifacts.setdefault(str(name), {})
-    versions[str(version)] = entry
-    index.setdefault("latest", {})[str(name)] = str(version)
-    index["updatedAt"] = now
-    _write_json(path, index)
+    try:
+        with build_lock(path, wait_seconds=30):
+            index = list_artifacts(path)
+            index.pop("indexPath", None)
+            now = datetime.now(timezone.utc).isoformat()
+            entry["registeredAt"] = now
+            index.setdefault("artifacts", {}).setdefault(str(name), {})[str(version)] = entry
+            index.setdefault("latest", {})[str(name)] = str(version)
+            index["updatedAt"] = now
+            _write_json(path, index)
+    except (OSError, StorageError) as exc:
+        raise ArtifactIndexError(f"cannot update artifact index {path}: {exc}") from exc
 
     returned = dict(entry)
     returned["indexPath"] = str(path)
@@ -151,5 +156,14 @@ def _parse_ref(ref: str) -> tuple[str, str | None]:
 
 
 def _write_json(path: Path, payload: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(payload, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)

@@ -19,6 +19,8 @@ unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY
 export CAGE_CANDIDATE_VERSION="$(jq -er .recipeRuntime.version "$proof/qualification.json")"
 export CAGE_CANDIDATE_CHANNEL="$(jq -er .recipeRuntime.channel "$proof/qualification.json")"
 image="$(jq -er .publishedImage "$proof/qualification.json")"
+repository="$(python3 -m runtime.catalog --published-repository "$(jq -er .source.family "$proof/qualification.json")")"
+test "$image" = "$repository@$(jq -er .manifest "$proof/qualification.json")"
 timeout 500 bash "$root/tests/smoke-core-runtime.sh" "$image" > "$proof/acquisition.log" 2>&1
 podman image inspect "$image" > "$proof/image.json"
 python3 - "$proof" <<'PY'

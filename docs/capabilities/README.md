@@ -1,0 +1,195 @@
+# Managed desktop capabilities
+
+Cage uses `cage.app/v1` capability requests for managed local desktops. Required
+capabilities must be granted for export and launch. See the
+[recipe schema](recipe-extension.schema.json), [examples](examples/), and
+[signed release guide](../trusted-releases.md).
+
+## Capability and state contracts
+
+- Strict v1 parsing and semantic normalization, preserving v0 parsing and launch
+  paths. The supported subset is local desktop, filesystem folders, shared
+  networking, X11 and All Devices. Known advanced capabilities report
+  unsupported; malformed/unknown/removed fields reject. Required unsupported or
+  denied capabilities block export/launch.
+- `cage permissions plan RECIPE --format FORMAT`, `inspect APP --format FORMAT`,
+  `bind APP REQUEST --format FORMAT --base BASE --path PATH`, and explicit
+  `accept APP --format FORMAT --contract SHA256`. Binding replaces the request's
+  location. Flatpak previews a native delta and adopts only a verified receipt,
+  under the installation/state/authority locks. It never writes native
+  overrides. Independent remaining grants and descendant holes are inspected;
+  a conflicting union refuses exact replacement. Native folder unions outside
+  the reviewed resolved requests refuse qualified launch; they remain untouched
+  and must first be represented by a recipe request/binding.
+- Canonical per-user/app-ID publisher authority in the existing release ledger,
+  independent of `--cache-dir`, shared across formats. Native Flatpak ref and
+  user installation identity are pinned. Publisher takeover, alternate cache
+  registration, user/system conflicts and unverified retained data refuse.
+  `--adopt-existing` verifies an exact v2 deployment/state; it cannot convert a
+  v0/v1 prefix to a v2 identity. Use a fresh ID until such a transition qualifies.
+- Signed `cage.release/v2` bindings and `cage.desktop-state/v2` compatibility.
+  Exact active/previous release digests select packages, even when several
+  permission-only releases share a prefix identity. Compatibility includes the
+  app ID, seed, runtime closure/ABI, materializer ABI, launch/compatibility inputs
+  and lifecycle profile. Publisher identity scopes these records through the
+  mandatory canonical authority and signed release binding. Policy decisions,
+  bindings, implementation hashes and temporary paths do not select a prefix.
+  State-affecting transitions refuse pending a qualified migration. Existing
+  v1 signed releases and records retain their original interpretation.
+
+## Runtime boundaries
+
+| Adapter | Implementation | Still needs native qualification |
+| --- | --- | --- |
+| OCI | Existing build/image resolution and generation lifecycle; emitted v1 capability contract; rootless Podman/crun, keep-id, dropped capabilities, no-new-privileges, explicit host-generated seccomp, private process/IPC namespaces and read-only image. No privileged fallback, SELinux disabling or mount relabeling. | Supplementary device group/LSM behavior, real USB enumeration/reconnect, and vendor application behavior. Generic Wine window/child, folder, network and isolation probes passed below. |
+| Flatpak | Native finish metadata, private IPC, effective native permission inspection, pinned app/runtime commits. Host Cage's guard runs through pinned runtime Python before `/app` code and checks actual policy, runtime, app commit and host folder identities. Ordinary Cage launch never rewrites overrides. Direct raw v1 payload launch refuses; the installed host desktop entry routes through Cage. | Flatseal UI, native concurrent-edit integration, real Wine USB enumeration/reconnect, and managed desktop entry behavior. Native permission denial/rebinding and generic probes passed below. |
+| AppImage | Cage verifies the package and inventory and uses SquashFS extraction or a managed read-only FUSE mount. The private ELF materializer verifies transforms and Bubblewrap mounts the runtime trees read-only at `/app` and `/run/cage/native` before execution. | Physical device group/LSM behavior and real USB enumeration/reconnect. The exact extraction and isolation results are below; see the [AppImage guide](../appimage-exports.md) for launch modes. |
+
+All Devices exposes a live host device directory while shared memory remains
+separate. OCI and AppImage add read-only sysfs and udev metadata. Flatpak uses its native All Devices surface; CI exposed USB sysfs but no `/run/udev/data`. Real Wine USB enumeration remains unqualified across all three formats. Shared
+networking supplies the host event namespace for the first required-hotplug
+combination. Host ACL/group/LSM authorization remains necessary. The existing
+Harmony uaccess rules are reused by an explicit administrative helper with
+modified-file preservation, shared owners and retained recovery copies. No
+selected-device broker, portal bridge or world-writable device rule was added.
+
+The initial managed launch gate requires Ubuntu 24.04, native x86_64, a regular
+user, enabled AppArmor and local X11. Namespace authorization must be scoped to
+host tools; `packaging/apparmor/cage-v1-userns.profile.in` is an administrative
+example, not a policy automatically applied by Cage. The retained qualification
+results below identify the format, compositor, and host policy actually tested.
+
+Host desktop integration uses a canonical owned entry invoking host Cage. It
+preserves modified/untracked desktop files and keeps the first installed format
+as the desktop default when other formats are added. Other formats remain
+available through `cage release run --format …`. Trust/desktop stores and host
+Cage's installed code are protected from recipe filesystem grants.
+
+## Tests and evidence
+
+`tests/test_capability_contract.py`, `test_capability_delivery.py`,
+`test_capability_exports.py` and `test_harmony_rules.py` exercise normalization,
+authority/cache/native identity conflicts, native binding races, state reuse,
+exact release pointers, signed version boundaries, permitted interpreter
+rewrites, adapter construction and host-rule preservation. Synthetic payloads
+and mocked host tools test source contracts; they do not qualify a runtime.
+
+Run the reference projection and **production v1 parser** together with:
+
+```sh
+python scripts/check-capability-contract.py
+```
+
+The test-only checker needs `jsonschema`; production parsing uses the shared
+stdlib normalizer and existing application validators. It retains the v0
+application comparison and checks the removed fields and semantic negatives.
+
+`tests/probes/capability_probe.py` and `capability_probe.c` provide shared Linux
+and Windows filesystem/network/device observations. Host controls must prove
+the denied canaries/endpoints exist. Use disposable folders and a dedicated
+recoverable device. Linux synthetic null-device tests are not Wine USB tests;
+Windows HID counts alone cannot prove a particular Harmony model works. Supply
+controlled-device/reconnect evidence separately. Run the shared assertions with:
+
+```sh
+python scripts/check-capability-parity-evidence.py \
+  docs/capabilities/examples/probe-devices.cage.yaml EVIDENCE_DIRECTORY --output parity.json
+```
+
+The directory contains `host.json` plus each format's `.linux.json` and
+`.windows.json` probe reports. Host `controls` records independent readable
+canaries, writable fixture, TCP/abstract endpoint and dedicated-device control
+observations. Missing controls/probes/hardware yield **blocked**. A failed
+observed assertion yields **failed**. This report qualifies neither the actual
+application workflow nor synchronization.
+
+The `capability-parity.yml` workflow runs source tests, reference validation,
+Windows probe compilation and an opt-in native Bubblewrap component probe, then
+an independent actual-runtime job. Both jobs keep AppArmor and its global
+namespace restriction enabled and load scoped permission only for a disposable
+test executable. Missing runtime observations and hardware gates remain blocked.
+A component test alone does not qualify an adapter.
+
+`scripts/test-capability-runtimes.py` builds one pinned Wine 11 desktop bundle,
+exports real Flatpak and AppImage packages, and separately builds and exports a
+digest-pinned OCI image. These local producer candidates run through the actual
+host-managed adapters, including native Flatpak inspection/guard and AppImage
+import/materialization. They bootstrap runtime evidence without inventing a
+prequalified signed release. They do not test release installation authority.
+
+For each format, a Windows x86_64 application creates an X11 window, runs the
+Linux probe as a native child through Wine, and persists a counter in its active
+prefix. Three launches cover shared networking/All Devices, denied optional
+networking/devices, and replacement of a writable folder. The Linux and Windows
+probes check read-only/read-write scope, unrelated and protected canaries,
+network endpoints and the current Wine drive alias. Native observations also
+check read-only package/runtime mounts, privilege/syscall boundaries, private
+process/shared-memory views and synthetic device removal/reappearance.
+
+Every run uses a fresh app ID, isolated XDG/Flatpak/container stores and disposable
+folders. The first prefix is copied to a retained recovery fixture; later launches
+must preserve its inventory hash and exact generation record while the active
+counter advances. Only the test's owned synthetic null device, shared-memory
+canary and sentinel process are cleaned up. No existing user prefix, native
+override or recovery data is touched. The synthetic device is an owned alias of
+`/dev/null`; it neither sends USB commands nor qualifies Harmony protocols,
+physical reconnect or synchronization. The shared report deliberately keeps
+those hardware cases blocked.
+
+V2 release signing additionally requires successful, artifact-bound capability
+cases and recorded native OS, tool, Wine and security-policy identities.
+Container-userland, HTTP 403, blocked hardware and source-only results cannot
+satisfy that gate. An application that requires physical synchronization
+needs its own normal-window, login, device-detection, reconnect and end-to-end
+hardware evidence. Broad USB permissions alone do not establish compatibility.
+
+## Actual runtime CI result, 25 October 2026
+
+The [complete x86_64 workflow passed](https://github.com/Pelagians/Cage/actions/runs/40181626183)
+on exact source `a8104abb1268fcbf37d44e1ea7f9777abe0062f6`. The
+[runtime CI receipt](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/capabilities/runtime-ci-evidence.json) binds source, package/image and
+native ref identities, host/tools/policy, artifacts and retained evidence hashes.
+It preserves the earlier source/component receipt as history.
+
+| Adapter | Shared network/All Devices | Network/devices denied | Writable folder rebound | State/recovery |
+| --- | --- | --- | --- | --- |
+| OCI, rootless Podman/crun | Passed | Passed | Passed | Counter 1 → 2 → 3; same prefix and generation record; recovery hash preserved |
+| Flatpak | Passed | Passed | Passed | Counter 1 → 2 → 3; same prefix and generation record; recovery hash preserved |
+| AppImage, host Cage/Bubblewrap | Passed | Passed | Passed | Counter 1 → 2 → 3; same prefix and generation record; recovery hash preserved |
+
+All nine scenarios executed a Windows x86_64 probe under Wine 11.0, observed its
+normal X11 window, and ran its native Linux child in the same boundary. Positive
+and negative observations cover read-only/read-write folders with Unicode/spaced
+paths, Wine drive aliases, old-folder removal after rebinding, unrelated/protected
+canaries, host TCP/abstract endpoints, immutable package/runtime mounts, dropped
+capabilities, no-new-privileges, seccomp, and hidden host process/shared-memory
+canaries. Owned synthetic null nodes exercised live removal and reappearance.
+
+The tuple was Ubuntu 24.04.5 x86_64, kernel 6.17.0-1022-azure, X11/Xvfb,
+Wine 11.0, Podman 4.9.3/crun 1.14.1, Flatpak 1.14.6 and Bubblewrap 0.9.0.
+AppArmor stayed enabled and its global unprivileged namespace restriction stayed
+at `1`. Source validation passed **689 tests and 265 subtests**, with one opt-in
+component skipped in that suite; the dedicated namespace component passed
+separately.
+
+**Physical USB synchronization remains unqualified.** The shared observation
+report passes baseline/filesystem/network for each format and keeps controlled
+physical-device detection/reconnect blocked. No real Harmony hardware was used.
+Flatpak's absent udev database is a recorded enumeration-surface difference whose
+adequacy for actual Wine/Harmony detection still needs hardware evidence. HID
+counts and synthetic node tests cannot qualify USB protocols, target selection,
+login, synchronization or every Harmony model. These producer-candidate launches
+also do not qualify signed release installation/adoption or every acceptance
+specification. No vendor application release was issued.
+
+## Other retained evidence
+
+- [Source and component run 40171367024](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/capabilities/ci-evidence.json): parser, Windows
+  probe compilation, and the namespace component passed; all runtime adapter
+  cases were blocked in that report.
+- [Local ARM evidence](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/capabilities/local-evidence.json): the native Bubblewrap component
+  passed. Python 3.14.8/zlib-ng recompression differed for the Chocolatey
+  smoke fixture while decompressed members matched the baseline.
+- [Installed release qualification](installed-release-qualification.md): exact
+  signed install, policy updates, rollback, recovery, and adoption are tested
+  separately. The signed fixture does not qualify physical USB devices.

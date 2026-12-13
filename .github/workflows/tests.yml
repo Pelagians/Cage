@@ -50,7 +50,7 @@ jobs:
           cage --help
           python -I -m cage --help
           python -I -c 'from importlib.resources import files; assert files("runtime").joinpath("catalog.json").is_file(); assert files("core.chocolatey.assets").joinpath("smoke-lifecycle.sh").is_file()'
-          python -I -m foundations.cfw.qualification > "$RUNNER_TEMP/foundation-definitions.json"
+          cage foundations > "$RUNNER_TEMP/foundation-definitions.json"
           jq -e '.foundations | length == 4 and all(.[]; .qualification.producer == "NOT TESTED")' \
             "$RUNNER_TEMP/foundation-definitions.json"
           python -I -m foundations.mono.qualification --include-experimental > "$RUNNER_TEMP/mono-constructions.json"

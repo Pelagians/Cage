@@ -1,6 +1,6 @@
 # Cage Architecture
 
-Cage compiles application recipes into immutable application artifacts for Wine/Proton-family runtimes.
+Cage compiles application recipes into immutable application artifacts for Wine runtimes.
 
 ## Component model
 
@@ -34,17 +34,25 @@ The primary shareable authoring format is strict YAML (`cage.app/v0`). JSON rema
 
 ### 3. Runtime abstraction layer
 
-Providers are pluggable through `runtime/catalog.json`; active v0 providers are `wine`, `staging`, and `umu-proton-ge`. `wine` and `staging` launch directly with Wine; `umu-proton-ge` launches the GE-Proton runner through UMU (`umu-run`). The catalog distinguishes mutable aliases (`latest`, `previous`, etc.) from pinned runtime image versions and writes both requested/resolved versions into bundle metadata. Providers must not know about Nereus, Kubernetes, or customer tenancy.
+`runtime/catalog.json` lists Wine Stable, Wine Staging, and the separate
+experimental ARM64EC carrier. The catalog distinguishes mutable aliases
+(`latest`, `previous`, etc.) from pinned runtime image versions and writes both
+requested and resolved versions into bundle metadata.
 
 Downloadable runner archives are modeled separately from runtime image providers. `runtime.runner` can request a cacheable Wine runner alias such as `pol-8.2`; `runtime/runner_catalog.py` resolves that alias to a pinned PlayOnLinux/Phoenicis upstream Wine tarball URL/SHA-256, while `runtime/runner_cache.py` downloads, verifies, extracts, and diagnoses the local runner cache. The `pol-*` labels are not a separate PlayOnLinux provider.
 
 ### 4. Builder pipeline
 
-The pipeline initializes the Wine prefix, executes module build steps in declaration order, writes launch metadata, and exports the prefix. CFW prefix seeding runs before Wine initialization.
+The pipeline initializes bare Wine or adopts a verified foundation, then
+executes ordered module steps, writes launch metadata, and exports the prefix.
 
 ### 5. Compatibility policy layer
 
-`core/compatibility.py` normalizes high-level Wine/Proton compatibility intent into `cage.compatibility-policy/v0`. The builder applies WINEARCH, Windows version emulation, compatibility env, deterministic DLL override policy, and requested DXVK/vkd3d prefix backend installation. The runtime launcher and OCI app-image launcher re-export the same policy from `metadata/graph.json`, so build-time and run-time compatibility intent do not drift.
+`core/compatibility.py` normalizes compatibility intent into
+`cage.compatibility-policy/v0`. The builder applies prefix architecture and
+Windows version; ordered DLL operations can change loader policy during the
+build. The launchers compile the global DLL policy and environment for launch.
+Renderer installation and fallback selection are not implemented.
 
 This layer intentionally avoids raw loader-order and trace-control schema. Those stay debug/research-only until hard app failures justify them.
 
@@ -67,13 +75,19 @@ Suite metadata (`entrypoints[]` and `fileAssociations[]`) records multi-entry ap
 
 Recipe profiles are unsupported; recipes declare modules and compatibility policy explicitly.
 
-`core/modules/` implements ordered application operations. Chocolatey package actions use `modules[].packages`; the CFW foundation is selected, verified, and adopted once before the ordered modules. CFW owns CLR, PowerShell, Synchro, Chocolatey bootstrap, profiles, and Wine policy. Cage validates the detached manifest and evidence, binds the exact producer image, verifies producer-owned feature policy without mutating it, proves local package lifecycle behavior, and installs each requested package action in recipe order. The former standalone `powershell-wrapper` module and Cage-side compatibility bootstrap are removed; ADR 0024 remains the trust boundary. See [ordered modules](ordered-modules.md) for plan, Linux image, media, and compatibility operations.
+`core/modules/` implements ordered application operations. Chocolatey package
+actions use `modules[].packages`. Cage verifies and adopts the applicable
+foundation once, proves a package lifecycle, then installs requested packages
+in recipe order. The source-XDT construction binds the producer source, inputs
+and Wine carrier. Use the [original verifier](licensing/foundation-distribution-readiness.md#standalone-prepared-runtime-provenance)
+for predecessor artifacts. See [ordered modules](ordered-modules.md)
+for plan, Linux image, media and compatibility operations.
 
 ### 8. Downloadable runner cache
 
-`cage runners list|ensure|diagnose` exposes the runner-cache lifecycle. Diagnostics parse ELF interpreters so old 32-bit Wine builds can fail with actionable evidence such as missing `/lib/ld-linux.so.2` instead of an opaque shell error. This is required for lab Office evidence because the Rustring/Bottles reference depends on legacy x86 Wine builds hosted by PlayOnLinux/Phoenicis.
+`cage runners list|ensure|diagnose` exposes the runner-cache lifecycle. Diagnostics parse ELF interpreters so old 32-bit Wine builds can fail with actionable evidence such as missing `/lib/ld-linux.so.2` instead of an opaque shell error.
 
-Real build/run execution keeps runner archives host-cached but container-executed: `runtime.runner` requests are mounted read-only at `/opt/cage-runner`, `CAGE_RUNNER_BIN` is exported, and the mounted `bin/` is prepended to `PATH` inside the runtime image. Host diagnostics may show missing 32-bit loader support, but execution can still proceed inside Wine runtime images because those images install i386 Wine support. CFW prepared-runtime consumers are the exception: they reject `runtime.runner` because the producer manifest binds Wine identity to the exact OCI image digest.
+Real build/run execution keeps runner archives host-cached but container-executed: `runtime.runner` requests are mounted read-only at `/opt/cage-runner`, `CAGE_RUNNER_BIN` is exported, and the mounted `bin/` is prepended to `PATH` inside the runtime image. Host diagnostics may show missing 32-bit loader support, but execution can still proceed inside Wine runtime images because those images install i386 Wine support. A Chocolatey foundation binds Wine to an exact producer image digest, so its recipe cannot also select `runtime.runner`.
 
 ### 9. Execution graph
 
@@ -107,4 +121,4 @@ Cage supports OCI output for distribution and Kubernetes execution as a downstre
 
 ## Non-goals
 
-Do not fork Wine/Proton, implement a general container runtime, include downstream policy, orchestration, or product logic, expose Wine prefix construction as the primary user mental model, or make mutable GUI bottle workflows the artifact model.
+Do not fork Wine, implement a general container runtime, include downstream policy, orchestration, or product logic, expose Wine prefix construction as the primary user mental model, or make mutable GUI bottle workflows the artifact model.

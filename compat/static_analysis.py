@@ -31,14 +31,32 @@ class AnalysisError(ValueError):
     pass
 
 
-def pe_identity(data):
-    if len(data) < 64 or data[:2] != b'MZ':
+def _pe_offset(header):
+    if len(header) < 64 or header[:2] != b'MZ':
         raise AnalysisError('missing MZ header')
-    offset, = struct.unpack_from('<I', data, 60)
-    if offset < 64 or offset + 24 > len(data) or data[offset:offset + 4] != b'PE\0\0':
+    offset, = struct.unpack_from('<I', header, 60)
+    if offset < 64:
+        raise AnalysisError('invalid PE header offset')
+    return offset
+
+
+def _coff_header(header):
+    if len(header) != 24 or header[:4] != b'PE\0\0':
         raise AnalysisError('invalid PE header offset or signature')
-    machine, sections, _, _, _, optional, flags = struct.unpack_from('<HHIIIHH', data, offset + 4)
+    return struct.unpack_from('<HHIIIHH', header, 4)
+
+
+def pe_identity(data):
+    offset = _pe_offset(data[:64])
+    machine, sections, _, _, _, optional, flags = _coff_header(data[offset:offset + 24])
     return offset + 24, machine, sections, optional, flags
+
+
+def pe_file_machine(path):
+    """Read only the DOS and COFF headers for an architecture check."""
+    with path.open('rb') as stream:
+        stream.seek(_pe_offset(stream.read(64)))
+        return _coff_header(stream.read(24))[0]
 
 
 def pe_observations(data):

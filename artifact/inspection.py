@@ -1,8 +1,6 @@
 """Inspect and verify Cage execution bundles.
 
-Phase 2 makes bundle inspection/verification a formal layer before
-`cage run`. It validates the Phase 1 graph contract without requiring
-Wine, Docker, Podman, or OCI access.
+Validate bundle and graph identity without starting Wine or a container engine.
 """
 from __future__ import annotations
 
@@ -23,7 +21,7 @@ from core.windows_paths import audit_drive, prefix_target
 from core.wine_prefix import WINE_PREFIX_PROVIDERS, registry_architecture
 
 GRAPH_SCHEMA_VERSION = "cage.execution-graph/v0"
-MANIFEST_SCHEMA_VERSIONS = {"cage.app/v0", "cage.dev/v0", "cage.app/v1"}
+MANIFEST_SCHEMA_VERSIONS = {"cage.app/v0", "cage.app/v1"}
 INSPECTION_SCHEMA_VERSION = "cage.bundle-inspection/v0"
 VERIFICATION_SCHEMA_VERSION = "cage.bundle-verification/v0"
 STATUS_SCHEMA_VERSION = "cage.bundle-status/v0"
@@ -84,10 +82,10 @@ def _native_mono_receipt(bundle):
         manifest = _load_json(bundle, "manifest.cage.json")
         if "compatibility" in manifest:
             manifest["compatibility"].pop("schemaVersion", None)
-        recipe = Manifest.from_dict(manifest)
-        target = validate_desktop_recipe(recipe, mono=True)
+        recipe = Manifest.from_dict(manifest, stored=True)
+        target = validate_desktop_recipe(recipe, mono=True, stored=True)
         construction = foundation["construction"]
-        definition = verify_construction(construction, target, construction["format"], allow_historical=True)
+        definition = verify_construction(construction, target, construction["format"])
         if (receipt["target"] != target or receipt["runtimeEvidence"]["commits"] != definition["targetCommits"]
                 or receipt["runtimeEvidence"]["wineVersion"] != target["wineVersionOutput"]):
             return None
@@ -330,13 +328,13 @@ def verify_prefix_materialization(
     choco_interface_error: str | None = None
     choco_windows_path: str | None = None
     if requires_chocolatey:
-        cfw_manifest_path = bundle / "metadata" / "cfw-runtime-manifest.json"
+        foundation_manifest_path = bundle / "metadata" / "foundation-manifest.json"
         try:
             if _native_mono_receipt(bundle):
                 choco_windows_path = r"C:\ProgramData\chocolatey\choco.exe"
             else:
-                cfw_manifest = json.loads(cfw_manifest_path.read_text(encoding="utf-8"))
-                interfaces = cfw_manifest.get("interfaces")
+                foundation_manifest = json.loads(foundation_manifest_path.read_text(encoding="utf-8"))
+                interfaces = foundation_manifest.get("interfaces")
                 chocolatey = interfaces.get("chocolatey") if isinstance(interfaces, dict) else None
                 if not isinstance(chocolatey, dict):
                     raise ValueError("Chocolatey interface is missing")
@@ -360,7 +358,7 @@ def verify_prefix_materialization(
         "details": {
             "path": str(choco_path) if choco_path else None,
             "windowsPath": choco_windows_path,
-            "manifestPath": "metadata/cfw-runtime-manifest.json",
+            "manifestPath": "metadata/foundation-manifest.json",
             "interfaceError": choco_interface_error,
         },
     })
@@ -555,39 +553,39 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
         error="runtime.json must match graph builderRuntime and runnerRuntime provider/version/image/digest",
     )
 
-    cfw_artifacts: list[dict[str, Any]] = []
-    cfw_module_count = 0
+    foundation_artifacts: list[dict[str, Any]] = []
+    foundation_module_count = 0
     for module in manifest.get("modules", []):
         if not isinstance(module, dict) or module.get("type") != "chocolatey":
             continue
-        cfw_module_count += 1
+        foundation_module_count += 1
         install = module.get("install")
         artifact = install.get("runtimeArtifact") if isinstance(install, dict) else None
         if isinstance(artifact, dict):
-            cfw_artifacts.append(artifact)
+            foundation_artifacts.append(artifact)
     native_mono = _native_mono_receipt(bundle) if graph.get("schemaVersion") == DESKTOP_SCHEMA_VERSION else None
-    cfw_trust_ok = cfw_module_count == 0
-    expected_cfw_image = None
-    if cfw_module_count and native_mono:
-        cfw_trust_ok = cfw_module_count == 1 and not cfw_artifacts
-    elif cfw_module_count:
+    foundation_trust_ok = foundation_module_count == 0
+    expected_foundation_image = None
+    if foundation_module_count and native_mono:
+        foundation_trust_ok = foundation_module_count == 1 and not foundation_artifacts
+    elif foundation_module_count:
         blocked_dry_run = (
-            not cfw_artifacts
+            not foundation_artifacts
             and provenance.get("dryRun") is True
             and status.get("state") == "planned"
             and status.get("runnable") is False
         )
         try:
-            identities = {profile_identity(artifact) for artifact in cfw_artifacts}
+            identities = {profile_identity(artifact) for artifact in foundation_artifacts}
         except (KeyError, TypeError, ValueError):
             identities = set()
-        artifact = (cfw_artifacts[0]
-                    if len(cfw_artifacts) == cfw_module_count and len(identities) == 1 else None)
-        expected_cfw_image = artifact.get("wineImage") if artifact else None
+        artifact = (foundation_artifacts[0]
+                    if len(foundation_artifacts) == foundation_module_count and len(identities) == 1 else None)
+        expected_foundation_image = artifact.get("wineImage") if artifact else None
         expected_environment = artifact.get("environment") if artifact else None
         expected_digest = (
-            expected_cfw_image.rsplit("@sha256:", 1)[1]
-            if isinstance(expected_cfw_image, str) and "@sha256:" in expected_cfw_image
+            expected_foundation_image.rsplit("@sha256:", 1)[1]
+            if isinstance(expected_foundation_image, str) and "@sha256:" in expected_foundation_image
             else None
         )
         from runtime.catalog import is_release_candidate
@@ -600,8 +598,8 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
             isinstance(bound_version, str)
             and recipe_runtime.get("channel") == "development"
             and recipe_runtime.get("version") == bound_version
-            and recipe_runtime.get("image") == expected_cfw_image
-            and is_release_candidate(runtime_pair["provider"], bound_version, "development", expected_cfw_image)
+            and recipe_runtime.get("image") == expected_foundation_image
+            and is_release_candidate(runtime_pair["provider"], bound_version, "development", expected_foundation_image)
         )
         target = artifact.get("runnerTarget") if artifact else None
         correct_version = (
@@ -610,22 +608,22 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
             if target else artifact is not None and (bound_version == "11.0" or candidate_version)
             and artifact.get("wineVersions") == [f"wine-{bound_version}"]
         )
-        cfw_trust_ok = blocked_dry_run or (
+        foundation_trust_ok = blocked_dry_run or (
             artifact is not None
             and correct_version
             and expected_environment == {"WINEDLLOVERRIDES": ""}
-            and expected_cfw_image is not None
-            and all(pair["image"] == expected_cfw_image for pair in (runtime_pair, builder_pair, runner_pair))
+            and expected_foundation_image is not None
+            and all(pair["image"] == expected_foundation_image for pair in (runtime_pair, builder_pair, runner_pair))
             and all(pair["digest"] == expected_digest for pair in (runtime_pair, builder_pair, runner_pair))
             and all(pair["environment"] == expected_environment for pair in (runtime_pair, builder_pair, runner_pair))
         )
     add_check(
-        "cfw-runtime-trust-root",
-        cfw_trust_ok,
-        "runtime metadata is anchored to the serialized CFW producer trust root",
-        details={"manifestArtifacts": cfw_artifacts, "runtime": runtime_pair,
+        "foundation-trust-root",
+        foundation_trust_ok,
+        "runtime metadata is anchored to the serialized foundation profile",
+        details={"manifestArtifacts": foundation_artifacts, "runtime": runtime_pair,
                  "builderRuntime": builder_pair, "runnerRuntime": runner_pair},
-        error="CFW runtime metadata must match one serialized producer artifact image, digest, Wine version, and environment",
+        error="Foundation metadata must match one serialized producer profile image, digest, Wine version, and environment",
     )
 
     requested_packages: list[str] = []
@@ -924,8 +922,14 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
         and prefix_verification.get("materialized") is True
     )
     has_default_launch = structural_valid and status.get("hasDefaultLaunch") is True
+    from runtime.catalog import execution_error
+
+    runtime_error = execution_error(graph.get("runnerRuntime") or {}) if structural_valid else None
+    if runtime_error:
+        warnings.append(runtime_error)
     runnable = (
         structural_valid
+        and not runtime_error
         and status.get("runnable") is True
         and materialized_prefix
         and has_default_launch

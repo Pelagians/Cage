@@ -50,7 +50,7 @@ def create_flatpak_export_plan(bundle):
             "layout": {"runtime": "/app"},
             "permissions": permissions,
             "prerequisites": ["Flatpak", plan["target"]["platform"] + "//" + plan["target"]["branch"]],
-            "distribution": "local proof of concept; unsigned; no publication performed"}
+            "distribution": "local unsigned export"}
 
 
 def prepare_flatpak_context(bundle, plan, context, *, store):

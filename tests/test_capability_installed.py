@@ -29,7 +29,7 @@ class InstalledProbeEvidenceTests(unittest.TestCase):
         self.assertEqual(cases['devices']['status'], 'blocked')
         self.assertEqual(cases['hotplug']['status'], 'blocked')
         self.assertEqual(result['physicalUsbSynchronization'], 'unqualified')
-        self.assertEqual(result['myHarmonyWorkflow'], 'not-qualified-by-probe-suite')
+        self.assertEqual(result['applicationWorkflow'], 'not-qualified-by-probe-suite')
         self.assertEqual(set(k for k,v in cases.items() if v['status'] == 'passed'), {'baseline','filesystem','network'})
 
     def test_missing_or_failed_candidate_rollback_cannot_create_proof(self):

@@ -17,6 +17,17 @@ from typing import Any
 
 CATALOG_PATH = Path(__file__).with_name("catalog.json")
 ROOT = Path(__file__).resolve().parents[1]
+CANDIDATE_CHANNELS = {"wine-development": "development", "soda": "soda", "soda-experimental": "soda-experimental"}
+
+
+def execution_error(runtime: dict[str, Any]) -> str | None:
+    """Current execution support is separate from stored artifact verification."""
+    provider = runtime.get("provider")
+    launcher = runtime.get("launcher") or "wine"
+    if launcher != "wine" or (provider is not None and (
+            not isinstance(provider, str) or get_provider(provider) is None)):
+        return f"unsupported Cage execution runtime: provider={provider!r}, launcher={launcher!r}"
+    return None
 
 
 @dataclass(frozen=True)
@@ -52,13 +63,17 @@ class CatalogVersion:
         return f"{self.local_image}:{self.tag}"
 
     @property
+    def published_repository(self) -> str:
+        return f"{self.default_registry}/{self.published_image_name}"
+
+    @property
     def published_ref(self) -> str:
-        return f"{self.default_registry}/{self.published_image_name}:{self.tag}"
+        return f"{self.published_repository}:{self.tag}"
 
     @property
     def published_alias_refs(self) -> tuple[str, ...]:
         return tuple(
-            f"{self.default_registry}/{self.published_image_name}:{tag}"
+            f"{self.published_repository}:{tag}"
             for tag in self.publish_tags
         )
 
@@ -118,13 +133,27 @@ def get_provider(provider: str) -> dict[str, Any] | None:
     return load_catalog()["providers"].get(provider)
 
 
+def published_repository(family: str) -> str:
+    catalog = load_catalog()
+    provider = catalog["providers"].get("staging" if family == "wine-staging" else family)
+    if provider is not None:
+        name = provider["publishedImageName"]
+    elif family in CANDIDATE_CHANNELS and family in catalog["releaseSources"]:
+        name = f"cage-{family}"
+    else:
+        raise ValueError(f"runtime family has no published repository: {family}")
+    return f"{catalog['defaultRegistry']}/{name}"
+
+
 def is_release_candidate(provider: str, version: str, channel: str | None, image: str | None) -> bool:
     """Explicit opt-in to a digest-pinned release outside the bundled catalog."""
     soda = r"[0-9]+\.[0-9]+-[0-9]+"
     versions = {"development": r"[0-9]+\.[1-9][0-9]*", "soda": soda, "soda-experimental": soda}
-    return (provider == "wine" and channel in versions
-            and re.fullmatch(versions[channel], version) is not None
-            and re.fullmatch(r"ghcr\.io/pelagians/cage-wine@sha256:[a-f0-9]{64}", image or "") is not None)
+    if provider != "wine" or channel not in versions or not re.fullmatch(versions[channel], version):
+        return False
+    family = next(family for family, name in CANDIDATE_CHANNELS.items() if name == channel)
+    repository = re.escape(published_repository(family))
+    return re.fullmatch(rf"{repository}@sha256:[a-f0-9]{{64}}", image or "") is not None
 
 
 def resolve_catalog_version(provider: str, version: str | None = None,
@@ -209,6 +238,7 @@ def ci_matrix() -> dict[str, list[dict[str, str]]]:
                 "dockerfile": entry.dockerfile,
                 "build_arg": entry.build_arg_line(),
                 "image_name": entry.published_image_name,
+                "published_repository": entry.published_repository,
                 "published_ref": entry.published_ref,
                 "published_alias_refs": "\n".join(entry.published_alias_refs),
                 "local_image": entry.local_image,
@@ -260,9 +290,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="Print shell assignments for one build entry")
     parser.add_argument("--list", action="store_true",
                         help="Print the normalized catalog entries as JSON")
+    parser.add_argument("--published-repository", metavar="FAMILY",
+                        help="Print the registry repository for a runner family")
     args = parser.parse_args(argv)
 
-    if args.ci_matrix:
+    if args.published_repository:
+        print(published_repository(args.published_repository))
+    elif args.ci_matrix:
         print(json.dumps(ci_matrix(), separators=(",", ":")))
     elif args.shell_build_list:
         print(shell_build_list())

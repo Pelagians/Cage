@@ -1,4 +1,4 @@
-"""Tests for Phase 6E suite entrypoint runtime UX."""
+"""Tests for suite entrypoint runtime UX."""
 from __future__ import annotations
 
 import json
@@ -114,7 +114,7 @@ class SuiteRunPlanTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "run",
                     str(bundle),
                     "--dry-run",
@@ -144,7 +144,7 @@ class SuiteRunPlanTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "run",
                     str(bundle),
                     "--dry-run",

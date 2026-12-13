@@ -9,7 +9,7 @@ import pytest
 
 from cage.cli import main
 from core.manifest import Manifest, ManifestError
-from foundations.cfw.service import select
+from foundations.service import select
 from foundations.mono.qualification import construction_index
 from foundations.runner_contracts import promoted_definitions
 
@@ -36,7 +36,7 @@ def test_promoted_stable_default_and_explicit_plan_bind_the_same_exact_reference
     assert select(Manifest.from_dict(recipe)) == selected
     assert select(Manifest.from_dict(recipe), mono=True) == selected
     recipe["runtime"]["digest"] = "sha256:" + "a" * 64
-    with pytest.raises(ManifestError, match="No local CFW construction definition"):
+    with pytest.raises(ManifestError, match="No local foundation construction"):
         select(Manifest.from_dict(recipe), mono=True)
 
 

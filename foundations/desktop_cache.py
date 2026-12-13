@@ -9,9 +9,9 @@ import time
 from uuid import uuid4
 
 from artifact.storage import build_lock, read_json, real_path
-from foundations.cfw.cache import _sync_directory, asset
-from foundations.cfw.identity import digest
-from foundations.cfw.producer import recover
+from foundations.cache import _sync_directory, asset
+from foundations.identity import digest
+from foundations.producer import recover
 from foundations.desktop_mono import construct, native_construction, verify_seed_receipt
 from runtime.desktop_launch import DesktopError, _flush_tree, digest_json, verify_inventory
 

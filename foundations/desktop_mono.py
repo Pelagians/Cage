@@ -11,8 +11,8 @@ from importlib.resources import files
 from artifact.desktop import desktop_target, normalize_seed
 from builder.flatpak import ensure_target, initialize_flatpak, run_flatpak
 from core.media import extract_archive
-from foundations.cfw.identity import digest, definitions
-from foundations.cfw.producer import acquire
+from foundations.identity import digest, definitions
+from foundations.producer import acquire
 from foundations.mono import producer
 from runtime.desktop_launch import DesktopError, digest_json, verify_inventory
 
@@ -69,7 +69,7 @@ def native_construction(target, format):
             "mono": components["monoRuntime"],
             "monoReferences": components["monoReferences"],
             "managedSdk": producer.record("inputs.json")["sdk"],
-            "openShimContract": producer.record("open-contract.json"),
+            "openShimContract": producer.record("contract.json"),
             "sourceXdt": components["sourceXdt"],
         },
         "dependencies": components["dependencies"],
@@ -80,33 +80,10 @@ def native_construction(target, format):
     return definition
 
 
-# Exact native v2 definitions from the merged producer and ordered/GPL
-# transition. These verify existing bundles; cache admission still computes
-# the current definition and requires a fresh receipt after a change.
-HISTORICAL_CONSTRUCTIONS = frozenset({
-    # c617b61: X11 Flatpak/AppImage, then Wayland Flatpak/AppImage.
-    "27495b34001195ac25a594e3a389e8389ceea5650192008b4cd692347050cda5",
-    "415278e913d7fe6fc158bd39bd9cc15e3c016c49386eb2bb3445a9cf889cc12e",
-    "c1c1e86eb67993a824e3d5f59aef73df979bf7158924ccf329672c0ba078820b",
-    "6ab6bf1d68d93a3cd9c4d30ca1f82b8cf176074879f1ef15bd10aa892a737b0c",
-    # 5826dd7: same format and graphics order.
-    "9027b10f7e576837d5d289ac5f4f39de18489036a78698d732fec2d38329e8e6",
-    "12d9356d0488df34b77d384cfb2cd16536af25c46809d6cafa01bc53a13afdb7",
-    "d6723f891cf809f666c61052bc5ca6a3bdbbdae389ceaeb7b2b6227f76baeadd",
-    "049503a064c1cb0eb740b02047b6a75d1c5a52d0345b15c0d215e8efc5fc7ade",
-})
-
-
-def verify_construction(record, target, format, *, allow_historical=False):
+def verify_construction(record, target, format):
     expected = native_construction(target, format)
     if record == {**expected, "constructionSha256": digest_json(expected)}:
         return expected
-    if allow_historical:
-        definition = {name: value for name, value in record.items() if name != "constructionSha256"}
-        digest_value = digest_json(definition)
-        if (digest_value in HISTORICAL_CONSTRUCTIONS and record.get("constructionSha256") == digest_value
-                and definition.get("target") == target and definition.get("format") == format):
-            return definition
     raise DesktopError("native Mono construction is not an approved exact definition")
 
 
@@ -208,7 +185,7 @@ PY"""))
     mono = components["monoRuntime"]
     run_flatpak([*sandbox, "bash", "/work/provision.sh", components["monoReferences"],
                  mono["method"], mono["version"], mono["path"], mono["sha256"]], store=store, timeout=timeout)
-    run_flatpak([*sandbox, "bash", "/work/qualify.sh", "scoop", "2.7.4-cage-source-xdt"],
+    run_flatpak([*sandbox, "bash", "/work/qualify.sh"],
                 store=store, timeout=timeout)
     proofs = json.loads((stage / "proofs.json").read_text())
     proofs["wineIdentity"] = True

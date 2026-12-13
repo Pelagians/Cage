@@ -1,4 +1,4 @@
-"""Tests for Phase 6B source integrity and compatibility evidence."""
+"""Tests for source integrity and compatibility evidence."""
 from __future__ import annotations
 
 import hashlib
@@ -80,7 +80,6 @@ def _manifest_data(hashes: dict[str, str]) -> dict[str, object]:
         "compatibility": {
             "arch": "win64",
             "windowsVersion": "win10",
-            "graphics": {"backend": "wined3d"},
             "dllPolicy": {"mscoree": "disabled"},
         },
         "launch": {
@@ -164,7 +163,7 @@ class CompatibilityEvidenceTests(unittest.TestCase):
             verify = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "sources",
                     "verify",
                     str(manifest_path),
@@ -179,7 +178,7 @@ class CompatibilityEvidenceTests(unittest.TestCase):
             compat = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "compat",
                     "test",
                     str(manifest_path),

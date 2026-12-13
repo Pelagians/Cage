@@ -25,18 +25,26 @@ VALID = {
 
 
 class ManifestAndBundleTests(unittest.TestCase):
+    def test_renderer_policy_is_rejected_for_recipes_and_bundles(self):
+        for graphics in ({"backend": "auto"}, {"backend": "dxvk"}, {"backend": "auto", "fallback": "wined3d"}):
+            with self.subTest(graphics=graphics):
+                data = {**VALID, "compatibility": {"graphics": graphics}}
+                with self.assertRaisesRegex(ManifestError, "compatibility: graphics"):
+                    Manifest.from_dict(data)
+                with self.assertRaisesRegex(ManifestError, "compatibility: graphics"):
+                    Manifest.from_dict(data, stored=True)
+
+    def test_new_recipes_cannot_override_typed_dll_policy_with_raw_environment(self):
+        data = {**VALID, "compatibility": {
+            "dllPolicy": {"example": "native"},
+            "env": {"WINEDLLOVERRIDES": "example=b"},
+        }}
+        with self.assertRaisesRegex(ManifestError, "cannot be combined"):
+            Manifest.from_dict(data)
+
     def test_rejects_unknown_runtime_provider(self):
         invalid = json.loads(json.dumps(VALID))
         invalid["runtime"]["provider"] = "steam-only"
-
-        with self.assertRaises(ManifestError) as ctx:
-            Manifest.from_dict(invalid)
-
-        self.assertIn("unsupported runtime provider", str(ctx.exception))
-
-    def test_rejects_removed_valve_proton_provider(self):
-        invalid = json.loads(json.dumps(VALID))
-        invalid["runtime"]["provider"] = "proton"
 
         with self.assertRaises(ManifestError) as ctx:
             Manifest.from_dict(invalid)
@@ -54,7 +62,7 @@ class ManifestAndBundleTests(unittest.TestCase):
 
     def test_runtime_image_ref_overrides_after_catalog_validation_only(self):
         valid = json.loads(json.dumps(VALID))
-        valid["runtime"]["imageRef"] = "registry.example/cage-wine:custom"
+        valid["runtime"]["image"] = "registry.example/cage-wine:custom"
 
         manifest = Manifest.from_dict(valid)
 

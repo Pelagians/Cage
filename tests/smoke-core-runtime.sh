@@ -56,7 +56,7 @@ print(json.dumps({
 }))
 PY
 "$cage_cli" build case.cage.json --engine "$engine" --workspace "$workspace" \
-    --output "$workspace/dist" --module-cache-dir "$workspace/module-cache" --build-timeout 180 > build.json
+    --output "$workspace/dist" --module-cache-dir "$workspace/module-cache" --timeout 180 > build.json
 bundle="$workspace/dist/cage-core-proof-1"
 "$cage_cli" bundle verify "$bundle" > bundle.json
 test -s "$bundle/prefix/system.reg"

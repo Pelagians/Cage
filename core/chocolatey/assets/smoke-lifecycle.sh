@@ -1,10 +1,10 @@
 set -eu
 echo "[cage] Prove Chocolatey local package lifecycle"
 wine_prefix="${WINEPREFIX:-$HOME/.wine}"
-choco_exe="${CFW_CHOCOLATEY_PREFIX_PATH:?CFW Chocolatey interface is missing}"
-choco_exe_win="${CFW_CHOCOLATEY_WINDOWS_PATH:?CFW Chocolatey interface is missing}"
-choco_query_launcher=("${CFW_CHOCOLATEY_QUERY_LAUNCHER:?CFW Chocolatey query launcher is missing}" "$choco_exe_win")
-choco_package_launcher=("${CFW_CHOCOLATEY_PACKAGE_LAUNCHER:?CFW Chocolatey package launcher is missing}" "$choco_exe_win")
+choco_exe="${CAGE_CHOCOLATEY_PREFIX_PATH:?foundation Chocolatey interface is missing}"
+choco_exe_win="${CAGE_CHOCOLATEY_WINDOWS_PATH:?foundation Chocolatey interface is missing}"
+choco_query_launcher=("${CAGE_CHOCOLATEY_QUERY_LAUNCHER:?foundation Chocolatey query launcher is missing}" "$choco_exe_win")
+choco_package_launcher=("${CAGE_CHOCOLATEY_PACKAGE_LAUNCHER:?foundation Chocolatey package launcher is missing}" "$choco_exe_win")
 bundle_root="${CAGE_BUNDLE_MOUNT:-/opt/cage}"
 smoke_feed_host="$bundle_root/build/chocolatey-smoke-feed"
 smoke_nupkg="$smoke_feed_host/cage-chocolatey-smoke.0.1.0.nupkg"

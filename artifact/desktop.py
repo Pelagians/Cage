@@ -11,7 +11,7 @@ import shutil
 from artifact.inspection import verify_bundle
 from artifact.graph import DESKTOP_SCHEMA_VERSION
 from artifact.linux_state import declared_outputs
-from core.compatibility import compatibility_environment
+from core.compatibility import compatibility_environment, compile_wine_dll_overrides
 from core.manifest import Manifest
 from runtime.desktop_launch import DesktopError, digest_json, inventory_tree, verify_inventory, windows_path
 
@@ -63,7 +63,7 @@ def desktop_target(provider="wine"):
     return json.loads((Path(__file__).resolve().parents[1] / "runtime/desktop-wine-11.0.json").read_text())
 
 
-def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False):
+def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, stored=False):
     target = desktop_target(manifest.runtime.provider)
     if not manifest.desktop or not manifest.launch:
         raise DesktopError("desktop export requires desktop metadata and a default launch")
@@ -85,7 +85,7 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False):
             raise DesktopError('native Wayland requires its pinned desktop target and matching display selection')
         target = {**target, 'id':target['id']+'-wayland', 'graphics':'wayland'}
     if (manifest.runtime.wine_graphics != "xwayland" and not wayland) or (manifest.schema_version != "cage.app/v1" and manifest.runtime.network != "none") or manifest.build.network != "none":
-        raise DesktopError("the desktop POC supports X11/XWayland and offline build/run only")
+        raise DesktopError("desktop builds require an admitted display backend and offline build/run")
     if manifest.exports:
         raise DesktopError("additional outputs need later desktop qualification")
     # Reuse the suite schema, but qualify only the default application here.
@@ -106,13 +106,15 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False):
                 and module.type in {"windows-service", "install", "dll"}):
             continue
         if module.type not in {"files", "registry", "check"} or (module.type == "check" and module.command):
-            raise DesktopError(f"desktop POC cannot qualify module {module.type}; CFW and Linux-state workflows remain container-only")
+            raise DesktopError(f"desktop builds do not support module {module.type}; foundation and Linux-state workflows remain container-only")
     if mono:
         from builder.desktop_mono import validate_requests
         validate_requests(manifest)
+        if not stored:
+            _source_xdt_dll_overrides(manifest)
     policy = manifest.compatibility
     if policy.get("arch", "win64") != "win64" or policy.get("graphics", {}).get("backend", "wined3d") not in {"wined3d", "none", "auto"}:
-        raise DesktopError("desktop POC supports win64 prefixes and builtin Wine graphics only")
+        raise DesktopError("desktop builds require win64 prefixes and builtin Wine graphics")
     env = {**compatibility_environment(policy), **manifest.launch.env}
     for key in env:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
@@ -183,7 +185,7 @@ def create_desktop_export_plan(bundle, *, format=None):
     parse_payload = {**payload}
     if "compatibility" in parse_payload:
         parse_payload["compatibility"] = {k: v for k, v in parse_payload["compatibility"].items() if k != "schemaVersion"}
-    manifest = Manifest.from_dict(parse_payload)
+    manifest = Manifest.from_dict(parse_payload, stored=True)
     if declared_outputs(bundle):
         raise DesktopError("absolute Linux-state outputs are not portable desktop assets")
     path = bundle / "metadata/desktop-build.json"
@@ -216,7 +218,8 @@ def create_desktop_export_plan(bundle, *, format=None):
         from artifact.appimage import tools_lock
         if foundation["construction"]["appimageToolsSha256"] != digest_json(tools_lock()):
             raise DesktopError("AppImage tools changed since native Mono construction")
-    target = validate_desktop_recipe(manifest, mono=foundation is not None, locked_dependencies=locked is not None)
+    target = validate_desktop_recipe(manifest, mono=foundation is not None, locked_dependencies=locked is not None,
+                                     stored=True)
     target_path = bundle / "metadata/execution-target.json"
     if target_path.is_symlink() or not target_path.is_file() or json.loads(target_path.read_text()) != target:
         raise DesktopError("desktop execution target receipt is missing or inconsistent")
@@ -234,26 +237,30 @@ def create_desktop_export_plan(bundle, *, format=None):
     executable = windows_path(bundle / "prefix", manifest.launch.entrypoint)
     if not executable.is_file():
         raise DesktopError("desktop entrypoint is missing")
-    with executable.open("rb") as handle:
-        header = handle.read(64)
-        if header[:2] != b"MZ" or len(header) < 64:
-            raise DesktopError("desktop entrypoint is not a Windows PE executable")
-        handle.seek(int.from_bytes(header[60:64], "little"))
-        pe = handle.read(6)
-        machines = {b"\x64\x86"}
-        # The pinned native Wine 11 runtime includes its i386 WoW64 modules.
-        # Other runtime targets retain their existing x86_64 entrypoint gate.
-        if target["provider"] == "wine" and target["architecture"] == "x86_64":
-            machines.add(b"\x4c\x01")
-        if pe[:4] != b"PE\0\0" or pe[4:] not in machines:
-            raise DesktopError("desktop entrypoint architecture is unsupported by the pinned Wine target")
+    from compat.static_analysis import AnalysisError, pe_file_machine
+
+    try:
+        machine = pe_file_machine(executable)
+    except AnalysisError as exc:
+        raise DesktopError("desktop entrypoint is not a Windows PE executable") from exc
+    machines = {0x8664}
+    # The pinned native Wine 11 runtime includes its i386 WoW64 modules.
+    if target["provider"] == "wine" and target["architecture"] == "x86_64":
+        machines.add(0x14C)
+    if machine not in machines:
+        raise DesktopError("desktop entrypoint architecture is unsupported by the pinned Wine target")
     from runtime import desktop_launch
     launcher_hash = hashlib.sha256(Path(desktop_launch.__file__).read_bytes()).hexdigest()
+    environment = {**compatibility_environment(manifest.compatibility), **manifest.launch.env}
+    if foundation and "sourceXdt" in foundation["construction"].get("componentLocks", {}):
+        overrides = _source_xdt_dll_overrides(manifest)
+        if overrides:
+            environment["WINEDLLOVERRIDES"] = overrides
     plan = {"schemaVersion": "cage.desktop-export-plan/v0", "application": {"name": manifest.name, "version": manifest.version},
             "desktop": manifest.desktop, "launch": manifest.launch.to_dict(),
             "mimeTypes": sorted({mime for item in manifest.file_associations for mime in item.get('mime', [])}),
             "display": {"policy": "xft-dpi", "fallbackDpi": 96, "fonts": "freedesktop-desktop/v1"},
-            "environment": {**compatibility_environment(manifest.compatibility), **manifest.launch.env},
+            "environment": environment,
             "target": target, "seedDigest": receipt["seedDigest"],
             "sourceManifestDigest": receipt["manifestDigest"],
             "state": {"schemaVersion": "cage.desktop-state/v0", "managerVersion": 1, "launcherSha256": launcher_hash, "upgradePolicy": "explicit-qualified-generations" if manifest.desktop.get("updates") else "refuse-mismatch-retain-data"},
@@ -268,3 +275,16 @@ def create_desktop_export_plan(bundle, *, format=None):
         plan.update(recipe=manifest.to_dict())
         plan['state'].update(managerVersion=2, schemaVersion='cage.desktop-state/v2')
     return plan
+
+
+def _source_xdt_dll_overrides(manifest):
+    policy = manifest.compatibility.get("dllPolicy", {})
+    if ("WINEDLLOVERRIDES" in manifest.compatibility.get("env", {})
+            or "WINEDLLOVERRIDES" in manifest.launch.env
+            or policy.get("mscoree", "builtin") != "builtin"):
+        raise DesktopError("source-XDT desktop requires builtin mscoree; use typed DLL policy for other DLLs")
+    if policy:
+        return compile_wine_dll_overrides(
+            {"winemenubuilder.exe": "disabled", "mshtml": "disabled", **policy, "mscoree": "builtin"}
+        )
+    return ""

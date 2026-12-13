@@ -1,0 +1,32 @@
+schemaVersion: cage.app/v0
+name: cage-migration-probe
+version: "1"
+runtime:
+  provider: wine
+  version: "10.0"
+  image: ghcr.io/pelagians/cage-wine@sha256:73f4c83df668256f7d40bb92c984cef04d89c82b6066d69c85901c59b9f8e335
+  network: none
+modules:
+  - type: files
+    mappings:
+      - source: probe.exe
+        target: C:/CageProbe/probe.exe
+      - content: "original setting\r\n"
+        target: C:/users/Public/AppData/Roaming/CageProbe/settings.txt
+      - content: "original document\r\n"
+        target: C:/users/Public/Documents/story.txt
+launch:
+  entrypoint: C:/CageProbe/probe.exe
+  args: ['-', 'C:\CageProbe\receipt.txt', 'migration probe complete']
+desktop:
+  id: io.github.Pelagians.Cage.MigrationProbe
+  name: Cage Migration Probe
+  summary: Synthetic Windows lifecycle check
+  license: GPL-3.0-only
+  homepage: https://github.com/Pelagians/Cage
+  categories: [Utility]
+  documentsDirectory: CageProbe
+  updates:
+    profile: migration-probe/v1
+    settings: [drive_c/users/*/AppData/Roaming/CageProbe]
+    documents: [drive_c/users/*/Documents]

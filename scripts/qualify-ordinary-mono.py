@@ -54,7 +54,7 @@ def verify(selection, cache, vendor, output, source):
                 *cage, "build", str(manifest), "--output", str(output / "bundles"),
                 "--engine", "podman", "--foundation-offline",
                 "--foundation-cache-dir", str(cache), "--foundation-inputs", str(vendor),
-                "--build-timeout", "900", *(["--verified-chocolatey-inputs"] if public else []),
+                "--timeout", "900", *(["--verified-chocolatey-inputs"] if public else []),
             ], stderr=log, timeout=1800))
         bundle = Path(result["bundle"])
         for action in ("inspect", "verify"):
@@ -70,12 +70,12 @@ def verify(selection, cache, vendor, output, source):
                     status = verification["status"]
                     if status["state"] != "build-passed" or not status["materializedPrefix"] or status["hasDefaultLaunch"]:
                         raise ValueError(f"{name}: expected a completed build-only lifecycle bundle")
-        for receipt in ("cfw-runtime-manifest", "chocolatey-diagnostic", "chocolatey-feature-policy", "chocolatey-smoke"):
+        for receipt in ("foundation-manifest", "chocolatey-diagnostic", "chocolatey-feature-policy", "chocolatey-smoke"):
             data = (bundle / "metadata" / (receipt + ".json")).read_bytes()
             (output / f"{name}-{receipt}.json").write_bytes(data)
             metadata = json.loads(data)
-            if (receipt == "cfw-runtime-manifest" and metadata["constructionSha256"] != selection["constructionSha256"]
-                    or receipt != "cfw-runtime-manifest" and metadata["status"] != "passed"):
+            if (receipt == "foundation-manifest" and metadata["constructionSha256"] != selection["constructionSha256"]
+                    or receipt != "foundation-manifest" and metadata["status"] != "passed"):
                 raise ValueError(f"{name}: missing exact {receipt} proof")
         if public:
             data = (bundle / "metadata/chocolatey-package-evidence.json").read_bytes()

@@ -1,4 +1,4 @@
-"""Normalize proxy aliases inside the CFW consumer's Windows task."""
+"""Normalize proxy aliases inside the foundation consumer's Windows task."""
 import os
 import sys
 

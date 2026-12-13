@@ -1,0 +1,54 @@
+{
+  "build": {
+    "network": "bridge"
+  },
+  "launch": {
+    "args": [
+      "/d",
+      "/c",
+      "C:\\CageProof\\run.cmd"
+    ],
+    "entrypoint": "C:/windows/System32/cmd.exe"
+  },
+  "modules": [
+    {
+      "install": {
+        "packages": [
+          {
+            "id": "jq",
+            "sha512": "4a78075d5bcc06a2476d2b9bc4b0936040af8870317c0b50b37a7cde6adea215d017e506ae833a977496ee1f69b8f8066772bbcb789669679855116567a61662",
+            "version": "1.8.1"
+          }
+        ]
+      },
+      "type": "chocolatey"
+    },
+    {
+      "mappings": [
+        {
+          "content": "{\"words\":[\"Mono\",\"Chocolatey\"],\"numbers\":[2,7,4]}\r\n",
+          "target": "C:/CageProof/input.txt"
+        },
+        {
+          "content": "@echo off\r\nif exist \"C:\\Program Files\\7-Zip\\7z.exe\" exit /b 51\r\nreg query \"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\7-Zip\" >NUL 2>&1 && exit /b 52\r\nif exist C:\\CageRuntimeMutation.txt exit /b 53\r\nreg query HKCU\\Software\\CageMonoResearch /v RuntimeMutation >NUL 2>&1 && exit /b 54\r\nif not exist C:\\ProgramData\\chocolatey\\bin\\jq.exe exit /b 55\r\nC:\\ProgramData\\chocolatey\\bin\\jq.exe --version || exit /b 56\r\nC:\\ProgramData\\chocolatey\\bin\\jq.exe -b -c -f C:\\CageProof\\filter.jq C:\\CageProof\\input.txt >C:\\CageReceipts\\jq.json || exit /b 57\r\necho CAGE_MONO_JQ_PASS\r\nexit /b 0\r\n",
+          "target": "C:/CageProof/run.cmd"
+        },
+        {
+          "content": "{words: (.words|join(\" \")), sum: (.numbers|add)}\n",
+          "target": "C:/CageProof/filter.jq"
+        }
+      ],
+      "type": "files"
+    }
+  ],
+  "name": "stable-default-jq",
+  "runtime": {
+    "image": "ghcr.io/pelagians/cage-wine@sha256:768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f",
+    "network": "none",
+    "provider": "wine",
+    "version": "11.0",
+    "wineGraphics": "xwayland"
+  },
+  "schemaVersion": "cage.app/v0",
+  "version": "1"
+}

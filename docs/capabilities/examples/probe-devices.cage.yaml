@@ -1,0 +1,55 @@
+# Synthetic policy fixture. The runtime parity suite builds its own PE probe.
+schemaVersion: cage.app/v1
+id: io.github.Pelagians.Cage.CapabilityProbe
+name: capability-probe
+version: '1'
+runtime:
+  provider: wine
+  version: '11.0'
+  wineGraphics: xwayland
+launch:
+  entrypoint: C:/CageProbe/probe.exe
+  workingDirectory: C:/CageProbe
+desktop:
+  id: io.github.Pelagians.Cage.CapabilityProbe
+  name: Cage Capability Probe
+  summary: Synthetic capability qualification
+  license: GPL-3.0-only
+  homepage: https://github.com/Pelagians/Cage
+  categories: [Utility]
+  documentsDirectory: CageProbe
+execution:
+  environment: local-desktop
+  targets:
+    - oci
+    - flatpak
+    - appimage
+  fallbacks: []
+permissions:
+  requests:
+    # Broad native network grant: host IP/loopback and abstract Unix sockets.
+    - id: test-network
+      kind: network
+      reason: Connect to controlled test endpoints.
+      required: true
+    - id: app-window
+      kind: display
+      reason: Render the probe window.
+      required: true
+      backend: x11
+    - id: probe-files
+      kind: filesystem
+      reason: Write controlled test files.
+      required: false
+      location:
+        base: xdg-documents
+        path: CageProbe
+      access: read-write
+      create: true
+      wineDrive: H
+    - id: all-devices
+      kind: device-class
+      reason: Exercise the explicitly broad compatibility path.
+      required: true
+      class: all
+      hotplug: required

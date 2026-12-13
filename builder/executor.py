@@ -1,6 +1,6 @@
 """Container-executor for real Cage builds.
 
-Runs the Cage build pipeline inside a Cage Wine/Proton OCI
+Runs the Cage build pipeline inside a Cage Wine OCI
 container, producing a real built prefix with installed dependencies
 and applications.
 """
@@ -25,7 +25,7 @@ from container.manager import normalize_engine
 from core.chocolatey.assets import load_asset, load_asset_bytes
 from builder.pipeline import generate_build_script
 from core.manifest import Manifest, ManifestError
-from runtime.providers import required_cfw_runtime_artifact, required_cfw_runtime_image, resolve_manifest_runtime, resolve_runtime
+from runtime.providers import required_foundation_artifact, resolve_manifest_runtime, resolve_runtime
 from runtime.runner_cache import ensure_runner
 from runtime.task_status import cancel_container, read_status, wrap_script
 
@@ -37,16 +37,26 @@ class _CommandResult:
     stderr: str = ""
 
 
-def _run_container_command(cmd: list[str], *, timeout: int) -> _CommandResult:
+def _run_container_command(cmd: list[str], *, timeout: int, log=None) -> _CommandResult:
     """Run a container command while streaming combined output to stderr.
 
     The CLI's stdout is reserved for machine-readable JSON. Progress therefore
-    streams to stderr and is also returned so the caller can persist build.log.
+    streams to stderr and the build log. Only an output tail is returned.
     """
     deadline = time.monotonic() + timeout
-    chunks = []
+    tail = ""
+    tail_limit = 64 * 1024
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     drain_deadline = None
+
+    def record(text):
+        nonlocal tail
+        if log is not None:
+            log.write(text)
+            log.flush()
+        print(text, end="", file=sys.stderr, flush=True)
+        tail = (tail + text)[-tail_limit:]
+
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc, \
             selectors.DefaultSelector() as ready:
         ready.register(proc.stdout, selectors.EVENT_READ)
@@ -59,63 +69,30 @@ def _run_container_command(cmd: list[str], *, timeout: int) -> _CommandResult:
                     if drain_deadline is None:
                         drain_deadline = min(now + 1, deadline)
                     if now >= drain_deadline:
-                        chunks.append("\n[cage] output pipe remained open after the engine exited; capture ended\n")
+                        record("\n[cage] output pipe remained open after the engine exited; capture ended\n")
                         break
                 remaining = (drain_deadline or deadline) - now
                 if remaining <= 0:
-                    raise subprocess.TimeoutExpired(cmd, timeout, output="".join(chunks))
+                    raise subprocess.TimeoutExpired(cmd, timeout, output=tail)
                 if not ready.get_map():
                     try:
                         proc.wait(timeout=remaining)
                     except subprocess.TimeoutExpired as error:
-                        raise subprocess.TimeoutExpired(cmd, timeout, output="".join(chunks)) from error
+                        raise subprocess.TimeoutExpired(cmd, timeout, output=tail) from error
                     break
                 for key, _ in ready.select(min(0.1, remaining)):
                     data = os.read(key.fd, 65536)
                     if not data:
                         ready.unregister(key.fd)
                         continue
-                    text = decoder.decode(data)
-                    chunks.append(text)
-                    print(text, end="", file=sys.stderr, flush=True)
+                    record(decoder.decode(data))
         finally:
             if proc.poll() is None:
                 proc.kill()
-    chunks.append(decoder.decode(b"", final=True))
-    return _CommandResult(proc.returncode, "".join(chunks), "")
+            record(decoder.decode(b"", final=True))
+    return _CommandResult(proc.returncode, tail, "")
 
 
-
-
-def _verify_cfw_requalification_image(engine: str, image_ref: str) -> dict[str, Any]:
-    """Verify an explicitly built candidate has the universal Cage lifecycle."""
-    result = subprocess.run(
-        [
-            engine,
-            "image",
-            "inspect",
-            "--format",
-            '{{json .Config.Entrypoint}}\n{{index .Config.Labels "org.pelagian.cage.session-contract"}}',
-            image_ref,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"cannot inspect CFW requalification candidate {image_ref}: {result.stderr.strip()}")
-    lines = result.stdout.splitlines()
-    try:
-        entrypoint = json.loads(lines[0])
-    except (IndexError, json.JSONDecodeError) as exc:
-        raise RuntimeError("CFW requalification candidate has unreadable entrypoint metadata") from exc
-    session_contract = lines[1].strip() if len(lines) > 1 else ""
-    if entrypoint != ["/init"]:
-        raise RuntimeError("CFW requalification candidate must preserve entrypoint /init")
-    if session_contract != "cage.selkies-wayland/v1":
-        raise RuntimeError("CFW requalification candidate is missing the universal session contract label")
-    return {"entrypoint": entrypoint, "sessionContract": session_contract, "image": image_ref}
 
 
 @dataclass
@@ -286,8 +263,6 @@ def _resolve_image_ref(manifest: Manifest, engine: str) -> str | None:
 RUNNER_CONTAINER_DIR = "/opt/cage-runner"
 MODULE_CACHE_CONTAINER_DIR = "/opt/cage-module-cache"
 
-
-_required_cfw_runtime_image = required_cfw_runtime_image
 
 
 def _volume_mount(source: Path | str, target: str, *, engine: str, read_only: bool = False) -> str:
@@ -653,11 +628,8 @@ def execute_inside_container(
     workspace: Path | str | None = None,
     runner_cache_dir: Path | str | None = None,
     module_cache_dir: Path | str | None = None,
-    stop_before: str | None = None,
-    requalify_cfw_runtime: bool = False,
     foundation_cache_dir: Path | str | None = None,
     foundation_offline: bool = False,
-    foundation_authorization: Path | None = None,
     verified_chocolatey_inputs: bool = False,
     locked_image_config: str | None = None,
 ) -> BuildResult:
@@ -672,62 +644,50 @@ def execute_inside_container(
         workspace:        Host workspace mounted read-only at /workspace.
         runner_cache_dir: Optional runner cache root for runtime.runner archives.
         module_cache_dir: Optional cache root for module payload archives.
-        stop_before: Unsupported historical phase boundary; rejected explicitly.
         verified_chocolatey_inputs: Verify exact nupkgs and stage a read-only feed before execution.
         locked_image_config: Check the exact local image config without pulling an image.
 
     Returns:
         BuildResult with success/failure and metadata.
     """
-    if stop_before is not None:
-        raise ValueError("stop_before is unsupported: no build phase boundary is implemented")
-    engine = _find_engine(engine) if engine == "docker" else (engine or _find_engine())
     runtime = resolve_manifest_runtime(manifest)
 
-    # Resolve image reference. A CFW prepared runtime binds the build to the
+    # Resolve image reference. A foundation binds the build to the
     # exact producer image digest; explicit caller overrides may not replace it.
-    required_cfw_artifact = required_cfw_runtime_artifact(manifest)
-    required_cfw_image = required_cfw_runtime_image(manifest)
-    if requalify_cfw_runtime:
-        if required_cfw_artifact is None or not image_ref:
-            raise RuntimeError("CFW requalification requires a prepared runtime and explicit candidate image")
-        if required_cfw_artifact.get("runnerTarget") is not None:
-            raise RuntimeError("a runner-bound CFW foundation cannot be requalified against another image")
-        _verify_cfw_requalification_image(engine, image_ref)
-    elif required_cfw_artifact is not None and required_cfw_artifact.get("sessionContract") != "cage.selkies-wayland/v1":
+    foundation_artifact = required_foundation_artifact(manifest)
+    if foundation_artifact is None and any(module.type == "chocolatey" for module in manifest.modules):
+        raise ManifestError("No Chocolatey foundation is bound; use cage build to select one")
+    foundation_image = foundation_artifact["wineImage"] if foundation_artifact else None
+    if foundation_artifact is not None and foundation_artifact.get("sessionContract") != "cage.selkies-wayland/v1":
         raise RuntimeError(
-            "CFW runtime is not a universal Selkies Cage image; publish and pin a qualified producer runtime"
+            "The foundation is not bound to a qualified Selkies producer image"
         )
-    if required_cfw_image and manifest.runtime.runner:
-        raise RuntimeError("CFW prepared runtimes cannot use runtime.runner; the producer image owns Wine identity")
-    if image_ref and required_cfw_image and image_ref != required_cfw_image and not requalify_cfw_runtime:
+    if foundation_image and manifest.runtime.runner:
+        raise RuntimeError("Chocolatey foundations cannot use runtime.runner; Wine is bound to the producer image")
+    if image_ref and foundation_image and image_ref != foundation_image:
         raise RuntimeError(
-            f"requested runtime image {image_ref} does not match pinned CFW image {required_cfw_image}"
+            f"requested runtime image {image_ref} does not match foundation image {foundation_image}"
         )
+    engine = _find_engine(engine) if engine == "docker" else (engine or _find_engine())
     foundation_mount = None
-    if required_cfw_artifact and "constructionSha256" in required_cfw_artifact:
+    if foundation_artifact and "constructionSha256" in foundation_artifact:
         from artifact.storage import StorageError
-        from foundations.cfw.cache import MOUNT, bound_directory
-        from foundations.cfw.producer import ensure_runner_image
+        from foundations.cache import MOUNT, bound_directory
+        from foundations.producer import ensure_runner_image
 
         if engine != "podman":
-            raise ManifestError("a locally constructed CFW foundation requires rootless Podman")
+            raise ManifestError("a locally constructed foundation requires rootless Podman")
         try:
-            if "chocolateyFiles" in required_cfw_artifact and "shimProvider" not in required_cfw_artifact:
-                from foundations.mono.producer import require_shimgen_authorization
-
-                require_shimgen_authorization(foundation_authorization, required_cfw_artifact["constructionSha256"],
-                                              shimgen_sha256=required_cfw_artifact["chocolateyFiles"]["tools/shimgen.exe"])
-            elif "shimProvider" in required_cfw_artifact:
+            if "shimProvider" in foundation_artifact:
                 from foundations.mono.producer import verify_open_shim
 
-                verify_open_shim(required_cfw_artifact["chocolateyFiles"]["tools/shimgen.exe"])
-            ensure_runner_image(required_cfw_artifact["runnerTarget"], offline=foundation_offline)
-            directory = bound_directory(required_cfw_artifact, foundation_cache_dir)
+                verify_open_shim(foundation_artifact["chocolateyFiles"]["tools/shimgen.exe"])
+            ensure_runner_image(foundation_artifact["runnerTarget"], offline=foundation_offline)
+            directory = bound_directory(foundation_artifact, foundation_cache_dir)
         except (OSError, ValueError, KeyError, StorageError, subprocess.SubprocessError) as error:
-            raise ManifestError(f"Cannot mount the verified local CFW foundation: {error}") from error
+            raise ManifestError(f"Cannot mount the verified local foundation: {error}") from error
         foundation_mount = _volume_mount(directory, MOUNT, engine=engine, read_only=True)
-    img = image_ref or required_cfw_image or _resolve_image_ref(manifest, engine)
+    img = image_ref or foundation_image or _resolve_image_ref(manifest, engine)
     if not img:
         # Fallback: construct a ref for the user's information
         from container.manager import get_image_ref as _img_ref
@@ -750,7 +710,7 @@ def execute_inside_container(
         if any(module.type not in {"files", "registry", "check"} for module in manifest.modules):
             raise RuntimeError("ARM64EC initial container support qualifies files, registry and check modules only")
 
-    root_build = any(module.type == "script" or (module.type == "extract" and not module.members)
+    root_build = any(module.type == "script" or (module.type == "extract" and module.linux_target)
                      for module in manifest.modules)
     if root_build:
         _verify_root_build_capability(engine, img)
@@ -841,8 +801,6 @@ def execute_inside_container(
     if engine == "podman":
         environment["PUID"] = str(os.getuid())
         environment["PGID"] = str(os.getgid())
-    if requalify_cfw_runtime and required_cfw_image:
-        environment["CAGE_CFW_PRODUCER_IMAGE"] = required_cfw_image
     if runner_cache:
         mounts.append(runner_cache["mount"])
         environment.update(runner_cache["environment"])
@@ -884,6 +842,8 @@ def execute_inside_container(
 
     cancellation = None
     verified_inputs = None
+    log_path = bundle_path / "logs" / "build.log"
+    log_path.write_text("\n".join(log_lines), encoding="utf-8")
     try:
         for line in log_lines:
             print(line, file=sys.stderr, flush=True)
@@ -901,7 +861,8 @@ def execute_inside_container(
                     error = f"Chocolatey package acquisition failed before build execution: {exc}"
                     update_bundle_execution_metadata(bundle_path, state="build-failed", runnable=False,
                                                      materialized_prefix=False, error=error, log_excerpt=error)
-                    (bundle_path / "logs/build.log").write_text(error + "\n", encoding="utf-8")
+                    with log_path.open("a", encoding="utf-8") as log:
+                        log.write(error + "\n")
                     return BuildResult(success=False, bundle_path=str(host_bundle),
                                        runtime_provider=manifest.runtime.provider, runtime_version=manifest.runtime.version,
                                        image_ref=img, engine=engine, error=error, exit_code=1)
@@ -910,7 +871,9 @@ def execute_inside_container(
                 build_cmd = [*build_cmd, "-v", _volume_mount(feed, MOUNT, engine=engine, read_only=True),
                              "-e", f"CAGE_CHOCOLATEY_VERIFIED_FEED={MOUNT}"]
             try:
-                result = _run_container_command([*build_cmd, "--cidfile", str(cidfile), cmd[-1]], timeout=timeout)
+                with log_path.open("a", encoding="utf-8") as log:
+                    result = _run_container_command([*build_cmd, "--cidfile", str(cidfile), cmd[-1]],
+                                                    timeout=timeout, log=log)
             except (subprocess.TimeoutExpired, KeyboardInterrupt):
                 cancellation = cancel_container(engine, cidfile)
                 raise
@@ -930,7 +893,6 @@ def execute_inside_container(
             log_lines.append("--- stderr ---")
 
         log_text = "\n".join(log_lines)
-        (bundle_path / "logs" / "build.log").write_text(log_text, encoding="utf-8")
 
         prefix_size = None
         prefix_file_count = None
@@ -1044,7 +1006,8 @@ def execute_inside_container(
                  "Install Docker or Podman, or use --dry-run to skip execution.")
         log_lines.append(error)
         log_text = "\n".join(log_lines)
-        (bundle_path / "logs" / "build.log").write_text(log_text, encoding="utf-8")
+        with log_path.open("a", encoding="utf-8") as log:
+            log.write("\n" + error + "\n")
         update_bundle_execution_metadata(
             bundle_path,
             state="build-failed",
@@ -1076,7 +1039,8 @@ def execute_inside_container(
             task_exit_code = None
         log_lines.append(error)
         log_text = "\n".join(log_lines)
-        (bundle_path / "logs" / "build.log").write_text(log_text, encoding="utf-8")
+        with log_path.open("a", encoding="utf-8") as log:
+            log.write("\n" + error + "\n")
         update_bundle_execution_metadata(
             bundle_path,
             state="build-failed",
@@ -1103,7 +1067,8 @@ def execute_inside_container(
         log_lines.append(exc.stdout or "")
         log_lines.append(exc.stderr or "")
         log_text = "\n".join(log_lines)
-        (bundle_path / "logs" / "build.log").write_text(log_text, encoding="utf-8")
+        with log_path.open("a", encoding="utf-8") as log:
+            log.write("\n" + "\n".join(filter(None, (exc.stdout, exc.stderr, error))) + "\n")
         update_bundle_execution_metadata(
             bundle_path,
             state="build-failed",
@@ -1127,7 +1092,8 @@ def execute_inside_container(
         error = str(exc)
         log_lines.append(error)
         log_text = "\n".join(log_lines)
-        (bundle_path / "logs" / "build.log").write_text(log_text, encoding="utf-8")
+        with log_path.open("a", encoding="utf-8") as log:
+            log.write("\n" + error + "\n")
         update_bundle_execution_metadata(
             bundle_path,
             state="build-failed",

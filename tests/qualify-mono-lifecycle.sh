@@ -37,7 +37,7 @@ for trial in 7zip-uninstall jq-uninstall jq-upgrade; do
     build="$app.build.json"
     bundle="$(jq -er .bundle "$build")"
     image="$(jq -er .baseImage "$build")"
-    sha256sum "$bundle"/metadata/cfw-runtime{,-manifest}.json "$bundle"/prefix/{user,system}.reg > "$task/seed.sha256"
+    sha256sum "$bundle"/metadata/foundation{,-manifest}.json "$bundle"/prefix/{user,system}.reg > "$task/seed.sha256"
     cp -a --reflink=auto "$bundle/prefix" "$task/prefix"
     if [[ "$trial" == jq-upgrade ]]; then
         # Work entirely in this clone. The public install scripts still need

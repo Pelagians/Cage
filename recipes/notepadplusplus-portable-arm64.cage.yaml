@@ -39,7 +39,7 @@ fileAssociations:
     mime: [text/plain]
 desktop:
   id: io.github.Pelagians.Cage.NotepadPlusPlus
-  name: Notepad++ Cage POC
+  name: Notepad++
   summary: Pinned portable Notepad++ with an isolated Wine environment
   license: GPL-3.0-only
   homepage: https://notepad-plus-plus.org/

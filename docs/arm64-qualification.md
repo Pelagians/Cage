@@ -6,7 +6,6 @@ tested implementation.
 
 This proof runs **Windows x64 Notepad++ 8.8.8** through native ARM64 Wine 11.20
 and FEX 2610. It does not substitute a Windows ARM build of the application.
-The existing x86_64 runtime and CFW producer bindings remain unchanged.
 
 ## Independent execution results
 
@@ -26,8 +25,6 @@ Both ran **455 tests and 173 subtests** successfully. A local Asahi run passed
 previously identified platform-dependent compressed ZIP byte comparison. The
 complete CI suites include those checks.
 
-CFW's unchanged revision `18216a01876c509143b86f857fed3f5f72871257` passed all
-**49 Python tests**. This is regression evidence, not CFW-on-ARM qualification.
 No real hosted Selkies deployment was requalified by these tests.
 
 ## Exact local artifacts
@@ -83,7 +80,7 @@ under `.cage/arm-ci-qualified/`. GitHub retention is 14 days; local copies have
 no workflow expiration. The qualified ARM Flatpak is installed for the normal
 desktop user and was launched from its installed desktop entry.
 
-This is one application compatibility case. CFW, suites, arbitrary installers,
+This is one application compatibility case. Application suites, arbitrary installers,
 ARM Selkies/hosted deployment, native Wayland, GPU acceleration, audio, printing,
 automatic updates/migrations and other kernel page sizes remain unqualified.
 X11 access is an explicit host trust boundary. Unsupported application behavior

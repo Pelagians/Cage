@@ -4,7 +4,7 @@
 Only local producer candidates are used: this bootstraps runtime evidence without
 inventing a prequalified signed release. Production import, preflight, namespace,
 native policy guard and prefix lifecycle code are exercised unchanged.
-Physical USB protocols, Harmony services and synchronization are not qualified.
+Physical USB protocols, vendor services and synchronization are not qualified.
 """
 from __future__ import annotations
 
@@ -146,7 +146,7 @@ def build_candidates(work,store,app,recipe_path,evidence,formats=('oci','flatpak
         oci_bundle=work/'oci-bundles/cage-runtime-parity-1.0.0'
         try:
             command([sys.executable,'-m','cage','build',recipe_path,'--engine','podman','--workspace',work/'workspace',
-                     '--runtime-image',image,'--output',work/'oci-bundles','--build-timeout','900'],evidence/'build-oci.log')
+                     '--runtime-image',image,'--output',work/'oci-bundles','--timeout','900'],evidence/'build-oci.log')
         finally:
             if oci_bundle.is_dir():write(evidence/'oci-bundle-verification.json',verify_bundle(oci_bundle))
         tag='localhost/cage-runtime-parity:'+hashlib.sha256(app.encode()).hexdigest()[:16]
@@ -375,7 +375,7 @@ def main():
     result={'schemaVersion':'cage.runtime-parity-suite/v1','status':'running','applicationId':app,'sourceArchiveSha256':source_sha,
             'displayBackend':args.display,
             'testedCommit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
-            'formats':{},'physicalUsbSynchronization':'unqualified','myHarmonyWorkflow':'not-qualified-by-probe-suite'}
+            'formats':{},'physicalUsbSynchronization':'unqualified','applicationWorkflow':'not-qualified-by-probe-suite'}
     weston=None
     compositor_log=None
     try:

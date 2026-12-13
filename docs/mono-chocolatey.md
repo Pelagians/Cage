@@ -60,8 +60,9 @@ separate opt-in Experimental runner. Candidate definitions are not
 qualification claims. `cage plan RECIPE --mono-foundation` exposes the
 exact runner and complete input lock without contacting a registry.
 
-`foundations/mono/inputs.json`, `open-inputs.json` and `nuget-lock.json`
-bind the source, toolchain and dependencies. From an installed wheel,
+[`inputs.json`](../foundations/mono/inputs.json) binds the foundation inputs;
+[`source-xdt-chain-lock.json`](../foundations/mono/source-xdt-chain-lock.json)
+binds the offline source-XDT build chain. From an installed wheel,
 prepare the filtered source and helper inputs:
 
 ```sh
@@ -71,36 +72,11 @@ python3 -m foundations.mono.prepare_inputs "$PWD/vendor"
 The helper checks the exact fetched revisions, excludes the proprietary
 generator and its notice, and checks all three generated archives against
 the installed lock. `--vendor-package` uses an already acquired official
-package. The equivalent manual preparation is:
+package and verifies its original SHA-256 before filtering the helpers:
 
 ```sh
-mkdir -p vendor
-git -C /path/to/choco archive 37541d3b7e7b3079d69e70a0bfd70f302b808e4d \
-  -- . ':(exclude)lib/PowerShell' \
-  ':(exclude)src/chocolatey.resources/tools/shimgen.exe' \
-  ':(exclude)src/chocolatey.resources/tools/shimgen.license.txt' |
-  gzip -n > vendor/chocolatey-37541d3-scoop-source.tar.gz
-git -C /path/to/ScoopInstaller-Shim archive 12e61a77fc9d869c536c29b6699b7bc6641c47b5 \
-  -- zig/shim.zig zig/version LICENSE UNLICENSE SPEC.md |
-  gzip -n > vendor/scoop-shim-12e61a7.tar.gz
-python3 - /path/to/chocolatey.2.7.4.nupkg <<'PY'
-import hashlib
-import sys
-from pathlib import Path
-from zipfile import ZIP_STORED, ZipFile
-
-original = Path(sys.argv[1])
-if hashlib.sha256(original.read_bytes()).hexdigest() != \
-        "aec2dbd6ce91b7378eb4a0c21524e748d30332ea856e898404999f77328bd504":
-    raise SystemExit("Unexpected Chocolatey nupkg")
-with ZipFile(original) as src, ZipFile("vendor/chocolatey.2.7.4-scoop-helpers.zip", "w") as dst:
-    for member in src.infolist():
-        if (member.filename.startswith("tools/chocolateyInstall/")
-                and not member.filename.casefold().endswith(("/shimgen.exe", "/shimgen.license.txt"))):
-            dst.writestr(member, src.read(member), compress_type=ZIP_STORED)
-PY
-cage build RECIPE --mono-foundation --foundation-inputs "$PWD/vendor" \
-  --foundation-cache-dir /path/to/private/cache
+python3 -m foundations.mono.prepare_inputs "$PWD/vendor" \
+  --vendor-package /path/to/chocolatey.2.7.4.nupkg
 ```
 
 Cage checks the exact archive bytes. Supply the NuGet.Client archive,
@@ -120,8 +96,8 @@ arguments. Its launchers use an embedded configuration and Windows
 console and GUI subsystems. Both automatic shims and `Install-BinFile`
 are supported; requested icons and proprietary `--shimgen-*` launcher
 switches are outside this interface. Package uninstall removes the shim
-executable. The legacy Mono profile still requires an exact written
-`cage.mono-shimgen-authorization/v1` record when used in a package build.
+executable. Retained Mono profiles using proprietary ShimGen can still be
+verified; they cannot seed new package builds.
 
 The producer verifies the Wine image and loaders, provisions Wine Mono
 and PowerShell ZIP in a clean prefix, and verifies the wrapper, compiler,

@@ -1,4 +1,4 @@
-"""Tests for Phase 6F Wine runner cache and diagnostics."""
+"""Tests for Wine runner cache and diagnostics."""
 from __future__ import annotations
 
 import hashlib
@@ -178,7 +178,7 @@ class RunnerCatalogTests(unittest.TestCase):
 
     def test_cli_runners_list_reports_builtin_aliases(self):
         proc = subprocess.run(
-            [sys.executable, 'cmd/cage.py', 'runners', 'list'],
+            [sys.executable, '-m', 'cage', 'runners', 'list'],
             capture_output=True,
             text=True,
             check=False,
@@ -199,7 +199,7 @@ class RunnerCatalogTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    'cmd/cage.py',
+                    '-m', 'cage',
                     'runners',
                     'ensure',
                     'custom-runner',

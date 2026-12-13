@@ -64,15 +64,15 @@ paths and their replacements to exact original CFW paths and grants:
 | `95feee3` | `profile-40-cfw-command-adapters.ps1` |
 | `af077b1` | `install-profile-fragments.sh` |
 
-For the currently packaged `seed-cfw-runtime.sh`,
-`cfw-runtime-v1.0.7-wine-11.0.json`, and `foundations/cfw/` inputs, distinguish
-original code, authorizations and source for the pinned carrier, and the right
-to use or redistribute individual files from its prefix. Continue the
-[historical CFW inventory](../cfw-archival-readiness.md).
+For the historical `cfw-runtime-v1.0.7-wine-11.0.json` binding and for
+current foundation inputs, distinguish original code, authorizations and
+source for the pinned carrier, and the right to use or redistribute
+individual files from its prefix. See the
+[historical CFW inventory](foundation-distribution-readiness.md#standalone-prepared-runtime-provenance).
 The four historical profile paths are gone from the current archive source
-inventory. The detached seed consumer still maps to archived producer outputs;
-the producer source and independently licensed payloads remain subject to
-their own authorization and corresponding-source reviews.
+inventory. The archived outputs are verified at their original Cage revision;
+the producer source and independently licensed payloads retain their own
+authorization and corresponding-source requirements.
 
 At the audited CFW head `20ca3d27e4ac7f0bb033492acd49ee3127ec0c3c`, the only
 identified `COPYING` was under `EXTRAS/wget2/`. The review compared all 530
@@ -89,10 +89,10 @@ matching implementations under CFW `compat/profile.d`. Those profiles, the
 old bootstrap, finalizers, unpacking helpers and the assembly-inventory
 binary were removed at `4596a54`. No specific surviving derivative needing
 a new CFW grant was identified in the current source package. Today's
-`seed-cfw-runtime.sh` began at `df82db9` as a Cage hash-checked
-detached-archive consumer; `runtime_artifact.py` validates that detached
-interface and does not embed the old scripts. The separately written
-producer and the interface facts are listed in `foundations/cfw/provenance.json`.
+`seed-foundation.sh` began at `df82db9` as a Cage hash-checked
+detached-archive consumer. `runtime_artifact.py` now validates the Cage
+foundation contract. The separately written
+producer and the interface facts are listed in `foundations/framework/provenance.json`.
 The former implementation, exact runtime bindings, and evidence remain in
 history. Owner approval of the source inventory does not cover CFW `EXTRAS`,
 its native installer, or detached prepared prefixes.

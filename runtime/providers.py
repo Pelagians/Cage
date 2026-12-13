@@ -1,8 +1,8 @@
-"""Pluggable runtime provider abstraction with runtime catalog binding."""
+"""Resolve runtime bindings from the catalog and exact candidates."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any, Protocol
+from typing import Any
 
 from core.chocolatey.assets.runtime_artifact import matches_runner_target, profile_identity
 
@@ -74,20 +74,13 @@ class RuntimeBinding:
         return d
 
 
-class RuntimeProvider(Protocol):
-    name: str
-    def resolve(self, spec: RuntimeSpec) -> RuntimeBinding: ...
-
-
-_EXTRA_PROVIDERS: dict[str, RuntimeProvider] = {}
-
 def resolve_oci_image(provider: str, version: str,
                       channel: str | None = None,
                       *, published: bool = True) -> str | None:
     """Resolve provider/version to an OCI image ref from the catalog.
 
     By default this returns the published GHCR ref, because that is what a
-    normal Forge build should pull after CI publishes the runtime catalog.
+    normal Cage build should pull after CI publishes the runtime catalog.
     Pass ``published=False`` for the local developer tag.
     """
     entry = resolve_catalog_version(provider, version, channel)
@@ -99,13 +92,7 @@ def resolve_local_oci_image(provider: str, version: str,
                             channel: str | None = None) -> str | None:
     return resolve_oci_image(provider, version, channel, published=False)
 
-def register_provider(provider: RuntimeProvider):
-    _EXTRA_PROVIDERS[provider.name] = provider
-
 def resolve_runtime(spec: RuntimeSpec) -> RuntimeBinding:
-    if spec.provider in _EXTRA_PROVIDERS:
-        return _EXTRA_PROVIDERS[spec.provider].resolve(spec)
-
     if is_release_candidate(spec.provider, spec.version, spec.channel, spec.image):
         if spec.runner:
             raise ManifestError("runtime.runner cannot replace the Wine inside a locked release candidate")
@@ -179,52 +166,47 @@ def resolve_runtime(spec: RuntimeSpec) -> RuntimeBinding:
     )
 
 
-def required_cfw_runtime_artifact(manifest) -> dict[str, Any] | None:
-    """Return one fully resolved, coherent CFW trust-root artifact."""
+def required_foundation_artifact(manifest) -> dict[str, Any] | None:
+    """Return the explicitly bound Chocolatey foundation profile."""
     artifacts: list[dict[str, Any]] = []
     identities: set[tuple[object, ...]] = set()
     for module in manifest.modules:
         if getattr(module, "type", None) != "chocolatey":
             continue
-        if ("runtimeArtifact" not in (module.install or {})
-                and (manifest.runtime.provider, manifest.runtime.version) != ("wine", "11.0")):
-            raise ManifestError("CFW prepared prefixes require local construction or an explicit runtimeArtifact "
-                                "matching the explicit runtime image and Wine version")
-        resolver = getattr(module, "_runtime_artifact", None)
-        artifact = resolver() if callable(resolver) else None
+        artifact = module._runtime_artifact()
         if isinstance(artifact, dict):
             normalized = dict(artifact)
             artifacts.append(normalized)
             identities.add(profile_identity(normalized))
     if len(identities) > 1:
-        raise ManifestError("Chocolatey modules declare conflicting CFW prepared runtimes")
+        raise ManifestError("Chocolatey modules declare conflicting foundations")
     return artifacts[0] if artifacts else None
 
 
-def required_cfw_runtime_image(manifest) -> str | None:
-    """Return the producer image from one coherent CFW trust-root artifact."""
-    artifact = required_cfw_runtime_artifact(manifest)
+def required_foundation_image(manifest) -> str | None:
+    """Return the exact Wine image bound by the foundation."""
+    artifact = required_foundation_artifact(manifest)
     return artifact["wineImage"] if artifact is not None else None
 
 
 def resolve_manifest_runtime(manifest) -> RuntimeBinding:
-    """Resolve a manifest runtime, honoring a CFW producer-image lock."""
+    """Resolve a manifest runtime, honoring its exact foundation image."""
     binding = resolve_runtime(manifest.runtime)
-    artifact = required_cfw_runtime_artifact(manifest)
+    artifact = required_foundation_artifact(manifest)
     if artifact is None:
         return binding
     if binding.architecture == "aarch64":
-        raise ManifestError("CFW prepared prefixes are not qualified for ARM64EC; retain the producer's x86_64 runtime")
+        raise ManifestError("Chocolatey foundations are not qualified for ARM64EC; use the bound x86_64 Wine runtime")
     image = artifact["wineImage"]
     versions = artifact["wineVersions"]
     target = artifact.get("runnerTarget")
     if target is not None:
         if not matches_runner_target(target, binding.provider, binding.channel, binding.version, manifest.runtime.image):
-            raise ManifestError("CFW foundation must match the explicit runner family, version and image")
+            raise ManifestError("Chocolatey foundation must match the explicit runner family, version and image")
     elif binding.family in {"wine-development", "soda", "soda-experimental"} or versions != ["wine-11.0"]:
         if (binding.family != "wine-development" or image != binding.oci_image
                 or versions != [f"wine-{binding.version}"]):
-            raise ManifestError("CFW candidate foundation must match the explicit runtime image and Wine version")
+            raise ManifestError("Historical foundation must match the explicit runtime image and Wine version")
     return replace(
         binding,
         oci_image=image,
@@ -236,7 +218,7 @@ def resolve_manifest_runtime(manifest) -> RuntimeBinding:
 
 
 def list_providers() -> list[str]:
-    return sorted(set(list_catalog_providers()) | set(_EXTRA_PROVIDERS))
+    return list_catalog_providers()
 
 
 def resolve_image(provider: str, version: str) -> str | None:

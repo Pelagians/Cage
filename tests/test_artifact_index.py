@@ -1,6 +1,7 @@
-"""Tests for Phase 5D local artifact index and app-name resolution."""
+"""Tests for local artifact index and app-name resolution."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import subprocess
 import sys
@@ -39,6 +40,17 @@ def _make_bundle(tmp: str | Path) -> Path:
 
 
 class ArtifactIndexModuleTests(unittest.TestCase):
+    def test_parallel_registration_preserves_each_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            index_path = default_index_path(tmp)
+            bundles = [
+                create_bundle(Manifest.from_dict({**APP, "version": f"1.2.{i}"}), Path(tmp), dry_run=True)
+                for i in range(8)
+            ]
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(lambda bundle: register_bundle(bundle, index_path=index_path), bundles))
+            self.assertEqual(len(list_artifacts(index_path)["artifacts"]["indexed-demo"]), len(bundles))
+
     def test_register_bundle_writes_index_entry_with_latest_pointer(self):
         with tempfile.TemporaryDirectory() as tmp:
             bundle = _make_bundle(tmp)
@@ -98,7 +110,7 @@ class ArtifactIndexCLITests(unittest.TestCase):
             build = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "build",
                     FIXTURE,
                     "--dry-run",
@@ -119,7 +131,7 @@ class ArtifactIndexCLITests(unittest.TestCase):
             listed = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "artifacts",
                     "list",
                     "--index",
@@ -143,7 +155,7 @@ class ArtifactIndexCLITests(unittest.TestCase):
             build = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "build",
                     FIXTURE,
                     "--dry-run",
@@ -161,7 +173,7 @@ class ArtifactIndexCLITests(unittest.TestCase):
             resolved = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "artifacts",
                     "resolve",
                     "indexed-demo",
@@ -176,7 +188,7 @@ class ArtifactIndexCLITests(unittest.TestCase):
             run = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "run",
                     "indexed-demo",
                     "--artifact-index",
@@ -195,7 +207,7 @@ class ArtifactIndexCLITests(unittest.TestCase):
             export = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "export",
                     "oci",
                     "indexed-demo",

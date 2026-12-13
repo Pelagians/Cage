@@ -7,7 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_STORED, ZipFile
 
-from foundations.cfw.identity import digest
+from foundations.identity import digest
 from foundations.mono.producer import record
 
 
@@ -28,9 +28,8 @@ def export_revision(work: Path, origin: str, revision: str, output: Path, paths:
 
 
 def prepare(destination: Path, work: Path, vendor_package: Path | None) -> None:
-    base = record("inputs.json")
-    open_lock = record("open-inputs.json")
-    inputs = open_lock["inputs"]
+    lock = record("inputs.json")
+    inputs = lock["inputs"]
     for name in ("source", "scoop"):
         dependency = inputs[name]
         filenames = ([".", ":(exclude)lib/PowerShell",
@@ -38,9 +37,9 @@ def prepare(destination: Path, work: Path, vendor_package: Path | None) -> None:
                       ":(exclude)src/chocolatey.resources/tools/shimgen.license.txt"] if name == "source"
                      else ["zig/shim.zig", "zig/version", "LICENSE", "UNLICENSE", "SPEC.md"])
         export_revision(work / name, dependency["origin"],
-                        base["sourceRevision"] if name == "source" else open_lock["scoopRevision"],
+                        lock["sourceRevision"] if name == "source" else lock["scoopRevision"],
                         work / dependency["filename"], filenames)
-    original = base["inputs"]["chocolatey"]
+    original = lock["officialChocolatey"]
     if vendor_package is None:
         vendor_package = work / original["filename"]
         subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",

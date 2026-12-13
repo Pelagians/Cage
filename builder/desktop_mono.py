@@ -18,8 +18,8 @@ from runtime.desktop_launch import DesktopError, verify_inventory
 
 def validate_requests(manifest):
     modules = [module for module in manifest.modules if module.type == "chocolatey"]
-    if len(modules) != 1 or (modules[0].install or {}).get("runtimeArtifact", False) is not None:
-        raise DesktopError("native Mono requires one Chocolatey module with install.runtimeArtifact: null")
+    if len(modules) != 1 or modules[0]._runtime_artifact() is not None:
+        raise DesktopError("native Mono requires one Chocolatey module without an OCI foundation profile")
     try:
         source, _, requests = requests_for(manifest)
     except ValueError as exc:
@@ -76,9 +76,9 @@ def native_plan(manifest, *, files=None, seed=None, feed=None):
                 # The shared smoke step uses winepath to reach its generated
                 # feed. This is the offline sandbox root; export strips Z:.
                 'ln -s / "$WINEPREFIX/dosdevices/z:"',
-                'export CFW_CHOCOLATEY_PREFIX_PATH="$WINEPREFIX/drive_c/ProgramData/chocolatey/choco.exe"',
-                r"export CFW_CHOCOLATEY_WINDOWS_PATH='C:\ProgramData\chocolatey\choco.exe'",
-                'export CFW_CHOCOLATEY_QUERY_LAUNCHER=wine CFW_CHOCOLATEY_PACKAGE_LAUNCHER=wineconsole',
+                'export CAGE_CHOCOLATEY_PREFIX_PATH="$WINEPREFIX/drive_c/ProgramData/chocolatey/choco.exe"',
+                r"export CAGE_CHOCOLATEY_WINDOWS_PATH='C:\ProgramData\chocolatey\choco.exe'",
+                'export CAGE_CHOCOLATEY_QUERY_LAUNCHER=wine CAGE_CHOCOLATEY_PACKAGE_LAUNCHER=wineconsole',
                 f"export CAGE_CHOCOLATEY_VERIFIED_FEED={shlex.quote(str(feed or '/native-feed'))}",
                 'touch "$WINEPREFIX/.cage-prefix-seeded"',
             ]

@@ -57,7 +57,7 @@ def test_recovery_retains_damaged_cache_without_reusing_it(tmp_path):
     key = requested["constructionSha256"]
     entry = tmp_path / key
     entry.mkdir(mode=0o700)
-    damaged = entry / "cfw-runtime-manifest.json"
+    damaged = entry / "foundation-manifest.json"
     damaged.write_text("interrupted receipt")
 
     observed = prepare_cache(index, tmp_path, key)

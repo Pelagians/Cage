@@ -9,12 +9,9 @@ import subprocess
 import sys
 
 from container.oci_transport import verify_archive
+from runtime.catalog import CANDIDATE_CHANNELS, published_repository
 from runtime.release_candidate import LOCK_SCHEMA, identity, write_json
-from runtime.release_report import CFW, REQUIRED, SCHEMA, markdown
-
-
-REPOSITORY = "ghcr.io/pelagians/cage-wine"
-CHANNELS = {"wine-development": "development", "soda": "soda", "soda-experimental": "soda-experimental"}
+from runtime.release_report import REQUIRED, SCHEMA, markdown
 
 
 def version_key(version: str) -> tuple[int, ...]:
@@ -25,7 +22,7 @@ def version_key(version: str) -> tuple[int, ...]:
 
 def compare(current: dict, previous: dict | None) -> dict:
     if previous is None:
-        return {"previousCandidate": None, "regressions": [], "cfwRegressions": [], "olderVersion": False}
+        return {"previousCandidate": None, "regressions": [], "olderVersion": False}
     if previous["schemaVersion"] != SCHEMA or current["source"]["family"] != previous["source"]["family"]:
         raise ValueError("previous qualification record belongs to another channel")
     return {
@@ -35,8 +32,6 @@ def compare(current: dict, previous: dict | None) -> dict:
         "regressions": [key for key in REQUIRED
                         if previous["capabilities"][key]["status"] == "PASS"
                         and current["capabilities"][key]["status"] != "PASS"],
-        "cfwRegressions": [key for key in CFW if previous["capabilities"].get(key, {}).get("status") == "PASS"
-                           and current["capabilities"][key]["status"] != "PASS"],
     }
 
 
@@ -84,11 +79,12 @@ def published_report(manifest: str) -> dict:
 
 
 def channel_baseline(family: str) -> tuple[str | None, dict | None]:
-    old = registry_manifest(f"{REPOSITORY}:qualified-{CHANNELS[family]}")
+    old = registry_manifest(f"{published_repository(family)}:qualified-{CANDIDATE_CHANNELS[family]}")
     if not old:
         return None, None
     previous = published_report(old[0])
-    if previous["manifest"] != old[0]:
+    if (previous["manifest"] != old[0] or previous["configId"] != old[1]["config"]["digest"]
+            or previous["source"]["family"] != family or not eligible(previous)):
         raise ValueError("current channel manifest differs from previous qualification record")
     return old[0], previous
 
@@ -96,11 +92,13 @@ def channel_baseline(family: str) -> tuple[str | None, dict | None]:
 def publish(directory: Path, revision: str, workflow_run: str) -> None:
     definition, report = gate(directory, revision)
     source = definition["source"]
-    channel_name = CHANNELS[source["family"]]
+    family = source["family"]
+    channel_name = CANDIDATE_CHANNELS[family]
+    repository = published_repository(family)
     digest = report["manifest"]
-    exact = f"{REPOSITORY}@{digest}"
-    candidate = f"{REPOSITORY}:candidate-{definition['id'][:24]}-{digest.removeprefix('sha256:')}"
-    _, previous = channel_baseline(source["family"])
+    exact = f"{repository}@{digest}"
+    candidate = f"{repository}:candidate-{definition['id'][:24]}-{digest.removeprefix('sha256:')}"
+    _, previous = channel_baseline(family)
     report["regressionComparison"] = compare(report, previous)
     report["publishedImage"] = exact
     report["recipeRuntime"] = {"provider": "wine", "channel": channel_name,
@@ -115,8 +113,10 @@ def publish(directory: Path, revision: str, workflow_run: str) -> None:
         subprocess.run(["skopeo", "copy", "--preserve-digests", "oci-archive:" + str(directory / "runtime.oci.tar"),
                         "docker://" + candidate], check=True, timeout=900)
     installed = registry_manifest(exact)
-    if not installed or installed[0] != digest or installed[1]["config"]["digest"] != report["configId"]:
-        raise ValueError("registry does not serve the exact qualified config and manifest")
+    if (not installed or installed[0] != digest or installed[1]["config"]["digest"] != report["configId"]
+            or [(layer["digest"], layer["size"]) for layer in installed[1]["layers"]]
+            != [(layer["digest"], layer["bytes"]) for layer in report["verifiedOCI"]["layers"]]):
+        raise ValueError("registry does not serve the exact qualified manifest, config and layers")
     write_json(directory / "oci.json", report.pop("verifiedOCI"))
     write_json(directory / "qualification.json", report)
     (directory / "qualification.md").write_text(markdown(report), encoding="utf-8")
@@ -133,8 +133,9 @@ def publish(directory: Path, revision: str, workflow_run: str) -> None:
                        check=True, timeout=120)
     else:
         prior_record = published_report(digest)
+        # Existing records describe their original publication location.
         if not eligible(prior_record) or any(
-                prior_record[key] != report[key] for key in ("manifest", "configId", "candidateId", "publishedImage")):
+                prior_record[key] != report[key] for key in ("manifest", "configId", "candidateId", "source")):
             raise ValueError("published qualification record does not bind the candidate")
 
 
@@ -146,17 +147,18 @@ def promote(directory: Path, revision: str) -> None:
                            "configId": report["configId"], "status": "PASS"}):
         raise ValueError("publication lacks an exact clean-store acquisition receipt")
     digest = report["manifest"]
-    exact = f"{REPOSITORY}@{digest}"
+    family = report["source"]["family"]
+    repository = published_repository(family)
+    exact = f"{repository}@{digest}"
     if report["publishedImage"] != exact:
         raise ValueError("qualification report does not bind the public image")
     live = registry_manifest(exact)
     if not live or live[0] != digest or live[1]["config"]["digest"] != report["configId"]:
         raise ValueError("exact candidate no longer resolves in the registry")
-    family = report["source"]["family"]
     old, previous = channel_baseline(family)
     comparison = compare(report, previous)
     if not comparison["olderVersion"] and not comparison["regressions"] and old != digest:
-        channel = f"{REPOSITORY}:qualified-{CHANNELS[family]}"
+        channel = f"{repository}:qualified-{CANDIDATE_CHANNELS[family]}"
         subprocess.run(["skopeo", "copy", "--preserve-digests", "docker://" + exact, "docker://" + channel],
                        check=True, timeout=900)
         promoted = registry_manifest(channel)

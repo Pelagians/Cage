@@ -173,7 +173,7 @@ def main(evidence, parent, *, servicing=False):
         lock_sha = write(workspace / 'lock.json', locked)
         try:
             build = cage('build', 'lock.json', '--dependency-lock-sha256', lock_sha, '--output', str(workspace / 'bundle'),
-                         '--build-timeout', '480')
+                         '--timeout', '480')
         except subprocess.CalledProcessError:
             step_evidence = workspace / 'bundle/ordered-fixture-1/metadata/step-evidence.json'
             if step_evidence.is_file():

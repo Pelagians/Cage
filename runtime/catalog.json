@@ -129,50 +129,6 @@
         }
       }
     },
-    "umu-proton-ge": {
-      "displayName": "UMU + GE-Proton",
-      "family": "proton",
-      "runner": "ge-proton",
-      "launcher": "umu",
-      "launcherVersion": "1.4.0",
-      "localImage": "cage/umu-proton-ge",
-      "publishedImageName": "cage-umu-proton-ge",
-      "dockerfile": "container/runtimes/umu-proton-ge/Dockerfile",
-      "buildArg": "GE_PROTON_TAG",
-      "defaultVersion": "GE-Proton11-1",
-      "versionAliases": {
-        "latest": "GE-Proton11-1",
-        "previous": "GE-Proton10-34",
-        "legacy": "GE-Proton9-27"
-      },
-      "notes": "UMU launcher stack for GE-Proton runner releases.",
-      "versions": {
-        "GE-Proton11-1": {
-          "buildValue": "GE-Proton11-1",
-          "tag": "GE-Proton11-1",
-          "runnerVersion": "GE-Proton11-1",
-          "channel": "ge-latest",
-          "ciBuild": true,
-          "runtimeUsable": true
-        },
-        "GE-Proton10-34": {
-          "buildValue": "GE-Proton10-34",
-          "tag": "GE-Proton10-34",
-          "runnerVersion": "GE-Proton10-34",
-          "channel": "ge-previous",
-          "ciBuild": true,
-          "runtimeUsable": true
-        },
-        "GE-Proton9-27": {
-          "buildValue": "GE-Proton9-27",
-          "tag": "GE-Proton9-27",
-          "runnerVersion": "GE-Proton9-27",
-          "channel": "ge-legacy",
-          "ciBuild": true,
-          "runtimeUsable": true
-        }
-      }
-    },
     "wine-arm64ec": {
       "displayName": "Wine ARM64EC + FEX (experimental)",
       "family": "wine",
@@ -183,7 +139,7 @@
       "dockerfile": "container/runtimes/wine-arm64ec/Dockerfile",
       "buildArg": "WINE_VERSION",
       "defaultVersion": "11.20",
-      "notes": "Experimental native Linux ARM64 Wine with pinned FEX Windows translation modules. X11/headless only; no CFW qualification.",
+      "notes": "Experimental native Linux ARM64 Wine with pinned FEX Windows translation modules. X11 and headless; no Chocolatey foundation qualification.",
       "architecture": "aarch64",
       "sessionContract": "cage.native-wine/v1",
       "versions": {

@@ -13,9 +13,9 @@ foundation **before** module execution. The prepared foundation supplies
 Chocolatey's own managed runtime and host contract; package operations
 are ordered independently. `--mono-foundation` selects the exact Mono
 candidate. `--local-foundation` and explicit authorized native profiles
-retain Microsoft Framework. Historical `runtimeArtifact` and implicit
-legacy bindings keep their original semantics. A recipe without a
-prepared foundation can explicitly construct its own prefix through
+select Microsoft Framework. The reviewed Wine Stable recipe path selects
+source-XDT by default. A recipe without a prepared foundation can explicitly
+construct its own prefix through
 modules. Cage does not automatically remove Mono or install Framework
 when a Windows application asks for it.
 

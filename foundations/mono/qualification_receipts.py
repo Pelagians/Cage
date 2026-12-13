@@ -52,8 +52,8 @@ def is_current(root: Path, family: str, key: str) -> bool:
 
 
 def verify_producer(index: Path, root: Path, proof: Path, family: str, key: str) -> None:
-    from foundations.cfw import cache
-    from foundations.cfw.producer import ensure_runner_image
+    from foundations import cache
+    from foundations.producer import ensure_runner_image
 
     plan, = (entry for entry in json.loads(index.read_bytes())["foundations"]
              if entry["target"]["family"] == family and entry["constructionSha256"] == key)

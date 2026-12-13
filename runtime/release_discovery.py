@@ -11,7 +11,7 @@ from runtime.catalog import load_catalog
 
 
 SCHEMA = "cage.runtime-discovery/v1"
-CAPABILITIES = ("coreExecution", "installers", "cfw", "hostedGraphics", "nativeGraphics", "oci",
+CAPABILITIES = ("coreExecution", "installers", "hostedGraphics", "nativeGraphics", "oci",
                 "flatpak", "appimage", "macosApp", "pe32", "amd64", "persistence", "migrations")
 _IDENTITY = re.compile(r"[0-9a-f]{40}\Z")
 

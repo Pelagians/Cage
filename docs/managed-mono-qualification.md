@@ -89,26 +89,9 @@ and hash-locked wheelhouse separately, plus retention of the compact
 result and any sanitized diagnostics. No public redistribution
 authorization is needed for this request.
 
-The source-XDT cutover fixtures start the two PowerShell workloads in
-their own Windows consoles. The refreshed archive and receipt pairs are:
-
-| Format / display | Archive SHA-256 | Export receipt SHA-256 |
-| --- | --- | --- |
-| Flatpak / X11 | `ba40a885f178f539b64b11420b14939166f1decdb62146732ee8ee6452ba5ea4` | `2d6e625933fd52c65897b29e12d635b124b4c3f017d5cf84bbe1308b046771b1` |
-| AppImage / X11 | `b4e4ace3fde8ada326d0711f96c8d4c3d8033b037bffb7d70772c79d6b14f4c2` | `83142b77f503e08a8b091a914b7d10b997eb42e607d4ccd756efeb0feb99d7a1` |
-| Flatpak / Wayland | `6f268b5465bb7073544696e9156c6ee8474ec0e8f06472166a57c5778e735ad6` | `62a63ebeb6892e795e9a9726119c28bff5c3d04c3e6e09584caa3c61913f0e30` |
-| AppImage / Wayland | `ba6a52465d234ed7b42cc275be155032f1409076808413e7c4de5bb934f3a85d` | `80cd95f9e5892a7d4b15a8b890b8df1172b8840d140f4ece2010186a353f94fe` |
-
-Earlier source-XDT exports are retained as exact verification controls.
-They reached 7-Zip and jq in the guest but did not pass the PowerShell
-workloads:
-
-| Format / display | Archive SHA-256 | Export receipt SHA-256 |
-| --- | --- | --- |
-| Flatpak / X11 | `2951744b273fca6a8c7d92ea8bde6a5fce05fc314f9719d12ca2b36c7ed27812` | `ea3bdb2e976110410e3ff84129c8cb183308681bf0c834f840a7d43e1072816b` |
-| AppImage / X11 | `087d5ee96ced7207f462c65b1d418a462b0b1f57f4f2ba2566d525513a695134` | `e0c1375bf2f64951f6210794e2127da251c221637dda75f219be83c540e2b1f9` |
-| Flatpak / Wayland | `d5be9dc8ad44a3e82cbca410ea6e006e19f7055991e7b5ae9acfbce4cd2dd69a` | `493a04bcdefd093544f7cea972d053857701552d8ac7be8c59cf744758e84a88` |
-| AppImage / Wayland | `78211b7d067b303e2ba90f783d73247a79a0815cae4b223b8cc33e8c983322f1` | `f945c0e6797797cf336fd9b8e941c352b089e636ff6163ae83b176bdbae22859` |
+The [exact predecessor archive and receipt table](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/managed-mono-qualification.md#admission-for-the-source-xdt-replacement)
+records the earlier X11/Wayland results and failed PowerShell controls.
+Use their matching historical Cage verifier for those artifacts.
 
 - Admit only protected `workflow_dispatch` on a reviewed commit of the
   private repository. The plan must support private branch protection:
@@ -132,7 +115,7 @@ workloads:
 For the beta cutover, keep the historical and replacement foundations in
 separate app IDs or state roots. Preserve the exact historical exports as
 verification and refusal controls; see the
-[known limitations](cfw-archival-readiness.md#migration-and-rollback).
+[historical verification scope](licensing/foundation-distribution-readiness.md#standalone-prepared-runtime-provenance).
 Exercise rollback between two versions of the source-XDT replacement.
 `nativeFoundationUpdateFrom` binds a reviewed same-construction version
 pair; it does not authorize an in-place historical-to-source-XDT prefix
@@ -144,8 +127,8 @@ An existing KVM-capable QEMU can run the same harness in a disposable
 Ubuntu guest without a hosted CI plan or an installed virtualization
 service. Verify hardware acceleration before provisioning; do not
 substitute software emulation when validating the host path. Budget
-4 vCPUs, 8–12 GiB guest RAM and a 48 GiB sparse guest disk for serial
-format runs, plus private host space for the boot image, exact archives,
+4 vCPUs, 8–12 GiB guest RAM and at least 24 GiB of free guest disk
+for each format, plus private host space for the boot image, exact archives,
 read-only transfer media and recovery copies. Use a signed and
 checksum-verified Ubuntu 24.04 image.
 
@@ -196,24 +179,15 @@ check that `flatpak info --user --show-commit <runtime-ref>` equals the pinned
 receipt. Do not install the Wine base or SDK in the consumer store. Use the
 real guest session `DISPLAY` and an absolute regular `XAUTHORITY` for X11.
 
-### Run the retained X11 archives
+### Run a freshly exported workload
 
-These are the retained archive and receipt SHA-256 pairs. A different pair
-needs its own reviewed identity and evidence.
-
-| Format | Archive | Export receipt |
-| --- | --- | --- |
-| Flatpak | `c98f9dcf6720d581ff31e1bdcc481a08aafe333772bca5fb2206e920156bf80c` | `132c1ccd8261d4e214a178ac22203541753b5fc885473faed73d20731a078875` |
-| AppImage | `00016e8380f24938ae9ea5dcc3d3303f14038a3bae21fee64e5eb9e28301cbb1` | `a76e247140a8b3de4d6aac42725d6a20e6c9e8b072fea86f2bf433a7c7d70707` |
-
-The AppImage receipt in this table is the recovered
-`cache-v2-appimage-output/workload.AppImage.json`. Its plan was matched
-to the verified archive. Earlier records naming receipt `aeba9a2a…`
-refer to a different receipt and are retained separately.
+Pass the package and receipt digests from the exact build. Run each format in
+fresh state with the exact Flatpak platform or AppImage host prerequisites.
+The older X11 pairs remain tied to their [original instructions](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/managed-mono-qualification.md#run-the-retained-x11-archives).
 
 ```sh
 umask 077
-# Set ARCHIVE, RECEIPT, ARCHIVE_SHA and RECEIPT_SHA for one table row.
+# Set ARCHIVE, RECEIPT, ARCHIVE_SHA and RECEIPT_SHA from the producer.
 # For Flatpak only, append --flatpak-store "$FLATPAK_USER_DIR".
 timeout --kill-after=30s 45m "$CAGE_VENV/bin/python" "$SOURCE/scripts/qualify-managed-mono.py" \
   "$ARCHIVE" "$RECEIPT" --sha256 "$ARCHIVE_SHA" --receipt-sha256 "$RECEIPT_SHA" \
@@ -223,7 +197,7 @@ timeout --kill-after=30s 45m "$CAGE_VENV/bin/python" "$SOURCE/scripts/qualify-ma
 `--check-inputs` performs only the receipt/byte checks and is safe on a
 non-qualifying host. The real mode checks AppArmor first, uses the production
 managed adapter and guards, and tests the bundled 7-Zip, local jq fixture,
-CMake/Ninja and Notepad++ runner in two isolated homes. A successful result
+and Notepad++ in two isolated homes. A successful result
 records the effective policy, generation and output receipts, verifies the
 installed payload and checks AppImage tamper refusal. The network observation
 in this script is an effective capability/policy check; use the existing

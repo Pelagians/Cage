@@ -1,6 +1,10 @@
 # Ordered application modules
 
-Cage executes `modules` in declaration order. Prefix foundation selection, one Wine prefix initialization or qualified CFW adoption, launch configuration, Linux state capture, and artifact sealing are explicit lifecycle operations outside that list. `build/build-plan.json` is the executable operation list: `build/run.sh`, the execution graph, operation provenance, and step evidence refer to its ordered IDs. A failed build records its operation ID in `logs/failed-operation`.
+Cage executes `modules` in declaration order. Foundation selection, prefix
+initialization or adoption, launch configuration, Linux state capture and
+artifact sealing are separate lifecycle operations. `build/build-plan.json`
+defines the ordered IDs used by the build script, graph and evidence. A
+failed build records its operation ID in `logs/failed-operation`.
 
 ## Inputs and paths
 
@@ -14,15 +18,29 @@ Cage executes `modules` in declaration order. Prefix foundation selection, one W
 
 Workspace file inputs are audited; SHA-256 is checked when declared. `install`, `files`, registry file imports, script files, ISO, extraction, and DLL deployment use the same source verification pass. A media drive input is bound to the preceding named mount operation. Sources should be immutable and include a SHA-256 when available.
 
-`install` accepts `source`, optional `installer: exe|msi`, `args` (list), `workingDirectory`, `environment`, `timeout` (seconds), `expectedExitCodes` (shell exit codes 0–255), and `sha256`. Only `.exe` and `.msi` infer an installer. MSI defaults to `/qn /norestart` if `args` is omitted; EXE has no invented silent flags. `exe`, `msi`, and `silentArgs` are removed from the public schema. Chocolatey remains a separate package manager module, with `packages: [name]`; old `install.packages` is accepted for existing v0 recipes. Its verified CFW foundation runs once before modules; each package action runs at its declared position. The final package evidence covers all requested packages, and each operation keeps its own evidence file.
+`install` accepts `source`, optional `installer: exe|msi`, `args` (list),
+`workingDirectory`, `environment`, `timeout` (seconds), `expectedExitCodes`
+and `sha256`. Only `.exe` and `.msi` infer an installer. MSI defaults to
+`/qn /norestart` when `args` is omitted; EXE has no default silent flags.
+Chocolatey uses a separate module. Cage adopts its verified foundation once
+and runs each package action at its declared position, with both per-action
+and combined evidence. See [Chocolatey configuration](mono-chocolatey.md).
 
-`script` accepts exactly one of `run` or `file`, plus `shell: /bin/bash|/bin/sh`, `workingDirectory`, string `environment`, positive `timeout`, `user: root`, and nonempty `outputs`. It is an explicitly unsafe escape hatch. `outputs` must name absolute application-owned Linux paths, such as `/etc/vendor-app` or `/opt/vendor-app`. Shell commands run as root during the ordered build; Wine and application operations continue to run as the `abc` application user. The selected runtime image must advertise `root-build-operations=v1`, so older images fail before execution. That capability is part of a newly built runtime identity and needs its normal qualification; the pinned CFW producer image is not modified. At the end, Cage copies the *resulting files* into a deterministic `linux-state.tar` with file modes and owners, checks its contents, and seals its hash against the immutable base image digest. It does not rerun scripts at export. Undeclared container filesystem changes are discarded; protected Shell/runtime locations, including `/init`, `/usr`, and Cage's lifecycle paths, cannot be declared as outputs. A recipe requiring changes to those components needs a separately qualified derived runtime. CFW recipes continue to reject arbitrary script, registry, extraction, and DLL mutations of the prepared foundation.
+`script` accepts exactly one of `run` or `file`, plus `shell: /bin/bash|/bin/sh`, `workingDirectory`, string `environment`, positive `timeout`, `user: root`, and nonempty `outputs`. It is an explicitly unsafe escape hatch. `outputs` must name absolute application-owned Linux paths, such as `/etc/vendor-app` or `/opt/vendor-app`. Shell commands run as root during the ordered build; Wine and application operations continue to run as the `abc` application user. The selected runtime image must advertise `root-build-operations=v1`, so older images fail before execution. That capability is part of a newly built runtime identity and needs its normal qualification; the pinned foundation image stays unchanged. At the end, Cage copies the *resulting files* into a deterministic `linux-state.tar` with file modes and owners, checks its contents, and seals its hash against the immutable base image digest. It does not rerun scripts at export. Undeclared container filesystem changes are discarded; protected Shell/runtime locations, including `/init`, `/usr`, and Cage's lifecycle paths, cannot be declared as outputs. A recipe requiring changes to those components needs a separately qualified derived runtime. Recipes using Chocolatey foundations reject arbitrary script, registry, extraction, and DLL mutations of the prepared foundation.
 
 Normal `cage run` constructs and caches a derived application runtime image from the sealed Linux snapshot when needed. OCI export uses the same snapshot layer over the pinned base image, plus the built Windows prefix bundle and launch contract. `RUN rm -rf` on declared outputs followed by `ADD linux-state.tar /` replaces their complete final trees, including removals within a declared directory. The derived image tag hashes the immutable base reference and the deterministic archive; `metadata/linux-state.json` binds it to the bundle. OCI export may additionally add graphics-specific labels and bundle metadata. Pelagian Shell `/init` remains inherited from the qualified base.
 
 For a locally built, unpublished CI candidate, Cage records its content-addressed image ID as the base identity. Docker BuildKit cannot use that bare ID in `FROM`, so export stages a local tag and verifies that it resolves to the recorded ID before building. Published runtimes continue to use their repository digest directly.
 
-`install.expectedExitCodes` matches every result, including zero; a missing zero rejects a successful process. A hashed media installer resolves through the active drive mapping and verifies the actual mounted file immediately before Wine starts. Traversal, missing files, and linked paths fail the install operation.
+`install.expectedExitCodes` matches every Unix process status, including zero.
+It cannot observe the full Windows MSI return code (for example `3010`). Use
+`windows-service` for supported checked servicing and restart evidence. A
+hashed media installer resolves through the active drive mapping and verifies
+the mounted file before Wine starts.
+
+`extract` accepts ZIP archives targeting an empty, non-root `C:` directory.
+It also supports ZIP, TAR and explicitly selected ISO extraction to Linux
+destinations, and pinned CAB member extraction to `C:`.
 
 ## Registry, DLLs, checks
 
@@ -42,9 +60,12 @@ Prefix initialization alone uses Cage's scoped `mscoree,mshtml=` bootstrap overr
 
 Disc A completing, unmounting, then mounting disc B for a *new* installer fits sequential modules. An installer already running and prompting for disc 2 needs a future explicit media-swap or interactive installer mechanism.
 
-## CFW and private-feed follow-up
+## Foundation state and private feeds
 
-Distinguish producer-owned CFW foundation state from application-specific registry, DLL, and shim operations. A future recipe should be able to install a Chocolatey application, deploy a Pelagian shim, configure its registry, and verify it without invalidating the qualified foundation. Keep the current protections until that boundary is implemented. A private feed needs its own authenticated, verifiable package receipts; the public Chocolatey community-feed mechanism cannot simply be disabled. Shim packaging should include application-local deployment, binary architecture inspection, signed/versioned artifacts, paired Linux dependencies, evidence, and private feed delivery.
+Producer-owned foundation state is distinct from application-specific
+registry, DLL and shim operations. Private feeds need their own authenticated,
+verifiable package receipts. The [Chocolatey guide](mono-chocolatey.md)
+describes the verified offline package path and its limits.
 
 ## Deliberately deferred
 
