@@ -11,8 +11,9 @@ from urllib.parse import urlparse
 
 from core.chocolatey import asset_sha256, load_asset, load_asset_bytes, render_asset
 from core.chocolatey.assets.runtime_artifact import (
-    HOSTNAME_RE, OPEN_MONO_IMPLEMENTATION, UNSAFE_SOURCE_RE, validate_profile,
+    FOUNDATION_FAMILIES, HOSTNAME_RE, OPEN_MONO_IMPLEMENTATION, UNSAFE_SOURCE_RE, validate_profile,
 )
+from runtime.catalog import published_repository
 
 from .base import ModuleBase, ModuleError
 from ..build_step import BuildStep
@@ -181,12 +182,15 @@ class ChocolateyModule(ModuleBase):
             ))
         else:
             profile_json = json.dumps(runtime, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            repositories = {family: published_repository(family) for family in FOUNDATION_FAMILIES}
+            helper = load_asset_bytes("runtime_artifact.py").replace(
+                b"PUBLISHED_REPOSITORIES = None",
+                f"PUBLISHED_REPOSITORIES = {repositories!r}".encode("utf-8"),
+            )
             values.update({
                 "CAGE_FOUNDATION_PROFILE_BASE64": base64.b64encode(profile_json).decode("ascii"),
                 "CAGE_FOUNDATION_PROFILE_KEY": runtime["manifestSha256"],
-                "CAGE_FOUNDATION_HELPER_BASE64": base64.b64encode(
-                    load_asset_bytes("runtime_artifact.py")
-                ).decode("ascii"),
+                "CAGE_FOUNDATION_HELPER_BASE64": base64.b64encode(helper).decode("ascii"),
             })
             common_metadata.update({
                 "runtimeManifestSha256": runtime["manifestSha256"],

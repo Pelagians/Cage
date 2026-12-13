@@ -55,14 +55,20 @@ Markdown reports.
 Discovery deduplicates against the source and qualification-input identities of completed releases. A
 lock or test change can produce a new candidate for the same upstream tag.
 
-Use the `recipeRuntime` block of a published report to opt in. For example:
+Runner repositories are selected by the [runtime catalog](../runtime/catalog.py):
+`cage-wine`, `cage-wine-staging`, `cage-wine-development`, `cage-wine-arm64ec`,
+`cage-soda`, and `cage-soda-experimental`. The digest-keyed release record
+preserves the original qualification and publication reference. To opt in to
+a copied image, use the family repository and the exact manifest digest
+verified in that repository; foundation construction keys also bind that
+repository. For example:
 
 ```json
 {
   "provider": "wine",
   "version": "11.23",
   "channel": "development",
-  "image": "ghcr.io/pelagians/cage-wine@sha256:<manifest-digest>"
+  "image": "ghcr.io/pelagians/cage-wine-development@sha256:<manifest-digest>"
 }
 ```
 
@@ -78,11 +84,13 @@ config=$(jq -r .configId oci.json)
 checksum=$(jq -r .archiveSha256 oci.json)
 cage container import-oci runtime.oci.tar --architecture amd64 --config "$config" --archive-sha256 "$checksum"
 manifest=$(jq -r .transportManifest oci.json)
-podman tag "$config" ghcr.io/pelagians/cage-wine:local-validation
-podman image inspect "ghcr.io/pelagians/cage-wine@$manifest" --format '{{.Digest}}'
+family=$(jq -r .source.family qualification.json)
+repository=$(python -m runtime.catalog --published-repository "$family")
+podman tag "$config" "$repository:local-validation"
+podman image inspect "$repository@$manifest" --format '{{.Digest}}'
 ```
 
-After import, use `ghcr.io/pelagians/cage-wine@$manifest` as the recipe's
+After import, use `$repository@$manifest` as the recipe's
 immutable `image`. The `local-validation` tag establishes the repository name
 in the local store, so the recipe can still use the verified manifest digest.
 

@@ -27,11 +27,11 @@ def digest(path: Path) -> str:
 
 
 def definitions() -> list[dict]:
+    from runtime.catalog import published_repository
+
     targets = []
     for family, runner in runners().items():
-        repository = "ghcr.io/pelagians/cage-wine"
-        if family == "wine-staging":
-            repository += "-staging"
+        repository = published_repository(family)
         target = {
             "schemaVersion": "cage.foundation-runner-target/v1", "family": family, "version": runner["version"],
             "wineVersion": runner["version"].split("-")[0],

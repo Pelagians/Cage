@@ -10,8 +10,8 @@ import subprocess
 from foundations.mono.qualification import construction_index
 from foundations.mono.producer import plan
 from foundations.runner_contracts import promoted_definitions
-from runtime.catalog import load_catalog
-from runtime.release_publish import CHANNELS, REPOSITORY, channel_baseline, eligible, registry_manifest
+from runtime.catalog import CANDIDATE_CHANNELS, load_catalog, published_repository
+from runtime.release_publish import channel_baseline, eligible, registry_manifest
 
 
 def amd64_manifest(reference):
@@ -62,7 +62,7 @@ def classify(constructions, family, exact, config, version, session):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--include-experimental", action="store_true")
-    parser.add_argument("--family", choices=("wine", "wine-staging", *CHANNELS),
+    parser.add_argument("--family", choices=("wine", "wine-staging", *CANDIDATE_CHANNELS),
                         help="Audit a single family without depending on other channels")
     args = parser.parse_args()
     os.environ["GH_REPO"] = "Pelagians/Cage"
@@ -71,10 +71,12 @@ def main():
     baseline += [plan(row) for row in promoted_definitions()
                  if args.include_experimental or row["target"]["family"] != "soda-experimental"]
     refs = [
-        ("wine", f"{REPOSITORY}:stable", providers["wine"]["versionAliases"]["stable"]),
-        ("wine-staging", f"{REPOSITORY}-staging:staging-latest", providers["staging"]["versionAliases"]["staging-latest"]),
-        *((family, f"{REPOSITORY}:qualified-{channel}", None)
-          for family, channel in CHANNELS.items() if args.include_experimental or family != "soda-experimental"),
+        ("wine", f"{published_repository('wine')}:stable", providers["wine"]["versionAliases"]["stable"]),
+        ("wine-staging", f"{published_repository('wine-staging')}:staging-latest",
+         providers["staging"]["versionAliases"]["staging-latest"]),
+        *((family, f"{published_repository(family)}:qualified-{channel}", None)
+          for family, channel in CANDIDATE_CHANNELS.items()
+          if args.include_experimental or family != "soda-experimental"),
     ]
     rows = []
     for family, reference, version in refs:
@@ -82,7 +84,7 @@ def main():
             continue
         index, exact, config, labels = amd64_manifest(reference)
         source = None
-        if family in CHANNELS:
+        if family in CANDIDATE_CHANNELS:
             manifest, report = channel_baseline(family)
             if (report is None or exact.rsplit("@", 1)[1] != manifest or report["configId"] != config
                     or report["source"]["family"] != family or not eligible(report)):

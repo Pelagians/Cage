@@ -21,8 +21,9 @@ from urllib.parse import urlparse
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
-IMAGE_RE = re.compile(r"^ghcr\.io/pelagians/cage-wine@sha256:[0-9a-f]{64}$")
-STAGING_IMAGE_RE = re.compile(r"^ghcr\.io/pelagians/cage-wine-staging@sha256:[0-9a-f]{64}$")
+FOUNDATION_FAMILIES = ("wine", "wine-development", "wine-staging", "soda", "soda-experimental")
+# The generated standalone verifier gets these values from the installed catalog.
+PUBLISHED_REPOSITORIES = None
 RUNTIME_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 UNSAFE_SOURCE_RE = re.compile(r"[\x00-\x1f\x7f$`';&|<>]")
 HOSTNAME_RE = re.compile(
@@ -83,6 +84,16 @@ def _validate_source(field: str, value: str) -> None:
              f"chocolatey runtimeArtifact.{field} must use https://, file://, or an absolute path")
 
 
+def _image_pattern(family: str | None) -> re.Pattern[str]:
+    families = (family,) if family else ("wine", "wine-development", "soda", "soda-experimental")
+    if PUBLISHED_REPOSITORIES is None:
+        from runtime.catalog import published_repository
+    else:
+        published_repository = PUBLISHED_REPOSITORIES.__getitem__
+    repositories = "|".join(re.escape(published_repository(name)) for name in families)
+    return re.compile(rf"(?:{repositories})@sha256:[0-9a-f]{{64}}")
+
+
 def validate_profile(profile: dict[str, Any]) -> None:
     _require(isinstance(profile, dict), "chocolatey install.runtimeArtifact must be an object")
     unknown = sorted(set(profile) - PROFILE_FIELDS)
@@ -102,8 +113,8 @@ def validate_profile(profile: dict[str, Any]) -> None:
     if runner_bound:
         validate_runner_target(profile, target)
     else:
-        _require(IMAGE_RE.fullmatch(profile["wineImage"]) is not None,
-                 "chocolatey runtimeArtifact.wineImage must be a digest-pinned ghcr.io/pelagians/cage-wine image")
+        _require(_image_pattern(None).fullmatch(profile["wineImage"]) is not None,
+                 "chocolatey runtimeArtifact.wineImage must be a digest-pinned Cage Wine image")
     if "constructionSha256" in profile:
         key = profile["constructionSha256"]
         _require(runner_bound and isinstance(key, str) and SHA256_RE.fullmatch(key)
@@ -145,9 +156,9 @@ def validate_runner_target(profile: dict[str, Any], target: Any) -> None:
     _require(isinstance(target, dict) and target.get("schemaVersion") == "cage.foundation-runner-target/v1",
              "unexpected foundation runner target schema")
     family = target.get("family")
-    _require(family in ("wine", "wine-development", "wine-staging", "soda", "soda-experimental"),
+    _require(family in FOUNDATION_FAMILIES,
              "unknown foundation runner family")
-    pattern = STAGING_IMAGE_RE if family == "wine-staging" else IMAGE_RE
+    pattern = _image_pattern(family)
     config_id = target.get("configId")
     _require(target.get("image") == profile["wineImage"] and pattern.fullmatch(profile["wineImage"])
              and isinstance(config_id, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", config_id),
@@ -198,7 +209,7 @@ def matches_runner_target(target: dict[str, Any], provider: str, channel: str | 
     return channel == expected_channel
 
 
-def _validate_bound_fields(record: dict[str, Any], label: str, image_pattern=IMAGE_RE) -> None:
+def _validate_bound_fields(record: dict[str, Any], label: str, image_pattern: re.Pattern[str]) -> None:
     revision = record.get("sourceRevision")
     contract_digest = record.get("contractSha256")
     installer = record.get("installerSha256")
@@ -295,7 +306,7 @@ def validate_manifest(profile: dict[str, Any], manifest: dict[str, Any]) -> None
              "foundation manifest Chocolatey package launcher must be wineconsole")
     _require(interfaces.get("environment") == profile["environment"],
              "foundation manifest environment does not match profile")
-    image_pattern = STAGING_IMAGE_RE if runner_bound and profile["runnerTarget"]["family"] == "wine-staging" else IMAGE_RE
+    image_pattern = _image_pattern(profile["runnerTarget"]["family"] if runner_bound else None)
     _validate_bound_fields(manifest, "manifest", image_pattern)
     if runner_bound:
         binding = manifest.get("runnerBinding")
@@ -362,7 +373,7 @@ def validate_records(
     _require(evidence.get("provider") == provider, "unexpected foundation provider")
     _require(evidence.get("status") == "passed", "foundation evidence status is not passed")
     _require(evidence.get("runtimeId") == profile["id"], "foundation evidence identity mismatch")
-    image_pattern = STAGING_IMAGE_RE if runner_bound and profile["runnerTarget"]["family"] == "wine-staging" else IMAGE_RE
+    image_pattern = _image_pattern(profile["runnerTarget"]["family"] if runner_bound else None)
     _validate_bound_fields(evidence, "evidence", image_pattern)
     fields = ("sourceRevision", "contractSha256", "installerSha256", "runtimeInputsSha256", "wine")
     if runner_bound:

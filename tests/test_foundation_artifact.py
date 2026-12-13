@@ -89,10 +89,11 @@ class FoundationArtifactTests(unittest.TestCase):
 
     def test_runner_foundation_cannot_be_rebound_to_another_soda_image_or_channel(self):
         profile, manifest, evidence = _records()
+        image = IMAGE.replace("/cage-wine@", "/cage-soda@")
         session = "cage.selkies-wayland/v1"
         target = {
             "schemaVersion": "cage.foundation-runner-target/v1", "family": "soda", "version": "11.0-10",
-            "wineVersion": "11.0", "image": IMAGE, "configId": "sha256:" + "5" * 64,
+            "wineVersion": "11.0", "image": image, "configId": "sha256:" + "5" * 64,
             "sourceRevision": "a" * 40, "candidateId": "7" * 64, "platform": "linux/amd64",
             "windowsArchitectures": ["pe32", "amd64"], "prefixArchitecture": "win64",
             "loaderMode": "split-unix", "profile": "bottles", "sessionContract": session,
@@ -103,31 +104,36 @@ class FoundationArtifactTests(unittest.TestCase):
             "observed": {"wineVersion": "wine-11.0", "platform": "linux/amd64", "loaderMode": "split-unix"},
         }
         digest = hashlib.sha256((json.dumps(binding, indent=2, sort_keys=True) + "\n").encode()).hexdigest()
-        profile.update(runnerTarget=target, runnerBindingSha256=digest, sessionContract=session)
+        profile.update(wineImage=image, runnerTarget=target, runnerBindingSha256=digest, sessionContract=session)
         for record, schema in ((manifest, "cage.foundation-manifest/v1"), (evidence, "cage.foundation-evidence/v1")):
             record.update(schemaVersion=schema, contract="cage.framework-contract/v1",
                           runnerBinding=binding, runnerBindingSha256=digest, sessionContract=session)
+            record["wine"] = {**record["wine"], "image": image}
         verify = _helper()["validate_records"]
-        verify(profile, manifest, evidence, "wine-11.0", IMAGE)
+        verify(profile, manifest, evidence, "wine-11.0", image)
+        with self.assertRaisesRegex(ValueError, "unexpected OCI manifest or config"):
+            verify({**profile, "wineImage": IMAGE, "runnerTarget": {**target, "image": IMAGE}},
+                   manifest, evidence, "wine-11.0", IMAGE)
         with self.assertRaisesRegex(ValueError, "omits a required behavioral proof"):
-            verify(profile, {**manifest, "requiredProofs": ["wineIdentity"]}, evidence, "wine-11.0", IMAGE)
+            verify(profile, {**manifest, "requiredProofs": ["wineIdentity"]}, evidence, "wine-11.0", image)
         with self.assertRaisesRegex(ValueError, "foundation Wine image mismatch"):
-            verify(profile, manifest, evidence, "wine-11.0", IMAGE[:-1] + "e")
+            verify(profile, manifest, evidence, "wine-11.0", image[:-1] + "e")
         with self.assertRaisesRegex(ValueError, "binding digest mismatch"):
-            verify({**profile, "runnerBindingSha256": "0" * 64}, manifest, evidence, "wine-11.0", IMAGE)
-        with self.assertRaisesRegex(ValueError, "exact runner target"):
+            verify({**profile, "runnerBindingSha256": "0" * 64}, manifest, evidence, "wine-11.0", image)
+        with self.assertRaisesRegex(ValueError, "unexpected OCI manifest or config"):
             verify({**profile, "runnerTarget": {**target, "family": "soda-experimental"}}, manifest, evidence,
-                   "wine-11.0", IMAGE)
+                   "wine-11.0", image)
         matches_target = _helper()["matches_runner_target"]
-        self.assertTrue(matches_target(target, "wine", "soda", "11.0-10", IMAGE))
-        self.assertFalse(matches_target(target, "wine", "soda-experimental", "11.0-10", IMAGE))
+        self.assertTrue(matches_target(target, "wine", "soda", "11.0-10", image))
+        self.assertFalse(matches_target(target, "wine", "soda-experimental", "11.0-10", image))
         from runtime.providers import resolve_manifest_runtime
         recipe = {"schemaVersion": "cage.app/v0", "name": "bound-soda", "version": "1",
-                  "runtime": {"provider": "wine", "version": "11.0-10", "channel": "soda", "image": IMAGE},
+                  "runtime": {"provider": "wine", "version": "11.0-10", "channel": "soda", "image": image},
                   "modules": [{"type": "chocolatey", "install": {"packages": ["7zip.install"], "runtimeArtifact": profile}}],
                   "launch": {"entrypoint": "C:/test.exe"}}
-        self.assertEqual(resolve_manifest_runtime(Manifest.from_dict(recipe)).oci_image, IMAGE)
-        recipe["runtime"] = {**recipe["runtime"], "channel": "soda-experimental"}
+        self.assertEqual(resolve_manifest_runtime(Manifest.from_dict(recipe)).oci_image, image)
+        recipe["runtime"] = {**recipe["runtime"], "channel": "soda-experimental",
+                             "image": image.replace("/cage-soda@", "/cage-soda-experimental@")}
         with self.assertRaisesRegex(ValueError, "explicit runner family"):
             resolve_manifest_runtime(Manifest.from_dict(recipe))
 

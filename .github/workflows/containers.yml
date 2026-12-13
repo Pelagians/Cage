@@ -50,9 +50,6 @@ concurrency:
   group: ${{ (github.event_name == 'schedule' || inputs.qualify_upstream) && format('cage-upstream-{0}', github.ref) || format('cage-catalog-{0}', github.run_id) }}
   cancel-in-progress: false
 
-env:
-  REGISTRY: ghcr.io/pelagians
-
 jobs:
   discover:
     if: github.event_name == 'schedule' || inputs.qualify_upstream
@@ -244,7 +241,8 @@ jobs:
           export PATH="$candidate/evidence/bin:$PATH"
           export CONTAINER_ENGINE=podman
           export CAGE_GRAPHICS_EVIDENCE="$candidate/evidence/graphics.tsv"
-          image="ghcr.io/pelagians/cage-wine@$(jq -er .manifest "$report")"
+          repository="$(python3 -m runtime.catalog --published-repository "$(jq -er .source.family "$report")")"
+          image="$repository@$(jq -er .manifest "$report")"
           timeout 450 bash tests/smoke-shell-runtime.sh "$image" > "$candidate/evidence/graphics.log" 2>&1 || true
           python3 -m runtime.release_report graphics "$report" "$CAGE_GRAPHICS_EVIDENCE"
       - name: Report per-capability status and publication eligibility
@@ -456,7 +454,8 @@ jobs:
           if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
             MATRIX="$(python3 -m runtime.ci_selection --candidate-provider "$CANDIDATE_PROVIDER" --candidate-version "$CANDIDATE_VERSION")"
           else
-            MATRIX="$(python3 -m runtime.ci_selection --base "$PUSH_BASE")"
+            MATRIX="$(python3 -m runtime.ci_selection --base "$PUSH_BASE" |
+              jq -c '.include |= map(select(.production_inputs_changed != false))')"
           fi
           echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
           if [[ "$MATRIX" == '{"include":[]}' ]]; then echo 'any=false' >> "$GITHUB_OUTPUT"; else echo 'any=true' >> "$GITHUB_OUTPUT"; fi
@@ -492,7 +491,7 @@ jobs:
           context: .
           file: ${{ matrix.dockerfile }}
           push: true
-          tags: ${{ format('{0}/{1}:candidate-{2}-{3}-{4}', env.REGISTRY, matrix.image_name, github.run_id, github.run_attempt, matrix.tag) }}
+          tags: ${{ format('{0}:candidate-{1}-{2}-{3}', matrix.published_repository, github.run_id, github.run_attempt, matrix.tag) }}
           build-args: |
             ${{ matrix.build_arg }}
             WINE_CHANNEL=${{ matrix.provider == 'staging' && 'staging' || 'stable' }}
@@ -500,7 +499,7 @@ jobs:
       - name: Select exact image under test
         id: image
         env:
-          IMAGE: ${{ env.REGISTRY }}/${{ matrix.image_name }}@${{ steps.build.outputs.digest }}
+          IMAGE: ${{ matrix.published_repository }}@${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
           docker pull "$IMAGE"
@@ -518,7 +517,7 @@ jobs:
           IMAGE_UNDER_TEST: ${{ steps.image.outputs.image }}
           RELEASE_REF: ${{ matrix.published_ref }}
           ALIASES: ${{ matrix.published_alias_refs }}
-          COMMIT_TAG: ${{ env.REGISTRY }}/${{ matrix.image_name }}:${{ github.sha }}-${{ matrix.tag }}
+          COMMIT_TAG: ${{ matrix.published_repository }}:${{ github.sha }}-${{ matrix.tag }}
         run: |
           set -euo pipefail
           tags=(--tag "$RELEASE_REF" --tag "$COMMIT_TAG")

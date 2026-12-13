@@ -11,11 +11,12 @@ from core.manifest import Manifest, ManifestError
 from runtime.providers import resolve_manifest_runtime, resolve_runtime
 from runtime.release_candidate import LOCK_SCHEMA, capture_release_metadata, identity, select, write_json
 from runtime.release_discovery import SCHEMA as DISCOVERY
-from runtime.release_publish import compare, gate, promote, version_key
+from runtime.release_publish import channel_baseline, compare, gate, promote, version_key
 from runtime.release_report import REQUIRED, SCHEMA, markdown
 
 
-IMAGE = "ghcr.io/pelagians/cage-wine@sha256:" + "f" * 64
+DIGEST = "@sha256:" + "f" * 64
+IMAGE = "ghcr.io/pelagians/cage-wine-development" + DIGEST
 REVISION = "c" * 40
 
 
@@ -30,19 +31,25 @@ def test_release_version_requires_an_explicit_digest_binding():
     binding = resolve_runtime(manifest.runtime)
     assert (binding.version, binding.oci_image, binding.family) == ("11.23", IMAGE, "wine-development")
     with pytest.raises(ManifestError, match="unsupported runtime version"):
-        Manifest.from_dict(recipe(image="ghcr.io/pelagians/cage-wine:qualified-development"))
+        Manifest.from_dict(recipe(image="ghcr.io/pelagians/cage-wine-development:qualified-development"))
+    with pytest.raises(ManifestError, match="unsupported runtime version"):
+        Manifest.from_dict(recipe(image="ghcr.io/pelagians/cage-wine" + DIGEST))
     with pytest.raises(ManifestError, match="unsupported runtime version"):
         Manifest.from_dict(recipe(channel=None))
 
 
 def test_soda_uses_its_own_channel_and_numeric_release_order():
-    manifest = Manifest.from_dict(recipe(version="11.0-10", channel="soda"))
+    soda = "ghcr.io/pelagians/cage-soda" + DIGEST
+    manifest = Manifest.from_dict(recipe(version="11.0-10", channel="soda", image=soda))
     binding = resolve_runtime(manifest.runtime)
-    assert (binding.version, binding.oci_image, binding.family) == ("11.0-10", IMAGE, "soda")
+    assert (binding.version, binding.oci_image, binding.family) == ("11.0-10", soda, "soda")
     assert version_key("11.0-10") > version_key("11.0-9")
     with pytest.raises(ManifestError, match="unsupported runtime version"):
         Manifest.from_dict(recipe(version="11.0-10", channel="development"))
-    experimental = Manifest.from_dict(recipe(version="11.0-39", channel="soda-experimental"))
+    with pytest.raises(ManifestError, match="unsupported runtime version"):
+        Manifest.from_dict(recipe(version="11.0-39", channel="soda-experimental", image=soda))
+    experimental = Manifest.from_dict(recipe(version="11.0-39", channel="soda-experimental",
+                                             image="ghcr.io/pelagians/cage-soda-experimental" + DIGEST))
     assert resolve_runtime(experimental.runtime).family == "soda-experimental"
 
 
@@ -52,6 +59,27 @@ def test_existing_catalog_alias_does_not_follow_qualified_channels():
     assert binding.requested_version == "latest"
     assert binding.version == "11.0"
     assert binding.oci_image == "ghcr.io/pelagians/cage-wine:11.0"
+
+
+def test_migrated_channel_uses_new_repository_and_preserves_original_report(monkeypatch):
+    digest = "sha256:" + "f" * 64
+    config = "sha256:" + "a" * 64
+    original = {"schemaVersion": SCHEMA, "source": {"family": "wine-development"},
+                "manifest": digest, "configId": config,
+                "publishedImage": "ghcr.io/pelagians/cage-wine@" + digest,
+                "capabilities": {key: {"status": "PASS"} for key in REQUIRED}}
+    live_config = {"digest": config}
+
+    def inspect(reference):
+        assert reference == "ghcr.io/pelagians/cage-wine-development:qualified-development"
+        return digest, {"config": live_config}
+
+    monkeypatch.setattr("runtime.release_publish.registry_manifest", inspect)
+    monkeypatch.setattr("runtime.release_publish.published_report", lambda manifest: original)
+    assert channel_baseline("wine-development") == (digest, original)
+    live_config["digest"] = "sha256:" + "b" * 64
+    with pytest.raises(ValueError, match="previous qualification record"):
+        channel_baseline("wine-development")
 
 
 def test_compatibility_markdown_does_not_imply_untested_capabilities_passed():
