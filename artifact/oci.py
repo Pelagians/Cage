@@ -21,6 +21,7 @@ from artifact.storage import build_lock, record_export
 from artifact.inspection import verify_bundle
 from artifact.linux_state import declared_outputs, linux_state_identity
 from core.compatibility import compatibility_environment
+from runtime.desktop_launch import digest_json, inventory_tree
 
 ARTIFACT_IMAGE_SCHEMA_VERSION = 'cage.artifact-image/v0'
 OCI_EXPORT_PLAN_SCHEMA_VERSION = 'cage.oci-export-plan/v0'
@@ -36,6 +37,22 @@ APP_LAUNCHER = '/usr/local/bin/cage-app-launch'
 
 class OCIExportError(RuntimeError):
     '''Raised when a bundle cannot be exported as an OCI application image.'''
+
+
+def _managed_image_seed(seed: Path, *, stage: bool = False) -> str:
+    """Bind the modes the non-root launcher will read from the image."""
+    inventory = inventory_tree(seed)
+    for entry in inventory:
+        if entry['type'] == 'symlink':
+            continue
+        access = 0o555 if entry['type'] == 'directory' else 0o444
+        mode = entry['mode'] | access
+        if stage and mode != entry['mode']:
+            (seed / entry['path']).chmod(mode)
+        entry['mode'] = mode
+    if stage:
+        seed.chmod(stat.S_IMODE(seed.stat().st_mode) | 0o555)
+    return digest_json(inventory)
 
 
 def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str = 'headless') -> dict[str, Any]:
@@ -102,6 +119,7 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
     if not native and (manifest.get('desktop', {}).get('updates') or manifest.get('schemaVersion') == 'cage.app/v1'):
         from runtime.container_state import managed_plan
         managed_state = managed_plan(bundle, derived_image or base_image)
+        managed_state['seedDigest'] = _managed_image_seed(bundle / 'prefix')
         if managed_state['state'].get('managerVersion') == 2 and graphics != 'desktop':
             raise OCIExportError('managed v1 OCI requires the qualified local desktop path')
     labels = _oci_labels(application, runtime, base_image)
@@ -197,6 +215,20 @@ def prepare_oci_build_context(
 
     if plan.get('managedState'):
         from runtime import desktop_launch, container_state
+        # OCI COPY makes the seed root-owned; any admitted non-root runtime
+        # UID needs read access. Keep the original bundle and symlinks intact.
+        for directory in (staged_bundle, staged_bundle / 'metadata'):
+            mode = directory.lstat().st_mode
+            if not stat.S_ISDIR(mode):
+                raise OCIExportError('managed OCI bundle metadata path must be a directory')
+            directory.chmod(stat.S_IMODE(mode) | 0o111)
+        graph = staged_bundle / 'metadata/graph.json'
+        mode = graph.lstat().st_mode
+        if not stat.S_ISREG(mode):
+            raise OCIExportError('managed OCI graph must be a regular file')
+        graph.chmod(stat.S_IMODE(mode) | 0o444)
+        if _managed_image_seed(staged_bundle / 'prefix', stage=True) != plan['managedState']['seedDigest']:
+            raise OCIExportError('managed OCI seed changed after planning')
         lifecycle = context / 'lifecycle'
         lifecycle.mkdir()
         shutil.copyfile(desktop_launch.__file__, lifecycle / 'desktop_launch.py')

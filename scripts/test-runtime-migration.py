@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from core.manifest import load_manifest
+from runtime.container_state import managed_plan
 from runtime.desktop_launch import inventory_tree, lifecycle_lock, plan_identity, runtime_migration_rule
 
 RECIPE = ROOT / 'tests/fixtures/runtime-migration/probe.cage.yaml'
@@ -80,16 +81,22 @@ def main(work):
     unbound.write_text(json.dumps(preferred))
     unbound_bundle = build('unbound', unbound)
     plan = export('proposal', unbound_bundle, dry=True)
-    rule = runtime_migration_rule(previous_plan, plan)
-    preferred['desktop']['updates']['runtimeMigrations'] = [rule]
+    rules = {
+        'bundle': runtime_migration_rule(managed_plan(previous), managed_plan(unbound_bundle)),
+        'oci': runtime_migration_rule(previous_plan, plan),
+    }
+    preferred['desktop']['updates']['runtimeMigrations'] = list(
+        {json.dumps(rule, sort_keys=True): rule for rule in rules.values()}.values()
+    )
     recipe = work / 'candidate.json'
     recipe.write_text(json.dumps(preferred))
     candidate = build('candidate', recipe)
     candidate_plan = export('candidate-plan', candidate, dry=True)
-    assert plan_identity(candidate_plan)['runtimeDigest'] == rule['toRuntimeDigest']
+    assert plan_identity(candidate_plan)['runtimeDigest'] == rules['oci']['toRuntimeDigest']
     assert all((bundle / 'prefix' / PROBE).read_bytes() == expected_probe for bundle in (previous, candidate))
 
     def exercise(adapter, packages):
+        rule = rules[adapter]
         state = work / f'{adapter}-state'
         state.mkdir()
         root = state / preferred['desktop']['id']
