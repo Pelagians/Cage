@@ -10,7 +10,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 from core.chocolatey import asset_sha256, load_asset, load_asset_bytes, render_asset
-from core.chocolatey.assets.runtime_artifact import HOSTNAME_RE, UNSAFE_SOURCE_RE, validate_profile
+from core.chocolatey.assets.runtime_artifact import (
+    HOSTNAME_RE, OPEN_MONO_IMPLEMENTATION, UNSAFE_SOURCE_RE, validate_profile,
+)
 
 from .base import ModuleBase, ModuleError
 from ..build_step import BuildStep
@@ -26,13 +28,21 @@ _READINESS_STEPS = (
 )
 
 
+def _foundation_provider(runtime: dict[str, Any] | None) -> str | None:
+    if runtime is None:
+        return None
+    # The validated profile binds the source-XDT Mono implementation by its
+    # Chocolatey inventory and shim provider, just like the evidence verifier.
+    return OPEN_MONO_IMPLEMENTATION if "chocolateyFiles" in runtime else FOUNDATION_PROVIDER
+
+
 def _record_command(runtime: dict[str, Any] | None, asset_hashes: dict[str, str]) -> str:
     payload = {
         "schemaVersion": "cage.chocolatey-runtime/v1",
         "runtime": runtime,
         "runtimeAvailable": runtime is not None,
         "assets": asset_hashes,
-        "prefixFoundation": FOUNDATION_PROVIDER,
+        "prefixFoundation": _foundation_provider(runtime),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return (
@@ -148,7 +158,7 @@ class ChocolateyModule(ModuleBase):
         asset_hashes = {name: asset_sha256(name) for name in asset_names}
         common_metadata: dict[str, Any] = {
             "runtimeId": runtime["id"] if runtime else None,
-            "runtimeProvider": FOUNDATION_PROVIDER,
+            "runtimeProvider": _foundation_provider(runtime),
             "runtimeAvailable": runtime is not None,
         }
         steps: list[BuildStep] = [BuildStep(
@@ -243,7 +253,7 @@ class ChocolateyModule(ModuleBase):
             timeout=1800,
             metadata={
                 "runtimeId": runtime["id"] if runtime else None,
-                "runtimeProvider": FOUNDATION_PROVIDER,
+                "runtimeProvider": _foundation_provider(runtime),
                 "runtimeAvailable": runtime is not None,
                 "scriptAsset": "core/chocolatey/assets/install-package.sh",
                 "scriptSha256": asset_sha256("install-package.sh"),

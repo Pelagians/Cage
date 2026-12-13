@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import json
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -55,6 +57,35 @@ def _commands_for(steps, description: str) -> str:
 
 
 class ChocolateyModuleUnitTests(unittest.TestCase):
+    def test_metadata_matches_bound_foundation_implementation(self):
+        from core.chocolatey.assets.runtime_artifact import (
+            MONO_CHOCOLATEY_FILES, OPEN_SHIM_PROVIDER, XDT_ASSEMBLY_FILES,
+        )
+        from core.modules.chocolatey import ChocolateyModule
+        from foundations.runner_contracts import promoted_definitions
+
+        target = next(row["target"] for row in promoted_definitions()
+                      if row["target"]["family"] == "wine")
+        key = "a" * 64
+        mono = {**_RUNTIME, "id": f"cage-local-{key}", "wineImage": target["image"],
+                "wineVersions": [f"wine-{target['wineVersion']}"],
+                "url": "file:///opt/cage-foundation/foundation-prefix.tar.gz",
+                "evidenceUrl": "file:///opt/cage-foundation/foundation-evidence.json",
+                "manifestUrl": "file:///opt/cage-foundation/foundation-manifest.json",
+                "runnerTarget": target, "runnerBindingSha256": "b" * 64,
+                "sessionContract": target["sessionContract"], "constructionSha256": key,
+                "shimProvider": OPEN_SHIM_PROVIDER,
+                "chocolateyFiles": dict.fromkeys(MONO_CHOCOLATEY_FILES | XDT_ASSEMBLY_FILES, "c" * 64)}
+        for profile, provider in ((mono, "cage.mono-chocolatey-scoop/v1"),
+                                  (_RUNTIME, "cage.framework-foundation"), (None, None)):
+            with self.subTest(provider=provider):
+                module = ChocolateyModule(install={"packages": ["jq"], "runtimeArtifact": profile})
+                foundation = module.foundation_steps()
+                receipt = json.loads(shlex.split(foundation[0].commands[0])[-1])
+                self.assertEqual(receipt["prefixFoundation"], provider)
+                for step in [*foundation, *module.build()]:
+                    self.assertEqual(step.metadata["runtimeProvider"], provider)
+
     def test_empty_modules_parse(self):
         manifest = Manifest.from_dict({
             "schemaVersion": "cage.app/v0",
