@@ -41,7 +41,7 @@ capabilities must be granted for export and launch. See the
 
 | Adapter | Implementation | Still needs native qualification |
 | --- | --- | --- |
-| OCI | Existing build/image resolution and generation lifecycle; emitted v1 capability contract; rootless Podman/crun, keep-id, dropped capabilities, no-new-privileges, explicit host-generated seccomp, private process/IPC namespaces and read-only image. No privileged fallback, SELinux disabling or mount relabeling. | Supplementary device group/LSM behavior, real USB enumeration/reconnect, and the MyHarmony application workflow. Generic Wine window/child, folder, network and isolation probes passed below. |
+| OCI | Existing build/image resolution and generation lifecycle; emitted v1 capability contract; rootless Podman/crun, keep-id, dropped capabilities, no-new-privileges, explicit host-generated seccomp, private process/IPC namespaces and read-only image. No privileged fallback, SELinux disabling or mount relabeling. | Supplementary device group/LSM behavior, real USB enumeration/reconnect, and vendor application behavior. Generic Wine window/child, folder, network and isolation probes passed below. |
 | Flatpak | Native finish metadata, private IPC, effective native permission inspection, pinned app/runtime commits. Host Cage's guard runs through pinned runtime Python before `/app` code and checks actual policy, runtime, app commit and host folder identities. Ordinary Cage launch never rewrites overrides. Direct raw v1 payload launch refuses; the installed host desktop entry routes through Cage. | Flatseal UI, native concurrent-edit integration, real Wine USB enumeration/reconnect, and managed desktop entry behavior. Native permission denial/rebinding and generic probes passed below. |
 | AppImage | Cage verifies the package and inventory and uses SquashFS extraction or a managed read-only FUSE mount. The private ELF materializer verifies transforms and Bubblewrap mounts the runtime trees read-only at `/app` and `/run/cage/native` before execution. | Physical device group/LSM behavior and real USB enumeration/reconnect. The exact extraction and isolation results are below; see the [AppImage guide](../appimage-exports.md) for launch modes. |
 
@@ -93,7 +93,7 @@ controlled-device/reconnect evidence separately. Run the shared assertions with:
 
 ```sh
 python scripts/check-capability-parity-evidence.py \
-  recipes/myharmony-compat.cage.yaml EVIDENCE_DIRECTORY --output parity.json
+  docs/capabilities/examples/probe-devices.cage.yaml EVIDENCE_DIRECTORY --output parity.json
 ```
 
 The directory contains `host.json` plus each format's `.linux.json` and
@@ -139,16 +139,15 @@ those hardware cases blocked.
 V2 release signing additionally requires successful, artifact-bound capability
 cases and recorded native OS, tool, Wine and security-policy identities.
 Container-userland, HTTP 403, blocked hardware and source-only results cannot
-satisfy that gate. MyHarmony additionally needs an actual normal window/login,
-controlled device detection/reconnect, target selection and physical
-synchronization with retained hardware backups. Broad USB permissions do not
-establish compatibility with every Harmony device.
+satisfy that gate. An application that requires physical synchronization
+needs its own normal-window, login, device-detection, reconnect and end-to-end
+hardware evidence. Broad USB permissions alone do not establish compatibility.
 
 ## Actual runtime CI result, 25 October 2026
 
 The [complete x86_64 workflow passed](https://github.com/Pelagians/Cage/actions/runs/40181626183)
 on exact source `a8104abb1268fcbf37d44e1ea7f9777abe0062f6`. The
-[runtime CI receipt](runtime-ci-evidence.json) binds source, package/image and
+[runtime CI receipt](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/capabilities/runtime-ci-evidence.json) binds source, package/image and
 native ref identities, host/tools/policy, artifacts and retained evidence hashes.
 It preserves the earlier source/component receipt as history.
 
@@ -181,14 +180,14 @@ adequacy for actual Wine/Harmony detection still needs hardware evidence. HID
 counts and synthetic node tests cannot qualify USB protocols, target selection,
 login, synchronization or every Harmony model. These producer-candidate launches
 also do not qualify signed release installation/adoption or every acceptance
-specification. No qualified v1 MyHarmony release was issued.
+specification. No vendor application release was issued.
 
 ## Other retained evidence
 
-- [Source and component run 40171367024](ci-evidence.json): parser, Windows
+- [Source and component run 40171367024](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/capabilities/ci-evidence.json): parser, Windows
   probe compilation, and the namespace component passed; all runtime adapter
   cases were blocked in that report.
-- [Local ARM evidence](local-evidence.json): the native Bubblewrap component
+- [Local ARM evidence](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/capabilities/local-evidence.json): the native Bubblewrap component
   passed. Python 3.14.8/zlib-ng recompression differed for the Chocolatey
   smoke fixture while decompressed members matched the baseline.
 - [Installed release qualification](installed-release-qualification.md): exact

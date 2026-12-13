@@ -18,7 +18,7 @@ from tests.test_capability_contract import recipe
 
 def desktop_mono_recipe(version="1.2.3", pin="a" * 128):
     raw = recipe()
-    raw.pop("sources")
+    raw.pop("sources", None)
     raw["desktop"].pop("updates", None)
     raw["modules"] = [{"type": "chocolatey", "install": {
         "runtimeArtifact": None, "packages": [{"id": "test", "version": version, "sha512": pin}],

@@ -1,0 +1,55 @@
+schemaVersion: cage.app/v0
+name: notepadplusplus-portable
+version: "8.8.9"
+runtime:
+  provider: wine
+  version: "11.0"
+  network: none
+  wineGraphics: xwayland
+sources:
+  - id: portable
+    type: archive
+    policy: redistributable
+    path: sources/npp.8.8.9.portable.x64.zip
+    url: https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.8.9/npp.8.8.9.portable.x64.zip
+    sha256: 4db7d6ae535eb6315e1005137344664cab341555ada9b073644bdea53070e628
+modules:
+  - type: files
+    mappings:
+      - source: sources/notepadplusplus-update/media
+        target: C:/Program Files/Notepad++
+        mode: merge
+        exclude: [updater]
+launch:
+  entrypoint: C:/Program Files/Notepad++/notepad++.exe
+  workingDirectory: C:/Program Files/Notepad++
+  args:
+    - -multiInst
+    - -nosession
+    - -noPlugin
+entrypoints:
+  - id: editor
+    name: Notepad++
+    executable: C:/Program Files/Notepad++/notepad++.exe
+    workingDirectory: C:/Program Files/Notepad++
+    args: [-multiInst, -nosession, -noPlugin]
+fileAssociations:
+  - entrypoint: editor
+    extensions: [.txt]
+    mime: [text/plain]
+desktop:
+  id: io.github.Pelagians.Cage.NotepadPlusPlus
+  name: Notepad++
+  summary: Pinned portable Notepad++ with an isolated Wine environment
+  license: GPL-3.0-only
+  homepage: https://notepad-plus-plus.org/
+  categories:
+    - Utility
+    - TextEditor
+  documentsDirectory: Cage
+  updates:
+    profile: notepadplusplus-portable/v1
+    settings:
+      - drive_c/users/*/AppData/Roaming/Notepad++
+    documents:
+      - drive_c/users/*/Documents

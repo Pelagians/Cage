@@ -42,7 +42,7 @@ def main():
     cid_index = command.index('--cidfile') if '--cidfile' in command else -1
     if command[:2] != ['podman', 'run'] or cid_index < 0 or command[cid_index + 1:cid_index + 2] != [str(args.cidfile)]:
         p.error('observer must own the podman run and its exact cidfile')
-    spec = importlib.util.spec_from_file_location('proof', Path(__file__).with_name('test-onboarding.py'))
+    spec = importlib.util.spec_from_file_location('proof', Path(__file__).with_name('proof_diagnostics.py'))
     proof = importlib.util.module_from_spec(spec); spec.loader.exec_module(proof)
     process = subprocess.Popen(command)
     observed = set()

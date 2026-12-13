@@ -9,11 +9,11 @@ from pathlib import Path
 
 INTEGRATION = (
     "oci", "flatpak", "appimage", "arm", "capability",
-    "onboarding", "updates", "migration", "installed", "arm-wayland",
+    "updates", "migration", "installed", "arm-wayland",
 )
 LANES = ("fast", *INTEGRATION, "fex-source")
-DESKTOP = ("flatpak", "appimage", "arm", "capability", "onboarding", "updates", "migration", "arm-wayland")
-STATE = ("capability", "onboarding", "updates", "migration", "installed", "arm-wayland")
+DESKTOP = ("flatpak", "appimage", "arm", "capability", "updates", "migration", "arm-wayland")
+STATE = ("capability", "updates", "migration", "installed", "arm-wayland")
 
 # Match exact paths, or directory prefixes ending in /. Multiple matches
 # add their dependents. Unknown paths deliberately have no default owner.
@@ -47,11 +47,10 @@ DEPENDENCIES = (
      ("fast", "oci", "flatpak", "appimage")),
     (("artifact/appimage.py", "runtime/appimage.py", "runtime/appimage_tools.py",
       "runtime/appimage-tools.json", "scripts/appimage_consumer.py"), ("appimage", *STATE)),
-    (("builder/flatpak.py", "artifact/flatpak.py", "scripts/prepare-flatpak.py",
-      "scripts/test-flatpak.py"), ("flatpak", "appimage", "arm", *STATE)),
+    (("builder/flatpak.py", "artifact/flatpak.py", "scripts/test-flatpak.py"), ("flatpak", "appimage", "arm", *STATE)),
     (("runtime/arm64ec.py", "runtime/wine-arm64ec-11.20-fex-2610.json",
       "runtime/vendor/fex-2610-cage1/", "runtime/vendor/wine-11.20-exit1/", "runtime/patches/"),
-     ("arm", "appimage", "onboarding", "updates", "migration", "arm-wayland")),
+     ("arm", "appimage", "updates", "migration", "arm-wayland")),
     (("runtime/wine-arm64ec-11.20-fex-2610.json", "runtime/patches/",
       "runtime/vendor/fex-2610-cage1/", "scripts/rebuild-fex-shutdown.py"), ("arm", "fex-source")),
     (("runtime/desktop-wine-11.0.json", "artifact/desktop.py", "runtime/desktop_launch.py",
@@ -69,16 +68,16 @@ DEPENDENCIES = (
      ("oci", *STATE)),
     (("artifact/storage.py", "artifact/releases.py", "scripts/prepare-runtime-migration.py"),
      ("oci", *DESKTOP, "installed")),
-    (("recipes/myharmony.cage.yaml", "scripts/prepare-myharmony.py",
-      "scripts/test-myharmony-appimage.py", "packaging/myharmony/"), ("fast",)),
     ((".github/workflows/capability-parity.yml", "scripts/probe-capability-fuse.py"), ("capability", "installed")),
-    ((".github/workflows/application-onboarding.yml",), ("onboarding",)),
     ((".github/workflows/arm64-runtime.yml",), ("arm", "fex-source")),
     ((".github/workflows/arm-wayland-desktop.yml", "scripts/test-arm-wayland-desktop.py"), ("arm-wayland",)),
     ((".github/workflows/appimage-exports.yml",), ("appimage",)),
     ((".github/workflows/desktop-exports.yml",), ("flatpak",)),
-    ((".github/workflows/export-updates.yml",), ("updates",)),
-    ((".github/workflows/runtime-migrations.yml",), ("migration",)),
+    ((".github/workflows/export-updates.yml", "scripts/test-update.py", "scripts/proof_state.py"), ("updates",)),
+    ((".github/workflows/runtime-migrations.yml", "scripts/test-runtime-migration.py",
+      "tests/fixtures/runtime-migration/"), ("migration",)),
+    (("scripts/proof_diagnostics.py", "scripts/observe-appimage-proof.py",
+      "scripts/test-appimage-observer.py", "scripts/capture-owned-shutdown.py"), ("migration", "updates")),
     (("core/manifest/", "artifact/graph.py", "artifact/managed_launch.py", "builder/pipeline.py",
       "builder/executor.py", "runtime/launcher.py", "pyproject.toml", "uv.lock",
       "tests/fixtures/"), INTEGRATION),

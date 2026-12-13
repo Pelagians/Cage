@@ -64,7 +64,7 @@ binutils, `patchelf`, and `mksquashfs` with zstd support. ARM also uses the exis
 or relabeling an x86 package as ARM is unsupported.
 
 ```sh
-python3 scripts/prepare-flatpak.py
+python3 -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
 python3 -m cage build recipes/notepadplusplus-portable-arm64.cage.yaml \
   --target appimage --flatpak-store .cage/flatpak-arm64 --output dist/appimage-bundles
 python3 -m cage export appimage \

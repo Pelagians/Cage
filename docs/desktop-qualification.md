@@ -24,17 +24,9 @@ there is no Harmony-specific loader path. A native ELF regression additionally
 checks a library canonicalizing its own path and re-executing a neighboring
 binary after package relocation, including paths with spaces and Unicode.
 
-[MyHarmony runtime proof 40162463198](https://github.com/Pelagians/Cage/actions/runs/40162463198)
-rebuilt MyHarmony 1.0.308 at revision `f5deedeeebfa37deb9f97f5cd80d5b84563f4a4f`
-using that same exporter. Native startup, private-libc process maps, relaunch,
-package relocation, and retained user-file/state identity passed on Ubuntu
-22.04/glibc 2.35 and Fedora 44. The rebuilt x86_64 package is **248,330,744 bytes**
-with SHA-256
-`1a240fd6525083c2aea6b734dd0af73d32106aaeda248302d4b9832c02267d97`. Logitech's discovery endpoint independently
-returned **HTTP 403** from CI. The test records `runtime-passed-service-blocked`
-and `onlineInterfaceRendered: false`; this is not an online login qualification.
-Without an independently supplied HTTP 403 probe, a service-error dialog still
-fails the test. Physical USB detection and synchronization remain unqualified.
+An [archived compatibility experiment](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/desktop-qualification.md#appimage-private-runtime-qualification--2026-10-24)
+separately identified an upstream service HTTP 403. Runtime startup and
+relocation did not establish login, USB, or synchronization compatibility.
 
 These are clean consumer **userland** tests using the runner's kernel and X11
 server, not booted Pop!_OS or physical-device qualification. Producer tools

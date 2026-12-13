@@ -16,7 +16,7 @@ CONSUMER = r'''
 from pathlib import Path
 import importlib.util, os, subprocess, sys
 sys.path.insert(0, str(Path(sys.argv[1])/'scripts'))
-spec=importlib.util.spec_from_file_location('proof',Path(sys.argv[1])/'scripts/test-onboarding.py')
+spec=importlib.util.spec_from_file_location('proof',Path(sys.argv[1])/'scripts/proof_diagnostics.py')
 proof=importlib.util.module_from_spec(spec);spec.loader.exec_module(proof)
 target=subprocess.Popen(['/usr/bin/sleep','300'])
 try:

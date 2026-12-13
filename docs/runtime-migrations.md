@@ -149,89 +149,22 @@ the trial. Explicit reuse of the exact retained repair release does not lower
 that mark or duplicate history. Failed trials require explicit recovery using
 the existing recovery command.
 
-`scripts/test-onboarding.py --rollback-repair` exercises repair of active
-original state, normal relaunch, a changed preference, restoration from the
-retained previous generation, current document carry-forward and another normal
-relaunch. Source prefix bytes and generations must remain unchanged/retained.
-An optional 25-session stress sequence stops at its first failure with the same
-120-second shutdown deadline. Repair evidence binds the source plan, actual
-runtime identities, committed audit, executable hashes and package/image bytes.
-It cannot sign the original or substitute for ordinary runtime-migration proof.
-
-Routine repair CI also passes `--repair-source-bundle` to initialize a declared
-private recovery fixture from the original producer's verified seed. The seed
-must match the original exported plan and package receipt; it is copied through
-the existing state manager before adding non-default test settings and a retained
-document. No original application session is run during this setup. All five GUI
-sessions then execute the guarded repair runtime. The fixture's original identity,
-seed digest and state inventory digest are recorded as `originalStateFixture`.
-This is recovery-test input, not successful qualification of the defective
-runtime. Release verification rejects fixture evidence for the original target,
-including attempts to remove its repair qualification label. It cannot replace
-independent original-package evidence for trusted repair deployment.
-
-Flatpak's package cache retains the export's OSTree commit alongside its bundle
-hash. Repeated repair or recovery verifies the retained bytes and reuses a
-deployment only when its installed commit matches that receipt. Reusing it does
-not skip a requested repair trial or its Wine shutdown and generation commit
-checks. Older receipts remain readable; Cage never infers an exact deployment
-match from a plan identity alone.
-
-Routine `runtime-migrations.yml` push/PR runs qualify explicit repaired rollback
-on ARM and retain exact runtime migration/rollback on x86_64. ARM repair uses the
-existing identified `cage1` runtime; it restores original settings and current
-documents into a fresh generation while retaining the original package and
-prefix unchanged. It does not execute the defective runtime after rollback or
-claim that the historical runtime now shuts down correctly.
-
-Manual dispatch defaults to `rollback_repair=true` for repaired rollback on both
-architectures. To diagnose the exact original runtime, explicitly dispatch with
-`rollback_repair=false`. That separately labelled diagnostic retains the original
-runtime, deadlines and failure gates; its failed trials remain failed.
-Repair mode signs and verifies
-fetch of the repaired target only; it cannot use that proof to sign an original
-baseline. End-to-end trusted repair GUI tests require independent matching
-original-package evidence via `--baseline-qualification`, alongside the repair's
-`--qualification`. Ledger/signature/recovery behavior is also covered by tests.
-
 ## Qualification
 
-`scripts/test-onboarding.py --runtime-migration` requires identical application
-executable hashes, different runtime identities and the actual committed
-migration record. Five GUI sessions cover baseline preference/save, migration,
-relaunch, rollback and relaunch. Saved files, latest prefix documents, preferences
-and retained generations are checked; desktop cases include menu launches.
-Trusted delivery repeats this with ephemeral keys outside uploaded/served trees.
+The current Wine migration job builds the same Windows probe with the current
+Cage revision on pinned Wine 10 and 11. It verifies the bundles, exports both
+OCI images, and checks exact directed admission, settings and document
+carry-forward, relaunch, Wine shutdown, and exact rollback through both the
+bundle and installed-image adapters. ARM64EC native Wayland runs its own
+exact Flatpak/AppImage transition proof. State, repair, and failure-injection
+regressions use synthetic data in `tests/test_safe_updates.py`,
+`tests/test_runtime_migration.py`, and `tests/test_repair_source_fixture.py`.
 
-Release creation and fetch require matching runtime-migration evidence for every
-rule targeting that release's runtime: both full identities, at least two
-sessions per identity, identical pinned executable hashes, preserved settings,
-documents and rollback, plus existing package/image bindings. An allowlist or an
-ordinary application-update proof alone cannot authorize a trusted runtime change.
-
-The dedicated `Runtime migration and rollback proof` workflow covers:
-
-| Adapter | x86_64 | ARM64 |
-| --- | --- | --- |
-| Flatpak / AppImage | Wine 11.0 packaging before/after its pinned 7-Zip dependency update | Original to repaired Wine 11.20/FEX payload |
-| Direct container / OCI | WineHQ 10.0 to 11.0 images | Original to repaired Wine 11.20/FEX images |
-
-The desktop x86_64 case qualifies a packaged dependency update, not a Wine major
-version change. Actual old/new `7zz` hashes must differ; ARM desktop similarly
-requires different translator DLL hashes. Historical producers use source
-`dd9646ab9468008e775b66a196ac91fbe023345c`, with the checked-in historical x86
-Flatpak lock. x86 baseline OCI export uses the current injected manager with its
-old Wine image, matching direct execution; ARM retains its sealed old helper.
-CI uses private profiles/stores and uploads only records without following Wine
-links, application state, documents or private signing material.
-
-Transitions remain unqualified until their exact workflow succeeds. Existing
-installed Asahi and onboarding evidence does not qualify these new transitions.
-CI uses 4 KiB pages; Asahi 16 KiB acceptance must be recorded separately before
-claiming a transition on the user's installation.
-
-The [qualification report](runtime-migration-qualification.md) records completed
-transitions, preservation checks and remaining hardware/regression boundaries.
+The [historical migration report](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/runtime-migration-qualification.md)
+records older application, desktop, and ARM repair evidence at its original
+revisions. The [shutdown investigation](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/shutdown-investigation.md)
+records how ownership and shutdown were observed and why the old native guard
+cannot be relabelled as a passing original runtime.
 
 ## Graphics direction
 

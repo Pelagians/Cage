@@ -11,12 +11,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def recipe():
-    return load_manifest(ROOT / 'docs/capabilities/examples/myharmony-compat.cage.yaml').to_dict()
+    return load_manifest(ROOT / 'docs/capabilities/examples/probe-devices.cage.yaml').to_dict()
 
 
 class CapabilityContractTests(unittest.TestCase):
     def test_v0_roundtrip_and_v1_canonical_identity(self):
-        old = load_manifest(ROOT / 'recipes/myharmony.cage.yaml')
+        old = load_manifest(ROOT / 'recipes/notepadplusplus-portable.cage.yaml')
         self.assertEqual(Manifest.from_dict(old.to_dict()).to_dict(), old.to_dict())
         raw = recipe()
         parsed = Manifest.from_dict(raw)
@@ -37,24 +37,24 @@ class CapabilityContractTests(unittest.TestCase):
         self.assertIn('--share=network', flags)
         self.assertIn('--unshare=ipc', flags)
         self.assertNotIn('--share=ipc', flags)
-        self.assertIn('--filesystem=xdg-documents/Harmony:create', flags)
+        self.assertIn('--filesystem=xdg-documents/CageProbe:create', flags)
 
-    def test_strict_harmony_is_required_unsupported(self):
-        raw = load_manifest(ROOT / 'docs/capabilities/examples/myharmony.cage.yaml')
+    def test_strict_selected_usb_is_required_unsupported(self):
+        raw = load_manifest(ROOT / 'docs/capabilities/examples/probe-usb.cage.yaml')
         p = compile_capabilities(raw, 'flatpak')
         self.assertFalse(p['launchAllowed'])
         with self.assertRaises(CapabilityError): flatpak_permissions(p)
 
     def test_denials_do_not_trigger_broad_fallback(self):
-        r = load_manifest(ROOT / 'docs/capabilities/examples/myharmony.cage.yaml').to_dict()
-        r['execution']['fallbacks'] = [{'target':'flatpak','request':'harmony-usb','grant':{'kind':'device-class','class':'all'}}]
+        r = load_manifest(ROOT / 'docs/capabilities/examples/probe-usb.cage.yaml').to_dict()
+        r['execution']['fallbacks'] = [{'target':'flatpak','request':'probe-usb','grant':{'kind':'device-class','class':'all'}}]
         p = compile_capabilities(r, 'flatpak')
-        usb = next(x for x in p['requests'] if x['id'] == 'harmony-usb')
+        usb = next(x for x in p['requests'] if x['id'] == 'probe-usb')
         self.assertEqual(usb['enforcement'], 'broader-accepted')
         self.assertEqual(usb['resolved']['interfaces'], ['hidraw','usb'])
         self.assertEqual(usb['resolved']['hotplug'], 'required')
-        denied = compile_capabilities(r, 'flatpak', decisions={'harmony-usb':'deny'})
-        item = next(x for x in denied['requests'] if x['id'] == 'harmony-usb')
+        denied = compile_capabilities(r, 'flatpak', decisions={'probe-usb':'deny'})
+        item = next(x for x in denied['requests'] if x['id'] == 'probe-usb')
         self.assertIsNone(item['fallback'])
         self.assertIsNone(item['grant'])
         self.assertFalse(denied['launchAllowed'])
@@ -74,9 +74,9 @@ class CapabilityContractTests(unittest.TestCase):
         self.assertFalse(compile_capabilities(r,'oci')['launchAllowed'])
 
     def test_rebinding_replaces_path_and_preserves_request(self):
-        p = compile_capabilities(recipe(),'flatpak', bindings={'harmony-files':{'base':'xdg-documents','path':'Remote Backups'}})
+        p = compile_capabilities(recipe(),'flatpak', bindings={'probe-files':{'base':'xdg-documents','path':'Remote Backups'}})
         flags = flatpak_permissions(p)
-        self.assertNotIn('--filesystem=xdg-documents/Harmony:create', flags)
+        self.assertNotIn('--filesystem=xdg-documents/CageProbe:create', flags)
         self.assertIn('--filesystem=xdg-documents/Remote Backups:create', flags)
 
     def test_protected_scope_and_overlap_refuse(self):

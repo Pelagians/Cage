@@ -27,7 +27,7 @@ class CapabilityExportTests(unittest.TestCase):
     def test_v1_oci_verification_uses_network_request_and_keeps_mismatch_rejection(self):
         for network in (True,False):
             with self.subTest(network=network), tempfile.TemporaryDirectory() as temp:
-                raw=recipe();raw.pop('sources');raw.pop('modules')
+                raw=recipe()
                 if not network:
                     raw['permissions']['requests']=[r for r in raw['permissions']['requests'] if r['kind'] not in ('network','device-class')]
                 manifest=Manifest.from_dict(raw);bundle=create_bundle(manifest,Path(temp),dry_run=True)
@@ -39,11 +39,11 @@ class CapabilityExportTests(unittest.TestCase):
 
     def test_v1_desktop_export_native_metadata_and_host_appimage_path(self):
         with tempfile.TemporaryDirectory() as temp:
-            raw=recipe();raw.pop('sources');raw.pop('modules')
+            raw=recipe()
             manifest=Manifest.from_dict(raw)
             bundle=create_bundle(manifest,Path(temp),dry_run=True)
             materialize_runnable_prefix(bundle,entrypoint=manifest.launch.entrypoint)
-            exe=bundle/'prefix/drive_c/MyHarmony/MyHarmony.exe'
+            exe=bundle/'prefix/drive_c/CageProbe/probe.exe'
             binary=bytearray(128);binary[:2]=b'MZ';binary[60:64]=(64).to_bytes(4,'little');binary[64:70]=b'PE\0\0\x4c\x01';exe.write_bytes(binary)
             (bundle/'prefix/dosdevices').mkdir()
             seal_desktop_bundle(bundle,desktop_target(),{'wineVersion':'wine-11.0'})
@@ -57,7 +57,7 @@ class CapabilityExportTests(unittest.TestCase):
 
     def test_v1_container_plan_reuses_managed_lifecycle_and_requires_pinned_image(self):
         with tempfile.TemporaryDirectory() as temp:
-            raw=recipe();raw.pop('sources');raw.pop('modules')
+            raw=recipe()
             manifest=Manifest.from_dict(raw);bundle=create_bundle(manifest,Path(temp),dry_run=True)
             materialize_runnable_prefix(bundle,entrypoint=manifest.launch.entrypoint)
             graph_path=bundle/'metadata/graph.json';graph=json.loads(graph_path.read_text())

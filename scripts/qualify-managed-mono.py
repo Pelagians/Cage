@@ -75,7 +75,7 @@ def verified_inputs(args):
             plan["foundation"]["construction"]["schemaVersion"] == "cage.desktop-mono-construction/v2",
             "requires a native Mono V2 archive")
     require(plan["launch"]["args"] == ["/d", "/c", r"C:\CageWorkloads\run.cmd"],
-            "archive must contain the reviewed four-workload launcher")
+            "archive must contain the reviewed workload launcher")
     entry = {"format": kind, "architecture": "x86_64", "plan": plan,
              "package": {"name": args.package.name, "sha256": args.sha256},
              "recipeDigest": plan["sourceManifestDigest"]}
@@ -105,7 +105,6 @@ def workload_receipts(prefix):
     paths = [archive]
     for name, content in (
         ("CageJqReceipts/jq.json", b'{"words":"Mono Chocolatey","sum":13}\n'),
-        ("CageCmakeReceipts/proof.txt", b"CMake 4.2.0 configured and built\n"),
         ("CageEditorReceipts/proof.txt", b"Cage Notepad++ 8.8.7 document\r\n"),
     ):
         path = drive / name

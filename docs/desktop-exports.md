@@ -23,7 +23,7 @@ handlers, file forwarding and display scaling are covered by the
 Use an x86_64 Linux machine with Flatpak, Python 3.11 or later, PyYAML, and an X11 desktop or XWayland session. No host Wine, container engine or flatpak-builder installation is required for this target. On a test server, run the commands inside `dbus-run-session` and `xvfb-run` with a window manager.
 
 ```bash
-python3 scripts/prepare-flatpak.py
+python3 -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
 python3 -m cage build recipes/notepadplusplus-portable.cage.yaml \
   --target flatpak --output dist/desktop
 python3 -m cage export flatpak dist/desktop/notepadplusplus-portable-8.8.8 \

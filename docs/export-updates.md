@@ -222,19 +222,12 @@ concurrent launch, a killed launcher with a surviving child, contract-only
 updates and legacy-state adoption. Flatpak deployment recovery and legacy
 container wrappers have separate contract tests.
 
-`scripts/prepare-update.py` derives the new recipe from the existing shared
-recipe and verifies Notepad++ 8.8.9 against the application's
-[published release checksum](https://github.com/notepad-plus-plus/notepad-plus-plus/releases/tag/v8.8.9).
-The GUI proof compares active executables with both pinned source archives,
-changes a real preference, saves an external Unicode-named document, updates,
-saves/relaunches, rolls back, saves/relaunches again, and verifies that a newer
-prefix document survived rollback. Screenshots, logs and generation records are
-retained. No normal user application state is used.
-
-`.github/workflows/export-updates.yml` provides native x86_64/aarch64 desktop
-proofs and ARM proofs for both `cage run` bundles and standalone exported OCI
-images. The OCI proof runs exact local image IDs against a fresh persistent
-volume, with no source bundle mount. AppImages run in a contemporary Fedora
-consumer with packaged Wine, using the extraction fallback on CI. Source tests,
-built artifact tests and actual Asahi 16 KB runtime tests are separate evidence;
-consult `export-update-qualification.md` for completed runs and limitations.
+The hosted desktop update job prepares two [pinned recipes](../tests/fixtures/notepadplusplus-update.cage.yaml),
+verifies each native bundle, and exports both Flatpak and AppImage. The
+Notepad++ GUI test compares the active executable to the pinned archives,
+changes a preference, saves and reopens a Unicode-named document, and checks
+that rollback restores settings while preserving the newest document. A
+separate synthetic job exercises OCI and bundle runtime migration. Managed
+signed delivery, FUSE, and the ARM64EC X11-to-Wayland transition have independent
+proofs. See the [archived export results](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/export-update-qualification.md)
+for earlier exact packages and workloads.

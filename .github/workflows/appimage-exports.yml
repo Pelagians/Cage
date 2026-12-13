@@ -51,7 +51,7 @@ jobs:
           podman pull registry.fedoraproject.org/fedora:44
       - name: Build shared recipe, export and exercise clean consumers
         run: |
-          python scripts/prepare-flatpak.py
+          python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
           mkdir -p dist/appimage-evidence
           dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' bash -eu -o pipefail <<'SH'
           openbox >dist/appimage-evidence/window-manager.log 2>&1 &

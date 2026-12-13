@@ -40,7 +40,7 @@ jobs:
         run: python scripts/rebuild-fex-shutdown.py --work "$RUNNER_TEMP/cage-fex-rebuild" --jobs 2
       - name: Prepare pinned Windows application and ARM runtime
         run: |
-          python scripts/prepare-flatpak.py
+          python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
           python - <<'PY'
           from container.manager import build_container
           result = build_container('wine-arm64ec', '11.20', build_cmd='podman')

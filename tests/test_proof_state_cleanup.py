@@ -1,7 +1,7 @@
 """CI cleanup must never retire state without a matching successful proof."""
 import json
 
-from scripts.application_workflows import claim_proof_state, retire_proof_windows
+from scripts.proof_state import claim_proof_state, retire_proof_windows
 
 
 def test_proof_cleanup_requires_passing_saved_state_and_keeps_documents(tmp_path, monkeypatch):

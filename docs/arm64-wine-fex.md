@@ -47,7 +47,7 @@ Build on Linux ARM64 with Flatpak, Python/PyYAML and `rpm2cpio`. On Fedora,
 These are producer dependencies, not installed-application requirements.
 
 ```bash
-python3 scripts/prepare-flatpak.py
+python3 -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
 python3 -m cage build recipes/notepadplusplus-portable-arm64.cage.yaml \
   --target flatpak --flatpak-store .cage/flatpak-arm64 --output dist/arm-desktop
 python3 -m cage export flatpak dist/arm-desktop/notepadplusplus-portable-arm64-8.8.8 \

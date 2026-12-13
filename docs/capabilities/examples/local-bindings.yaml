@@ -3,9 +3,9 @@
 # canonical authority and signed release ledger. Native grants remain native.
 # Cage's full JSON receipt also records verified release/native snapshot digests.
 schemaVersion: cage.local-capability-bindings/v1
-applicationId: io.github.Pelagians.Cage.MyHarmony
+applicationId: io.github.Pelagians.Cage.CapabilityProbe
 bindings:
-  harmony-files:
+  probe-files:
     base: xdg-documents
     path: Remote Backups
 decisions: {}

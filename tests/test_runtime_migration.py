@@ -39,7 +39,7 @@ class RuntimeRecipeTests(unittest.TestCase):
         with self.assertRaises(DesktopError):runtime_migration_rule(previous,unchanged,display_backend='wayland')
 
     def test_one_recipe_binds_multiple_adapters_without_claiming_qualification(self):
-        recipe = ROOT / 'recipes/sumatrapdf-portable.cage.yaml'
+        recipe = ROOT / 'tests/fixtures/runtime-migration/probe.cage.yaml'
         manifest = load_manifest(recipe)
         with tempfile.TemporaryDirectory() as td:
             root = Path(td); pairs = []

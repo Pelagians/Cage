@@ -29,33 +29,33 @@ def test_host_resolution_requires_exact_container_and_process_identity(tmp_path,
         return 'HPID PID\n123 17\n' if mismatch != 'pid' else 'HPID PID\n123 18\n'
     read = Path.read_text; stat = Path.stat
     def read_proc(path, *args, **kwargs):
-        if path == Path('/proc/123/comm'):return 'other' if mismatch == 'name' else 'SumatraPDF.exe\n'
-        if path == Path('/proc/123/stat'):return '123 (SumatraPDF.exe) ' + ' '.join(['0'] * 19 + ['999' if mismatch == 'start' else '42'])
+        if path == Path('/proc/123/comm'):return 'other' if mismatch == 'name' else 'Probe.exe\n'
+        if path == Path('/proc/123/stat'):return '123 (Probe.exe) ' + ' '.join(['0'] * 19 + ['999' if mismatch == 'start' else '42'])
         return read(path, *args, **kwargs)
     def stat_proc(path, *args, **kwargs):
         if path == Path('/proc/123'):return SimpleNamespace(st_uid=observer.os.getuid() + (mismatch == 'owner'))
         return stat(path, *args, **kwargs)
     with patch.object(observer.subprocess, 'check_output', side_effect=output), \
          patch.object(Path, 'read_text', read_proc), patch.object(Path, 'stat', stat_proc):
-        request = {'executable': 'drive_c/SumatraPDF.exe', 'targets': [{'pid': 17, 'startTime': '42'}]}
+        request = {'executable': 'drive_c/Probe.exe', 'targets': [{'pid': 17, 'startTime': '42'}]}
         if mismatch:
             with pytest.raises(RuntimeError):observer.host_targets(container, request)
         else:assert observer.host_targets(container, request) == [123]
 
 
 def test_failure_request_contains_only_application_identity_and_times_out_boundedly(tmp_path, monkeypatch):
-    proof = load('proof_failure', 'test-onboarding.py', monkeypatch)
+    proof = load('proof_failure', 'proof_diagnostics.py', monkeypatch)
     monkeypatch.setenv('CAGE_TEST_HOST_DIAGNOSTICS', '1')
     monkeypatch.setenv('GITHUB_ACTIONS', 'false')
     read = Path.read_text
     def read_proc(path, *args, **kwargs):
-        if path == Path('/proc/999999/comm'):return 'SumatraPDF.exe\n'
-        if path == Path('/proc/999999/stat'):return '999999 (SumatraPDF.exe) ' + ' '.join(['0'] * 19 + ['42'])
+        if path == Path('/proc/999999/comm'):return 'Probe.exe\n'
+        if path == Path('/proc/999999/stat'):return '999999 (Probe.exe) ' + ' '.join(['0'] * 19 + ['42'])
         return read(path, *args, **kwargs)
     with patch.object(Path, 'read_text', read_proc), patch.object(proof.time, 'monotonic', side_effect=[0, 61]):
-        proof.shutdown_diagnostics(SimpleNamespace(pid=999999), tmp_path / 'failed', 'drive_c/SumatraPDF.exe')
+        proof.shutdown_diagnostics(SimpleNamespace(pid=999999), tmp_path / 'failed', 'drive_c/Probe.exe')
     request = tmp_path / 'failed-host-request.json'
-    assert json.loads(request.read_text()) == {'executable': 'drive_c/SumatraPDF.exe', 'targets': [{'pid': 999999, 'startTime': '42'}]}
+    assert json.loads(request.read_text()) == {'executable': 'drive_c/Probe.exe', 'targets': [{'pid': 999999, 'startTime': '42'}]}
     assert not request.with_suffix('.tmp').exists()
     assert not (tmp_path / 'result.json').exists()
 

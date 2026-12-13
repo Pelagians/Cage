@@ -4,7 +4,7 @@
 Only local producer candidates are used: this bootstraps runtime evidence without
 inventing a prequalified signed release. Production import, preflight, namespace,
 native policy guard and prefix lifecycle code are exercised unchanged.
-Physical USB protocols, Harmony services and synchronization are not qualified.
+Physical USB protocols, vendor services and synchronization are not qualified.
 """
 from __future__ import annotations
 
@@ -375,7 +375,7 @@ def main():
     result={'schemaVersion':'cage.runtime-parity-suite/v1','status':'running','applicationId':app,'sourceArchiveSha256':source_sha,
             'displayBackend':args.display,
             'testedCommit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
-            'formats':{},'physicalUsbSynchronization':'unqualified','myHarmonyWorkflow':'not-qualified-by-probe-suite'}
+            'formats':{},'physicalUsbSynchronization':'unqualified','applicationWorkflow':'not-qualified-by-probe-suite'}
     weston=None
     compositor_log=None
     try:

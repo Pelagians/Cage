@@ -9,7 +9,7 @@ the runtime-maintenance workflows have their own lifecycle.
 | Tier | Entry point | Coverage |
 | --- | --- | --- |
 | Source verification | Relevant PR or push to `main`; `Tests` dispatch | Python 3.11–3.13 complete regression, installed-wheel smoke and package data, workflow and shell syntax. The native component job checks the actual namespace boundary on Ubuntu 24.04. |
-| Change-driven integration | `Cage verification` on PRs; individual dispatches | Local OCI carriers, Flatpak, AppImage, ARM Wine/FEX, capability and compositor probes, onboarding, update, signed installed lifecycle and migration/rollback. |
+| Change-driven integration | `Cage verification` on PRs; individual dispatches | Local OCI carriers, Flatpak, AppImage, ARM Wine/FEX, capability and compositor probes, Notepad++ application updates, signed installed lifecycle and synthetic runtime migration/rollback. |
 | Comprehensive public qualification | `Cage verification` with `full: true` (the default), or its weekly schedule | Every public lane, the full six-row universal Wine catalog, separate architecture lanes and the FEX source reproduction. |
 | Runtime maintenance | `containers.yml`, `framework-qualification.yml`, `mono-foundations.yml` | Exact upstream discovery, plain candidate proofs and eligible publication; independent gated Framework and Mono workers, receipt verification, recovery and unchanged-input handling. |
 
@@ -31,6 +31,20 @@ qualification against its exact branch and check that the run's `headSha`
 is the candidate SHA. PR checks are a separate integration result. Evaluate
 the existing evidence contracts for each selected lane.
 
+## Application and infrastructure fixtures
+
+- Notepad++ exercises real X11/Wayland desktop behavior, documents, settings,
+  menu/file handling, and versioned Flatpak and AppImage update/rollback.
+- 7-Zip checks real Chocolatey installation, registry/version evidence and
+  independently extracted archive contents. jq checks generated shims and
+  exact headless output. The Mono producer also upgrades a synthetic package
+  to check shim replacement without requiring two external package releases.
+- Small Windows probes exercise Wine 10 → 11 migration and rollback, managed
+  state, capability enforcement, MSI/restart, COM, DLLs, and PE32/AMD64.
+  ARM64EC, FEX, signed delivery, and protected foundations retain independent
+  admission and proof requirements. Tests use the normal CLI and job-local
+  artifacts; a recipe and expected output are the usual extension points.
+
 ## Dependency map
 
 The authoritative map is [`.github/ci/impact.py`](../.github/ci/impact.py).
@@ -47,9 +61,9 @@ revisions. If the planner itself crashes, its workflow fails.
 | Documentation | Planner only |
 | Chocolatey shim, verified package acquisition or foundation input | Source/native components and relevant OCI and desktop lanes; protected `mono-foundations.yml` exercises the live source-XDT lifecycle |
 | Mono producer | Source/native components and affected OCI and desktop lanes; protected source-XDT proof is separate |
-| AppImage adapter | Source, AppImage, capabilities, onboarding, updates, migration and installed lifecycle |
+| AppImage adapter | Source, AppImage, capabilities, updates, migration and installed lifecycle |
 | Flatpak producer | Source, Flatpak and downstream AppImage/ARM, capability, state and installed lanes |
-| ARM runtime adapter | Source, ARM, AppImage, onboarding, updates and migration; pinned FEX source inputs also rebuild the guard |
+| ARM runtime adapter | Source, ARM, AppImage, updates, migration and native Wayland; pinned FEX source inputs also rebuild the guard |
 | Native compositor, permission policy or application storage | Source, affected native/container/desktop adapters and installed/state proofs |
 | Shared manifest, recipe/build contract or catalog | All functional lanes; exact Dockerfile changes can narrow carrier rows |
 | Planner, unknown inputs or incomplete diff | Comprehensive coverage |

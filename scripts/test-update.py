@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Real GUI update/rollback proof for Flatpak, AppImage, bundles and OCI images.
+"""Real Notepad++ GUI update and rollback for Flatpak and AppImage.
 
 Requires generation-aware baseline/candidate exports of pinned 8.8.8/8.8.9.
 Runs in a private X11 desktop. Never uses the user's normal application state.
 """
 from pathlib import Path
+import argparse
 import hashlib
 import configparser
 import importlib.util
@@ -22,7 +23,8 @@ sys.path.insert(0, str(ROOT))
 spec = importlib.util.spec_from_file_location('gui', ROOT / 'scripts/test-flatpak.py')
 gui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gui)
-from application_workflows import claim_proof_state, retire_proof_windows, share_test_windows
+from proof_diagnostics import shutdown_diagnostics, wait_for_idle
+from proof_state import claim_proof_state, retire_proof_windows
 
 
 def sha(path):
@@ -31,16 +33,17 @@ def sha(path):
 
 
 def main():
-    kind, baseline, candidate = sys.argv[1:4]
-    image_ids = None
-    if kind == 'oci':
-        image_ids = {name: subprocess.check_output(
-            ['podman', 'image', 'inspect', '--format', '{{.Id}}', image], text=True).strip()
-            for name, image in (('baseline', baseline), ('candidate', candidate))}
-        baseline, candidate = image_ids['baseline'], image_ids['candidate']
-    else:
-        baseline, candidate = Path(baseline).resolve(), Path(candidate).resolve()
-    source_packages={name:sha(value) for name,value in (('baseline',baseline),('candidate',candidate))} if kind in ('flatpak','appimage') else None
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('format', choices=('flatpak', 'appimage'))
+    parser.add_argument('baseline', type=Path)
+    parser.add_argument('candidate', type=Path)
+    parser.add_argument('archives', type=Path, nargs=2, help='Input archives in baseline/candidate order')
+    args = parser.parse_args()
+    kind = args.format
+    baseline, candidate = args.baseline.resolve(), args.candidate.resolve()
+    source_packages = {name: sha(package) for name, package in (('baseline', baseline), ('candidate', candidate))}
+    versions = [json.loads(Path(str(package) + '.json').read_text())['plan']['application']['version']
+                for package in (baseline, candidate)]
     evidence = Path(os.environ['CAGE_TEST_EVIDENCE']).resolve()
     evidence.mkdir(parents=True, exist_ok=False)
     env = dict(os.environ)
@@ -110,11 +113,6 @@ def main():
                             'from pathlib import Path; import sys; assert not Path(sys.argv[1]).exists()',
                             str(readonly.parent / 'unselected.txt')], env=env, check=True)
 
-    elif kind in ('container', 'oci'):
-        state = evidence / 'state' / gui.APP
-        state.parent.mkdir()
-    else:
-        raise ValueError('unknown adapter')
     state_claim = claim_proof_state(state)
     if kind == 'appimage':
         installed = json.loads(subprocess.check_output([str(baseline), '--cage-install'], env=env, text=True))
@@ -141,20 +139,6 @@ def main():
             if flatpak_desktop:
                 return ['gio', 'launch', str(flatpak_desktop), str(document)]
             return ['flatpak', 'run', '--user', gui.APP, str(document)]
-        if kind == 'oci':
-            return ['podman', 'run', '--rm', '--pull=never', '--name', token,
-                    '--userns=keep-id', '--user', '0:0', '--net=none',
-                    '--hostname', os.uname().nodename, '--security-opt', 'label=disable',
-                    '-e', 'PUID=' + str(os.getuid()), '-e', 'PGID=' + str(os.getgid()),
-                    '-e', 'DISPLAY', '-e', 'XAUTHORITY=/tmp/cage-xauthority',
-                    '-v', env['XAUTHORITY'] + ':/tmp/cage-xauthority:ro',
-                    '-v', '/tmp/.X11-unix:/tmp/.X11-unix:ro',
-                    '-v', str(state.parent) + ':/var/lib/cage/state',
-                    '-v', str(documents) + ':/exports', str(package),
-                    *(['--cage-' + action] if action else []), '--', '/exports/' + document.name]
-        return [sys.executable, '-m', 'cage', 'run', str(package), str(document), '--engine', 'podman',
-                '--graphics', 'desktop', '--state-dir', str(state.parent), '--writable-files',
-                '--name', token, *(['--state-action', action] if action else [])]
     processes, handles = [], []
     def start(package, action=None):
         creating = desktop_proof and not document.exists()
@@ -185,30 +169,33 @@ def main():
         gui.command('xdotool', 'type', '--clearmodifiers', '--delay', '10', text)
         gui.command('xdotool', 'key', '--clearmodifiers', 'Return', 'ctrl+s')
         gui.wait_for(lambda: document.read_text() == text + '\n', 'exact saved document')
-    shared_windows = set()
+    executable = 'drive_c/Program Files/Notepad++/notepad++.exe'
+
     def close(process):
         gui.command('xdotool', 'key', '--clearmodifiers', 'alt+F4')
-        assert process.wait(timeout=90) == 0, 'launcher failed; see retained log'
-        assert (state / 'state.json').is_file(), 'expected persistent app state is missing; check the sandbox XDG path'
-        import fcntl
-        def stopped():
-            with (state / 'launch.lock').open() as lock:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    return True
-                except BlockingIOError:
-                    return False
-        gui.wait_for(stopped, 'Wine cleanup', seconds=60)
+        details = evidence / f'shutdown-{len(processes)}'
+        try:
+            assert process.wait(timeout=90) == 0, 'launcher failed; see retained log'
+        except (AssertionError, subprocess.TimeoutExpired):
+            shutdown_diagnostics(process, details, executable, kernel=True)
+            raise
+        wait_for_idle(process, state, details, executable)
+        assert (state / 'state.json').is_file(), 'application state is missing'
         gui.wait_for(lambda: not subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', 'Notepad\\+\\+'],
                     capture_output=True).stdout, 'GUI shutdown')
-        share_test_windows(state, shared_windows)
+        if kind == 'flatpak':
+            gui.wait_for(lambda: gui.APP not in subprocess.check_output(['flatpak', 'ps', '--columns=application'],
+                         env=env, text=True).splitlines(), 'Flatpak sandbox stopped', seconds=45)
+
     def executable_hash():
-        assert not (prefix() / "drive_c/Program Files/Notepad++/updater").exists(), "bundled self-updater must be excluded"
-        return sha(prefix() / 'drive_c/Program Files/Notepad++/notepad++.exe')
+        assert not (prefix() / 'drive_c/Program Files/Notepad++/updater').exists()
+        return sha(prefix() / executable)
+
     source_hashes = {}
-    for version in ('8.8.8', '8.8.9'):
-        with zipfile.ZipFile(ROOT / ('sources/npp.' + version + '.portable.x64.zip')) as archive:
+    for version, source in zip(versions, args.archives):
+        with zipfile.ZipFile(source) as archive:
             source_hashes[version] = hashlib.sha256(archive.read('notepad++.exe')).hexdigest()
+
     def dpi_check():
         if desktop_proof:
             sys.path.insert(0, str(ROOT))
@@ -243,13 +230,16 @@ def main():
             gui.focus_editor(gui.window())
             assert readonly.read_text() == 'original read-only document\n'
         save('saved before update')
-        from application_workflows import NotepadPlusPlus
-        NotepadPlusPlus().change_preference(gui)
+        gui.command('xdotool', 'keydown', '--clearmodifiers', 'ctrl')
+        try:
+            gui.command('xdotool', 'click', '4')
+        finally:
+            gui.command('xdotool', 'keyup', 'ctrl')
         subprocess.run(['scrot', str(evidence / 'baseline.png')], check=True)
         close(process)
         first = prefix()
         dpi_check()
-        assert executable_hash() == source_hashes['8.8.8']
+        assert executable_hash() == source_hashes[versions[0]]
         original_zoom = zoom()
         assert original_zoom != '0'
         # Cross-host Wine seeds may map the current login's Documents to the
@@ -268,7 +258,7 @@ def main():
         updated = prefix()
         dpi_check()
         assert updated != first
-        assert executable_hash() == source_hashes['8.8.9'], 'old program survived update'
+        assert executable_hash() == source_hashes[versions[1]], 'old program survived update'
         assert zoom() == original_zoom, 'settings were not migrated'
         assert (updated / relative).read_text() == 'prefix document before update'
         (updated / relative).write_text('latest prefix document after update')
@@ -283,7 +273,7 @@ def main():
         restored = prefix()
         dpi_check()
         assert restored not in (first, updated)
-        assert executable_hash() == source_hashes['8.8.8']
+        assert executable_hash() == source_hashes[versions[0]]
         assert zoom() == original_zoom
         assert (restored / relative).read_text() == 'latest prefix document after update'
         assert (first / relative).read_text() == 'prefix document before update'
@@ -322,21 +312,18 @@ def main():
             subprocess.run([installed['installed'], '--cage-uninstall'], env=env, check=True)
             assert (state / 'state.json').is_file()
         result = {'status': 'passed', 'format': kind, 'architecture': os.uname().machine,
-                  'pageSize': os.sysconf('SC_PAGE_SIZE'), 'versions': ['8.8.8', '8.8.9', '8.8.8'],
+                  'sourceRevision': os.environ.get('CAGE_TEST_SOURCE_REVISION'),
+                  'pageSize': os.sysconf('SC_PAGE_SIZE'), 'versions': [*versions, versions[0]],
                   'sourceExecutableHashes': source_hashes, 'settingsZoom': original_zoom,
                   'generations': json.loads((state / 'state.json').read_text()),
                   'externalDocument': str(document), 'externalDocumentContents': document.read_text(),
                   'prefixDocumentsCarriedForward': True, 'originalGenerationsRetained': True,
                   'saveAndRelaunchAfterUpdateAndRollback': True}
         result.update(settingsPreserved=True,documentsPreserved=True,rollback=True)
-        if source_packages:
-            assert source_packages=={name:sha(value) for name,value in (('baseline',baseline),('candidate',candidate))}
-            result['sourceArtifactHashes']=source_packages
+        assert source_packages == {'baseline': sha(baseline), 'candidate': sha(candidate)}
+        result['sourceArtifactHashes'] = source_packages
         if desktop_proof:
             result['desktopIntegration'] = {'mimeHandler': True, 'desktopFileForwarding': kind == 'flatpak', 'readOnlyOriginalPreserved': True, 'saveAs': True, 'newFileFromLauncher': True, 'selectedWritableSaveAndRelaunch': True, 'logicalDpi': 192, 'dpiPreservedAcrossUpdateAndRollback': True}
-        if image_ids:
-            result['ociImageIds'] = image_ids
-            result['sourceImageIds'] = image_ids
         (evidence / 'result.json').write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
         print(json.dumps(result, indent=2))
         retire_proof_windows(state, state_claim, evidence)
@@ -357,8 +344,6 @@ def main():
                     process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     process.kill()
-        if kind in ('container', 'oci'):
-            subprocess.run(['podman', 'rm', '-f', token], capture_output=True)
         for handle in handles:
             handle.close()
 

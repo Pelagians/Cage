@@ -31,7 +31,6 @@ jobs:
       appimage: ${{ steps.plan.outputs.appimage }}
       arm: ${{ steps.plan.outputs.arm }}
       capability: ${{ steps.plan.outputs.capability }}
-      onboarding: ${{ steps.plan.outputs.onboarding }}
       updates: ${{ steps.plan.outputs.updates }}
       migration: ${{ steps.plan.outputs.migration }}
       installed: ${{ steps.plan.outputs.installed }}
@@ -95,11 +94,6 @@ jobs:
     needs: plan
     if: needs.plan.outputs.arm-wayland == 'true'
     uses: ./.github/workflows/arm-wayland-desktop.yml
-
-  onboarding:
-    needs: plan
-    if: needs.plan.outputs.onboarding == 'true'
-    uses: ./.github/workflows/application-onboarding.yml
 
   updates:
     needs: plan

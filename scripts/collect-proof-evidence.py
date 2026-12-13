@@ -36,8 +36,8 @@ def collect(source, destination):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source', type=Path, default=Path('dist/onboarding-evidence'))
-    parser.add_argument('--destination', type=Path, default=Path('dist/onboarding-ci-evidence'))
+    parser.add_argument('--source', type=Path, required=True)
+    parser.add_argument('--destination', type=Path, required=True)
     args = parser.parse_args()
     collect(args.source, args.destination)
 
