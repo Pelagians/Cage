@@ -74,7 +74,7 @@ def main(work):
     baseline = work / 'baseline.json'
     baseline.write_text(json.dumps(preferred))
     previous = build('previous', baseline)
-    previous_tag, previous_plan = export('previous', previous)
+    previous_plan = export('previous-plan', previous, dry=True)
     preferred['runtime'].update(version='11.0', image=STABLE)
     unbound = work / 'unbound.json'
     unbound.write_text(json.dumps(preferred))
@@ -85,15 +85,14 @@ def main(work):
     recipe = work / 'candidate.json'
     recipe.write_text(json.dumps(preferred))
     candidate = build('candidate', recipe)
-    candidate_tag, candidate_plan = export('candidate', candidate)
+    candidate_plan = export('candidate-plan', candidate, dry=True)
     assert plan_identity(candidate_plan)['runtimeDigest'] == rule['toRuntimeDigest']
     assert all((bundle / 'prefix' / PROBE).read_bytes() == expected_probe for bundle in (previous, candidate))
 
-    def exercise(adapter):
+    def exercise(adapter, packages):
         state = work / f'{adapter}-state'
         state.mkdir()
         root = state / preferred['desktop']['id']
-        packages = (previous, candidate) if adapter == 'bundle' else (previous_tag, candidate_tag)
         ids = None
         if adapter == 'oci':
             ids = [run(f'package-{index}', ['podman', 'image', 'inspect', '--format', '{{.Id}}', tag]).strip()
@@ -141,8 +140,11 @@ def main(work):
         if adapter == 'bundle':
             state_before = (root / 'state.json').read_bytes()
             refusal = json.loads(run('unbound-refused', bundle_command(unbound_bundle, 'update'), rejected=True))
-            assert 'qualified' in refusal['stderr'] or 'qualified' in refusal['stdout']
+            # The hosted Wine session separates the bounded task status from
+            # its startup/teardown logs; its container can exit zero on refusal.
+            assert not refusal['success'] and refusal['taskExitCode'] == 1
             assert (root / 'state.json').read_bytes() == state_before
+            assert inventory_tree(original, state_snapshot=True) == original_inventory
         updated, migrated = launch('update', 1, 'update')
         assert updated['runtimeMigration'] == rule and migrated != original
         assert (migrated / SETTINGS).read_bytes() == b'retained setting\r\n'
@@ -160,7 +162,13 @@ def main(work):
                 'documentSha256': hashlib.sha256((restored / DOCUMENT).read_bytes()).hexdigest(),
                 'probeSha256': probe_sha}
 
-    results = {adapter: exercise(adapter) for adapter in ('bundle', 'oci')}
+    results = {'bundle': exercise('bundle', (previous, candidate))}
+    (evidence / 'bundle-result.json').write_text(json.dumps(results['bundle'], indent=2) + '\n')
+    previous_tag, previous_export = export('previous', previous)
+    candidate_tag, candidate_export = export('candidate', candidate)
+    assert plan_identity(previous_export) == plan_identity(previous_plan)
+    assert plan_identity(candidate_export) == plan_identity(candidate_plan)
+    results['oci'] = exercise('oci', (previous_tag, candidate_tag))
     (evidence / 'result.json').write_text(json.dumps(results, indent=2) + '\n')
 
 
