@@ -70,6 +70,19 @@ a recipe without building it. For a graphical example, see the
   [beta readiness](docs/beta-readiness.md) for the exact support and release
   gates.
 
+## Goals
+
+- Make Windows applications independent of the Windows operating system.
+- Make application construction declarative, reproducible and verifiable.
+- Distribute applications independently of their construction tools.
+- Reduce proprietary platform lock-in.
+- Support software and game preservation.
+- Build an open, community-maintained application ecosystem.
+
+Cage builds on existing compatibility, packaging and distribution technologies rather than replacing them.
+
+See the [roadmap](docs/roadmap.md) for planned development.
+
 ## License
 
 Cage is GPL-3.0-only. See [COPYING](COPYING) and the
