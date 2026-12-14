@@ -1,10 +1,10 @@
 # Cage
 
-Cage packages Windows applications for Wine on Linux. A recipe describes the
-runtime, ordered build steps, and how to launch the app. Cage records the
-resolved inputs and build evidence in a bundle. You can run a verified bundle
-locally or export it for OCI, Flatpak, or AppImage. Managed launches keep live
-application state outside the package.
+Cage is a free and open-source toolchain for building, packaging and distributing Windows applications beyond Windows.
+
+Applications are defined through declarative recipes, constructed using verified sources and compatibility runtimes, and exported as portable, independently installable artifacts.
+
+Cage aims to reduce platform lock-in, simplify application compatibility and support software preservation through open, reproducible infrastructure.
 
 ## Install
 
