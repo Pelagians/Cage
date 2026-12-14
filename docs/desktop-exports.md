@@ -1,5 +1,19 @@
 # Desktop Flatpak exports
 
+## Distribution direction
+
+Flatpak is Cage's primary long-term Linux desktop distribution target.
+
+The objective is to make compatible Windows applications installable and manageable through ordinary Linux application distribution infrastructure, without requiring users to manually configure Wine environments.
+
+Current exports package the application seed and Wine payload together while depending on the Freedesktop platform.
+
+Planned development includes shared compatibility runtimes, deferred local application construction, community-maintained recipes and independently hosted Flatpak repositories.
+
+These capabilities are tracked in the [roadmap](roadmap.md) and are not requirements of the current export implementation.
+
+## Current implementation
+
 For the shared recipe's alternative desktop output, see
 [AppImage export and permissions](appimage-exports.md).
 
