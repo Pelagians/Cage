@@ -1,5 +1,11 @@
 # AppImage desktop exports
 
+AppImage is Cage's standalone portable Linux distribution format. It is particularly useful for offline distribution, software preservation and moving applications between compatible Linux systems.
+
+While Flatpak is the primary long-term desktop repository target, AppImage remains a supported distribution format for users who prefer independently portable application files.
+
+Both formats use Cage's shared recipe and application construction model, with separately qualified runtime and execution contracts.
+
 Cage exports sealed desktop application bundles as Flatpak and AppImage, using
 the existing ordered build pipeline and shared Wine-prefix launcher. There is no
 second application installer or recipe language. Container builds remain the
