@@ -150,5 +150,3 @@ Cage is not intended to:
 - Circumvent software licensing or access controls.
 
 Cage composes existing technologies rather than unnecessarily duplicating their responsibilities.
-
-Do not fork Wine, implement a general container runtime, include downstream policy, orchestration, or product logic, expose Wine prefix construction as the primary user mental model, or make mutable GUI bottle workflows the artifact model.
