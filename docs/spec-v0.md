@@ -4,16 +4,17 @@ Status: current module-first v0 contract.
 
 ## Product model
 
-Cage packages applications, not user-facing Wine prefixes. The primary user/business-authored input is a strict YAML application recipe. JSON remains supported for generated, normalized, or CLI-driven inputs.
+Cage packages applications, not user-facing Wine prefixes.
 
-Long-term happy path:
+The primary authoring format is a strict YAML application recipe. JSON remains supported for generated, normalized and CLI-driven inputs.
 
-```bash
-cage build notepad-plus-plus.cage.yaml
-cage run notepad-plus-plus
-```
+Recipes describe application identity, sources, compatibility requirements, construction operations and launch behaviour.
 
-The current bundle directory remains a lower-level internal/debug/staging artifact used for tests, inspection, verification, local runs, and future OCI export.
+Cage builds and verifies application artifacts for specific execution targets. Applications may be executed through Cage or exported for independent distribution, subject to the requirements of the selected format and security profile.
+
+The bundle directory is a lower-level construction, inspection, verification and staging artifact. It is not the primary end-user distribution format.
+
+The application model is independent of any particular operating system distribution, compatibility runner or deployment format.
 
 ## Required recipe fields
 
@@ -100,7 +101,11 @@ modules:
         mode: merge
 ```
 
-This is the preferred direction for pre-installed file directories. BYO prefix import may be useful for Bottles/Crossover experiments later, but reproducible source materialization from installers/media/files is the core Cage question. Proprietary app recipes should live in private/customer repositories such as `customer-private`, not in public Cage.
+Reproducible construction from installers, original media and verified file trees is preferred over importing manually configured prefixes.
+
+Public recipes may describe proprietary applications without containing their proprietary payloads, subject to applicable rights and restrictions. Restricted installers, licensed application files and customer-specific inputs must be acquired and handled separately.
+
+Recipes containing private or customer-specific information belong in private repositories.
 
 Suite apps can declare multiple entrypoints and file associations:
 
@@ -179,7 +184,11 @@ If a bundle graph contains `runnerRuntime.runner`, `cage run --runner-cache-dir 
 
 ## Artifact model
 
-A Cage application artifact is the immutable output of a recipe-defined build. The canonical deployable direction is an OCI image digest containing the built application prefix, normalized recipe, metadata, provenance, launch contract, and runtime compatibility metadata.
+A Cage application artifact is the immutable output of a recipe-defined build. It contains the constructed application, normalized recipe, runtime binding, launch contract, provenance and verification metadata.
+
+The application artifact is independent of its distribution format. OCI, Flatpak and AppImage exports use target-specific construction and verification contracts while preserving the underlying application identity.
+
+Persistent application state is maintained separately from immutable application content.
 
 The current v0 bundle directory contains:
 
