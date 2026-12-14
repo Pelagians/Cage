@@ -43,6 +43,28 @@ class or a new workflow. See [CI verification](ci-verification.md).
 
 ## Adopting tracked legacy state
 
+## Community application recipes
+
+Application recipes are intended to be independently maintainable, shareable and reusable across compatible Cage targets.
+
+A community recipe should record:
+
+- Exact application identity and version.
+- Verified source identities and acquisition requirements.
+- Compatibility runtime and architecture.
+- Ordered installation and configuration operations.
+- Required dependencies and permissions.
+- Expected application behaviour and qualification results.
+- Known limitations and unresolved compatibility issues.
+
+Recipes should avoid unnecessary application-specific changes to Cage's core. Generally useful compatibility improvements should be contributed upstream where appropriate.
+
+Proprietary application payloads must remain separate from publicly shared recipes unless redistribution is authorized. Where permitted, recipes may describe construction using authorized vendor downloads, original installation media or user-provided files.
+
+A recipe's existence does not establish compatibility. Qualification must identify the exact runtime, target and application version tested.
+
+The planned public recipe and distribution ecosystem is described in the [roadmap](roadmap.md).
+
 Use the existing explicit `cage migrate flatpak|appimage` operation with the
 exact previous package and adjacent receipt. The managed baseline must match
 its application version, runtime, architecture and desktop ID. Tracked native
