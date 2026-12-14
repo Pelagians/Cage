@@ -41,8 +41,6 @@ migration, dependency and permission contracts. A new compatibility workload
 needs a pinned recipe and expected observations; it does not need a driver
 class or a new workflow. See [CI verification](ci-verification.md).
 
-## Adopting tracked legacy state
-
 ## Community application recipes
 
 Application recipes are intended to be independently maintainable, shareable and reusable across compatible Cage targets.
@@ -64,6 +62,8 @@ Proprietary application payloads must remain separate from publicly shared recip
 A recipe's existence does not establish compatibility. Qualification must identify the exact runtime, target and application version tested.
 
 The planned public recipe and distribution ecosystem is described in the [roadmap](roadmap.md).
+
+## Adopting tracked legacy state
 
 Use the existing explicit `cage migrate flatpak|appimage` operation with the
 exact previous package and adjacent receipt. The managed baseline must match
