@@ -1,12 +1,22 @@
 # Cage Architecture
 
-Cage compiles application recipes into immutable application artifacts for Wine runtimes.
+Cage is an application-first construction and distribution toolchain. It transforms declarative recipes and verified inputs into application artifacts for independently qualified compatibility runtimes and deployment targets.
 
 ## Component model
 
-```text
-application recipe or CLI input -> core/manifest + core/compatibility + core/sources -> compat/evidence -> runtime/providers -> builder/pipeline -> artifact/bundle -> artifact/index -> runtime/launcher -> artifact/oci -> artifact/kube
-```
+Application recipe → source verification → runtime resolution → ordered construction → artifact verification → target-specific distribution → application execution.
+
+The recipe describes the application rather than a manually configured Wine environment. Each target resolves its own runtime, construction requirements and execution contract.
+
+Current distribution targets include:
+
+- Flatpak for Linux desktop applications.
+- AppImage for portable standalone applications.
+- OCI for containerized, headless and streamed applications.
+
+Flatpak is the primary long-term desktop distribution target. Shared runtimes, deferred local construction, macOS and Android support are described in the [roadmap](roadmap.md).
+
+Application construction, distribution and persistent state remain separate concerns. Cage does not require a particular Linux distribution or downstream orchestration platform.
 
 ## Design decisions
 
@@ -26,7 +36,11 @@ Cage is application-first. The user-facing artifact is an application artifact; 
   logs/build.log
 ```
 
-It includes the built prefix, runtime binding, normalized recipe/manifest, launch definition, metadata, hashes/provenance, logs, and `metadata/graph.json` as build/provenance metadata. The canonical deployable direction is an OCI image digest containing this application artifact and embedded Cage metadata.
+The bundle includes the built prefix, runtime binding, normalized recipe and manifest, launch definition, metadata, hashes, provenance, logs and `metadata/graph.json` as build and provenance metadata.
+
+The verified application artifact is the central abstraction. OCI, Flatpak and AppImage are distinct distribution formats with independently qualified runtime and execution contracts.
+
+No individual distribution format defines Cage's application model. Immutable application content remains separate from writable application state.
 
 ### 2. Recipe schema v0
 
@@ -71,7 +85,11 @@ This layer intentionally avoids raw loader-order and trace-control schema. Those
 
 `modules[].mappings[].mode: merge` is a files-module primitive: it layers the contents of a user-provided directory into a Windows target directory, which is the reproducible path for pre-installed app directories such as Office `Program Files` trees. BYO prefix import remains a possible convenience path, but the architectural bias is toward reproducible installers/media/files.
 
-Suite metadata (`entrypoints[]` and `fileAssociations[]`) records multi-entry app suites without requiring public app-specific recipes. `cage run --entrypoint <id>` can select named entrypoints, and host file arguments are mounted read-only and routed into Wine as `Z:` paths. Office/customer/proprietary recipes belong in customer/private repositories, not in public Cage.
+Suite metadata (`entrypoints[]` and `fileAssociations[]`) records multi-entry application suites. `cage run --entrypoint <id>` can select named entrypoints, and host file arguments are mounted read-only and routed into Wine as `Z:` paths.
+
+Application recipes and compatibility knowledge may be shared independently of application payloads where permitted. Public recipes may describe construction from authorized vendor downloads, user-provided installers, original installation media or other verified sources.
+
+Restricted application files, licensed prefixes, credentials and customer-specific material must remain private unless redistribution is authorized.
 
 Recipe profiles are unsupported; recipes declare modules and compatibility policy explicitly.
 
@@ -120,5 +138,17 @@ When `--push` is used, export records repo digest identity from image inspection
 Cage supports OCI output for distribution and Kubernetes execution as a downstream substrate, but Cage must not depend on Kubernetes internally. The Kubernetes path is manifest generation only: no namespace creation, no `kubectl apply`, no tenant/session policy, and no downstream production automation authority.
 
 ## Non-goals
+
+Cage is not intended to:
+
+- Replace Wine or maintain an independent Wine implementation.
+- Implement a general-purpose container runtime.
+- Replace existing native application package managers.
+- Make mutable graphical Wine prefix management its primary application model.
+- Require proprietary accounts, services or centralized distribution infrastructure.
+- Incorporate downstream business logic, orchestration or tenant policy.
+- Circumvent software licensing or access controls.
+
+Cage composes existing technologies rather than unnecessarily duplicating their responsibilities.
 
 Do not fork Wine, implement a general container runtime, include downstream policy, orchestration, or product logic, expose Wine prefix construction as the primary user mental model, or make mutable GUI bottle workflows the artifact model.
