@@ -1,5 +1,15 @@
 # Local Wine Mono Chocolatey foundation
 
+Chocolatey provides an optional Windows application and dependency acquisition mechanism within Cage's declarative construction pipeline.
+
+Cage adapts existing Windows packaging infrastructure to compatible Wine environments rather than developing an independent Windows package manager.
+
+The long-term objective is to support a community-maintained, Wine-oriented Chocolatey repository containing reviewed packages, installation scripts and compatibility dependencies.
+
+This repository would complement Cage's application recipes and Flatpak distribution infrastructure while remaining independently hostable.
+
+See the [roadmap](roadmap.md) for planned repository development. This document describes the current local Chocolatey foundation implementation.
+
 `cage build RECIPE --mono-foundation` selects local construction with
 Wine Mono, external PowerShell and a native Scoop-based shim generator.
 The recipe uses the ordinary `chocolatey` module. Existing ID-only lists and
