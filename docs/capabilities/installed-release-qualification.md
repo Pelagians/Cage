@@ -59,7 +59,7 @@ that a human clicked a desktop menu or that the desktop selected a MIME handler.
 Flatpak native CLI edits exercise the same effective policy surface as Flatseal;
 they do not qualify Flatseal UI interaction or every concurrent-edit/crash case.
 No physical device command or USB synchronization occurs. This remains CI desktop
-proof, not installed Asahi/Wayland or MyHarmony login/service qualification.
+proof, not installed Asahi/Wayland qualification.
 
 Failures retain their diagnostic records and owned test state. No existing user
 prefix, native override, trust record or recovery artifact is reset or adopted.
