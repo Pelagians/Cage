@@ -37,7 +37,6 @@ def run_compat_test(
     entrypoints: list[str] | None = None,
     all_entrypoints: bool = False,
     run_files: list[Path | str] | None = None,
-    runner_cache_dir: Path | str | None = None,
     module_cache_dir: Path | str | None = None,
     resume_from_bundle: Path | str | None = None,
 ) -> dict[str, Any]:
@@ -125,7 +124,6 @@ def run_compat_test(
                 engine=engine,
                 entrypoints=requested_entrypoints,
                 run_files=run_files or [],
-                runner_cache_dir=runner_cache_dir,
                 allow_non_runnable=True,
             )
             run_plan = run_plans[0]
@@ -163,8 +161,6 @@ def run_compat_test(
             "timeout": build_timeout,
             "workspace": workspace_path,
         }
-        if manifest.runtime.runner or runner_cache_dir is not None:
-            build_kwargs["runner_cache_dir"] = runner_cache_dir
         if module_cache_dir is not None:
             build_kwargs["module_cache_dir"] = module_cache_dir
         build_result = execute_inside_container(manifest, bundle, **build_kwargs)
@@ -203,8 +199,6 @@ def run_compat_test(
             engine=engine,
             entrypoints=requested_entrypoints,
             run_files=run_files or [],
-            runner_cache_dir=runner_cache_dir,
-            require_runner=True,
             allow_non_runnable=mode == "build",
         )
         payload["runPlan"] = run_plans[0]
@@ -257,8 +251,6 @@ def _build_run_plans(
     engine: str | None,
     entrypoints: list[str],
     run_files: list[Path | str],
-    runner_cache_dir: Path | str | None = None,
-    require_runner: bool = False,
     allow_non_runnable: bool = False,
 ) -> list[dict[str, Any]]:
     if not entrypoints:
@@ -268,8 +260,6 @@ def _build_run_plans(
             network=network,
             engine=engine,
             files=run_files,
-            runner_cache_dir=runner_cache_dir,
-            require_runner=require_runner,
             allow_non_runnable=allow_non_runnable,
         )]
     return [
@@ -280,8 +270,6 @@ def _build_run_plans(
             engine=engine,
             entrypoint=entrypoint,
             files=run_files,
-            runner_cache_dir=runner_cache_dir,
-            require_runner=require_runner,
             allow_non_runnable=allow_non_runnable,
         )
         for entrypoint in entrypoints

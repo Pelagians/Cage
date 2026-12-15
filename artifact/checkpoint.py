@@ -186,6 +186,19 @@ def _summarize_candidate(bundle: Path, *, input_path: Path, input_kind: str) -> 
         if provenance_error:
             json_errors.append(provenance_error)
     errors.extend(json_errors)
+    from artifact.inspection import ARCHIVE_RUNNER_ERROR, archive_runner_declared
+
+    graph_path = bundle / "metadata/graph.json"
+    graph = {}
+    if "metadata" not in structural_symlink_dirs:
+        if graph_path.is_symlink():
+            errors.append("checkpoint metadata/graph.json must not be a symlink")
+        elif graph_path.exists():
+            graph, graph_error = _load_json(graph_path)
+            if graph_error:
+                errors.append(graph_error)
+    if archive_runner_declared(manifest, runtime, graph):
+        errors.append(ARCHIVE_RUNNER_ERROR)
 
     return {
         "schemaVersion": CHECKPOINT_SCHEMA_VERSION,

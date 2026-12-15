@@ -40,7 +40,7 @@ def select(manifest, *, force: bool = False, mono: bool = False,
         from foundations.runner_contracts import STABLE_MONO_IMAGE, promoted_definitions
 
         # An implicit Stable build has one reviewed pin.
-        if (not default_mono or binding.channel != "stable" or runtime.runner or runtime.source
+        if (not default_mono or binding.channel != "stable" or runtime.source
                 or runtime_image not in (None, STABLE_MONO_IMAGE)
                 or runtime.image not in (None, STABLE_MONO_IMAGE)
                 or (runtime.digest and runtime.digest.removeprefix("sha256:") != STABLE_MONO_IMAGE.split("@sha256:")[1])):

@@ -46,8 +46,6 @@ Strict YAML rules:
 version or alias. Resolved metadata records `requestedVersion` and
 `resolvedVersion`. Use an exact image digest for reproducible execution.
 
-`runtime.runner` is optional and selects a downloadable runner archive alias within the provider. Cage supports `pol-8.2`, `pol-4.3`, and `pol-3.0.3` as Wine runner aliases backed by PlayOnLinux/Phoenicis-hosted upstream Wine x86 tarballs. These are not a separate PlayOnLinux provider; they are cacheable Wine runner archives with pinned URL/SHA-256 provenance. Resolved runtime metadata records `runner`, `runnerVersion`, `runnerSource`, `runnerUrl`, `runnerSha256`, and `runnerArch` when a recipe requests a downloadable runner. A recipe using a Chocolatey foundation must not set `runtime.runner`: its Wine binary is bound to the exact producer image digest.
-
 `runtime.network` is optional and defaults to `none`. Supported values are `none`, `bridge`, and `host`. This field records runtime network intent for the sealed application artifact, not build-container networking: build containers use explicit `build.network` (`none` by default, or `bridge`/`host` when downloads are needed). The resolved execution graph records network intent under `runnerRuntime.network`, and `cage run --network <mode>` can override it at operator run time.
 
 `sources` records upstream/local source provenance plus BYO/legal source policy. Supported source `type` values include `installer`, `iso`, `archive`, `files`, `prefix`, `font`, and `other`. Supported source `policy` values include `bring-your-own-files`, `bring-your-own-installer`, `bring-your-own-licensed-media`, `bring-your-own-prefix`, `redistributable`, and fixture/external marker policies. v0 source integrity verifies local `file://` and relative workspace paths plus declared `sha256` values for file sources; remote URLs are recorded but not fetched by the dependency-light verifier.
@@ -155,20 +153,6 @@ During build, Cage applies `WINEARCH` before prefix creation and `winecfg -v <wi
 
 
 
-## Downloadable runner cache
-
-`cage runners list` emits `cage.runner-catalog/v0` and lists downloadable runner archive aliases. The initial aliases are:
-
-| Alias | Source | Version | Arch | SHA-256 |
-| --- | --- | --- | --- | --- |
-| `pol-8.2` | PlayOnLinux/Phoenicis upstream Wine | `8.2` | `x86` | `d38ed5362564c0de73a6f4720a20cf6eece569d2455be2567ac41e1a8a5cb0d6` |
-| `pol-4.3` | PlayOnLinux/Phoenicis upstream Wine | `4.3` | `x86` | `64f34fb79de3225bb541fcb8d8c57d0ecf9db2d404e57834096738680c95b29c` |
-| `pol-3.0.3` | PlayOnLinux/Phoenicis upstream Wine | `3.0.3` | `x86` | `0b5d59ad852b87ffccf7a72066fd80cb0759647ebd952c2851ce2b5d76ba33c4` |
-
-`cage runners ensure <alias>` downloads, verifies, and extracts the runner under the local cache, emitting `cage.runner-cache/v0`. `cage runners diagnose <alias-or-path>` emits `cage.runner-diagnostic/v0`; it detects common host/runtime blockers such as missing 32-bit ELF interpreters (`/lib/ld-linux.so.2`) before users get an opaque shell error like “cannot execute: required file not found”.
-
-If a bundle graph contains `runnerRuntime.runner`, `cage run --runner-cache-dir <dir>` reports `runnerCache` in the `cage.run-plan/v0`. If the cached runner is present, the plan mounts the runner directory read-only at `/opt/cage-runner`, exports `CAGE_RUNNER_ID` and `CAGE_RUNNER_BIN=/opt/cage-runner/bin`, and prepends that bin directory to `PATH` before launching Wine. Dry-run planning may report `runnerCache.status: missing`; real run execution requires the runner cache to be present. Real build and compatibility evidence commands use the same cache directory to mount the selected runner into the runtime container.
-
 ## Source integrity and compatibility evidence
 
 `cage sources verify <manifest>` emits `schemaVersion: cage.source-integrity/v0`. The report includes `valid`, `summary`, `items`, `errors`, and `warnings`. Each item records location (`sources[i]`, `modules[i].source`, or `modules[i].mappings[j].source`), source reference, resolved local path when applicable, expected/actual sha256, and status (`verified`, `present`, `missing`, `hash-mismatch`, `remote`, etc.).
@@ -228,11 +212,11 @@ The graph should not become a general runtime scheduler. Runtime should be borin
 
 `cage run <bundle-or-app-ref>` consumes a verified bundle, either directly by path or resolved through the local artifact index, and must fail before container planning when `cage bundle verify <bundle>` would fail.
 
-`cage run --dry-run <bundle>` prints a `cage.run-plan/v0` document containing the selected runtime image, runtime network mode, graphics mode, selected suite entrypoint, optional host-file routing, optional runner-cache mount, launch command, container environment, and container argv without starting the container. `--entrypoint <id>` selects a named `entrypoints[]` item. `--network none|bridge|host` overrides the bundle's `runnerRuntime.network` intent for that run; if the manifest does not declare network intent, the selected run default is `none`, which emits `--net none` in the container argv so Win32 applications are air-gapped by default. Additional positional file paths are mounted read-only under `/mnt/cage-inputs/<n>` and passed to Wine as `Z:\mnt\cage-inputs\<n>\<name>` arguments.
+`cage run --dry-run <bundle>` prints a `cage.run-plan/v0` document containing the selected runtime image, runtime network mode, graphics mode, selected suite entrypoint, optional host-file routing, launch command, container environment, and container argv without starting the container. `--entrypoint <id>` selects a named `entrypoints[]` item. `--network none|bridge|host` overrides the bundle's `runnerRuntime.network` intent for that run; if the manifest does not declare network intent, the selected run default is `none`, which emits `--net none` in the container argv so Win32 applications are air-gapped by default. Additional positional file paths are mounted read-only under `/mnt/cage-inputs/<n>` and passed to Wine as `Z:\mnt\cage-inputs\<n>\<name>` arguments.
 
 `--graphics headless` runs through the universal catalog Selkies runtime and inherited `/init` without publishing ports and is compatible with all network modes. `--graphics selkies` requires `--network bridge`; that is the only local container mode where Docker/Podman host port publishing can bind Selkies HTTPS access to host loopback (`127.0.0.1:<selkies-port>:3001`). The Selkies HTTPS service listens inside the container, so bridge-mode sessions should not be attached to an untrusted/shared container network. Selkies is rejected with `network: none` because the published endpoint would be unusable, and with `network: host` because host-loopback publication would no longer bound exposure.
 
-The v0 runner mounts the bundle read-only at `/opt/cage/bundle`, copies `prefix/` to `/tmp/cage-prefix`, sets `WINEPREFIX` to that copy, then launches the application entrypoint. When a cached runner is mounted, it lives at `/opt/cage-runner` and is selected through `PATH`/`CAGE_RUNNER_BIN`. This preserves the sealed artifact while allowing Wine to mutate runtime state.
+The v0 runner mounts the bundle read-only at `/opt/cage/bundle`, copies `prefix/` to `/tmp/cage-prefix`, sets `WINEPREFIX` to that copy, then launches the application entrypoint. This preserves the sealed artifact while allowing Wine to mutate runtime state.
 
 ## Desktop export extension
 

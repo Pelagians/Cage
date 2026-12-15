@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from tests.bundle_fixtures import synthetic_foundation_profile
 
 from pathlib import Path
@@ -13,6 +14,7 @@ from pathlib import Path
 from artifact.bundle import create_bundle
 from artifact.inspection import inspect_bundle, verify_bundle
 from core.manifest import Manifest
+from runtime.launcher import build_run_plan
 
 
 VALID = {
@@ -35,6 +37,37 @@ VALID = {
 
 
 class BundleInspectionTests(unittest.TestCase):
+
+    @patch("runtime.launcher.normalize_engine", side_effect=lambda engine: engine)
+    def test_bundle_mount_uses_selinux_relabel_only_for_podman(self, _normalize_engine):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = self._bundle(tmp)
+            for engine, options in (("podman", "ro,z"), ("docker", "ro")):
+                with self.subTest(engine=engine):
+                    plan = build_run_plan(bundle, graphics="headless", engine=engine, allow_non_runnable=True)
+                    mount = f"{bundle.resolve()}:/opt/cage/bundle:{options}"
+                    self.assertEqual(plan["container"]["bundleMount"], mount)
+                    self.assertIn(mount, plan["container"]["argv"])
+
+    def test_historical_archive_runner_bundle_is_rejected(self):
+        cases = (
+            ("manifest.cage.json", "runtime", "runner", "pol-4.3"),
+            ("metadata/graph.json", "builderRuntime", "runnerSource", "archive"),
+            ("metadata/graph.json", "runnerRuntime", "runnerUrl", "https://example.invalid/wine.tar.gz"),
+            ("runtime/runtime.json", None, "runnerSha256", "a" * 64),
+        )
+        for filename, section, key, value in cases:
+            with self.subTest(filename=filename, section=section), tempfile.TemporaryDirectory() as tmp:
+                bundle = self._bundle(tmp)
+                path = bundle / filename
+                record = json.loads(path.read_text())
+                fields = record[section] if section else record
+                fields[key] = value
+                path.write_text(json.dumps(record))
+                result = verify_bundle(bundle)
+                self.assertFalse(result["valid"])
+                self.assertFalse(result["runnable"])
+                self.assertTrue(any("historical archive-runner" in error for error in result["errors"]))
 
     def _bundle(self, tmp: str) -> Path:
         return create_bundle(Manifest.from_dict(VALID), Path(tmp), dry_run=True)

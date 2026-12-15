@@ -59,6 +59,18 @@ class CheckpointInspectionTests(unittest.TestCase):
         (bundle / "prefix" / "drive_c" / "prepared.txt").write_text("prepared\n", encoding="utf-8")
         return bundle
 
+    def test_archive_runner_checkpoint_cannot_seed_an_ordinary_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = self._bundle_under_parent(root / "source")
+            graph_path = source / "metadata/graph.json"
+            graph = json.loads(graph_path.read_text())
+            graph["builderRuntime"]["runnerUrl"] = "https://example.invalid/wine.tar.gz"
+            graph_path.write_text(json.dumps(graph))
+            attempt = create_bundle(_manifest(), root / "attempt", dry_run=True)
+            with self.assertRaisesRegex(CheckpointError, "historical archive-runner"):
+                seed_bundle_from_checkpoint(source, attempt)
+
     def test_inspect_checkpoint_locates_nested_bundle_from_output_parent(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -428,7 +440,7 @@ class CheckpointCompatIntegrationTests(unittest.TestCase):
             (checkpoint_bundle / "prefix" / "drive_c" / "prepared.txt").write_text("prepared\n", encoding="utf-8")
             manifest_path = _write_manifest(root / "recipe.cage.json")
 
-            def fake_build(manifest, bundle_path, *, engine, image_ref, timeout, workspace, runner_cache_dir=None):
+            def fake_build(manifest, bundle_path, *, engine, image_ref, timeout, workspace):
                 self.assertTrue((bundle_path / "prefix" / "drive_c" / "prepared.txt").exists())
                 (bundle_path / "prefix" / "drive_c" / "attempt-only.txt").write_text("mutated\n", encoding="utf-8")
                 return BuildResult(
@@ -520,7 +532,7 @@ class CheckpointCompatIntegrationTests(unittest.TestCase):
             attempt_payload = {**VALID, "version": "2.0.0"}
             manifest_path = _write_manifest(root / "recipe.cage.json", attempt_payload)
 
-            def fake_build(manifest, bundle_path, *, engine, image_ref, timeout, workspace, runner_cache_dir=None):
+            def fake_build(manifest, bundle_path, *, engine, image_ref, timeout, workspace):
                 self.assertTrue((bundle_path / "prefix" / "drive_c" / "prepared.txt").exists())
                 return BuildResult(
                     success=True,

@@ -32,7 +32,13 @@ def managed_plan(bundle, image=None):
     if any(desktop.get('updates', {}).get(k) for k in ('runtimeMigrations', 'rollbackRepairs')) and any(module.get('type') == 'chocolatey' for module in manifest.get('modules', [])):
         raise state.DesktopError('prepared foundation runtime migrations require separate producer qualification; existing workflows remain unchanged')
     runtime = graph['runnerRuntime']
-    if runtime.get('launcher') != 'wine' or runtime.get('runnerUrl'):
+    builder = graph.get('builderRuntime') or {}
+    runtime_metadata = json.loads((bundle / 'runtime/runtime.json').read_text())
+    recipe_runtime = manifest.get('runtime') or {}
+    archive_fields = {'runnerSource', 'runnerUrl', 'runnerSha256', 'runnerArch'}
+    if (runtime.get('launcher') != 'wine' or recipe_runtime.get('runner') is not None
+            or any(archive_fields.intersection(record)
+                   for record in (recipe_runtime, runtime, builder, runtime_metadata))):
         raise state.DesktopError('managed container updates require the carrier’s builtin Wine')
     environment = {**((manifest.get('compatibility') or {}).get('env') or {}),
                    **(graph.get('launch', {}).get('env') or {})}

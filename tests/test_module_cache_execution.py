@@ -241,7 +241,7 @@ class ModuleCacheExecutionTests(unittest.TestCase):
             manifest_path.write_text(__import__("json").dumps(MANIFEST), encoding="utf-8")
             cache = root / "module-cache"
 
-            def fake_execute(manifest, bundle_path, *, engine, image_ref, timeout, workspace, runner_cache_dir=None, module_cache_dir=None):
+            def fake_execute(manifest, bundle_path, *, engine, image_ref, timeout, workspace, module_cache_dir=None):
                 from builder.executor import BuildResult
                 self.assertEqual(Path(module_cache_dir), cache)
                 return BuildResult(

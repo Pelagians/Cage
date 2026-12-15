@@ -69,7 +69,7 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
         raise DesktopError("desktop export requires desktop metadata and a default launch")
     if manifest.runtime.provider != target["provider"] or manifest.runtime.version != target["version"]:
         raise DesktopError("the desktop target requires its pinned Wine provider/version")
-    if manifest.runtime.runner or manifest.runtime.image or manifest.runtime.digest or manifest.runtime.source or manifest.runtime.channel:
+    if manifest.runtime.image or manifest.runtime.digest or manifest.runtime.source or manifest.runtime.channel:
         raise DesktopError("custom OCI images/runners cannot be substituted for a qualified desktop runtime")
     wayland = manifest.runtime.wine_graphics == 'wayland'
     if wayland:

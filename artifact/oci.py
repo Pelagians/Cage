@@ -86,7 +86,7 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
         from runtime.arm64ec import native_launch_script
         native_launch_script(bundle, [])  # Verify the same seed/runtime seal.
     managed_desktop = ((manifest.get('desktop', {}).get('updates') or manifest.get('schemaVersion') == 'cage.app/v1') and runtime.get('launcher') == 'wine'
-                       and not runtime.get('runnerUrl') and 'desktop' in graph.get('graphics', {}).get('supportedModes', []))
+                       and 'desktop' in graph.get('graphics', {}).get('supportedModes', []))
     allowed = {'headless', 'desktop'} if native else {'headless', 'selkies'} | ({'desktop'} if managed_desktop else set())
     if graphics not in allowed:
         raise OCIExportError('graphics mode is not qualified by this container recipe')

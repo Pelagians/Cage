@@ -207,7 +207,7 @@ class ARMRuntimeTests(unittest.TestCase):
             document.write_text("document")
             state = Path(td) / "new-state"
             run = build_run_plan(bundle, engine="podman", files=[document], state_dir=state,
-                                 writable_files=True, require_runner=True)
+                                 writable_files=True)
             self.assertFalse(state.exists(), "planning must not initialize persistent state")
             self.assertNotIn(":ro", run["fileArguments"][0]["mount"])
             info = build_run_plan(bundle, engine="podman", state_dir=state, state_action="state-info")
