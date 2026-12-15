@@ -6,6 +6,10 @@ Applications are defined through declarative recipes, constructed using verified
 
 Cage aims to reduce platform lock-in, simplify application compatibility and support software preservation through open, reproducible infrastructure.
 
+Cage currently supports Linux through OCI, Flatpak and AppImage. Standalone desktop exports do not require host Wine or Cage. Managed security and lifecycle profiles may require the Cage client.
+
+See the [documentation](docs/README.md) for supported workflows and the [roadmap](docs/roadmap.md) for planned development.
+
 ## Install
 
 From a checkout, with Python 3.11 or newer:
