@@ -85,14 +85,14 @@ OCI cleanup checks the exact immutable image ID locally, independent of tag
 changes; it does not pull an image to satisfy the check.
 
 Cleanup rechecks the completed inventory while holding the producer lock.
-Changed files, unknown files, application-state markers, symlinked ancestors,
+Changed files,  files, application-state markers, symlinked ancestors,
 mounted subtrees, special files, missing packages/images, current interpreter
 paths and overlapping protected storage prevent cleanup. Recorded symlinks
 inside staging are unlinked without following their targets. Deletion only
 visits recorded entries: newly appearing files prevent directory removal.
 An interruption or late change may leave partly removed disposable staging;
 the remaining files are retained and automatic cleanup refuses the changed
-inventory. It never guesses how to finish deleting unknown data.
+inventory. It never guesses how to finish deleting  data.
 
 A directory name or old export receipt alone is not sufficient evidence of
 ownership. Older builds without the new completion record remain protected.
@@ -108,9 +108,9 @@ cage storage prune --tool-cache .cage/appimage-tools --apply
 This explicit option recognizes only current pinned AppImage build-tool archive
 and runtime-download hashes. Each file must have the expected name and actual
 checksum and meet the minimum age. The exporter and cleanup command share a
-cache lock. Unknown files, old unrecognized pins, directories, runner archives,
-Wine/FEX payload caches and Flatpak SDK/runtime stores remain untouched. Stop
-older Cage build processes before cleanup: older versions do not use these locks.
+cache lock. Unknown files, old unrecognized pins, directories, Wine/FEX payload 
+caches and Flatpak SDK/runtime stores remain untouched. Stop older Cage build 
+processes before cleanup: older versions do not use these locks.
 
 ## User data and rollback protection
 
