@@ -206,8 +206,8 @@ There is no claim of an atomic Kubernetes rollout plus volume transaction.
 Builtin Wine containers may opt into the same generation manager through
 `--state-dir` or an OCI export with `desktop.updates`. The adapter wraps the
 existing graphics/compatibility/launch script. It requires a digest-pinned
-carrier and a safely inventoried seed. External runner updates and
-unqualified runtime changes are refused. Untracked legacy OCI state at the old
+carrier and a safely inventoried seed. Only carrier-owned Wine is supported. 
+Unqualified runtime changes are refused. Untracked legacy OCI state at the old
 volume-root `prefix/` is retained and refused rather than silently starting with
 an empty managed prefix. Qualify an explicit import before opting such a volume
 into generations.
