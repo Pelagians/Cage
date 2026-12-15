@@ -13,7 +13,8 @@ The installed probe requests folders, optional networking and X11. It requests
 remain in the separate runtime job. Their owned synthetic null-device alias
 cannot satisfy controlled Windows device detection and physical reconnect.
 The installed proof records device/hotplug cases as blocked. The production
-v2 signing gate is unchanged. No MyHarmony release is issued by these tests.
+v2 signing gate is unchanged. This remains CI desktop proof, not installed 
+Asahi/Wayland qualification.
 
 The producer runs its original package, a permission-reason-only recipe revision,
 and the original again, asserting a normal window, native child boundary,
