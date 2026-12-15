@@ -59,6 +59,18 @@ class CheckpointInspectionTests(unittest.TestCase):
         (bundle / "prefix" / "drive_c" / "prepared.txt").write_text("prepared\n", encoding="utf-8")
         return bundle
 
+    def test_archive_runner_checkpoint_cannot_seed_an_ordinary_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = self._bundle_under_parent(root / "source")
+            graph_path = source / "metadata/graph.json"
+            graph = json.loads(graph_path.read_text())
+            graph["builderRuntime"]["runnerUrl"] = "https://example.invalid/wine.tar.gz"
+            graph_path.write_text(json.dumps(graph))
+            attempt = create_bundle(_manifest(), root / "attempt", dry_run=True)
+            with self.assertRaisesRegex(CheckpointError, "historical archive-runner"):
+                seed_bundle_from_checkpoint(source, attempt)
+
     def test_inspect_checkpoint_locates_nested_bundle_from_output_parent(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

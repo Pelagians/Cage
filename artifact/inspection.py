@@ -386,6 +386,18 @@ def verify_prefix_materialization(
     }
 
 
+ARCHIVE_RUNNER_ERROR = "historical archive-runner bundles are unsupported; rebuild with the carrier's Wine runtime"
+
+
+def archive_runner_declared(manifest, runtime, graph):
+    fields = {"runnerSource", "runnerUrl", "runnerSha256", "runnerArch"}
+    recipe_runtime = manifest.get("runtime") or {}
+    return recipe_runtime.get("runner") is not None or any(
+        fields.intersection(record or {})
+        for record in (recipe_runtime, runtime, graph.get("builderRuntime"), graph.get("runnerRuntime"))
+    )
+
+
 def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
     """Validate a Cage bundle and return machine-readable results."""
     bundle = Path(bundle_path)
@@ -519,17 +531,11 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
 
     graph_builder = graph.get("builderRuntime", {})
     graph_runner = graph.get("runnerRuntime", {})
-    archive_fields = {"runnerSource", "runnerUrl", "runnerSha256", "runnerArch"}
-    recipe_runtime = manifest.get("runtime") or {}
-    archive_runner = recipe_runtime.get("runner") is not None or any(
-        archive_fields.intersection(record)
-        for record in (recipe_runtime, runtime, graph_builder, graph_runner)
-    )
     add_check(
         "builtin-wine-runtime",
-        not archive_runner,
+        not archive_runner_declared(manifest, runtime, graph),
         "bundle uses the carrier's Wine runtime",
-        error="historical archive-runner bundles are unsupported; rebuild with the carrier's Wine runtime",
+        error=ARCHIVE_RUNNER_ERROR,
     )
     runtime_pair = {
         "provider": runtime.get("provider"),
