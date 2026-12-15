@@ -61,7 +61,7 @@ the required session contract retain their original identity and fail closed.
 
 ## Kubernetes
 
-All generated application images inherit `/init`, so all exported Deployments retain the narrow Pelagian Shell initialization security context and `/config` volume. Visible Selkies export additionally requires exact live OCI verification, one replica, a ClusterIP service on `3001`, and default-deny ingress. Nereus owns admission and any authenticated ingress policy.
+All generated application images inherit `/init`, so all exported Deployments retain the narrow Pelagian Shell initialization security context and `/config` volume. Visible Selkies export additionally requires exact live OCI verification, one replica, a ClusterIP service on `3001`, and default-deny ingress. Admission and authenticated ingress policies are the responsibility of the downstream deployment environment.
 Deployments with persistent volumes use one replica and `Recreate`;
 the existing runtime state locks still apply.
 
