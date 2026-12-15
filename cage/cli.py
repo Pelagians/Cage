@@ -44,8 +44,6 @@ from core.sources import audit_manifest_sources, verify_manifest_sources
 from core.media import MediaStageError, stage_media
 from runtime.providers import list_providers, resolve_manifest_runtime, resolve_runtime
 from runtime.launcher import RunError, build_run_plan, execute_run_plan
-from runtime.runner_cache import RunnerCacheError, diagnose_runner, ensure_runner
-from runtime.runner_catalog import RunnerCatalogError, RunnerSpec, resolve_runner_spec, runner_catalog_payload
 from runtime.desktop_launch import DesktopError
 from artifact.storage import StorageError, storage_status, prune_storage, doctor
 
@@ -120,10 +118,6 @@ def cmd_plan(args):
         "resolvedRuntimeVersion": binding.resolved_version,
         "runner": binding.runner,
         "runnerVersion": binding.runner_version,
-        "runnerSource": binding.runner_source,
-        "runnerUrl": binding.runner_url,
-        "runnerSha256": binding.runner_sha256,
-        "runnerArch": binding.runner_arch,
         "packageVersion": binding.package_version,
         "launcher": binding.launcher,
         "launcherVersion": binding.launcher_version,
@@ -233,7 +227,6 @@ def cmd_compat_test(args):
         entrypoints=args.entrypoint,
         all_entrypoints=args.all_entrypoints,
         run_files=args.file,
-        runner_cache_dir=Path(args.runner_cache_dir) if args.runner_cache_dir else None,
         module_cache_dir=Path(args.module_cache_dir) if args.module_cache_dir else None,
         resume_from_bundle=Path(args.resume_from_bundle) if args.resume_from_bundle else None,
     )
@@ -337,7 +330,7 @@ def cmd_build(args):
         if ((args.target == 'container' and args.engine not in (None, 'podman'))
                 or (args.target != 'container' and args.engine is not None)
                 or any(getattr(args, name, None) for name in (
-                'runtime_image', 'runner_cache_dir', 'module_cache_dir', 'image_tag',
+                'runtime_image', 'module_cache_dir', 'image_tag',
                 'mono_foundation', 'local_foundation', 'verified_chocolatey_inputs', 'foundation_offline',
                 'chocolatey_feed_dir', 'foundation_authorization', 'foundation_inputs', 'foundation_cache_dir'))):
             raise ManifestError('locked dependency builds cannot override the locked inputs, runtime or execution backend')
@@ -364,7 +357,7 @@ def cmd_build(args):
         native_default = (
             desktop_lock is None and manifest.schema_version == "cage.app/v1"
             and (runtime.provider, runtime.version) == ("wine", "11.0")
-            and not any((runtime.image, runtime.digest, runtime.channel, runtime.runner, runtime.source))
+            and not any((runtime.image, runtime.digest, runtime.channel, runtime.source))
             and bool(chocolatey)
             and all((module.install or {}).get("runtimeArtifact") is None for module in chocolatey)
         )
@@ -372,7 +365,7 @@ def cmd_build(args):
             manifest = replace(manifest, runtime=replace(runtime, foundation="mono-chocolatey"))
         mono = args.mono_foundation or manifest.runtime.foundation == "mono-chocolatey"
         if any(getattr(args, name, None) for name in (
-            "engine", "runtime_image", "image_tag", "runner_cache_dir", "module_cache_dir",
+            "engine", "runtime_image", "image_tag", "module_cache_dir",
             "local_foundation", "foundation_authorization",
         )):
             raise DesktopError("container runtime/cache options do not apply to desktop build targets")
@@ -488,7 +481,7 @@ def cmd_build(args):
     base_image = getattr(args, "runtime_image", None) or binding.oci_image or get_image_ref(
         manifest.runtime.provider, manifest.runtime.version)
     if ((manifest.desktop.get('updates') or manifest.schema_version=='cage.app/v1') and manifest.runtime.provider in {'wine', 'staging'}
-            and binding.environment is None and not manifest.runtime.runner and not args.dry_run and not args.runtime_image):
+            and binding.environment is None and not args.dry_run and not args.runtime_image):
         from builder.executor import _find_engine, _resolve_image_ref
         base_image = _resolve_image_ref(manifest, _find_engine(args.engine)) or base_image
     if manifest.runtime.provider == "wine-arm64ec" and not args.dry_run and not args.runtime_image:
@@ -543,7 +536,6 @@ def cmd_build(args):
             image_ref=base_image,
             timeout=args.build_timeout,
             workspace=execution_workspace,
-            runner_cache_dir=Path(args.runner_cache_dir) if args.runner_cache_dir else None,
             module_cache_dir=Path(args.module_cache_dir) if args.module_cache_dir else None,
             **foundation_options,
         )
@@ -622,8 +614,6 @@ def cmd_run(args):
         container_name=args.name,
         entrypoint=args.entrypoint,
         files=args.files,
-        runner_cache_dir=Path(args.runner_cache_dir) if args.runner_cache_dir else None,
-        require_runner=not args.dry_run,
         network=args.network,
         allow_non_runnable=args.dry_run,
         state_dir=args.state_dir,
@@ -787,53 +777,6 @@ def cmd_runners_discover(args):
                           limit=args.limit)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         raise RunError(f"runtime release discovery failed: {error}") from error
-    print(json.dumps(result, indent=2, sort_keys=True))
-    return 0
-
-# ---- downloadable runner commands ----
-
-def cmd_runners_list(args):
-    print(json.dumps(runner_catalog_payload(), indent=2, sort_keys=True))
-    return 0
-
-
-def _runner_spec_from_args(args) -> RunnerSpec:
-    if args.url:
-        base = None
-        if not args.provider and not args.version:
-            try:
-                base = resolve_runner_spec(args.runner)
-            except RunnerCatalogError:
-                base = None
-        provider = args.provider or (base.provider if base else "wine")
-        version = args.version or (base.version if base else args.runner.removeprefix("pol-"))
-        arch = args.arch or (base.arch if base else "x86")
-        source = args.source or (base.source if base else "manual")
-        strip_components = args.strip_components if args.strip_components is not None else (base.strip_components if base else 1)
-        return RunnerSpec(
-            id=args.runner,
-            provider=provider,
-            version=version,
-            arch=arch,
-            source=source,
-            url=args.url,
-            sha256=args.sha256,
-            strip_components=strip_components,
-        )
-    return resolve_runner_spec(args.runner)
-
-
-def cmd_runners_ensure(args):
-    spec = _runner_spec_from_args(args)
-    result = ensure_runner(spec, cache_dir=Path(args.cache_dir) if args.cache_dir else None)
-    print(json.dumps(result, indent=2, sort_keys=True))
-    return 0
-
-
-def cmd_runners_diagnose(args):
-    candidate = Path(args.runner_or_path).expanduser()
-    path = candidate if candidate.exists() else Path(args.cache_dir or "~/.cache/cage/runners").expanduser() / args.runner_or_path
-    result = diagnose_runner(path)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 
@@ -1017,10 +960,6 @@ def cmd_providers(args):
                 "resolvedVersion": binding.resolved_version,
                 "runner": binding.runner,
                 "runnerVersion": binding.runner_version,
-                "runnerSource": binding.runner_source,
-                "runnerUrl": binding.runner_url,
-                "runnerSha256": binding.runner_sha256,
-                "runnerArch": binding.runner_arch,
                 "packageVersion": binding.package_version,
                 "ociImage": binding.oci_image,
                 "launcher": binding.launcher,
@@ -1059,7 +998,7 @@ def build_parser():
         command.add_argument('--build-dir', action='append', default=[], help='Additional export staging directory; repeatable')
         command.add_argument('--state-dir', action='append', default=[], help='Exact application state root containing state.json; repeatable')
         command.add_argument('--package-dir', action='append', default=[], help='Additional AppImage installation or Flatpak recovery cache; repeatable')
-        command.add_argument('--tool-cache', help='Explicit AppImage build-tool download cache; runtime/runner caches are never pruned')
+        command.add_argument('--tool-cache', help='Explicit AppImage build-tool download cache; runtime stores are never pruned')
         command.set_defaults(func=cmd_storage)
 
     # inspect
@@ -1159,8 +1098,6 @@ def build_parser():
                    help="Explicit container image used to execute the build")
     p.add_argument("--image-tag",
                    help="Optional OCI output tag (e.g. myapp:latest)")
-    p.add_argument("--runner-cache-dir",
-                   help="Runner cache directory for runtime.runner archives")
     p.add_argument("--module-cache-dir",
                    help="Module payload cache directory for downloads used during builds")
     p.add_argument("--local-foundation", action="store_true", help="Build or reuse an authorized native .NET Framework foundation")
@@ -1204,8 +1141,6 @@ def build_parser():
     p.add_argument("--receipt", help="Capture a fresh file below C:/CageReceipts/ at task exit")
     p.add_argument("--receipt-sha256", help="Expected SHA256 of the output's exact bytes")
     p.add_argument("--receipt-output", help="New directory for captured output, outside the application bundle")
-    p.add_argument("--runner-cache-dir",
-                   help="Runner cache directory for runtime.runner archives")
     p.set_defaults(func=cmd_run)
 
     for operation in ("update", "rollback", "rollback-repair"):
@@ -1326,35 +1261,15 @@ def build_parser():
             cp.add_argument("--archive-sha256", required=operation == "import-oci")
         cp.set_defaults(func=cmd_container_oci)
 
-    # downloadable runners
-    p = sub.add_parser("runners", help="Manage downloadable Wine runner archives")
+    # upstream candidate discovery
+    p = sub.add_parser("runners", help="Discover upstream runtime candidates")
     rsub = p.add_subparsers(dest="runners_command", required=True)
-
-    rp = rsub.add_parser("list", help="List built-in downloadable runner aliases")
-    rp.set_defaults(func=cmd_runners_list)
 
     rp = rsub.add_parser("discover", help="Report upstream source candidates without installing or promoting them")
     rp.add_argument("--family", help="Limit discovery to one monitored runtime family")
     rp.add_argument("--previous", help="Previous discovery JSON used to detect changed upstream tag identities")
     rp.add_argument("--limit", type=int, default=3, help="Maximum returned candidates per family")
     rp.set_defaults(func=cmd_runners_discover)
-
-    rp = rsub.add_parser("ensure", help="Download/extract a runner into the local cache")
-    rp.add_argument("runner", help="Runner alias such as pol-8.2, or custom id when --url is supplied")
-    rp.add_argument("--cache-dir", help="Runner cache directory (default: ~/.cache/cage/runners)")
-    rp.add_argument("--url", help="Override/download URL for a custom runner archive")
-    rp.add_argument("--sha256", help="Expected archive SHA-256 when --url is supplied")
-    rp.add_argument("--provider", help="Provider for a custom --url runner (default: wine)")
-    rp.add_argument("--version", help="Runner version for a custom --url runner")
-    rp.add_argument("--arch", default=None, help="Runner architecture for a custom --url runner")
-    rp.add_argument("--source", help="Runner source name for a custom --url runner")
-    rp.add_argument("--strip-components", type=int, default=None, help="Tar path components to strip while extracting")
-    rp.set_defaults(func=cmd_runners_ensure)
-
-    rp = rsub.add_parser("diagnose", help="Diagnose a cached runner alias or runner directory")
-    rp.add_argument("runner_or_path", help="Runner alias such as pol-8.2, or a runner directory/bin/wine path")
-    rp.add_argument("--cache-dir", help="Runner cache directory (default: ~/.cache/cage/runners)")
-    rp.set_defaults(func=cmd_runners_diagnose)
 
     # bundle
     p = sub.add_parser("bundle", help="Inspect and verify Cage execution bundles")
@@ -1460,7 +1375,6 @@ def build_parser():
     cp.add_argument("--entrypoint", action="append", default=[], help="Suite entrypoint id to include in run-plan/run evidence; repeatable")
     cp.add_argument("--all-entrypoints", action="store_true", help="Collect run-plan/run evidence for every manifest entrypoint")
     cp.add_argument("--file", action="append", default=[], help="Host file to pass to selected entrypoint(s); repeatable")
-    cp.add_argument("--runner-cache-dir", help="Runner cache directory for runtime.runner archives")
     cp.add_argument("--module-cache-dir", help="Module payload cache directory for downloads used during builds")
     cp.add_argument("--resume-from-bundle", help="Prepared checkpoint bundle or output parent to seed into the new attempt")
     cp.set_defaults(func=cmd_compat_test)
@@ -1572,9 +1486,6 @@ def main(argv=None):
     except KubeExportError as exc:
         print(f"cage: kube export error: {exc}", file=sys.stderr)
         return 7
-    except (RunnerCatalogError, RunnerCacheError) as exc:
-        print(f"cage: runner error: {exc}", file=sys.stderr)
-        return 10
     except MediaStageError as exc:
         print(f"cage: media error: {exc}", file=sys.stderr)
         return 11

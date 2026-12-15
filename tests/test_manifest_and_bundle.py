@@ -25,6 +25,10 @@ VALID = {
 
 
 class ManifestAndBundleTests(unittest.TestCase):
+    def test_archive_runner_field_is_rejected(self):
+        with self.assertRaisesRegex(ManifestError, "runner"):
+            Manifest.from_dict({**VALID, "runtime": {**VALID["runtime"], "runner": "pol-4.3"}})
+
     def test_renderer_policy_is_rejected_for_recipes_and_bundles(self):
         for graphics in ({"backend": "auto"}, {"backend": "dxvk"}, {"backend": "auto", "fallback": "wined3d"}):
             with self.subTest(graphics=graphics):

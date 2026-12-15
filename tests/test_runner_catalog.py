@@ -1,4 +1,4 @@
-"""Tests for Downloadable runner catalog aliases and resolved runtime metadata."""
+"""Tests for runtime catalog aliases and resolved runtime metadata."""
 
 from __future__ import annotations
 

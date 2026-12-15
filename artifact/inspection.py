@@ -519,6 +519,18 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
 
     graph_builder = graph.get("builderRuntime", {})
     graph_runner = graph.get("runnerRuntime", {})
+    archive_fields = {"runnerSource", "runnerUrl", "runnerSha256", "runnerArch"}
+    recipe_runtime = manifest.get("runtime") or {}
+    archive_runner = recipe_runtime.get("runner") is not None or any(
+        archive_fields.intersection(record)
+        for record in (recipe_runtime, runtime, graph_builder, graph_runner)
+    )
+    add_check(
+        "builtin-wine-runtime",
+        not archive_runner,
+        "bundle uses the carrier's Wine runtime",
+        error="historical archive-runner bundles are unsupported; rebuild with the carrier's Wine runtime",
+    )
     runtime_pair = {
         "provider": runtime.get("provider"),
         "version": runtime.get("version"),

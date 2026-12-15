@@ -129,7 +129,6 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
                             "stepIndex": step_index})
             payload["metadata"] = {**payload.get("metadata", {}), "runtimeIdentity": {
                 "provider": manifest.runtime.provider, "version": manifest.runtime.version,
-                "runner": manifest.runtime.runner,
             }}
         steps.append(payload)
 
@@ -149,12 +148,6 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
     ]
     if root_build:
         init_commands.append('chown abc:abc "$WINEPREFIX"')
-    if manifest.runtime.runner is not None:
-        init_commands.extend([
-            'export CAGE_RUNNER_BIN="${CAGE_RUNNER_BIN:-/opt/cage-runner/bin}"',
-            'export PATH="$CAGE_RUNNER_BIN:$PATH"',
-            'export WINE="$CAGE_RUNNER_BIN/wine"',
-        ])
     chocolatey = next((m for m in manifest.modules if m.type == "chocolatey"), None)
     if chocolatey is not None and chocolatey._runtime_artifact() is not None:
         from core.chocolatey import load_asset

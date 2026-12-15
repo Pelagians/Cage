@@ -73,7 +73,6 @@ class RuntimeSpec:
     source: str | None = None
     channel: str | None = None
     digest: str | None = None
-    runner: str | None = None
     image: str | None = None
     network: str = "none"
     wine_graphics: str = "xwayland"
@@ -124,7 +123,6 @@ class RuntimeSpec:
             source=_optional_str(data, "source"),
             channel=_optional_str(data, "channel"),
             digest=_optional_str(data, "digest"),
-            runner=_optional_str(data, "runner"),
             image=_optional_str(data, "image"),
             network=network,
             wine_graphics=wine_graphics,
@@ -138,7 +136,6 @@ class RuntimeSpec:
             "source": self.source,
             "channel": self.channel,
             "digest": self.digest,
-            "runner": self.runner,
             "image": self.image,
             "network": self.network,
             "wineGraphics": self.wine_graphics,
@@ -324,10 +321,6 @@ def _validate_foundation_boundary(
         raise ManifestError(
             "launch.env cannot override foundation-owned environment: "
             + ", ".join(launch_collisions)
-        )
-    if runtime.runner is not None:
-        raise ManifestError(
-            "Chocolatey foundations cannot use runtime.runner; Wine is bound to the producer image"
         )
     if compatibility:
         raise ManifestError("Chocolatey foundations cannot declare Cage compatibility policy")

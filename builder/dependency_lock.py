@@ -288,7 +288,7 @@ def _manifest(raw, *, target='container'):
     manifest = Manifest.from_dict(raw)
     runtime = manifest.runtime
     if (runtime.provider not in {'wine', 'staging'}
-            or runtime.runner or manifest.build.network != 'none'
+            or manifest.build.network != 'none'
             or manifest.compatibility.get('arch') not in ('win32', 'win64')):
         raise ManifestError('locked dependencies require pinned Wine, explicit prefix architecture and an offline build')
     if target == 'container' and not EXACT_IMAGE.fullmatch(runtime.image or ''):

@@ -1,6 +1,12 @@
 """Chocolatey prepared-runtime module tests."""
 from __future__ import annotations
 
+import io
+from unittest.mock import patch
+
+from artifact.bundle import create_bundle
+from builder.executor import execute_inside_container
+
 import os
 import json
 import shlex
@@ -441,6 +447,117 @@ class ChocolateyModuleUnitTests(unittest.TestCase):
         self.assertEqual(len(manifest.modules), 1)
         self.assertTrue(manifest.modules[0].build()[0].unsafe)
 
+
+
+def _foundation_runtime():
+    return {
+        "id": "foundation-test",
+        "url": "https://example.invalid/foundation-prefix.tar.gz",
+        "evidenceUrl": "https://example.invalid/runtime.json",
+        "schemaVersion": "cage.foundation-profile/v1",
+        "manifestUrl": "https://example.invalid/foundation-manifest.json",
+        "manifestSha256": "a" * 64,
+        "wineImage": "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64,
+        "wineVersions": ["wine-11.0"], "environment": {"WINEDLLOVERRIDES": ""},
+        "sessionContract": "cage.selkies-wayland/v1",
+    }
+
+
+class FoundationBoundaryTests(unittest.TestCase):
+    def test_foundation_runtime_rejects_cage_compatibility_mutation(self):
+        manifest_data = {
+            "schemaVersion": "cage.app/v0", "name": "foundation-app", "version": "1.0.0",
+            "runtime": {"provider": "wine", "version": "11.0"},
+            "compatibility": {"windowsVersion": "win7"},
+            "modules": [{
+                "type": "chocolatey",
+                "install": {"packages": [], "runtimeArtifact": _foundation_runtime()},
+            }],
+        }
+        with self.assertRaisesRegex(Exception, "cannot declare Cage compatibility policy"):
+            Manifest.from_dict(manifest_data)
+
+    def test_foundation_runtime_rejects_compatibility_mutating_modules(self):
+        for module in (
+            {"type": "winetricks", "verbs": ["corefonts"]},
+            {"type": "script", "run": "winecfg -v win7", "outputs": ["/etc/vendor"]},
+        ):
+            manifest_data = {
+                "schemaVersion": "cage.app/v0", "name": "foundation-app", "version": "1.0.0",
+                "runtime": {"provider": "wine", "version": "11.0"},
+                "modules": [
+                    {"type": "chocolatey", "install": {
+                        "packages": [], "runtimeArtifact": _foundation_runtime(),
+                    }},
+                    module,
+                ],
+            }
+            with self.subTest(module=module["type"]), self.assertRaisesRegex(
+                Exception, "cannot combine with compatibility-mutating module"
+            ):
+                Manifest.from_dict(manifest_data)
+
+    def test_foundation_runtime_rejects_mutable_or_mismatched_container_image(self):
+        pinned_image = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
+        manifest_data = {
+            "schemaVersion": "cage.app/v0", "name": "foundation-app", "version": "1.0.0",
+            "runtime": {"provider": "wine", "version": "11.0"},
+            "modules": [{
+                "type": "chocolatey",
+                "install": {
+                    "packages": [],
+                    "runtimeArtifact": {
+                        "id": "foundation-test",
+                        "url": "https://example.invalid/foundation-prefix.tar.gz",
+                        "evidenceUrl": "https://example.invalid/runtime.json",
+                        "schemaVersion": "cage.foundation-profile/v1",
+                        "manifestUrl": "https://example.invalid/foundation-manifest.json",
+                        "manifestSha256": "a" * 64,
+                        "wineImage": pinned_image,
+                        "wineVersions": ["wine-11.0"], "environment": {"WINEDLLOVERRIDES": ""},
+                        "sessionContract": "cage.selkies-wayland/v1",
+                    },
+                },
+            }],
+        }
+        manifest = Manifest.from_dict(manifest_data)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bundle = create_bundle(manifest, tmp / "dist", dry_run=False)
+            with self.assertRaisesRegex(RuntimeError, "does not match foundation image"):
+                execute_inside_container(
+                    manifest,
+                    bundle,
+                    engine="podman",
+                    image_ref="ghcr.io/pelagians/cage-wine:11.0",
+                    workspace=tmp,
+                )
+
+    def test_foundation_build_container_receives_producer_declared_environment(self):
+        manifest_data = {
+            "schemaVersion": "cage.app/v0", "name": "foundation-app", "version": "1.0.0",
+            "runtime": {"provider": "wine", "version": "11.0"},
+            "modules": [{
+                "type": "chocolatey",
+                "install": {"packages": [], "runtimeArtifact": _foundation_runtime()},
+            }],
+        }
+        manifest = Manifest.from_dict(manifest_data)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bundle = create_bundle(manifest, tmp / "dist", dry_run=False)
+
+            class Completed:
+                returncode = 1
+                stdout = ""
+                stderr = "expected test failure"
+
+            with patch("builder.executor._run_container_command", return_value=Completed()) as run, \
+                 patch("sys.stderr", io.StringIO()):
+                execute_inside_container(manifest, bundle, engine="podman", workspace=tmp)
+
+        argv = run.call_args.args[0]
+        self.assertIn("WINEDLLOVERRIDES=", argv)
 
 if __name__ == "__main__":
     unittest.main()

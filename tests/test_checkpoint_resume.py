@@ -428,7 +428,7 @@ class CheckpointCompatIntegrationTests(unittest.TestCase):
             (checkpoint_bundle / "prefix" / "drive_c" / "prepared.txt").write_text("prepared\n", encoding="utf-8")
             manifest_path = _write_manifest(root / "recipe.cage.json")
 
-            def fake_build(manifest, bundle_path, *, engine, image_ref, timeout, workspace, runner_cache_dir=None):
+            def fake_build(manifest, bundle_path, *, engine, image_ref, timeout, workspace):
                 self.assertTrue((bundle_path / "prefix" / "drive_c" / "prepared.txt").exists())
                 (bundle_path / "prefix" / "drive_c" / "attempt-only.txt").write_text("mutated\n", encoding="utf-8")
                 return BuildResult(
@@ -520,7 +520,7 @@ class CheckpointCompatIntegrationTests(unittest.TestCase):
             attempt_payload = {**VALID, "version": "2.0.0"}
             manifest_path = _write_manifest(root / "recipe.cage.json", attempt_payload)
 
-            def fake_build(manifest, bundle_path, *, engine, image_ref, timeout, workspace, runner_cache_dir=None):
+            def fake_build(manifest, bundle_path, *, engine, image_ref, timeout, workspace):
                 self.assertTrue((bundle_path / "prefix" / "drive_c" / "prepared.txt").exists())
                 return BuildResult(
                     success=True,

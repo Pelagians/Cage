@@ -26,7 +26,6 @@ from core.chocolatey.assets import load_asset, load_asset_bytes
 from builder.pipeline import generate_build_script
 from core.manifest import Manifest, ManifestError
 from runtime.providers import required_foundation_artifact, resolve_manifest_runtime, resolve_runtime
-from runtime.runner_cache import ensure_runner
 from runtime.task_status import cancel_container, read_status, wrap_script
 
 
@@ -111,7 +110,6 @@ class BuildResult:
     prefix_size: int | None = None
     prefix_file_count: int | None = None
     error: str | None = None
-    runner_cache: dict[str, Any] | None = None
     module_cache: dict[str, Any] | None = None
     execution_id: str | None = None
     container_exit_code: int | None = None
@@ -130,7 +128,6 @@ class BuildResult:
             "prefixSize": self.prefix_size,
             "prefixFileCount": self.prefix_file_count,
             "error": self.error,
-            "runnerCache": self.runner_cache,
             "moduleCache": self.module_cache,
             "executionId": self.execution_id,
             "containerExitCode": self.container_exit_code,
@@ -260,7 +257,6 @@ def _resolve_image_ref(manifest: Manifest, engine: str) -> str | None:
     return None
 
 
-RUNNER_CONTAINER_DIR = "/opt/cage-runner"
 MODULE_CACHE_CONTAINER_DIR = "/opt/cage-module-cache"
 
 
@@ -272,7 +268,7 @@ def _volume_mount(source: Path | str, target: str, *, engine: str, read_only: bo
     for bind-mounted source trees, otherwise scripts such as
     /opt/cage/build/run.sh can exist but be unreadable inside the
     container ("Permission denied"). Use the shared label so the same bundle,
-    workspace, and runner cache can be reused by build and run containers.
+    and workspace can be reused by build and run containers.
     """
     options: list[str] = []
     if read_only:
@@ -281,26 +277,6 @@ def _volume_mount(source: Path | str, target: str, *, engine: str, read_only: bo
         options.append("z")
     suffix = f":{','.join(options)}" if options else ""
     return f"{Path(source).resolve()}:{target}{suffix}"
-
-
-def _prepare_runner_cache(manifest: Manifest, cache_dir: Path | str | None, *, engine: str) -> dict[str, Any] | None:
-    runner_id = manifest.runtime.runner
-    if not runner_id:
-        return None
-    result = ensure_runner(runner_id, cache_dir=Path(cache_dir) if cache_dir else None)
-    runner_dir = Path(str(result["runnerDir"])).resolve()
-    payload = dict(result)
-    payload.update({
-        "runnerId": runner_id,
-        "containerDir": RUNNER_CONTAINER_DIR,
-        "containerBin": f"{RUNNER_CONTAINER_DIR}/bin",
-        "mount": _volume_mount(runner_dir, RUNNER_CONTAINER_DIR, engine=engine, read_only=True),
-        "environment": {
-            "CAGE_RUNNER_ID": runner_id,
-            "CAGE_RUNNER_BIN": f"{RUNNER_CONTAINER_DIR}/bin",
-        },
-    })
-    return payload
 
 
 def _prepare_module_cache(cache_dir: Path | str | None, *, engine: str) -> dict[str, Any] | None:
@@ -626,7 +602,6 @@ def execute_inside_container(
     image_ref: str | None = None,
     timeout: int = 7200,
     workspace: Path | str | None = None,
-    runner_cache_dir: Path | str | None = None,
     module_cache_dir: Path | str | None = None,
     foundation_cache_dir: Path | str | None = None,
     foundation_offline: bool = False,
@@ -642,7 +617,6 @@ def execute_inside_container(
         image_ref:        Explicit OCI image reference. Resolve from manifest if None.
         timeout:          Max seconds for the entire build.
         workspace:        Host workspace mounted read-only at /workspace.
-        runner_cache_dir: Optional runner cache root for runtime.runner archives.
         module_cache_dir: Optional cache root for module payload archives.
         verified_chocolatey_inputs: Verify exact nupkgs and stage a read-only feed before execution.
         locked_image_config: Check the exact local image config without pulling an image.
@@ -662,8 +636,6 @@ def execute_inside_container(
         raise RuntimeError(
             "The foundation is not bound to a qualified Selkies producer image"
         )
-    if foundation_image and manifest.runtime.runner:
-        raise RuntimeError("Chocolatey foundations cannot use runtime.runner; Wine is bound to the producer image")
     if image_ref and foundation_image and image_ref != foundation_image:
         raise RuntimeError(
             f"requested runtime image {image_ref} does not match foundation image {foundation_image}"
@@ -716,8 +688,7 @@ def execute_inside_container(
         _verify_root_build_capability(engine, img)
 
     from artifact.linux_state import declared_outputs
-    managed_wine = ((manifest.desktop.get('updates') or manifest.schema_version == 'cage.app/v1') and manifest.runtime.provider in {'wine', 'staging'}
-                    and not manifest.runtime.runner)
+    managed_wine = ((manifest.desktop.get('updates') or manifest.schema_version == 'cage.app/v1') and manifest.runtime.provider in {'wine', 'staging'})
     if declared_outputs(bundle_path) or manifest.runtime.provider == "wine-arm64ec" or managed_wine:
         img = _immutable_image_ref(engine, img)
         graph_path = bundle_path / "metadata/graph.json"
@@ -744,8 +715,7 @@ def execute_inside_container(
         provenance["qualifiedBaseImage"] = img
         provenance_path.write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    # ---- Resolve optional downloadable runner cache and module payload cache ----
-    runner_cache = _prepare_runner_cache(manifest, runner_cache_dir, engine=engine)
+    # ---- Resolve optional module payload cache ----
     module_cache = _prepare_module_cache(module_cache_dir, engine=engine)
 
     # ---- Write the build script into the bundle ----
@@ -801,9 +771,6 @@ def execute_inside_container(
     if engine == "podman":
         environment["PUID"] = str(os.getuid())
         environment["PGID"] = str(os.getgid())
-    if runner_cache:
-        mounts.append(runner_cache["mount"])
-        environment.update(runner_cache["environment"])
     if module_cache:
         mounts.append(module_cache["mount"])
         environment.update(module_cache["environment"])
@@ -834,8 +801,6 @@ def execute_inside_container(
     log_lines.append(f"[cage] Image:  {img}")
     log_lines.append(f"[cage] Bundle: {host_bundle}")
     log_lines.append(f"[cage] CWD:    {host_workspace}")
-    if runner_cache:
-        log_lines.append(f"[cage] Runner: {runner_cache['runnerId']} mounted at {runner_cache['containerDir']}")
     if module_cache:
         log_lines.append(f"[cage] Module cache: {module_cache['cacheDir']} mounted at {module_cache['containerDir']}")
     log_lines.append("")
@@ -994,7 +959,6 @@ def execute_inside_container(
             prefix_size=prefix_size,
             prefix_file_count=prefix_file_count,
             error=error,
-            runner_cache=runner_cache,
             module_cache=module_cache,
             execution_id=execution_id,
             container_exit_code=result.returncode,
@@ -1021,7 +985,6 @@ def execute_inside_container(
             runtime_version=manifest.runtime.version,
             image_ref=img, engine=engine,
             error=error,
-            runner_cache=runner_cache,
             module_cache=module_cache,
         )
 
@@ -1056,7 +1019,6 @@ def execute_inside_container(
             runtime_version=manifest.runtime.version,
             image_ref=img, engine=engine,
             error=error,
-            runner_cache=runner_cache,
             module_cache=module_cache,
             execution_id=execution_id,
             task_exit_code=task_exit_code,
@@ -1084,7 +1046,6 @@ def execute_inside_container(
             image_ref=img, engine=engine,
             exit_code=exc.returncode,
             error=error,
-            runner_cache=runner_cache,
             module_cache=module_cache,
         )
 
@@ -1107,7 +1068,6 @@ def execute_inside_container(
             runtime_version=manifest.runtime.version,
             image_ref=img or "", engine=engine,
             error=error,
-            runner_cache=runner_cache,
             module_cache=module_cache,
         )
 
@@ -1118,7 +1078,6 @@ __all__ = [
     "_check_image",
     "_pull_image",
     "_find_engine",
-    "_prepare_runner_cache",
     "_prepare_module_cache",
     "_run_container_command",
 ]

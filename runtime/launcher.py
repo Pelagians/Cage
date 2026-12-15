@@ -25,7 +25,6 @@ from artifact.inspection import verify_bundle
 from container.manager import normalize_engine
 from core.compatibility import compatibility_environment
 from core.windows_paths import split_path, validate_component
-from runtime.runner_cache import DEFAULT_CACHE_DIR, diagnose_runner
 from runtime.task_status import STATUS_MOUNT, cancel_container, read_status, wrap_script
 
 RUN_PLAN_SCHEMA_VERSION = "cage.run-plan/v0"
@@ -33,7 +32,6 @@ RUN_RESULT_SCHEMA_VERSION = "cage.run-result/v0"
 BUNDLE_MOUNT = "/opt/cage/bundle"
 PREFIX_COPY = "/tmp/cage-prefix"
 FILE_INPUT_MOUNT_ROOT = "/mnt/cage-inputs"
-RUNNER_CONTAINER_DIR = "/opt/cage-runner"
 SUPPORTED_GRAPHICS = {"headless", "selkies", "desktop"}
 SUPPORTED_NETWORK_MODES = {"none", "bridge", "host"}
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -52,8 +50,6 @@ def build_run_plan(
     container_name: str | None = None,
     entrypoint: str | None = None,
     files: list[Path | str] | None = None,
-    runner_cache_dir: Path | str | None = None,
-    require_runner: bool = False,
     network: str | None = None,
     allow_non_runnable: bool = False,
     state_dir: Path | str | None = None,
@@ -134,8 +130,6 @@ def build_run_plan(
     if session_contract == "cage.native-wine/v1":
         if mode == "selkies":
             raise RunError("ARM64EC Selkies is not qualified")
-        if runtime.get("runnerUrl"):
-            raise RunError("ARM64EC owns its pinned Wine/FEX runtime; external runners are unsupported")
         default_alias = (len(suite_entrypoints) == 1 and all(
             suite_entrypoints[0].get(key, fallback) == launch.get(target, fallback)
             for key, target, fallback in (('executable', 'entrypoint', None), ('args', 'args', []),
@@ -150,7 +144,6 @@ def build_run_plan(
     derived_image = (derived_identity + ("-selkies" if (graphics or str((graph.get("graphics") or {}).get("defaultMode") or "headless")) == "selkies" else "-headless")) if derived_identity else None
     image = derived_image or base_image
     launch_command = _launch_command(runtime, launch, [item["winePath"] for item in file_arguments])
-    runner_cache = _runner_cache_plan(runtime, runner_cache_dir, require_runner=require_runner, engine=selected_engine)
     windows_working_dir = launch.get("workingDirectory") if disposable_wine else None
     if windows_working_dir:
         try:
@@ -178,7 +171,6 @@ def build_run_plan(
         launch,
         launch_command,
         compatibility_env,
-        runner_enabled=bool(runner_cache and runner_cache.get("status") == "present"),
         receipt=receipt_plan,
         input_mapping=disposable_wine and bool(file_arguments),
         windows_working_dir=windows_working_dir,
@@ -231,12 +223,10 @@ def build_run_plan(
         environment["DISPLAY"] = os.environ["DISPLAY"]
         if os.environ.get("XAUTHORITY"):
             environment["XAUTHORITY"] = "/tmp/cage-xauthority"
-    if runner_cache and runner_cache.get("status") == "present":
-        environment.update(runner_cache["environment"])
     if selected_engine == "podman":
         environment["PUID"] = str(os.getuid())
         environment["PGID"] = str(os.getgid())
-    mounts = lifecycle_mounts + [item["mount"] for item in file_arguments] + ([runner_cache["mount"]] if runner_cache and runner_cache.get("status") == "present" else [])
+    mounts = lifecycle_mounts + [item["mount"] for item in file_arguments]
     if receipt_plan or windows_working_dir:
         from core import windows_paths
 
@@ -288,10 +278,6 @@ def build_run_plan(
             "family": runtime.get("family"),
             "runner": runtime.get("runner"),
             "runnerVersion": runtime.get("runnerVersion"),
-            "runnerSource": runtime.get("runnerSource"),
-            "runnerUrl": runtime.get("runnerUrl"),
-            "runnerSha256": runtime.get("runnerSha256"),
-            "runnerArch": runtime.get("runnerArch"),
             "packageVersion": runtime.get("packageVersion"),
             "launcher": runtime.get("launcher"),
             "launcherVersion": runtime.get("launcherVersion"),
@@ -321,7 +307,6 @@ def build_run_plan(
         "fileAssociations": file_associations,
         "selectedEntrypoint": selected_entrypoint,
         "fileArguments": file_arguments,
-        "runnerCache": runner_cache,
         "launchCommand": launch_command,
         **({"receipt": receipt_plan} if receipt_plan else {}),
         "container": {
@@ -329,7 +314,6 @@ def build_run_plan(
             "image": image,
             "bundleMount": _volume_mount(bundle, BUNDLE_MOUNT, engine=selected_engine, read_only=True),
             "fileMounts": [item["mount"] for item in file_arguments],
-            "runnerMount": runner_cache["mount"] if runner_cache and runner_cache.get("status") == "present" else None,
             "environment": environment,
             "network": selected_network,
             "script": script,
@@ -480,69 +464,6 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
 
 
 
-def _runner_cache_plan(
-    runtime: dict[str, Any],
-    cache_dir: Path | str | None,
-    *,
-    require_runner: bool,
-    engine: str,
-) -> dict[str, Any] | None:
-    runner_id = runtime.get("runner")
-    runner_source = runtime.get("runnerSource")
-    runner_url = runtime.get("runnerUrl")
-    if not isinstance(runner_id, str) or not runner_id:
-        return None
-    # Ordinary runtime catalog entries use labels such as winehq-stable as
-    # provider-runner metadata. Only downloadable archive runners have source
-    # and URL provenance and therefore participate in the host cache mount.
-    if not runner_source or not runner_url:
-        return None
-
-    root = Path(cache_dir or DEFAULT_CACHE_DIR).expanduser().resolve()
-    runner_dir = root / runner_id
-    wine_path = runner_dir / "bin" / "wine"
-    base = {
-        "schemaVersion": "cage.runner-mount/v0",
-        "runnerId": runner_id,
-        "cacheDir": str(root),
-        "runnerDir": str(runner_dir),
-        "winePath": str(wine_path),
-        "containerDir": RUNNER_CONTAINER_DIR,
-        "containerBin": f"{RUNNER_CONTAINER_DIR}/bin",
-    }
-    if not wine_path.exists():
-        payload = {**base, "status": "missing"}
-        if require_runner:
-            raise RunError(
-                f"cached runner is missing: {runner_id}. Run `cage runners ensure {runner_id}` "
-                "or pass --runner-cache-dir pointing at a populated cache."
-            )
-        return payload
-
-    return {
-        **base,
-        "status": "present",
-        "mount": _volume_mount(runner_dir, RUNNER_CONTAINER_DIR, engine=engine, read_only=True),
-        "environment": {
-            "CAGE_RUNNER_ID": runner_id,
-            "CAGE_RUNNER_BIN": f"{RUNNER_CONTAINER_DIR}/bin",
-        },
-        "diagnostic": diagnose_runner(runner_dir),
-    }
-
-
-def _runner_launch_script_lines(enabled: bool) -> list[str]:
-    if not enabled:
-        return []
-    return [
-        'if [ -n "${CAGE_RUNNER_BIN:-}" ]; then',
-        '  echo "[cage] Using cached Wine runner: ${CAGE_RUNNER_ID:-unknown} at $CAGE_RUNNER_BIN"',
-        '  export PATH="$CAGE_RUNNER_BIN:$PATH"',
-        '  export WINE="$CAGE_RUNNER_BIN/wine"',
-        'fi',
-    ]
-
-
 def _find_engine() -> str:
     """Prefer Podman for Cage run, then fall back to Docker."""
     for candidate in ("podman", "docker"):
@@ -653,7 +574,6 @@ def _launch_script(
     command: list[str],
     compatibility_env: dict[str, str] | None = None,
     *,
-    runner_enabled: bool = False,
     receipt: dict[str, str] | None = None,
     input_mapping: bool = False,
     windows_working_dir: str | None = None,
@@ -666,7 +586,6 @@ def _launch_script(
         f"export WINEPREFIX={shlex.quote(PREFIX_COPY)}",
         "export WINEFS=launcher",
         f"export CAGE_GRAPHICS={shlex.quote(mode)}",
-        *_runner_launch_script_lines(runner_enabled),
         "rm -rf \"$WINEPREFIX\"",
         "cp -a \"$CAGE_PREFIX_SOURCE\" \"$WINEPREFIX\"",
         "/usr/local/libexec/cage-select-wine-graphics",

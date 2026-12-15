@@ -53,8 +53,6 @@ experimental ARM64EC carrier. The catalog distinguishes mutable aliases
 (`latest`, `previous`, etc.) from pinned runtime image versions and writes both
 requested and resolved versions into bundle metadata.
 
-Downloadable runner archives are modeled separately from runtime image providers. `runtime.runner` can request a cacheable Wine runner alias such as `pol-8.2`; `runtime/runner_catalog.py` resolves that alias to a pinned PlayOnLinux/Phoenicis upstream Wine tarball URL/SHA-256, while `runtime/runner_cache.py` downloads, verifies, extracts, and diagnoses the local runner cache. The `pol-*` labels are not a separate PlayOnLinux provider.
-
 ### 4. Builder pipeline
 
 The pipeline initializes bare Wine or adopts a verified foundation, then
@@ -101,12 +99,6 @@ and Wine carrier. Use the [original verifier](licensing/foundation-distribution-
 for predecessor artifacts. See [ordered modules](ordered-modules.md)
 for plan, Linux image, media and compatibility operations.
 
-### 8. Downloadable runner cache
-
-`cage runners list|ensure|diagnose` exposes the runner-cache lifecycle. Diagnostics parse ELF interpreters so old 32-bit Wine builds can fail with actionable evidence such as missing `/lib/ld-linux.so.2` instead of an opaque shell error.
-
-Real build/run execution keeps runner archives host-cached but container-executed: `runtime.runner` requests are mounted read-only at `/opt/cage-runner`, `CAGE_RUNNER_BIN` is exported, and the mounted `bin/` is prepended to `PATH` inside the runtime image. Host diagnostics may show missing 32-bit loader support, but execution can still proceed inside Wine runtime images because those images install i386 Wine support. A Chocolatey foundation binds Wine to an exact producer image digest, so its recipe cannot also select `runtime.runner`.
-
 ### 9. Execution graph
 
 `metadata/graph.json` is first-class build/provenance output. It records runtime image selection, artifact identity, launch contract, graphics modes, build phase order, and exact-runtime compatibility and requested compatibility policy. It should not become a general runtime scheduler; runtime execution should verify the artifact, prepare state, start display services if requested, and launch the application contract.
@@ -121,7 +113,7 @@ Real build/run execution keeps runner archives host-cached but container-execute
 
 ### 12. Run planning and execution
 
-`runtime/launcher.py` implements the current `cage run` path. It consumes verified bundle output, emits `cage.run-plan/v0` for dry runs, and executes the plan with Podman/Docker when not in dry-run mode. Every mode uses the same catalog Selkies image and inherited `/init` lifecycle. Headless mode publishes no host ports. Visible Selkies mode requires `--network bridge` and publishes only the browser HTTPS endpoint on container port `3001` to host loopback. PixelFlux remains loopback-only inside the container. Bundles are mounted read-only and prefixes are copied before launch so runtime mutation affects state, not the sealed artifact. If a graph requests `runtime.runner`, run planning records runner cache status and real execution requires a populated cache so the selected Wine runner can be mounted into the container.
+`runtime/launcher.py` implements the current `cage run` path. It consumes verified bundle output, emits `cage.run-plan/v0` for dry runs, and executes the plan with Podman/Docker when not in dry-run mode. Every mode uses the same catalog Selkies image and inherited `/init` lifecycle. Headless mode publishes no host ports. Visible Selkies mode requires `--network bridge` and publishes only the browser HTTPS endpoint on container port `3001` to host loopback. PixelFlux remains loopback-only inside the container. Bundles are mounted read-only and prefixes are copied before launch so runtime mutation affects state, not the sealed artifact.
 
 ### 13. OCI application export
 
