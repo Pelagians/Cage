@@ -135,8 +135,8 @@ environment. The worker needs isolated
 rootless Podman, the digest-pinned OCI images (including the SDK), Python,
 `curl`, `jq`, `7zz`, and a mode-0700 state directory with the locked inputs
 under `vendor/` and an offline build/install wheelhouse under `wheelhouse/`.
-Private runner archives may be imported into that store
-beforehand; no aliases substitute for missing manifests.
+Private OCI runtime archives may be imported into that store beforehand; no 
+aliases substitute for missing manifests.
 
 The job uses installed Cage and pre-execution verification for the exact
 public 7-Zip and jq workloads. Allow the worker to reach the Community feed
