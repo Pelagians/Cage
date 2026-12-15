@@ -137,6 +137,16 @@ When `--push` is used, export records repo digest identity from image inspection
 
 Cage supports OCI output for distribution and Kubernetes execution as a downstream substrate, but Cage must not depend on Kubernetes internally. The Kubernetes path is manifest generation only: no namespace creation, no `kubectl apply`, no tenant/session policy, and no downstream production automation authority.
 
+### 15. Desktop application export
+
+Flatpak and AppImage exports consume verified, target-specific desktop bundles constructed through the shared recipe pipeline.
+
+Flatpak provides native Linux application distribution, sandboxing and platform dependency management. AppImage provides portable application files with bundled compatibility components.
+
+Both formats preserve application provenance and separate immutable application content from writable state. Managed profiles extend these contracts with capability verification, signed delivery, updates and rollback.
+
+See [Flatpak exports](desktop-exports.md), [AppImage exports](appimage-exports.md) and [trusted releases](trusted-releases.md).
+
 ## Non-goals
 
 Cage is not intended to:
