@@ -146,7 +146,7 @@ def main():
                 helper_env = execution_environment(runtime, prefix, root / "home")
                 with (evidence / f"gui-driver-{number}.log").open("wb") as log:
                     driver = subprocess.Popen([str(runtime / "bin/wine"), str(args.probe.absolute()), str(number),
-                                               *document_arguments([document, report])], env=helper_env, stdout=log, stderr=subprocess.STDOUT)
+                                               *document_arguments([str(document), str(report)])], env=helper_env, stdout=log, stderr=subprocess.STDOUT)
                     processes.append(driver)
                     wait_for(ready.is_file, "Cage-launched visible Notepad++ editor and save", driver)
                     wait_for(lambda: document.read_bytes() == expected, "exact saved host bytes", driver, seconds=30)
