@@ -1,29 +1,119 @@
 """Inspect and verify Cage execution bundles.
 
-Phase 2 makes bundle inspection/verification a formal layer before
-`cage run`. It validates the Phase 1 graph contract without requiring
-Wine, Docker, Podman, or OCI access.
+Validate bundle and graph identity without starting Wine or a container engine.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
+import posixpath
 import re
+import stat
 from typing import Any, cast
 
 import xml.etree.ElementTree as ET
 from artifact.graph import DESKTOP_SCHEMA_VERSION
 
 from core.chocolatey.assets.runtime_artifact import profile_identity
+from core.windows_paths import audit_drive, prefix_target
+from core.wine_prefix import WINE_PREFIX_PROVIDERS, registry_architecture
 
 GRAPH_SCHEMA_VERSION = "cage.execution-graph/v0"
-MANIFEST_SCHEMA_VERSIONS = {"cage.app/v0", "cage.dev/v0", "cage.app/v1"}
+MANIFEST_SCHEMA_VERSIONS = {"cage.app/v0", "cage.app/v1"}
 INSPECTION_SCHEMA_VERSION = "cage.bundle-inspection/v0"
 VERIFICATION_SCHEMA_VERSION = "cage.bundle-verification/v0"
 STATUS_SCHEMA_VERSION = "cage.bundle-status/v0"
 STEP_EVIDENCE_SCHEMA_VERSION = "cage.step-evidence/v0"
 PREFIX_MATERIALIZATION_SCHEMA_VERSION = "cage.prefix-materialization/v0"
+
+
+def _valid_foundation_inventory(inventory):
+    fields = {
+        "directory": {"path", "mode", "type"},
+        "file": {"path", "mode", "type", "bytes", "sha256"},
+        "symlink": {"path", "mode", "type", "target"},
+    }
+    members = {}
+    for row in inventory:
+        kind = row["type"]
+        if set(row) != fields.get(kind):
+            return False
+        path = PurePosixPath(row["path"])
+        mode = row["mode"]
+        if (path.is_absolute() or not path.parts or ".." in path.parts or path.as_posix() != row["path"]
+                or "\0" in row["path"] or path in members or type(mode) is not int or not 0 <= mode <= 0o1777):
+            return False
+        if kind == "file":
+            if (type(row["bytes"]) is not int or row["bytes"] < 0
+                    or not re.fullmatch(r"[0-9a-f]{64}", row["sha256"])):
+                return False
+        elif kind == "symlink":
+            target = PurePosixPath(row["target"])
+            resolved = PurePosixPath(posixpath.normpath(path.parent / target))
+            if target.is_absolute() or not row["target"] or "\0" in row["target"] or not resolved.parts or ".." in resolved.parts:
+                return False
+            if path == PurePosixPath("dosdevices/c:") and row["target"] != "../drive_c":
+                return False
+        members[path] = kind
+    if any(path.parent.parts and members.get(path.parent) != "directory" for path in members):
+        return False
+    return all(members.get(PurePosixPath(name)) == kind for name, kind in (
+        ("drive_c", "directory"), ("dosdevices", "directory"), ("dosdevices/c:", "symlink"),
+        ("system.reg", "file"), ("user.reg", "file"),
+    ))
+
+
+def _native_mono_receipt(bundle):
+    try:
+        path = bundle / "metadata/desktop-build.json"
+        feed = bundle / "metadata/chocolatey-verified-inputs.json"
+        seed = bundle / "metadata/native-mono-seed.json"
+        packages = bundle / "metadata/chocolatey-package-evidence.json"
+        if not all(_is_contained_regular_file(item, bundle / "metadata") for item in (path, feed, seed, packages)):
+            return None
+        from artifact.desktop import validate_desktop_recipe
+        from builder.desktop_mono import validate_requests
+        from core.manifest import Manifest
+        from foundations.desktop_mono import verify_construction, verify_seed_receipt
+
+        receipt = json.loads(path.read_bytes())
+        foundation = receipt["runtimeEvidence"]["foundation"]
+        manifest = _load_json(bundle, "manifest.cage.json")
+        if "compatibility" in manifest:
+            manifest["compatibility"].pop("schemaVersion", None)
+        recipe = Manifest.from_dict(manifest, stored=True)
+        target = validate_desktop_recipe(recipe, mono=True, stored=True)
+        construction = foundation["construction"]
+        definition = verify_construction(construction, target, construction["format"])
+        if (receipt["target"] != target or receipt["runtimeEvidence"]["commits"] != definition["targetCommits"]
+                or receipt["runtimeEvidence"]["wineVersion"] != target["wineVersionOutput"]):
+            return None
+        for file, field in ((feed, "feedSha256"), (seed, "producerReceiptSha256"),
+                            (packages, "packageEvidenceSha256"), (bundle / "build/run.sh", None)):
+            expected = foundation[field] if field else receipt["buildScriptSha256"]
+            if not _is_contained_regular_file(file, bundle) or hashlib.sha256(file.read_bytes()).hexdigest() != expected:
+                return None
+        seed_receipt = json.loads(seed.read_bytes())
+        verify_seed_receipt(seed_receipt, definition)
+        source, requests = validate_requests(recipe)
+        feed_record = json.loads(feed.read_bytes())
+        if (seed_receipt["seedDigest"] != foundation["seedDigest"]
+                or not _valid_foundation_inventory(seed_receipt["inventory"])
+                or feed_record["schemaVersion"] != "cage.chocolatey-verified-inputs/v1"
+                or feed_record["source"] != source
+                or set(feed_record["packages"]) != {name for name, _, _ in requests}):
+            return None
+        for name, version, checksum in requests:
+            package = feed_record["packages"][name]
+            if (package["authority"] != "recipe-pinned-sha512"
+                    or package["filename"] != f"{name.casefold()}.{version}.nupkg"
+                    or package["receipt"] != {"version": version, "packageHashAlgorithm": "SHA512", "packageHash": checksum}):
+                return None
+        return foundation
+    except (OSError, TypeError, KeyError, ValueError, AttributeError):
+        return None
 SUPPORTED_NETWORK_MODES = {"none", "bridge", "host"}
 STATUS_STATES = {
     "planned",
@@ -117,30 +207,11 @@ def inspect_bundle(bundle_path: Path | str) -> dict[str, Any]:
     }
 
 
-def _case_insensitive_child(parent: Path, name: str) -> Path:
-    direct = parent / name
-    if direct.exists():
-        return direct
-    if not parent.is_dir():
-        return direct
-    lowered = name.casefold()
-    for child in parent.iterdir():
-        if child.name.casefold() == lowered:
-            return child
-    return direct
-
-
 def _prefix_path_for_windows_path(prefix: Path, value: str) -> Path | None:
-    normalized = value.replace("\\", "/")
-    if len(normalized) < 3 or normalized[1:3] != ":/" or normalized[0].lower() != "c":
+    try:
+        return prefix_target(prefix, value)
+    except (OSError, ValueError):
         return None
-    parts = [part for part in normalized[3:].split("/") if part and part != "."]
-    if not parts or any(part == ".." for part in parts):
-        return None
-    current = prefix / "drive_c"
-    for part in parts:
-        current = _case_insensitive_child(current, part)
-    return current
 
 
 def _has_symlink_ancestor(path: Path) -> bool:
@@ -155,18 +226,11 @@ def _has_symlink_ancestor(path: Path) -> bool:
 
 
 def _is_contained_regular_file(path: Path | None, root: Path) -> bool:
-    if path is None or _has_symlink_ancestor(root):
+    if path is None or _has_symlink_ancestor(root) or _has_symlink_ancestor(path):
         return False
-    try:
-        relative = path.relative_to(root)
-    except ValueError:
-        return False
-    current = root
-    for part in relative.parts:
-        current = current / part
-        if current.is_symlink():
-            return False
-    if not path.is_file():
+    absolute_path = Path(os.path.abspath(path))
+    absolute_root = Path(os.path.abspath(root))
+    if not absolute_path.is_relative_to(absolute_root) or not absolute_path.is_file():
         return False
     try:
         return path.resolve().is_relative_to(root.resolve())
@@ -192,9 +256,10 @@ def verify_prefix_materialization(
         except (json.JSONDecodeError, OSError) as exc:
             metadata_error = str(exc)
 
-    files = [path for path in prefix.rglob("*") if path.is_file()] if prefix.exists() else []
+    files = ([path.lstat() for path in prefix.rglob("*") if not path.is_symlink() and path.is_file()]
+             if not _has_symlink_ancestor(prefix) else [])
     actual_file_count = len(files)
-    actual_byte_size = sum(path.stat().st_size for path in files)
+    actual_byte_size = sum(file.st_size for file in files if stat.S_ISREG(file.st_mode))
     placeholder = prefix / "drive_c" / ".keep"
     recorded_count = metadata.get("fileCount")
     recorded_size = metadata.get("byteSize")
@@ -225,6 +290,34 @@ def verify_prefix_materialization(
             "placeholderPresent": placeholder.exists(),
         },
     }]
+    if materialization_ok:
+        if (manifest_payload.get("runtime") or {}).get("provider") in WINE_PREFIX_PROVIDERS:
+            expected_arch = (manifest_payload.get("compatibility") or {}).get("arch")
+            architecture = None
+            registry_error = None
+            try:
+                architecture = registry_architecture(prefix, expected_arch)
+            except ValueError as exc:
+                registry_error = str(exc)
+            checks.append({
+                "id": "wine-prefix-registry",
+                "ok": registry_error is None,
+                "message": registry_error or "materialized Wine registry matches expected prefix architecture",
+                "details": {"architecture": architecture, "expectedArchitecture": expected_arch},
+            })
+        try:
+            collisions = audit_drive(prefix / "drive_c").collisions
+            collision_error = ""
+        except (OSError, ValueError) as exc:
+            collisions = []
+            collision_error = str(exc)
+        checks.append({
+            "id": "windows-path-collisions",
+            "ok": not (collisions or collision_error),
+            "message": ("canonical C: drive has no ambiguous Windows names" if not (collisions or collision_error)
+                        else "canonical C: drive has ambiguous or unreadable Windows paths"),
+            "details": {"collisions": collisions, "error": collision_error},
+        })
 
     modules_value = manifest_payload.get("modules")
     modules = modules_value if isinstance(modules_value, list) else []
@@ -236,14 +329,17 @@ def verify_prefix_materialization(
     choco_interface_error: str | None = None
     choco_windows_path: str | None = None
     if requires_chocolatey:
-        cfw_manifest_path = bundle / "metadata" / "cfw-runtime-manifest.json"
+        foundation_manifest_path = bundle / "metadata" / "foundation-manifest.json"
         try:
-            cfw_manifest = json.loads(cfw_manifest_path.read_text(encoding="utf-8"))
-            interfaces = cfw_manifest.get("interfaces")
-            chocolatey = interfaces.get("chocolatey") if isinstance(interfaces, dict) else None
-            if not isinstance(chocolatey, dict):
-                raise ValueError("Chocolatey interface is missing")
-            choco_windows_path = chocolatey.get("windowsPath")
+            if _native_mono_receipt(bundle):
+                choco_windows_path = r"C:\ProgramData\chocolatey\choco.exe"
+            else:
+                foundation_manifest = json.loads(foundation_manifest_path.read_text(encoding="utf-8"))
+                interfaces = foundation_manifest.get("interfaces")
+                chocolatey = interfaces.get("chocolatey") if isinstance(interfaces, dict) else None
+                if not isinstance(chocolatey, dict):
+                    raise ValueError("Chocolatey interface is missing")
+                choco_windows_path = chocolatey.get("windowsPath")
             if not isinstance(choco_windows_path, str):
                 raise ValueError("Chocolatey Windows path is missing")
             choco_path = _prefix_path_for_windows_path(prefix, choco_windows_path)
@@ -263,7 +359,7 @@ def verify_prefix_materialization(
         "details": {
             "path": str(choco_path) if choco_path else None,
             "windowsPath": choco_windows_path,
-            "manifestPath": "metadata/cfw-runtime-manifest.json",
+            "manifestPath": "metadata/foundation-manifest.json",
             "interfaceError": choco_interface_error,
         },
     })
@@ -289,6 +385,18 @@ def verify_prefix_materialization(
         "byteSize": actual_byte_size,
         "checks": checks,
     }
+
+
+ARCHIVE_RUNNER_ERROR = "historical archive-runner bundles are unsupported; rebuild with the carrier's Wine runtime"
+
+
+def archive_runner_declared(manifest, runtime, graph):
+    fields = {"runnerSource", "runnerUrl", "runnerSha256", "runnerArch"}
+    recipe_runtime = manifest.get("runtime") or {}
+    return recipe_runtime.get("runner") is not None or any(
+        fields.intersection(record or {})
+        for record in (recipe_runtime, runtime, graph.get("builderRuntime"), graph.get("runnerRuntime"))
+    )
 
 
 def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
@@ -424,6 +532,12 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
 
     graph_builder = graph.get("builderRuntime", {})
     graph_runner = graph.get("runnerRuntime", {})
+    add_check(
+        "builtin-wine-runtime",
+        not archive_runner_declared(manifest, runtime, graph),
+        "bundle uses the carrier's Wine runtime",
+        error=ARCHIVE_RUNNER_ERROR,
+    )
     runtime_pair = {
         "provider": runtime.get("provider"),
         "version": runtime.get("version"),
@@ -458,54 +572,77 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
         error="runtime.json must match graph builderRuntime and runnerRuntime provider/version/image/digest",
     )
 
-    cfw_artifacts: list[dict[str, Any]] = []
-    cfw_module_count = 0
+    foundation_artifacts: list[dict[str, Any]] = []
+    foundation_module_count = 0
     for module in manifest.get("modules", []):
         if not isinstance(module, dict) or module.get("type") != "chocolatey":
             continue
-        cfw_module_count += 1
+        foundation_module_count += 1
         install = module.get("install")
         artifact = install.get("runtimeArtifact") if isinstance(install, dict) else None
         if isinstance(artifact, dict):
-            cfw_artifacts.append(artifact)
-    cfw_trust_ok = cfw_module_count == 0
-    expected_cfw_image = None
-    if cfw_module_count:
+            foundation_artifacts.append(artifact)
+    native_mono = _native_mono_receipt(bundle) if graph.get("schemaVersion") == DESKTOP_SCHEMA_VERSION else None
+    foundation_trust_ok = foundation_module_count == 0
+    expected_foundation_image = None
+    if foundation_module_count and native_mono:
+        foundation_trust_ok = foundation_module_count == 1 and not foundation_artifacts
+    elif foundation_module_count:
         blocked_dry_run = (
-            not cfw_artifacts
+            not foundation_artifacts
             and provenance.get("dryRun") is True
             and status.get("state") == "planned"
             and status.get("runnable") is False
         )
         try:
-            identities = {profile_identity(artifact) for artifact in cfw_artifacts}
+            identities = {profile_identity(artifact) for artifact in foundation_artifacts}
         except (KeyError, TypeError, ValueError):
             identities = set()
-        artifact = (cfw_artifacts[0]
-                    if len(cfw_artifacts) == cfw_module_count and len(identities) == 1 else None)
-        expected_cfw_image = artifact.get("wineImage") if artifact else None
+        artifact = (foundation_artifacts[0]
+                    if len(foundation_artifacts) == foundation_module_count and len(identities) == 1 else None)
+        expected_foundation_image = artifact.get("wineImage") if artifact else None
         expected_environment = artifact.get("environment") if artifact else None
         expected_digest = (
-            expected_cfw_image.rsplit("@sha256:", 1)[1]
-            if isinstance(expected_cfw_image, str) and "@sha256:" in expected_cfw_image
+            expected_foundation_image.rsplit("@sha256:", 1)[1]
+            if isinstance(expected_foundation_image, str) and "@sha256:" in expected_foundation_image
             else None
         )
-        cfw_trust_ok = blocked_dry_run or (
+        from runtime.catalog import is_release_candidate
+        from core.chocolatey.assets.runtime_artifact import matches_runner_target
+
+        recipe_runtime = manifest.get("runtime")
+        recipe_runtime = recipe_runtime if isinstance(recipe_runtime, dict) else {}
+        bound_version = runtime_pair["version"]
+        candidate_version = (
+            isinstance(bound_version, str)
+            and recipe_runtime.get("channel") == "development"
+            and recipe_runtime.get("version") == bound_version
+            and recipe_runtime.get("image") == expected_foundation_image
+            and is_release_candidate(runtime_pair["provider"], bound_version, "development", expected_foundation_image)
+        )
+        target = artifact.get("runnerTarget") if artifact else None
+        correct_version = (
+            matches_runner_target(target, runtime_pair["provider"], recipe_runtime.get("channel"),
+                                  bound_version, recipe_runtime.get("image"))
+            if target else artifact is not None and (bound_version == "11.0" or candidate_version)
+            and artifact.get("wineVersions") == [f"wine-{bound_version}"]
+        )
+        foundation_trust_ok = blocked_dry_run or (
             artifact is not None
-            and artifact.get("wineVersions") == ["wine-11.0"]
+            and correct_version
             and expected_environment == {"WINEDLLOVERRIDES": ""}
-            and expected_cfw_image is not None
-            and all(pair["image"] == expected_cfw_image for pair in (runtime_pair, builder_pair, runner_pair))
+            and expected_foundation_image is not None
+            and all(pair["image"] == expected_foundation_image for pair in (runtime_pair, builder_pair, runner_pair))
             and all(pair["digest"] == expected_digest for pair in (runtime_pair, builder_pair, runner_pair))
             and all(pair["environment"] == expected_environment for pair in (runtime_pair, builder_pair, runner_pair))
         )
     add_check(
-        "cfw-runtime-trust-root",
-        cfw_trust_ok,
-        "runtime metadata is anchored to the serialized CFW producer trust root",
-        details={"manifestArtifacts": cfw_artifacts, "runtime": runtime_pair,
+        "foundation-trust-root",
+        foundation_trust_ok,
+        "runtime metadata is anchored to the serialized foundation profile",
+        details={"manifestArtifacts": foundation_artifacts, "runtime": runtime_pair,
                  "builderRuntime": builder_pair, "runnerRuntime": runner_pair},
-        error="CFW runtime metadata must match one serialized producer artifact image, digest, Wine version, and environment",
+        error="Foundation metadata must match one serialized producer profile image, digest, Wine version, and environment",
     )
 
     requested_packages: list[str] = []
@@ -533,6 +670,13 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
         module.get("packageSource", "https://community.chocolatey.org/api/v2/")
         for module in manifest.get("modules", [])
         if isinstance(module, dict) and module.get("type") == "chocolatey"
+    }
+    expected_authority = "recipe-pinned-sha512" if native_mono else "host-resolved-public-feed-receipt"
+    native_requests = {
+        package["id"]: (package["version"], package["sha512"])
+        for module in manifest.get("modules", []) if native_mono and module.get("type") == "chocolatey"
+        for package in (module.get("packages") or (module.get("install") or {}).get("packages") or [])
+        if isinstance(package, dict) and {"id", "version", "sha512"} <= package.keys()
     }
 
     def package_bytes_match(item: dict[str, Any]) -> bool:
@@ -562,7 +706,7 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
         nuspec = {child.tag.rsplit("}", 1)[-1]: (child.text or "").strip() for child in metadata}
         receipt = item.get("feedReceipt")
         return (
-            item.get("authority") == "host-resolved-public-feed-receipt"
+            item.get("authority") == expected_authority
             and isinstance(receipt, dict)
             and receipt.get("packageHashAlgorithm") == "SHA512"
             and isinstance(receipt.get("packageHash"), str)
@@ -570,6 +714,10 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
             and hashlib.sha512(files["nupkgPath"]).hexdigest() == receipt["packageHash"]
             and nuspec.get("id", "").casefold() == str(item.get("id", "")).casefold()
             and nuspec.get("version") == item.get("version") == receipt.get("version")
+            and (not native_mono or (
+                native_requests.get(item.get("id")) == (receipt["version"], receipt["packageHash"])
+                and item.get("verifiedBeforeExecution") is True
+            ))
         )
 
     evidence_ok = not requires_package_evidence
@@ -590,7 +738,7 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
             and isinstance(evidence, dict)
             and evidence.get("schemaVersion") == "cage.chocolatey-package-evidence/v0"
             and evidence.get("status") == "passed"
-            and evidence.get("authority") == "host-resolved-public-feed-receipt"
+            and evidence.get("authority") == expected_authority
             and evidence.get("checks") == {"requestedPackages": True}
             and len(expected_sources) == 1
             and evidence.get("sourceUrl") in expected_sources
@@ -719,6 +867,7 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
         error=("graph graphics must match its desktop contract" if desktop_graph
                else "graph graphics must include defaultMode and support headless and selkies"),
     )
+    darwin_native = False
     if native_graph and status.get("runnable") is True:
         try:
             from runtime.arm64ec import native_launch_script
@@ -750,6 +899,9 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
             if target.get("os") == "darwin" or runtime.get("provider") == "wine-macos":
                 from artifact.macos import verify_seal
                 verify_seal(bundle, target, receipt)
+                darwin_native = desktop_ok
+            if native_mono:
+                desktop_ok = desktop_ok and native_mono["construction"]["target"] == target
         except (OSError, ValueError, KeyError, TypeError):
             desktop_ok = False
         add_check("desktop-target-integrity", desktop_ok,
@@ -794,8 +946,14 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
         and prefix_verification.get("materialized") is True
     )
     has_default_launch = structural_valid and status.get("hasDefaultLaunch") is True
+    from runtime.catalog import execution_error
+
+    runtime_error = execution_error(graph.get("runnerRuntime") or {}) if structural_valid and not darwin_native else None
+    if runtime_error:
+        warnings.append(runtime_error)
     runnable = (
         structural_valid
+        and not runtime_error
         and status.get("runnable") is True
         and materialized_prefix
         and has_default_launch

@@ -1,20 +1,27 @@
 [build-system]
-requires = ["setuptools>=69", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "cage"
-version = "0.1.0"
-description = "Application-first packager and runner for Wine/Proton-family software"
+version = "1.0.0b1"
+description = "Application-first packager and runner for Windows software on Wine"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "MIT"
+license = "GPL-3.0-only"
+license-files = [
+  "COPYING",
+  "THIRD_PARTY_ACKNOWLEDGEMENTS.md",
+  "docs/licensing/mono-source-notices/*.txt",
+  "runtime/vendor/fex-2610-cage1/LICENSES.txt",
+  "runtime/vendor/wine-11.20-exit1/NOTICE.txt",
+]
 authors = [
   { name = "Pelagians" }
 ]
-keywords = ["wine", "proton", "oci", "packaging", "cage"]
+keywords = ["wine", "oci", "packaging", "cage"]
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 4 - Beta",
   "Environment :: Console",
   "Intended Audience :: Developers",
   "Programming Language :: Python :: 3",
@@ -42,13 +49,18 @@ cage = "cage.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["cage*", "artifact*", "builder*", "compat*", "container*", "core*", "runtime*"]
+include = ["cage*", "artifact*", "builder*", "compat*", "container*", "core*", "foundations*", "runtime*"]
 exclude = ["tests*", "docs*", "examples*", "cmd*"]
 namespaces = false
 
 [tool.setuptools.package-data]
+core = ["third_party/*.c", "third_party/GPL-3.0.txt"]
 "compat.corpus" = ["*.json"]
-runtime = ["catalog.json", "desktop-wine-11.0.json", "wine-arm64ec-11.20-fex-2610.json", "macos-metalsharp-v2.0.json", "macos-app-tools.json", "macos_app.m", "appimage-tools.json", "patches/*.patch", "vendor/fex-2610-cage1/*", "vendor/wine-11.20-exit1/*", "legacy/*.json"]
+foundations = ["runners.json"]
+"foundations.framework" = ["*.json", "*.cs"]
+"foundations.mono" = ["*.json", "*.cs", "*.patch", "*.sh", "*.c", "*.ps1"]
+runtime = ["catalog.json", "desktop-wine-11.0.json", "wine-arm64ec-11.20-fex-2610.json", "appimage-tools.json", "macos-metalsharp-v2.0.json", "macos-app-tools.json", "macos_app.m", "patches/*.patch", "vendor/fex-2610-cage1/*.txt", "vendor/fex-2610-cage1/*.json", "vendor/wine-11.20-exit1/*", "legacy/*.json"]
+
 "core.chocolatey.assets" = ["*.sh", "*.ps1", "*.nupkg", "*.py", "*.json"]
 container = [
   "build.sh",
@@ -56,6 +68,9 @@ container = [
   "common/*.sh",
   "runtimes/*/Dockerfile",
   "runtimes/*/*.py",
+  "runtimes/wine/mono/Dockerfile",
+  "runtimes/wine/mono/*.json",
+  "runtimes/wine/mono/*.py",
   "selkies/root/defaults/*",
   "selkies/root/custom-cont-init.d/*",
   "selkies/root/usr/local/libexec/*",
@@ -65,6 +80,9 @@ container = [
   "selkies/root/etc/s6-overlay/s6-rc.d/*/dependencies.d/*",
   "selkies/root/etc/s6-overlay/s6-rc.d/user/contents.d/*",
 ]
+
+[tool.setuptools.exclude-package-data]
+runtime = ["vendor/fex-2610-cage1/*.xz"]
 
 [tool.cage]
 schema_version = "cage.app/v0"

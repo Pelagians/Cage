@@ -6,7 +6,7 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any
 
-from core.chocolatey.assets.runtime_artifact import profile_identity
+from core.chocolatey.assets.runtime_artifact import matches_runner_target, profile_identity
 
 from .errors import ManifestError
 from .desktop import normalize_desktop
@@ -73,10 +73,10 @@ class RuntimeSpec:
     source: str | None = None
     channel: str | None = None
     digest: str | None = None
-    runner: str | None = None
     image: str | None = None
     network: str = "none"
     wine_graphics: str = "xwayland"
+    foundation: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RuntimeSpec:
@@ -84,6 +84,9 @@ class RuntimeSpec:
         provider = _required_str(data, "runtime.provider")
         version = _required_str(data, "runtime.version")
         network = _optional_str(data, "network") or "none"
+        foundation = _optional_str(data, "foundation")
+        if "foundation" in data and foundation != "mono-chocolatey":
+            raise ManifestError("runtime.foundation must be mono-chocolatey")
         
         if network not in ALLOWED_RUNTIME_NETWORK_MODES:
             raise ManifestError(
@@ -95,9 +98,9 @@ class RuntimeSpec:
                 "runtime.wineGraphics must be one of: "
                 + ", ".join(sorted(ALLOWED_WINE_GRAPHICS_MODES))
             )
-        if wine_graphics == "wayland" and provider not in {"wine", "staging"}:
+        if wine_graphics == "wayland" and provider not in {"wine", "staging", "wine-arm64ec"}:
             raise ManifestError(
-                "runtime.wineGraphics native Wayland is supported only by wine and staging providers"
+                "runtime.wineGraphics native Wayland requires a Wine provider; exact target support is checked by its adapter"
             )
 
         if provider == "wine-macos":
@@ -109,9 +112,12 @@ class RuntimeSpec:
         if wine_graphics == "winemac":
             raise ManifestError("winemac display is only qualified for wine-macos")
 
-        from runtime.catalog import list_catalog_providers, resolve_catalog_version
+        from runtime.catalog import is_release_candidate, list_catalog_providers, resolve_catalog_version
 
-        if resolve_catalog_version(provider, version, _optional_str(data, "channel")) is None:
+        channel = _optional_str(data, "channel")
+        image = _optional_str(data, "image")
+        if resolve_catalog_version(provider, version, channel) is None and not is_release_candidate(
+                provider, version, channel, image):
             known = set(list_catalog_providers())
             if provider not in known:
                 raise ManifestError(f"unsupported runtime provider: {provider}")
@@ -126,10 +132,10 @@ class RuntimeSpec:
             source=_optional_str(data, "source"),
             channel=_optional_str(data, "channel"),
             digest=_optional_str(data, "digest"),
-            runner=_optional_str(data, "runner"),
-            image=_optional_str(data, "image") or _optional_str(data, "imageRef"),
+            image=_optional_str(data, "image"),
             network=network,
             wine_graphics=wine_graphics,
+            foundation=foundation,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -139,10 +145,10 @@ class RuntimeSpec:
             "source": self.source,
             "channel": self.channel,
             "digest": self.digest,
-            "runner": self.runner,
             "image": self.image,
             "network": self.network,
             "wineGraphics": self.wine_graphics,
+            "foundation": self.foundation,
         })
 
 
@@ -218,9 +224,9 @@ class SourceSpec:
         if not isinstance(data, dict):
             raise ManifestError(f"sources[{index}] must be an object")
         _reject_unknown(data, SOURCE_FIELDS, f"sources[{index}]")
-        sid = _optional_str(data, "id") or _optional_str(data, "name")
+        sid = _optional_str(data, "id")
         if not sid:
-            raise ManifestError(f"sources[{index}].id or sources[{index}].name is required")
+            raise ManifestError(f"sources[{index}].id is required")
         source_type = _required_str(data, f"sources[{index}].type")
         if source_type not in ALLOWED_SOURCE_TYPES:
             raise ManifestError(
@@ -282,26 +288,36 @@ def _validate_module_combinations(modules: list[ModuleBase]) -> None:
     resolve_module_capabilities(modules)
 
 
-def _validate_cfw_boundary(
+def _validate_foundation_boundary(
     runtime: RuntimeSpec,
     modules: list[ModuleBase],
     launch: LaunchSpec | None,
     compatibility: dict[str, Any],
 ) -> None:
-    """Keep CFW prepared prefixes opaque to Cage compatibility machinery."""
+    """Protect the selected foundation from recipe-level compatibility changes."""
     chocolatey_modules = [module for module in modules if module.type == "chocolatey"]
     if not chocolatey_modules:
         return
-    if runtime.provider != "wine" or runtime.version != "11.0":
-        raise ManifestError("Chocolatey Phase 1 CFW prepared runtimes require Wine 11.0")
+    from runtime.catalog import is_release_candidate
+
+    historical_runtime = (runtime.provider, runtime.version) == ("wine", "11.0") or is_release_candidate(
+        runtime.provider, runtime.version, runtime.channel, runtime.image)
     identities: set[tuple[object, ...]] = set()
+    producer_environment = {}
     for module in chocolatey_modules:
-        resolver = getattr(module, "_runtime_artifact", None)
-        artifact = resolver() if callable(resolver) else None
-        if isinstance(artifact, dict):
-            identities.add(profile_identity(artifact))
+        artifact = module._runtime_artifact()
+        if artifact is None:
+            continue
+        target = artifact.get("runnerTarget")
+        if target is not None:
+            if not matches_runner_target(target, runtime.provider, runtime.channel, runtime.version, runtime.image):
+                raise ManifestError("Chocolatey foundation must match the explicit runner family, version and image")
+        elif not historical_runtime:
+            raise ManifestError("A detached Chocolatey foundation requires Wine 11.0 or its exact candidate image")
+        identities.add(profile_identity(artifact))
+        producer_environment.update(artifact["environment"])
     if len(identities) > 1:
-        raise ManifestError("Chocolatey modules declare conflicting CFW prepared runtimes")
+        raise ManifestError("Chocolatey modules declare conflicting foundations")
     package_sources = {getattr(module, "package_source", None) or "https://community.chocolatey.org/api/v2/"
                        for module in chocolatey_modules}
     if len(package_sources) != 1:
@@ -309,31 +325,22 @@ def _validate_cfw_boundary(
     all_packages = [package.casefold() for module in chocolatey_modules for package in module._packages()]
     if len(all_packages) != len(set(all_packages)):
         raise ManifestError("Chocolatey package names must be unique across ordered modules")
-    producer_environment: dict[str, str] = {}
-    resolver = getattr(chocolatey_modules[0], "_runtime_artifact", None)
-    artifact = resolver() if callable(resolver) else None
-    if isinstance(artifact, dict):
-        producer_environment = dict(artifact.get("environment") or {})
     launch_collisions = sorted(set(launch.env if launch else {}) & set(producer_environment))
     if launch_collisions:
         raise ManifestError(
-            "CFW launch.env cannot override producer-owned environment: "
+            "launch.env cannot override foundation-owned environment: "
             + ", ".join(launch_collisions)
         )
-    if runtime.runner is not None:
-        raise ManifestError(
-            "CFW prepared runtimes cannot use runtime.runner; the producer image owns Wine identity"
-        )
     if compatibility:
-        raise ManifestError("CFW prepared runtimes cannot declare Cage compatibility policy")
+        raise ManifestError("Chocolatey foundations cannot declare Cage compatibility policy")
     mutating = sorted({
         module.type for module in modules
-        if module.type in {"winetricks", "script", "dll", "registry", "extract"}
+        if module.type in {"winetricks", "script", "dll", "registry", "extract", "windows-service"}
         or (module.type == "check" and getattr(module, "command", None))
     })
     if mutating:
         raise ManifestError(
-            "CFW prepared runtimes cannot combine with compatibility-mutating module: "
+            "Chocolatey foundations cannot combine with compatibility-mutating module: "
             + ", ".join(mutating)
         )
 
@@ -354,7 +361,6 @@ class Manifest:
     sources: list[SourceSpec] = field(default_factory=list)
     launch: LaunchSpec | None = None
     compatibility: dict[str, Any] = field(default_factory=dict)
-    config: dict[str, Any] = field(default_factory=dict)
     provenance: dict[str, Any] = field(default_factory=dict)
     exports: list[dict[str, Any]] = field(default_factory=list)
     entrypoints: list[dict[str, Any]] = field(default_factory=list)
@@ -365,7 +371,7 @@ class Manifest:
     permissions: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Manifest:
+    def from_dict(cls, data: dict[str, Any], *, stored: bool = False) -> Manifest:
         """Parse a manifest from a dict.
         
         This is the new simplified parser that handles modules directly.
@@ -373,7 +379,8 @@ class Manifest:
         if not isinstance(data, dict):
             raise ManifestError("manifest must be an object")
         v1 = data.get("schemaVersion") == "cage.app/v1"
-        _reject_unknown(data, ROOT_FIELDS | ({"id", "execution", "permissions"} if v1 else set()), "manifest")
+        fields = ROOT_FIELDS | ({"id", "execution", "permissions"} if v1 else set())
+        _reject_unknown(data, fields, "manifest")
         capabilities = None
         if v1:
             from core.capabilities import normalize, CapabilityError
@@ -428,23 +435,26 @@ class Manifest:
             raise ManifestError("launch must be a dict")
         launch = LaunchSpec.from_dict(launch_data) if launch_data is not None else None
         
-        # Parse config before compatibility so legacy config can normalize into
-        # the explicit first-class compatibility policy.
-        config = data.get("config", {}) or {}
-        if not isinstance(config, dict):
-            raise ManifestError("config must be a dict")
-
         raw_compatibility = data.get("compatibility", {}) or {}
         if not isinstance(raw_compatibility, dict):
             raise ManifestError("compatibility must be a dict")
         try:
-            compatibility = normalize_compatibility_policy(
-                config=config,
-                compatibility=raw_compatibility,
-            )
+            compatibility = normalize_compatibility_policy(raw_compatibility)
         except CompatibilityPolicyError as exc:
             raise ManifestError(str(exc)) from exc
-        _validate_cfw_boundary(runtime, modules, launch, compatibility)
+        if not stored:
+            if compatibility.get("dllPolicy") and (
+                "WINEDLLOVERRIDES" in compatibility.get("env", {})
+                or (launch is not None and "WINEDLLOVERRIDES" in launch.env)
+            ):
+                raise ManifestError("compatibility.dllPolicy cannot be combined with a raw WINEDLLOVERRIDES")
+        if runtime.foundation == "mono-chocolatey":
+            chocolatey = [module for module in modules if module.type == "chocolatey"]
+            if not chocolatey:
+                raise ManifestError("runtime.foundation: mono-chocolatey requires a Chocolatey module")
+            if any((module.install or {}).get("runtimeArtifact") is not None for module in chocolatey):
+                raise ManifestError("runtime.foundation cannot replace an explicit runtimeArtifact")
+        _validate_foundation_boundary(runtime, modules, launch, compatibility)
         
         # Parse provenance
         provenance = data.get("provenance", {}) or {}
@@ -471,6 +481,8 @@ class Manifest:
                 raise ManifestError(f"entrypoints[{index}].args must be a list of strings")
             if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
                 raise ManifestError(f"entrypoints[{index}].env must be an object with string keys and values")
+            if not stored and compatibility.get("dllPolicy") and "WINEDLLOVERRIDES" in env:
+                raise ManifestError("compatibility.dllPolicy cannot be combined with a raw WINEDLLOVERRIDES")
             _optional_str(entrypoint, "workingDirectory")
             if entrypoint["id"] in ids:
                 raise ManifestError(f"entrypoints[{index}].id is duplicated: {entrypoint['id']}")
@@ -504,7 +516,6 @@ class Manifest:
             sources=sources,
             launch=launch,
             compatibility=compatibility,
-            config=config,
             provenance=provenance,
             exports=exports,
             entrypoints=entrypoints,
@@ -540,9 +551,6 @@ class Manifest:
         
         if self.compatibility:
             result["compatibility"] = self.compatibility
-        
-        if self.config:
-            result["config"] = self.config
         
         if self.provenance:
             result["provenance"] = self.provenance

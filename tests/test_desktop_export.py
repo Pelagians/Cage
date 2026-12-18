@@ -15,20 +15,56 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+import pytest
+
 from artifact.bundle import create_bundle
 from artifact.inspection import verify_bundle
 from artifact.desktop import create_desktop_export_plan, desktop_target, seal_desktop_bundle, validate_desktop_recipe
 from artifact.flatpak import create_flatpak_export_plan, prepare_flatpak_context
 from artifact.oci import create_oci_export_plan, OCIExportError
 from artifact.kube import create_kube_export_plan, KubeExportError
-from builder.flatpak import snapshot_sources
+from builder.flatpak import ensure_target, snapshot_sources
 from core.manifest import Manifest, ManifestError, load_manifest
 from core.media import stage_media
+from runtime import desktop_launch
 from runtime.desktop_launch import DesktopError, digest_json, initialize_state, inventory_tree, verify_inventory, windows_path, _run_application
 from runtime.launcher import build_run_plan, RunError
 from tests.bundle_fixtures import materialize_runnable_prefix
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize(("error", "expected_fallback"), [
+    ("Server returned HTTP 503", True),
+    ("Invalid signature", False),
+])
+def test_arm_sdk_delta_fallback_preserves_commit_verification(error, expected_fallback):
+    target = desktop_target("wine-arm64ec")
+    installs = []
+
+    def flatpak(arguments, *, store):
+        operation, ref = arguments[0], arguments[-1]
+        if operation == "info":
+            if "org.freedesktop.Platform/" in ref:
+                return target["platformCommit"]
+            if not installs:
+                raise DesktopError("SDK not installed")
+            return "0" * 64
+        if operation == "install":
+            installs.append(arguments)
+            if "--no-static-deltas" not in arguments:
+                raise DesktopError(error)
+        if operation == "update":
+            assert f"--commit={target['sdkCommit']}" in arguments
+            assert "--no-static-deltas" in arguments
+
+    with patch("builder.flatpak.platform.machine", return_value="aarch64"), \
+            patch("builder.flatpak.run_flatpak", side_effect=flatpak):
+        result = "runtime identity mismatch" if expected_fallback else error
+        with pytest.raises(DesktopError, match=result):
+            ensure_target(target, ".unused")
+    assert len(installs) == (2 if expected_fallback else 1)
+    assert ("--no-static-deltas" in installs[-1]) is expected_fallback
 
 
 def app():
@@ -53,6 +89,69 @@ def bundle_at(directory, machine=b"\x64\x86"):
     seal_desktop_bundle(bundle, desktop_target(), {"wineVersion": "wine-11.0"})
     (bundle / "metadata/execution-target.json").write_text(json.dumps(desktop_target()))
     return bundle
+
+
+def test_native_mono_flatpak_stages_its_own_seed_inventory(tmp_path):
+    bundle = bundle_at(tmp_path)
+    source_plan = create_desktop_export_plan(bundle, format="flatpak")
+    prefix = bundle / "prefix"
+    (prefix / "drive_c").chmod(0o700)
+    (prefix / "drive_c/data").write_text("data")
+    (prefix / "drive_c/data").chmod(0o600)
+    (prefix / "drive_c/tool").touch(mode=0o744)
+    seal_desktop_bundle(bundle, desktop_target(), {"wineVersion": "wine-11.0"})
+    original = inventory_tree(prefix)
+    source_plan["seedDigest"] = digest_json(original)
+    source_plan["foundation"] = {"construction": {"format": "flatpak"}}
+
+    def initialize(path, *args):
+        (path / "files/bin").mkdir(parents=True)
+
+    with patch("artifact.flatpak.create_desktop_export_plan", return_value=source_plan.copy()):
+        plan = create_flatpak_export_plan(bundle)
+    with patch("artifact.flatpak.initialize_flatpak", side_effect=initialize), \
+            patch("artifact.flatpak.run_flatpak", return_value=str(tmp_path / "platform")), \
+            patch("artifact.flatpak.stage_desktop_fonts"):
+        build = prepare_flatpak_context(bundle, plan, tmp_path / "context", store=tmp_path / "store")
+
+    metadata = build / "files/share/cage" / plan["desktop"]["id"]
+    inventory = json.loads((metadata / "seed-inventory.json").read_text())
+    modes = {row["path"]: row["mode"] for row in inventory}
+    assert plan["sourceBundleSeedDigest"] == digest_json(original)
+    assert plan["seedDigest"] == digest_json(inventory) != plan["sourceBundleSeedDigest"]
+    assert json.loads((metadata / "desktop.json").read_text()) == plan
+    assert modes["drive_c"] == modes["drive_c/tool"] == 0o755
+    assert modes["drive_c/data"] == 0o644
+    assert (metadata / "seed/dosdevices/c:").readlink() == Path("../drive_c")
+    verify_inventory(metadata / "seed", inventory)
+    verify_inventory(prefix, original)
+
+
+@pytest.mark.parametrize(("locks", "environment", "overrides"), [
+    ({"sourceXdt": {}}, {}, "winemenubuilder.exe=d;mscoree=b;mshtml="),
+    ({}, {}, "winemenubuilder.exe=d;mscoree,mshtml="),
+    ({"sourceXdt": {}}, {"WINEDLLOVERRIDES": ""}, ""),
+])
+def test_desktop_launch_preserves_the_selected_mscoree_policy(tmp_path, locks, environment, overrides):
+    prefix = tmp_path / "prefix"
+    (prefix / "dosdevices").mkdir(parents=True)
+    (prefix / "drive_c").mkdir()
+    (prefix / "drive_c/tool.exe").touch()
+    plan = {
+        "format": "flatpak",
+        "layout": {"runtime": "/app"},
+        "target": {"wine": "bin/wine", "wineserver": "bin/wineserver", "graphics": "x11"},
+        "environment": environment,
+        "foundation": {"construction": {"componentLocks": locks}},
+        "launch": {"entrypoint": r"C:\tool.exe"},
+    }
+    with patch.object(desktop_launch, "assert_quiescent"), \
+            patch.object(desktop_launch, "prepare_generation", return_value=(prefix, None)), \
+            patch.object(desktop_launch, "configure_fonts"), \
+            patch.object(desktop_launch, "configure_display"), \
+            patch.object(desktop_launch, "_run_application", return_value=0) as launch:
+        desktop_launch._launch_locked(None, [], plan, [], tmp_path, None, None, None, None)
+    assert launch.call_args.args[2]["WINEDLLOVERRIDES"] == overrides
 
 
 def initialize_worker(values):
@@ -80,7 +179,7 @@ class DesktopContractTests(unittest.TestCase):
             with self.assertRaises(ManifestError):
                 Manifest.from_dict(candidate)
 
-    def test_target_rejects_cfw_and_unqualified_runtime_features(self):
+    def test_target_rejects_foundation_and_unqualified_runtime_features(self):
         value = app()
         for changed in ({"runtime": {**value["runtime"], "version": "latest"}},
                         {"runtime": {**value["runtime"], "network": "bridge"}},
@@ -88,9 +187,9 @@ class DesktopContractTests(unittest.TestCase):
                         {"launch": {**value["launch"], "env": {"WINEPREFIX": "/tmp/other"}}}):
             with self.assertRaises(DesktopError):
                 validate_desktop_recipe(Manifest.from_dict({**value, **changed}))
-        cfw = load_manifest(ROOT / "recipes/7zip.cage.yaml")
+        foundation = load_manifest(ROOT / "recipes/7zip.cage.yaml")
         with self.assertRaises(DesktopError):
-            validate_desktop_recipe(cfw)
+            validate_desktop_recipe(foundation)
 
     def test_tampered_same_length_executable_is_rejected(self):
         with tempfile.TemporaryDirectory() as td:

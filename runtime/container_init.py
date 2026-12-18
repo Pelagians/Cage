@@ -5,10 +5,30 @@ import os
 from pathlib import Path
 import pwd
 import platform
+import re
 import select
 import signal
 import subprocess
 import sys
+import time
+
+
+def _read_display(fd: int, timeout: float = 30) -> str:
+    """Read the complete displayfd protocol without treating a partial write as ready."""
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    while time.monotonic() < deadline:
+        if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+            break
+        chunk = os.read(fd, 16 - len(data))
+        if not chunk:
+            raise RuntimeError("Xvfb closed its readiness pipe before reporting a display")
+        data.extend(chunk)
+        if b"\n" in data or len(data) >= 16:
+            if not re.fullmatch(rb"[0-9]{1,10}\n", data):
+                raise RuntimeError("Xvfb did not report a valid display")
+            return ":" + data[:-1].decode("ascii")
+    raise RuntimeError("Xvfb startup timed out")
 
 
 def main():
@@ -60,7 +80,13 @@ def main():
            "XDG_RUNTIME_DIR": f"/tmp/cage-runtime-{uid}"}
     if mode == "build":
         env.setdefault("WINEPREFIX", env.get("CAGE_BUILD_PREFIX", "/tmp/cage-build-prefix"))
-    env.pop("WAYLAND_DISPLAY", None)
+    wayland = mode == 'desktop' and env.get('CAGE_MANAGED_V1') == '1' and env.get('CAGE_WINE_GRAPHICS') == 'wayland'
+    if wayland:
+        env.pop('DISPLAY', None);env.pop('XAUTHORITY', None);env.pop('WAYLAND_SOCKET', None)
+        if not env.get('WAYLAND_DISPLAY'):
+            raise SystemExit('native Wayland desktop mode requires its granted compositor socket')
+    else:
+        env.pop("WAYLAND_DISPLAY", None)
     server = None
     if mode != "desktop":
         read_fd, write_fd = os.pipe()
@@ -69,17 +95,17 @@ def main():
                                       pass_fds=(write_fd,), preexec_fn=demote, env=env)
             os.close(write_fd)
             write_fd = None
-            if not select.select([read_fd], [], [], 30)[0]:
-                raise RuntimeError("Xvfb startup timed out")
-            display = os.read(read_fd, 32).decode().strip()
-            if not display.isdecimal():
-                raise RuntimeError("Xvfb did not report a display")
-            env["DISPLAY"] = ":" + display
+            env["DISPLAY"] = _read_display(read_fd)
+        except BaseException:
+            if server is not None and server.poll() is None:
+                server.kill()
+                server.wait(timeout=5)
+            raise
         finally:
             os.close(read_fd)
             if write_fd is not None:
                 os.close(write_fd)
-    elif not env.get("DISPLAY"):
+    elif not wayland and not env.get("DISPLAY"):
         raise SystemExit("desktop mode requires an explicitly shared X11 display")
     encoded = env.get("CAGE_BUILD_SCRIPT_B64" if mode == "build" else "CAGE_LAUNCH_SCRIPT_B64")
     command = (["bash", "-c", base64.b64decode(encoded, validate=True).decode()] if encoded

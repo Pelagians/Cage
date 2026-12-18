@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "cage.framework-contract/v1",
+  "implementation": "cage.framework-foundation/v1",
+  "publication": "local-only",
+  "requiredProofs": [
+    "wineIdentity", "installer", "prePwshPolicy", "pathConversions", "pwsh",
+    "preparedFinalizer", "featurePolicy", "chocolatey", "synchroX64", "synchroX86",
+    "chocolateyLifecycle", "nativePe32", "nativeAmd64", "nativeFramework", "modernDotnet"
+  ],
+  "interfaces": {
+    "environment": {"WINEDLLOVERRIDES": ""},
+    "chocolatey": {
+      "windowsPath": "C:\\ProgramData\\chocolatey\\choco.exe",
+      "prefixRelativePath": "drive_c/ProgramData/chocolatey/choco.exe",
+      "queryLauncher": "wine",
+      "packageLauncher": "wineconsole"
+    }
+  }
+}

@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # Cage Container Build Script
 #
-# Builds one or all universal Cage Selkies Wine/Proton images from
+# Builds one or all universal Cage Selkies Wine images from
 # runtime/catalog.json. Each image supports build, headless, and visible modes.
 #
 # Usage:
 #   ./container/build.sh                         # build all CI-enabled catalog entries
 #   ./container/build.sh wine default            # build catalog default for wine
 #   ./container/build.sh staging latest
-#   ./container/build.sh umu-proton-ge latest
 
 set -euo pipefail
 cd "$(dirname "$0")/.."

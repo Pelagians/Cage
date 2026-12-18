@@ -1,11 +1,37 @@
 """Test helpers for constructing truthfully runnable Cage bundles."""
 from __future__ import annotations
 
+import base64
 import json
+import re
 import shutil
 from pathlib import Path
 
 from artifact.bundle import update_bundle_execution_metadata
+from core.windows_paths import prefix_target
+
+
+def synthetic_foundation_profile() -> dict:
+    """A detached profile for tests that never fetch a vendor artifact."""
+    return {
+        "id": "foundation-test",
+        "url": "https://example.invalid/foundation-prefix.tar.gz",
+        "evidenceUrl": "https://example.invalid/foundation-evidence.json",
+        "schemaVersion": "cage.foundation-profile/v1",
+        "manifestUrl": "https://example.invalid/foundation-manifest.json",
+        "manifestSha256": "c" * 64,
+        "wineImage": "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64,
+        "wineVersions": ["wine-11.0"],
+        "environment": {"WINEDLLOVERRIDES": ""},
+        "sessionContract": "cage.selkies-wayland/v1",
+    }
+
+
+def record_successful_build_task(bundle: Path, argv: list[str]) -> None:
+    """Record the exact status that the normal build wrapper would publish."""
+    encoded = next(arg.partition("=")[2] for arg in argv if arg.startswith("CAGE_BUILD_SCRIPT_B64="))
+    execution_id = re.search(r"CAGE_EXECUTION_ID=([a-f0-9]{32})", base64.b64decode(encoded).decode())[1]
+    (bundle / "logs" / f"build-task-{execution_id}.status").write_text(f"{execution_id} 0\n")
 
 
 def materialize_runnable_prefix(
@@ -18,12 +44,12 @@ def materialize_runnable_prefix(
     prefix = bundle / "prefix"
     shutil.rmtree(prefix, ignore_errors=True)
     (prefix / "drive_c/windows").mkdir(parents=True)
-    (prefix / "drive_c/windows/system.reg").write_text("wine-registry\n", encoding="utf-8")
+    manifest = json.loads((bundle / "manifest.cage.json").read_text(encoding="utf-8"))
+    architecture = (manifest.get("compatibility") or {}).get("arch", "win64")
+    for hive in ("system.reg", "user.reg", "userdef.reg"):
+        (prefix / hive).write_text(f"WINE REGISTRY Version 2\n\n#arch={architecture}\n", encoding="utf-8")
 
-    normalized = entrypoint.replace("\\", "/")
-    if len(normalized) < 3 or normalized[1:3] != ":/" or normalized[0].lower() != "c":
-        raise ValueError(f"test entrypoint must be an absolute C: path: {entrypoint}")
-    executable = prefix / "drive_c" / normalized[3:]
+    executable = prefix_target(prefix, entrypoint)
     executable.parent.mkdir(parents=True, exist_ok=True)
     executable.write_bytes(b"MZ-test-executable")
 
@@ -31,7 +57,7 @@ def materialize_runnable_prefix(
         choco = prefix / "drive_c/ProgramData/chocolatey/choco.exe"
         choco.parent.mkdir(parents=True, exist_ok=True)
         choco.write_bytes(b"MZ-test-chocolatey")
-        (bundle / "metadata/cfw-runtime-manifest.json").write_text(
+        (bundle / "metadata/foundation-manifest.json").write_text(
             json.dumps({
                 "interfaces": {
                     "chocolatey": {

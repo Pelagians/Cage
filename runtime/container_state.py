@@ -1,6 +1,6 @@
 """Opt-in generation adapter around the existing Wine container launch script.
 
-The legacy hosted/CFW/Proton launch path stays intact unless a Wine recipe
+The ordinary Wine launch path stays intact unless a recipe
 explicitly declares desktop.updates and requests managed persistence.
 """
 from __future__ import annotations
@@ -30,10 +30,16 @@ def managed_plan(bundle, image=None):
         raise state.DesktopError('persistent generation management requires desktop.updates')
     if desktop.get('updates'):state.validate_update_policy(desktop['updates'])
     if any(desktop.get('updates', {}).get(k) for k in ('runtimeMigrations', 'rollbackRepairs')) and any(module.get('type') == 'chocolatey' for module in manifest.get('modules', [])):
-        raise state.DesktopError('prepared CFW runtime migrations require separate producer qualification; existing workflows remain unchanged')
+        raise state.DesktopError('prepared foundation runtime migrations require separate producer qualification; existing workflows remain unchanged')
     runtime = graph['runnerRuntime']
-    if runtime.get('launcher') != 'wine' or runtime.get('runnerUrl'):
-        raise state.DesktopError('managed container updates currently require builtin Wine; external runners/Proton retain their existing workflows')
+    builder = graph.get('builderRuntime') or {}
+    runtime_metadata = json.loads((bundle / 'runtime/runtime.json').read_text())
+    recipe_runtime = manifest.get('runtime') or {}
+    archive_fields = {'runnerSource', 'runnerUrl', 'runnerSha256', 'runnerArch'}
+    if (runtime.get('launcher') != 'wine' or recipe_runtime.get('runner') is not None
+            or any(archive_fields.intersection(record)
+                   for record in (recipe_runtime, runtime, builder, runtime_metadata))):
+        raise state.DesktopError('managed container updates require the carrier’s builtin Wine')
     environment = {**((manifest.get('compatibility') or {}).get('env') or {}),
                    **(graph.get('launch', {}).get('env') or {})}
     if any(key in environment for key in ('WINEPREFIX', 'CAGE_MANAGED_PREFIX', 'CAGE_STATE', 'CAGE_BUNDLE')):
@@ -55,8 +61,13 @@ def managed_plan(bundle, image=None):
         from core.capabilities import compile_capabilities, require_supported
         if manifest['runtime']['provider'] != 'wine' or manifest['runtime']['version'] != '11.0' or runtime.get('architecture','x86_64') not in ('amd64','x86_64'):
             raise state.DesktopError('managed v1 OCI initially requires native x86_64 Wine 11.0')
-        if any(k.startswith('CAGE_') for k in environment):raise state.DesktopError('reserved managed environment variable')
+        if any(k.startswith('CAGE_') or k in {'DISPLAY','WAYLAND_DISPLAY','WAYLAND_SOCKET','XAUTHORITY'} for k in environment):raise state.DesktopError('reserved managed environment variable')
         capabilities = compile_capabilities(manifest,'oci');require_supported(capabilities)
+        if manifest['runtime'].get('wineGraphics') == 'wayland':
+            display=[r for r in manifest['permissions']['requests'] if r['kind']=='display']
+            if len(display)!=1 or display[0]['backend']!='wayland' or not display[0]['required']:
+                raise state.DesktopError('native Wayland requires a matching required display request')
+            plan['target']['graphics']='wayland'
         plan.update(format='oci', recipe=manifest, capabilities=capabilities, managedNamespace=True,
                     sourceManifestDigest=state.digest_json(manifest), environment=environment)
         plan['state'].update(managerVersion=2, schemaVersion='cage.desktop-state/v2')
@@ -67,6 +78,8 @@ def run(plan, script, arguments):
     if plan.get('state', {}).get('managerVersion') == 2:
         from capability_guard import check
         check(plan)
+        if plan['target'].get('graphics') == 'wayland':
+            state.verify_wayland_driver('wine')
     action = os.environ.get('CAGE_STATE_ACTION', 'launch')
     if arguments[:1] and arguments[0] in {'--cage-update', '--cage-rollback', '--cage-state-info', '--cage-migrate', '--cage-rollback-repair'}:
         action, arguments = arguments[0][7:], arguments[1:]

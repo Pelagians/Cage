@@ -49,6 +49,10 @@ def create_kube_export_plan(
     if manifest.get('schemaVersion')=='cage.app/v1':
         raise KubeExportError('managed v1 currently qualifies local desktop resources; Kubernetes remains unsupported')
     graph = _load_json(bundle / 'metadata/graph.json')
+    from runtime.catalog import execution_error
+
+    if error := execution_error(graph.get('runnerRuntime') or {}):
+        raise KubeExportError(error)
     application = dict(graph.get('application') or {
         'name': manifest.get('name'),
         'version': manifest.get('version'),
@@ -73,6 +77,8 @@ def create_kube_export_plan(
         if replicas != 1:
             raise KubeExportError("graphics selkies requires exactly one replica")
         _validate_selkies_image_verification(image, image_verification)
+    if not no_pvc and replicas != 1:
+        raise KubeExportError('persistent Cage state requires exactly one replica')
     wine_graphics = str(graph_graphics.get('wineGraphics') or 'xwayland')
     if graphics == 'headless' and wine_graphics == 'wayland':
         raise KubeExportError('native Wine Wayland requires graphics selkies')
@@ -306,6 +312,7 @@ def _deployment(
         },
         'spec': {
             'replicas': replicas,
+            **({} if no_pvc else {'strategy': {'type': 'Recreate'}}),
             'selector': {
                 'matchLabels': {
                     'app.kubernetes.io/instance': name,

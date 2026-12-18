@@ -5,13 +5,14 @@ are explicit, local operations: there is no account, commercial service, remote
 updater, or additional runtime dependency. Keep the exact previous package or
 bundle and runtime available until its rollback generation is no longer needed.
 
-This release starts with the pinned portable Notepad++ recipe and the
-8.8.8 → 8.8.9 → 8.8.8 proof. A matching profile is an application author's
+This guide follows local updates for the pinned portable Notepad++ recipe
+and its 8.8.8 → 8.8.9 → 8.8.8 proof. A matching profile is an application author's
 compatibility declaration, not a claim that arbitrary Windows programs or
 versions migrate safely. Unlisted runtime changes remain refused. Explicit
 same-application transitions use the separate [runtime migration policy and
-qualification](runtime-migrations.md). External Proton runners and CFW retain their existing workflows;
-they do not acquire an unqualified migration policy.
+qualification](runtime-migrations.md). Managed v2 source-XDT uses the
+[separate exact-generation contract](managed-mono-qualification.md), with
+the prior package and prior writable generation restored as a pair.
 
 ## Shared recipe policy
 
@@ -205,12 +206,11 @@ There is no claim of an atomic Kubernetes rollout plus volume transaction.
 Builtin Wine containers may opt into the same generation manager through
 `--state-dir` or an OCI export with `desktop.updates`. The adapter wraps the
 existing graphics/compatibility/launch script. It requires a digest-pinned
-carrier and a safely inventoried seed. External runner/Proton updates and
-unqualified runtime changes are refused. Untracked legacy OCI state at the old
+carrier and a safely inventoried seed. Only carrier-owned Wine is supported. 
+Unqualified runtime changes are refused. Untracked legacy OCI state at the old
 volume-root `prefix/` is retained and refused rather than silently starting with
 an empty managed prefix. Qualify an explicit import before opting such a volume
-into generations. Default hosted, CFW and existing unmanaged OCI execution remain
-on their original paths.
+into generations.
 
 ## Validation
 
@@ -222,19 +222,12 @@ concurrent launch, a killed launcher with a surviving child, contract-only
 updates and legacy-state adoption. Flatpak deployment recovery and legacy
 container wrappers have separate contract tests.
 
-`scripts/prepare-update-poc.py` derives the new recipe from the existing shared
-recipe and verifies Notepad++ 8.8.9 against the application's
-[published release checksum](https://github.com/notepad-plus-plus/notepad-plus-plus/releases/tag/v8.8.9).
-The GUI proof compares active executables with both pinned source archives,
-changes a real preference, saves an external Unicode-named document, updates,
-saves/relaunches, rolls back, saves/relaunches again, and verifies that a newer
-prefix document survived rollback. Screenshots, logs and generation records are
-retained. No normal user application state is used.
-
-`.github/workflows/export-updates.yml` provides native x86_64/aarch64 desktop
-proofs and ARM proofs for both `cage run` bundles and standalone exported OCI
-images. The OCI proof runs exact local image IDs against a fresh persistent
-volume, with no source bundle mount. AppImages run in a contemporary Fedora
-consumer with packaged Wine, using the extraction fallback on CI. Source tests,
-built artifact tests and actual Asahi 16 KB runtime tests are separate evidence;
-consult `export-update-qualification.md` for completed runs and limitations.
+The hosted desktop update job prepares two [pinned recipes](../tests/fixtures/notepadplusplus-update.cage.yaml),
+verifies each native bundle, and exports both Flatpak and AppImage. The
+Notepad++ GUI test compares the active executable to the pinned archives,
+changes a preference, saves and reopens a Unicode-named document, and checks
+that rollback restores settings while preserving the newest document. A
+separate synthetic job exercises OCI and bundle runtime migration. Managed
+signed delivery, FUSE, and the ARM64EC X11-to-Wayland transition have independent
+proofs. See the [archived export results](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/export-update-qualification.md)
+for earlier exact packages and workloads.

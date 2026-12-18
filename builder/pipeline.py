@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import shlex
+from dataclasses import replace
 from core.sources import container_source_path
 from typing import Any
 
@@ -11,6 +12,8 @@ from core.modules import collect_build_steps
 from core.build_step import BuildStep
 from core.modules.base import ModuleError
 from core.modules.paths import validate_linux_outputs
+from core.windows_paths import build_resolve_media, split_path
+from core.wine_prefix import WINE_PREFIX_PROVIDERS
 
 
 PREFIX_SEED_KIND = "prefix-seed"
@@ -41,21 +44,9 @@ def _launch_lines(manifest: Manifest) -> list[str]:
     return lines
 
 
-def _windows_prefix_relative_path(value: str) -> str:
-    """Return a safe prefix-relative path for a C: launch target."""
-    normalized = value.replace("\\", "/")
-    if len(normalized) < 3 or normalized[1:3] != ":/" or normalized[0].lower() != "c":
-        raise ValueError(f"launch entrypoint must be an absolute C: path: {value}")
-    parts = [part for part in normalized[3:].split("/") if part and part != "."]
-    if not parts or any(part == ".." for part in parts):
-        raise ValueError(f"launch entrypoint contains an unsafe path: {value}")
-    return "/".join(["drive_c", *parts])
-
-
 def _export_lines(manifest: Manifest, *, bundle_mount: str) -> list[str]:
     """Verify and recoverably promote the completed Wine prefix."""
     entrypoint = manifest.launch.entrypoint if manifest.launch else None
-    launch_relative = _windows_prefix_relative_path(entrypoint) if entrypoint else None
     requires_chocolatey = any(module.type == "chocolatey" for module in manifest.modules)
     lines = [
         'echo "[cage] Exporting bundle"',
@@ -71,18 +62,27 @@ def _export_lines(manifest: Manifest, *, bundle_mount: str) -> list[str]:
         'test "$CAGE_PREFIX_FILE_COUNT" -gt 1 || { echo "[cage] ERROR: materialized prefix contains only a placeholder/baseline" >&2; exit 71; }',
         'test "$CAGE_PREFIX_BYTE_SIZE" -gt 0 || { echo "[cage] ERROR: materialized prefix is empty" >&2; exit 71; }',
     ]
+    if manifest.runtime.provider in WINE_PREFIX_PROVIDERS:
+        lines[1:1] = [
+            'echo "[cage] Waiting for build-owned Wine server to finish persisting the registry"',
+            'timeout --kill-after=5s 60s wineserver -w',
+            f'python3 {bundle_mount}/build/wine_prefix.py "$WINEPREFIX" --arch "${{WINEARCH:-}}"',
+        ]
     if requires_chocolatey:
         lines.extend([
             'echo "[cage] Verifying manifest-declared Chocolatey executable"',
-            'case "${CFW_CHOCOLATEY_PREFIX_PATH:-}" in "$WINEPREFIX"/*) ;; *) echo "[cage] ERROR: CFW Chocolatey interface is outside the prepared prefix" >&2; exit 72 ;; esac',
-            'CAGE_CHOCOLATEY_PREFIX_RELATIVE="${CFW_CHOCOLATEY_PREFIX_PATH#"$WINEPREFIX"/}"',
+            'case "${CAGE_CHOCOLATEY_PREFIX_PATH:-}" in "$WINEPREFIX"/*) ;; *) echo "[cage] ERROR: Chocolatey foundation interface is outside the prepared prefix" >&2; exit 72 ;; esac',
+            'CAGE_CHOCOLATEY_PREFIX_RELATIVE="${CAGE_CHOCOLATEY_PREFIX_PATH#"$WINEPREFIX"/}"',
             'test -f "$CAGE_PREFIX_PARTIAL/$CAGE_CHOCOLATEY_PREFIX_RELATIVE" || { echo "[cage] ERROR: manifest-declared Chocolatey executable is missing" >&2; exit 72; }',
         ])
-    if launch_relative:
+    if entrypoint:
+        drive, parts = split_path(entrypoint)
+        if drive != "C" or not parts:
+            raise ValueError(f"launch entrypoint must be an absolute C: path: {entrypoint}")
         lines.extend([
-            f'CAGE_LAUNCH_RELATIVE={_shell_quote(launch_relative)}',
             'echo "[cage] Verifying launch executable"',
-            'test -f "$CAGE_PREFIX_PARTIAL/$CAGE_LAUNCH_RELATIVE" || { echo "[cage] ERROR: declared launch executable is missing" >&2; exit 73; }',
+            f'CAGE_LAUNCH_PATH="$(WINEPREFIX="$CAGE_PREFIX_PARTIAL" python3 {bundle_mount}/build/windows_paths.py resolve {shlex.quote(entrypoint)})"',
+            'test -f "$CAGE_LAUNCH_PATH" || { echo "[cage] ERROR: declared launch executable is missing" >&2; exit 73; }',
         ])
     lines.extend([
         'export CAGE_PREFIX_FILE_COUNT CAGE_PREFIX_BYTE_SIZE CAGE_PREFIX_METADATA_PARTIAL',
@@ -103,12 +103,13 @@ def _export_lines(manifest: Manifest, *, bundle_mount: str) -> list[str]:
 def build_plan(manifest: Manifest) -> list[dict[str, object]]:
     """Compile the ordered operations executed by the build script.
 
-    The CFW foundation is selected before execution, independently of where
+    The Chocolatey foundation is selected before execution, independently of where
     Chocolatey package actions appear in the recipe. All application steps
     retain their recipe position.
     """
     steps: list[dict[str, object]] = []
-    root_build = any(module.type in {"script", "extract"} for module in manifest.modules)
+    root_build = any(module.type == "script" or (module.type == "extract" and module.linux_target)
+                     for module in manifest.modules)
 
     def append(op_id: str, phase: str, step: BuildStep, *, module_index: int | None = None,
                module_type: str | None = None, step_index: int | None = None,
@@ -118,7 +119,8 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
                         "resourceDependencies": resources or []})
         payload["executionUser"] = (
             "root" if root_build and (op_id == "prepare-build" or step.kind in {"linux-state", "linux-seal"}
-                                      or module_type in {"script", "extract"}) else "application"
+                                      or module_type == "script"
+                                      or (step.kind == "extract" and step.metadata["target"].startswith("/"))) else "application"
         )
         if step.kind == "media-mount":
             payload["resourcesCreated"] = [step.metadata["resource"]]
@@ -127,7 +129,6 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
                             "stepIndex": step_index})
             payload["metadata"] = {**payload.get("metadata", {}), "runtimeIdentity": {
                 "provider": manifest.runtime.provider, "version": manifest.runtime.version,
-                "runner": manifest.runtime.runner,
             }}
         steps.append(payload)
 
@@ -143,15 +144,19 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
         'export CAGE_PREFIX_FINAL CAGE_PREFIX_PARTIAL CAGE_PREFIX_PREVIOUS CAGE_PREFIX_METADATA_PARTIAL CAGE_PREFIX_METADATA_FINAL',
         'rm -rf "$WINEPREFIX" "$CAGE_PREFIX_PARTIAL" "$CAGE_PREFIX_PREVIOUS" "$CAGE_PREFIX_METADATA_PARTIAL"',
         'mkdir -p "$WINEPREFIX"',
-        'rm -f /opt/cage/build/cfw-interface.env /opt/cage/logs/failed-operation',
+        'rm -f /opt/cage/build/foundation-interface.env /opt/cage/logs/failed-operation',
     ]
     if root_build:
         init_commands.append('chown abc:abc "$WINEPREFIX"')
-    if manifest.runtime.runner is not None:
+    chocolatey = next((m for m in manifest.modules if m.type == "chocolatey"), None)
+    if chocolatey is not None and chocolatey._runtime_artifact() is not None:
+        from core.chocolatey import load_asset
+
         init_commands.extend([
-            'export CAGE_RUNNER_BIN="${CAGE_RUNNER_BIN:-/opt/cage-runner/bin}"',
-            'export PATH="$CAGE_RUNNER_BIN:$PATH"',
-            'export WINE="$CAGE_RUNNER_BIN/wine"',
+            'cage_windows_unsets="$(python3 - <<\'CAGE_WINDOWS_ENV_PY\'\n'
+            + load_asset("windows-environment.py") + "\nCAGE_WINDOWS_ENV_PY\n)\"",
+            'eval "$cage_windows_unsets"',
+            "unset cage_windows_unsets",
         ])
     # Global DLL policy belongs to launch, not build. WINEARCH alone must
     # precede prefix creation; other compatibility settings are launch-only.
@@ -160,22 +165,22 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
     init_commands.extend(f'export {key}={_shell_quote(value)}' for key, value in preinit_env.items())
     append("prepare-build", "prepare-build", BuildStep(init_commands, "Prepare build and prefix environment", kind="lifecycle"))
 
-    chocolatey = next((m for m in manifest.modules if m.type == "chocolatey"), None)
     foundation_steps = chocolatey.foundation_steps() if chocolatey is not None else []
-    seed_steps = [step for step in foundation_steps if step.kind in {"metadata", PREFIX_SEED_KIND}]
-    readiness_steps = [step for step in foundation_steps if step.kind not in {"metadata", PREFIX_SEED_KIND}]
+    seed_kinds = {"metadata", PREFIX_SEED_KIND}
+    seed_steps = [step for step in foundation_steps if step.kind in seed_kinds]
+    readiness_steps = [step for step in foundation_steps if step.kind not in seed_kinds]
     for i, step in enumerate(seed_steps, 1):
         append(f"foundation-{i}", "prefix-seed", step)
 
     if chocolatey is not None:
         append("init-prefix", "init-prefix", BuildStep([
             'test -d "$WINEPREFIX/drive_c" || { echo "[cage] ERROR: prepared prefix is missing drive_c" >&2; exit 69; }',
-            'cfw_interface_file="${CAGE_BUNDLE_MOUNT:-/opt/cage}/build/cfw-interface.env"',
-            'test -f "$cfw_interface_file" || { echo "[cage] ERROR: CFW interface was not materialized" >&2; exit 68; }',
-            'source "$cfw_interface_file"',
-            'rm -f "$cfw_interface_file"',
+            'foundation_interface_file="${CAGE_BUNDLE_MOUNT:-/opt/cage}/build/foundation-interface.env"',
+            'test -f "$foundation_interface_file" || { echo "[cage] ERROR: Chocolatey foundation interface was not materialized" >&2; exit 68; }',
+            'source "$foundation_interface_file"',
+            'rm -f "$foundation_interface_file"',
             'touch "$WINEPREFIX/.cage-prefix-seeded"',
-        ], "Adopt verified CFW prefix once", kind="prefix-adopt"))
+        ], "Adopt verified foundation once", kind="prefix-adopt"))
     else:
         append("init-prefix", "init-prefix", BuildStep([
             'wineboot_log="${CAGE_BUNDLE_MOUNT:-/opt/cage}/logs/wineboot.log"',
@@ -212,41 +217,35 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
                     f'rm -f -- "$WINEPREFIX/dosdevices/{drive.lower()}:"',
                 ], f"Release ISO media: {module.id}", kind="media-unmount",
                     metadata={"resource": module.id, "drive": drive})]
-        if module.type == "install" and module.source and len(module.source) > 2 and module.source[1:3] == ":/" and module.source[0].upper() != "C":
-            requested = module.source[0].upper()
-            if requested not in occupied_drives:
-                raise ModuleError(f"modules[{module_index}] installer requires an active media drive {requested}:")
         if module.type == "script":
             persistent_paths.extend(module.outputs or [])
         if module.type == "dll" and module.install and module.install["target"] == "syswow64" and manifest.compatibility.get("arch") == "win32":
             raise ModuleError(f"modules[{module_index}] syswow64 requires a 64-bit Wine prefix")
-        if module.type == "extract" and module.target and not module.target.startswith("/work/"):
+        if module.type == "extract" and module.linux_target and not module.target.startswith("/work/"):
             persistent_paths.append(module.target)
         for step_index, step in enumerate(build_steps, 1):
+            if step.working_dir and step.working_dir[1:2] == ":":
+                working_drive, _ = split_path(step.working_dir)
+                if working_drive != "C":
+                    roots = {drive: root for drive, root in active_media.values()}
+                    if working_drive not in roots:
+                        raise ModuleError(f"modules[{module_index}] working directory requires an active media drive {working_drive}:")
+                    step = replace(step, metadata={**step.metadata,
+                                   "workingDriveRoot": container_source_path(roots[working_drive])})
             if module.type == "install" and step.metadata.get("media"):
                 source = module.source.replace("\\", "/")
-                relative = source[3:]
-                if not relative or any(part in {"", ".", ".."} for part in relative.split("/")):
-                    raise ModuleError(f"modules[{module_index}] installer escapes its media root")
+                drive, relative = split_path(source)
+                if drive not in occupied_drives:
+                    raise ModuleError(f"modules[{module_index}] installer requires an active media drive {drive}:")
                 media_root = next(root for drive, root in active_media.values()
                                   if drive == source[0].upper())
                 mounted_root = container_source_path(media_root)
-                media_file = mounted_root + "/" + relative
-                commands = list(step.commands)
-                # A previous operation must not replace the Wine drive link
-                # between the ISO declaration and this installer.
-                commands.insert(0, f'test "$(readlink -- "$WINEPREFIX/dosdevices/{source[0].lower()}:")" = {_shell_quote(mounted_root)}')
+                media_file = mounted_root + "/" + "/".join(relative)
+                commands = [build_resolve_media(source, mounted_root), 'test -f "$cage_windows_path"']
                 if module.sha256:
-                    file_arg = _shell_quote(media_file)
-                    commands[1:1] = [
-                        f'test -f {file_arg}',
-                        f'test "$(realpath -e -- {file_arg})" = {file_arg}',
-                        f'test "$(sha256sum -- {file_arg} | cut -d " " -f1)" = {_shell_quote(module.sha256.lower())}',
-                    ]
-                step = BuildStep(commands, step.description, kind=step.kind,
-                    environment=step.environment, working_dir=step.working_dir,
-                    timeout=step.timeout, unsafe=step.unsafe,
-                    metadata={**step.metadata, "mediaPath": media_file if module.sha256 else None})
+                    commands.append(f'test "$(sha256sum -- "$cage_windows_path" | cut -d " " -f1)" = {_shell_quote(module.sha256.lower())}')
+                step = replace(step, commands=[*commands, *step.commands],
+                               metadata={**step.metadata, "mediaPath": media_file if module.sha256 else None})
             if module.type == "chocolatey":
                 step = BuildStep(step.commands, step.description, kind=step.kind,
                     environment={**step.environment,
@@ -257,12 +256,12 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
             inputs = ([module.source] if getattr(module, "source", None) else [])
             inputs += ([module.file] if getattr(module, "file", None) and module.type in {"script", "registry"} else [])
             if module.type == "files":
-                inputs.extend(mapping["source"] for mapping in module.mappings or [])
+                inputs.extend(mapping["source"] for mapping in module.mappings or [] if "source" in mapping)
             if module.type == "dll" and module.install:
                 inputs.append(module.install["source"])
             resources = ([resource for resource, (drive, _) in active_media.items()
                           if module.type == "install" and module.source
-                          and module.source.upper().startswith(drive + ":/")])
+                          and module.source.replace("\\", "/").upper().startswith(drive + ":/")])
             if module.type == "iso" and module.action == "unmount":
                 resources = [module.id]
             append(f"module-{module_index + 1}-step-{step_index}",
@@ -309,17 +308,18 @@ def generate_build_script(
     """Render the same compiled operations recorded in the bundle plan."""
     if bundle_mount != "/opt/cage" or workspace_mount != "/workspace":
         raise ValueError("custom build mounts are unsupported by the compiled v0 plan")
-    root_build = any(module.type in {"script", "extract"} for module in manifest.modules)
+    root_build = any(module.type == "script" or (module.type == "extract" and module.linux_target)
+                     for module in manifest.modules)
     lines = ["#!/bin/bash", "set -euo pipefail", "",
              'CAGE_OPERATION_ID=prepare-build',
              'trap \'rc=$?; rm -rf "${CAGE_PREFIX_PARTIAL:-/opt/cage/prefix.partial}" "${CAGE_PREFIX_METADATA_PARTIAL:-/opt/cage/metadata/prefix-materialization.partial.json}"; if [ "$rc" -ne 0 ]; then printf "%s %s\\n" "$CAGE_OPERATION_ID" "$rc" > /opt/cage/logs/failed-operation; fi\' EXIT',
              'echo "[cage] Starting build"']
     for operation in build_plan(manifest):
-        if settle_prefix and operation["phase"] == "export":
+        if settle_prefix and operation["phase"] == "export" and manifest.runtime.provider not in WINE_PREFIX_PROVIDERS:
             lines.extend(['wineserver -k', 'timeout 60s wineserver -w'])
         lines.extend([
             "",
-            f'CAGE_OPERATION_ID={_shell_quote(str(operation["id"]))}',
+            f'export CAGE_OPERATION_ID={_shell_quote(str(operation["id"]))}',
             f'printf "[cage] Operation %s: %s\\n" {_shell_quote(str(operation["id"]))} {_shell_quote(str(operation["description"]))}',
         ])
         step = BuildStep(
@@ -334,7 +334,18 @@ def generate_build_script(
         )
         body = step.to_shell_lines()
         if root_build and operation["executionUser"] == "application":
-            lines.append("s6-setuidgid abc bash -c " + shlex.quote("set -euo pipefail\n" + "\n".join(body)))
+            operation_lines = "\n".join(body).splitlines()
+            delimiter = "CAGE_APPLICATION_OPERATION"
+            while delimiter in operation_lines:
+                delimiter += "_"
+            lines.extend([
+                f"env CAGE_OPERATION_ID=\"$CAGE_OPERATION_ID\" s6-setuidgid abc bash -s <<'{delimiter}'",
+                "set -euo pipefail",
+                "{",
+                *operation_lines,
+                "} </dev/null",
+                delimiter,
+            ])
         else:
             lines.extend(body)
     lines.append('echo "[cage] Build complete"')

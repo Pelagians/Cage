@@ -1,0 +1,215 @@
+diff --git a/src/chocolatey.console/chocolatey.console.csproj b/src/chocolatey.console/chocolatey.console.csproj
+index c748fa6..a8c2bec 100644
+--- a/src/chocolatey.console/chocolatey.console.csproj
++++ b/src/chocolatey.console/chocolatey.console.csproj
+@@ -65,7 +65,7 @@
+     <!-- The following reference come directly from the lib folder -->
+     <!-- We need to look to move that ones that we can, to their own NuGet -->
+     <!-- packages, and then switch to PackageReferences -->
+-    <Reference Include="System.Management.Automation">
++    <Reference Include="System.Management.Automation" Condition="'$(ExternalPowerShellOnly)' != 'true'">
+       <SpecificVersion>False</SpecificVersion>
+       <HintPath>$(SolutionDir)\..\lib\PowerShell\System.Management.Automation.dll</HintPath>
+     </Reference>
+diff --git a/src/chocolatey/chocolatey.csproj b/src/chocolatey/chocolatey.csproj
+index ff8ce55..45a611a 100644
+--- a/src/chocolatey/chocolatey.csproj
++++ b/src/chocolatey/chocolatey.csproj
+@@ -48,11 +48,17 @@
+     <Reference Include="Rhino.Licensing">
+       <HintPath>$(SolutionDir)\..\lib\Rhino.Licensing.1.4.1\lib\net40\Rhino.Licensing.dll</HintPath>
+     </Reference>
+-    <Reference Include="System.Management.Automation">
++    <Reference Include="System.Management.Automation" Condition="'$(ExternalPowerShellOnly)' != 'true'">
+       <SpecificVersion>False</SpecificVersion>
+       <HintPath>$(SolutionDir)\..\lib\PowerShell\System.Management.Automation.dll</HintPath>
+     </Reference>
+   </ItemGroup>
++  <PropertyGroup Condition="'$(ExternalPowerShellOnly)' == 'true'">
++    <DefineConstants>$(DefineConstants);EXTERNAL_POWERSHELL_ONLY</DefineConstants>
++  </PropertyGroup>
++  <ItemGroup Condition="'$(ExternalPowerShellOnly)' == 'true'">
++    <Compile Remove="infrastructure/powershell/PoshHost*.cs" />
++  </ItemGroup>
+   <ItemGroup>
+     <Compile Include="..\SolutionVersion.cs">
+       <Link>Properties\SolutionVersion.cs</Link>
+diff --git a/src/chocolatey/infrastructure.app/builders/ConfigurationBuilder.cs b/src/chocolatey/infrastructure.app/builders/ConfigurationBuilder.cs
+index 4e366a5..a416c85 100644
+--- a/src/chocolatey/infrastructure.app/builders/ConfigurationBuilder.cs
++++ b/src/chocolatey/infrastructure.app/builders/ConfigurationBuilder.cs
+@@ -346,7 +346,14 @@ namespace chocolatey.infrastructure.app.builders
+             config.Features.AutoUninstaller = SetFeatureFlag(ApplicationParameters.Features.AutoUninstaller, configFileSettings, defaultEnabled: true, description: "Uninstall from programs and features without requiring an explicit uninstall script.");
+             config.Features.FailOnAutoUninstaller = SetFeatureFlag(ApplicationParameters.Features.FailOnAutoUninstaller, configFileSettings, defaultEnabled: false, description: "Fail if automatic uninstaller fails.");
+             config.Features.FailOnStandardError = SetFeatureFlag(ApplicationParameters.Features.FailOnStandardError, configFileSettings, defaultEnabled: false, description: "Fail if install provider writes to stderr. Not recommended for use.");
++#if EXTERNAL_POWERSHELL_ONLY
++            SetFeatureFlag(ApplicationParameters.Features.UsePowerShellHost, configFileSettings, defaultEnabled: false, description: "Unavailable in this external PowerShell build.");
++            var hostFeature = configFileSettings.Features.First(f => f.Name.IsEqualTo(ApplicationParameters.Features.UsePowerShellHost));
++            hostFeature.Enabled = false;
++            config.Features.UsePowerShellHost = false;
++#else
+             config.Features.UsePowerShellHost = SetFeatureFlag(ApplicationParameters.Features.UsePowerShellHost, configFileSettings, defaultEnabled: true, description: "Use Chocolatey's built-in PowerShell host.");
++#endif
+             config.Features.LogEnvironmentValues = SetFeatureFlag(ApplicationParameters.Features.LogEnvironmentValues, configFileSettings, defaultEnabled: false, description: "Log Environment Values - will log values of environment before and after install (could disclose sensitive data).");
+             config.Features.VirusCheck = SetFeatureFlag(ApplicationParameters.Features.VirusCheck, configFileSettings, defaultEnabled: false, description: "Virus Check - perform virus checking on downloaded files. Licensed versions only.");
+             config.Features.FailOnInvalidOrMissingLicense = SetFeatureFlag(ApplicationParameters.Features.FailOnInvalidOrMissingLicense, configFileSettings, defaultEnabled: false, description: "Fail On Invalid Or Missing License - allows knowing when a license is expired or not applied to a machine.");
+@@ -465,7 +472,11 @@ namespace chocolatey.infrastructure.app.builders
+                              option => config.Features.FailOnStandardError = option != null)
+                         .Add("use-system-powershell",
+                              "UseSystemPowerShell - Execute PowerShell using an external process instead of the built-in PowerShell host. Should only be used when internal host is failing.",
++#if EXTERNAL_POWERSHELL_ONLY
++                             option => config.Features.UsePowerShellHost = false)
++#else
+                              option => config.Features.UsePowerShellHost = option == null)
++#endif
+                         .Add("no-progress",
+                              "Do Not Show Progress - Do not show download progress percentages.",
+                              option => config.Features.ShowDownloadProgress = option == null)
+diff --git a/src/chocolatey/infrastructure.app/services/ChocolateyConfigSettingsService.cs b/src/chocolatey/infrastructure.app/services/ChocolateyConfigSettingsService.cs
+index e7dc1b5..65fc556 100644
+--- a/src/chocolatey/infrastructure.app/services/ChocolateyConfigSettingsService.cs
++++ b/src/chocolatey/infrastructure.app/services/ChocolateyConfigSettingsService.cs
+@@ -358,6 +358,12 @@ namespace chocolatey.infrastructure.app.services
+ 
+         public void EnableFeature(ChocolateyConfiguration configuration)
+         {
++#if EXTERNAL_POWERSHELL_ONLY
++            if (configuration.FeatureCommand.Name.IsEqualTo(ApplicationParameters.Features.UsePowerShellHost))
++            {
++                throw new ApplicationException("The built-in PowerShell host is unavailable in this build.");
++            }
++#endif
+             var feature = ConfigFileSettings.Features.FirstOrDefault(p => p.Name.IsEqualTo(configuration.FeatureCommand.Name));
+ 
+             if (feature == null)
+diff --git a/src/chocolatey/infrastructure.app/services/IPowershellService.cs b/src/chocolatey/infrastructure.app/services/IPowershellService.cs
+index b0013db..b68bccc 100644
+--- a/src/chocolatey/infrastructure.app/services/IPowershellService.cs
++++ b/src/chocolatey/infrastructure.app/services/IPowershellService.cs
+@@ -16,7 +16,9 @@
+ 
+ using System;
+ using System.Collections.Generic;
++#if !EXTERNAL_POWERSHELL_ONLY
+ using System.Management.Automation.Runspaces;
++#endif
+ using chocolatey.infrastructure.app.configuration;
+ using NuGet.Packaging;
+ using NuGet.Protocol.Core.Types;
+@@ -70,7 +72,9 @@ namespace chocolatey.infrastructure.app.services
+ 
+         void PreparePowerShellEnvironment(IPackageSearchMetadata package, ChocolateyConfiguration configuration, string packageDirectory);
+ 
++#if !EXTERNAL_POWERSHELL_ONLY
+         PowerShellExecutionResults RunHost(ChocolateyConfiguration config, string chocoPowerShellScript, Action<Pipeline> additionalActionsBeforeScript, IEnumerable<string> hookPreScriptPathList, IEnumerable<string> hookPostScriptPathList);
++#endif
+ 
+ #pragma warning disable IDE0022, IDE1006
+         [Obsolete("This overload is deprecated and will be removed in v3.")]
+@@ -87,8 +91,10 @@ namespace chocolatey.infrastructure.app.services
+         bool before_modify(ChocolateyConfiguration configuration, PackageResult packageResult);
+         [Obsolete("This overload is deprecated and will be removed in v3.")]
+         void prepare_powershell_environment(IPackageSearchMetadata package, ChocolateyConfiguration configuration, string packageDirectory);
++#if !EXTERNAL_POWERSHELL_ONLY
+         [Obsolete("This overload is deprecated and will be removed in v3.")]
+         PowerShellExecutionResults run_host(ChocolateyConfiguration config, string chocoPowerShellScript, Action<Pipeline> additionalActionsBeforeScript, IEnumerable<string> hookPreScriptPathList, IEnumerable<string> hookPostScriptPathList);
++#endif
+ #pragma warning restore IDE0022, IDE1006
+     }
+ }
+diff --git a/src/chocolatey/infrastructure.app/services/PowershellService.cs b/src/chocolatey/infrastructure.app/services/PowershellService.cs
+index 70501bc..b5001e5 100644
+--- a/src/chocolatey/infrastructure.app/services/PowershellService.cs
++++ b/src/chocolatey/infrastructure.app/services/PowershellService.cs
+@@ -19,9 +19,11 @@ using System.Collections.Generic;
+ using System.Diagnostics;
+ using System.IO;
+ using System.Linq;
++#if !EXTERNAL_POWERSHELL_ONLY
+ using System.Management.Automation;
+ using System.Management.Automation.Runspaces;
+ using System.Reflection;
++#endif
+ using chocolatey.infrastructure.adapters;
+ using chocolatey.infrastructure.commandline;
+ using chocolatey.infrastructure.app.configuration;
+@@ -32,7 +34,9 @@ using chocolatey.infrastructure.registration;
+ using chocolatey.infrastructure.logging;
+ using NuGet.Packaging;
+ using NuGet.Protocol.Core.Types;
++#if !EXTERNAL_POWERSHELL_ONLY
+ using chocolatey.infrastructure.powershell;
++#endif
+ using chocolatey.infrastructure.results;
+ using chocolatey.infrastructure.app.utility;
+ using CryptoHashProvider = chocolatey.infrastructure.cryptography.CryptoHashProvider;
+@@ -331,10 +335,12 @@ namespace chocolatey.infrastructure.app.services
+                 {
+                     installerRun = true;
+ 
++#if !EXTERNAL_POWERSHELL_ONLY
+                     if (configuration.Features.UsePowerShellHost)
+                     {
+                         AddAssemblyResolver();
+                     }
++#endif
+ 
+                     var result = new PowerShellExecutionResults
+                     {
+@@ -343,9 +349,13 @@ namespace chocolatey.infrastructure.app.services
+ 
+                     try
+                     {
++#if EXTERNAL_POWERSHELL_ONLY
++                        result = RunExternalPowerShell(configuration, chocoPowerShellScript, hookPreScriptPathList, hookPostScriptPathList);
++#else
+                         result = configuration.Features.UsePowerShellHost
+                                     ? Execute.WithTimeout(configuration.CommandExecutionTimeoutSeconds).Command(() => RunHost(configuration, chocoPowerShellScript, null, hookPreScriptPathList, hookPostScriptPathList), result)
+                                     : RunExternalPowerShell(configuration, chocoPowerShellScript, hookPreScriptPathList, hookPostScriptPathList);
++#endif
+                     }
+                     catch (Exception ex)
+                     {
+@@ -353,11 +363,13 @@ namespace chocolatey.infrastructure.app.services
+                         result.ExitCode = 1;
+                     }
+ 
++#if !EXTERNAL_POWERSHELL_ONLY
+                     if (configuration.Features.UsePowerShellHost)
+                     {
+                         RemoveAssemblyResolver();
+                         HttpsSecurity.Reset();
+                     }
++#endif
+ 
+                     if (result.StandardErrorWritten && configuration.Features.FailOnStandardError)
+                     {
+@@ -575,6 +587,7 @@ namespace chocolatey.infrastructure.app.services
+             HttpsSecurity.Reset();
+         }
+ 
++#if !EXTERNAL_POWERSHELL_ONLY
+         private ResolveEventHandler _handler = null;
+ 
+         private void AddAssemblyResolver()
+@@ -814,6 +827,8 @@ try {
+             return result;
+         }
+ 
++#endif
++
+ #pragma warning disable IDE0022, IDE1006
+         [Obsolete("This overload is deprecated and will be removed in v3.")]
+         public void noop_action(PackageResult packageResult, CommandNameType command)
+@@ -855,9 +870,11 @@ try {
+         public void prepare_powershell_environment(IPackageSearchMetadata package, ChocolateyConfiguration configuration, string packageDirectory)
+             => PreparePowerShellEnvironment(package, configuration, packageDirectory);
+ 
++#if !EXTERNAL_POWERSHELL_ONLY
+         [Obsolete("This overload is deprecated and will be removed in v3.")]
+         public PowerShellExecutionResults run_host(ChocolateyConfiguration config, string chocoPowerShellScript, Action<Pipeline> additionalActionsBeforeScript, IEnumerable<string> hookPreScriptPathList, IEnumerable<string> hookPostScriptPathList)
+             => RunHost(config, chocoPowerShellScript, additionalActionsBeforeScript, hookPreScriptPathList, hookPostScriptPathList);
++#endif
+ #pragma warning restore IDE0022, IDE1006
+     }
+ }

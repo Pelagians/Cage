@@ -185,7 +185,7 @@ class FailureAnalysisTests(unittest.TestCase):
             (bundle / "metadata").mkdir(parents=True)
             (bundle / "logs").mkdir()
             (bundle / "logs" / "build.log").write_text(
-                "[cage] Seed verified CFW prepared prefix\ncurl: (56) Connection died\n",
+                "[cage] Seed verified foundation prefix\ncurl: (56) Connection died\n",
                 encoding="utf-8",
             )
 
@@ -421,7 +421,7 @@ class FailureAnalysisTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bundle = _write_bundle_with_logs(Path(tmp))
             proc = subprocess.run(
-                [sys.executable, "cmd/cage.py", "failure", "analyze", str(bundle)],
+                [sys.executable, "-m", "cage", "failure", "analyze", str(bundle)],
                 cwd=repo,
                 text=True,
                 capture_output=True,

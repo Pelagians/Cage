@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import importlib.util
-import contextlib
 import hashlib
 import io
 import json
 import os
-import runpy
 import shutil
 from pathlib import Path
 import subprocess
@@ -16,6 +14,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from artifact.appimage import (create_appimage_export_plan, apprun_script, checked_download,
                               unpack_python, stage_native_libraries)
@@ -44,38 +43,6 @@ class AppImageTests(unittest.TestCase):
             (locale/'LC_TIME').symlink_to(outside)
             with self.assertRaisesRegex(DesktopError,'escaping'):stage_native_locale(root/'rejected',platform_root)
             self.assertFalse((root/'rejected').exists())
-
-    def test_legacy_fixture_retains_old_lifecycle_with_current_private_transport(self):
-        prepare = runpy.run_path(str(ROOT / 'scripts/prepare-legacy-poc.py'))['main']
-        fixture = ROOT / 'tests/fixtures/legacy-desktop/runtime'
-        historical = {name: (fixture / name).read_bytes()
-                      for name in ('desktop_launch.py', 'appimage_launch.py')}
-        transport = (ROOT / 'runtime/appimage_runtime.py').read_bytes()
-        with tempfile.TemporaryDirectory() as td:
-            bundle = bundle_at(td)
-            def export(source, **options):
-                from artifact import appimage
-                runtime = appimage.ROOT / 'runtime'
-                for name, content in historical.items():
-                    self.assertEqual((runtime / name).read_bytes(), content)
-                self.assertEqual((runtime / 'appimage_runtime.py').read_bytes(), transport)
-                plan = appimage.create_appimage_export_plan(source, allow_host_access=True)
-                self.assertEqual(plan['state']['schemaVersion'], 'cage.desktop-state/v0')
-                self.assertNotIn('managerVersion', plan['state'])
-                self.assertEqual(plan['state']['privateRuntimeSha256'], hashlib.sha256(transport).hexdigest())
-                self.assertEqual(plan['state']['integrationSha256'], hashlib.sha256(historical['appimage_launch.py']).hexdigest())
-                self.assertIn('usr/lib/cage-native', appimage.apprun_script(plan))
-                return {'plan': plan}
-            output = io.StringIO()
-            with patch.object(sys, 'argv', ['prepare-legacy-poc.py', 'appimage', str(bundle),
-                                          '--output', str(Path(td) / 'legacy.AppImage')]), \
-                    patch('artifact.appimage.export_appimage', side_effect=export) as producer, \
-                    contextlib.redirect_stdout(output):
-                prepare()
-            producer.assert_called_once()
-            result = json.loads(output.getvalue())
-            self.assertEqual(result['legacyTestFixture']['launcherSha256'],
-                             hashlib.sha256(historical['desktop_launch.py']).hexdigest())
 
     def test_absolute_platform_data_link_uses_pinned_tree(self):
         with tempfile.TemporaryDirectory() as td:
@@ -184,6 +151,20 @@ class AppImageTests(unittest.TestCase):
             (Path(td) / sha).write_text('tampered')
             with self.assertRaisesRegex(DesktopError, 'checksum'):
                 checked_download({'url': 'https://invalid.invalid', 'sha256': sha}, td)
+
+    def test_expired_github_redirect_retries_from_the_pinned_release_url(self):
+        url = 'https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64'
+        payload = b'pinned tool'
+        expected = hashlib.sha256(payload).hexdigest()
+        expired = HTTPError('https://release-assets.githubusercontent.com/expired', 618, 'jwt:expired', {}, None)
+        with tempfile.TemporaryDirectory() as td, patch(
+                'core.sources.urlopen', side_effect=[expired, io.BytesIO(payload)]) as download:
+            self.assertEqual(checked_download({'url': url, 'sha256': expected}, td).read_bytes(), payload)
+        self.assertEqual(download.call_count, 2)
+        self.assertEqual(download.call_args_list[0].args[0], url)
+        retry = download.call_args_list[1].args[0]
+        self.assertTrue(retry.full_url.startswith(url + '?cage_retry='))
+        self.assertEqual(retry.get_header('Cache-control'), 'no-cache')
 
     def test_python_archive_cannot_escape(self):
         import io

@@ -15,13 +15,14 @@ requests are rejected rather than silently ignored. Build and run require
 
 ## Build and run
 
-On Apple Silicon macOS 15 or newer, with Python 3.11+, Xcode Command Line Tools
+On Apple Silicon macOS 15 or newer, with Python 3.11+ (including tarfile extraction filters), Xcode Command Line Tools
 (for the native binary audit) and Cage installed, prepare
 the existing checksum-pinned x64 application source in a fresh checkout/staging
 area, then build:
 
 ```sh
-python scripts/prepare-flatpak-poc.py
+python -m cage media stage sources/npp.8.8.8.portable.x64.zip --name notepadplusplus-portable
+python -m cage runners prepare-macos
 python -m cage build recipes/notepadplusplus-portable-macos.cage.yaml \
   --target macos --allow-host-access --output dist/macos
 python -m cage run dist/macos/notepadplusplus-portable-macos-8.8.8 \
@@ -34,12 +35,13 @@ not initialize state, acquire a runtime or create a bundle. Run planning still
 requires a verified materialized bundle and host-access acknowledgement.
 
 `--macos-store` selects a separate runtime cache; its default is
-`~/Library/Caches/Cage/metalsharp-v2.0`. Build explicitly acquires missing
+`~/Library/Caches/Cage/metalsharp-v2.0`. The explicit runner preparation command acquires
 runtime inputs, verifies the publisher/source pins and archived bytes, extracts
 the contained payload and checks native signatures/imports. The entire payload
 is bound to the SHA-256 inventory digest observed in the successful runtime
 proof. Cached changes fail closed; the cache is not overwritten or repaired
-automatically. Launch never downloads or substitutes a runtime.
+automatically. Build, launch and app export require the verified runtime to
+be present. This Darwin store is separate from Linux OCI carrier selection.
 
 `--state-dir` selects the parent for per-application state; its default is
 `~/Library/Application Support/Cage/macos`. Source prefixes remain sealed.
@@ -104,6 +106,9 @@ download qualification, a sandbox or redistribution clearance. The MetalSharp
 source-to-binary and attribution holds in the original proof remain unchanged.
 
 ## CI acceptance
+
+The macOS lane runs through Cage's shared verification workflow. The proof
+installs the Cage wheel and exercises its CLI from outside the checkout.
 
 The macOS workflow builds the native recipe through `cage build`, verifies and
 relocates the bundle, then runs it twice through `cage run`. A Windows test

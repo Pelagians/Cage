@@ -21,7 +21,7 @@ VALID = {
     "runtime": {"provider": "wine", "version": "9.0"},
     "modules": [
         {"type": "winetricks", "verbs": ["corefonts"]},
-        {"type": "portable", "source": "file://app.zip", "target": "C:/Program Files/App"},
+        {"type": "extract", "source": "file://app.zip", "target": "C:/Program Files/App"},
     ],
     "launch": {
         "entrypoint": "C:/Program Files/App/App.exe",
@@ -35,19 +35,20 @@ VALID = {
 
 class ExecutionGraphTests(unittest.TestCase):
 
-    def test_cfw_graph_and_runtime_metadata_use_exact_producer_image(self):
+    def test_foundation_graph_and_runtime_metadata_use_exact_producer_image(self):
         image = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
         data = {
             "schemaVersion": "cage.app/v0",
-            "name": "cfw-graph",
+            "name": "foundation-graph",
             "version": "1.0.0",
             "runtime": {"provider": "wine", "version": "11.0"},
             "modules": [{"type": "chocolatey", "install": {
                 "packages": [],
                 "runtimeArtifact": {
-                    "id": "cfw-runtime-test",
+                    "id": "foundation-test",
                     "url": "https://example.invalid/runtime.tar.gz",
                     "evidenceUrl": "https://example.invalid/runtime.json",
+                    "schemaVersion": "cage.foundation-profile/v1",
                     "manifestUrl": "https://example.invalid/manifest.json",
                     "manifestSha256": "c" * 64,
                     "wineImage": image,
@@ -68,19 +69,20 @@ class ExecutionGraphTests(unittest.TestCase):
         self.assertEqual(runtime["ociImage"], image)
         self.assertEqual(runtime["environment"], {"WINEDLLOVERRIDES": ""})
 
-    def test_cfw_inspect_and_plan_use_exact_producer_image(self):
+    def test_foundation_inspect_and_plan_use_exact_producer_image(self):
         image = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
         data = {
             "schemaVersion": "cage.app/v0",
-            "name": "cfw-cli",
+            "name": "foundation-cli",
             "version": "1.0.0",
             "runtime": {"provider": "wine", "version": "11.0"},
             "modules": [{"type": "chocolatey", "install": {
                 "packages": [],
                 "runtimeArtifact": {
-                    "id": "cfw-runtime-test",
+                    "id": "foundation-test",
                     "url": "https://example.invalid/runtime.tar.gz",
                     "evidenceUrl": "https://example.invalid/runtime.json",
+                    "schemaVersion": "cage.foundation-profile/v1",
                     "manifestUrl": "https://example.invalid/manifest.json",
                     "manifestSha256": "c" * 64,
                     "wineImage": image,

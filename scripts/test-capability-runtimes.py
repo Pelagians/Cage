@@ -4,7 +4,7 @@
 Only local producer candidates are used: this bootstraps runtime evidence without
 inventing a prequalified signed release. Production import, preflight, namespace,
 native policy guard and prefix lifecycle code are exercised unchanged.
-Physical USB protocols, Harmony services and synchronization are not qualified.
+Physical USB protocols, vendor services and synchronization are not qualified.
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import socket
 import socketserver
@@ -145,7 +146,7 @@ def build_candidates(work,store,app,recipe_path,evidence,formats=('oci','flatpak
         oci_bundle=work/'oci-bundles/cage-runtime-parity-1.0.0'
         try:
             command([sys.executable,'-m','cage','build',recipe_path,'--engine','podman','--workspace',work/'workspace',
-                     '--runtime-image',image,'--output',work/'oci-bundles','--build-timeout','900'],evidence/'build-oci.log')
+                     '--runtime-image',image,'--output',work/'oci-bundles','--timeout','900'],evidence/'build-oci.log')
         finally:
             if oci_bundle.is_dir():write(evidence/'oci-bundle-verification.json',verify_bundle(oci_bundle))
         tag='localhost/cage-runtime-parity:'+hashlib.sha256(app.encode()).hexdigest()[:16]
@@ -219,7 +220,7 @@ def config(app,kind,paths,active,case,port,abstract,device,host_process,shm,evid
     return linux,win,ready,ack
 
 
-def run_case(release,record,work,paths,case,port,abstract,device,host_process,shm,evidence,counter,*,launch=None,setup=True):
+def run_case(release,record,work,paths,case,port,abstract,device,host_process,shm,evidence,counter,*,launch=None,setup=True,compositor_log=None):
     app=release['manifest']['application']['id'];kind=release['entry']['format'];evidence.mkdir(parents=True)
     print(f'[runtime parity] launch {kind}/{case}',flush=True)
     assert host_process.poll() is None,'host process control exited'
@@ -235,6 +236,7 @@ def run_case(release,record,work,paths,case,port,abstract,device,host_process,sh
         **permissions.applicable_inputs(release['entry']['plan']['recipe'],permissions.local_bindings(app,kind)))
     devices_granted=any(x['grant'] and x['grant']['kind']=='device-class' for x in effective['requests'])
     linux_path,win_path,ready,ack=config(app,kind,paths,active,case,port,abstract,device,host_process,shm,evidence,counter,devices_granted)
+    compositor_offset = compositor_log.stat().st_size if compositor_log else 0
     observer={'window':False,'transition':False};errors=[];stop=threading.Event()
     def observe():
         try:
@@ -244,7 +246,21 @@ def run_case(release,record,work,paths,case,port,abstract,device,host_process,sh
                 if time.monotonic()>deadline:raise RuntimeError('native child readiness timed out')
             initial=json.loads(ready.read_text())['initialDeviceAccessible']
             if initial != devices_granted:raise AssertionError('initial device view differs from request')
-            observer['window']=subprocess.run(['xdotool','search','--onlyvisible','--name','^Cage Runtime Parity$'],capture_output=True).returncode==0
+            if release['entry']['plan']['recipe']['runtime'].get('wineGraphics')=='wayland':
+                # Observe the compositor's copy of the protocol independently
+                # from the Windows process and its client diagnostics.
+                assert compositor_log is not None
+                deadline=time.monotonic()+30
+                while time.monotonic()<deadline:
+                    with compositor_log.open('rb') as source:
+                        source.seek(compositor_offset)
+                        log=source.read().decode(errors='replace')
+                    if 'set_title("Cage Runtime Parity")' in log and re.search(r'wl_surface[@#][0-9]+\.attach\(wl_buffer',log):
+                        (evidence/'compositor-protocol.log').write_text(log)
+                        observer['window']=True;break
+                    if stop.wait(.1):break
+            else:
+                observer['window']=subprocess.run(['xdotool','search','--onlyvisible','--name','^Cage Runtime Parity$'],capture_output=True).returncode==0
             if devices_granted:
                 device.remove();time.sleep(.7);device.create();observer['transition']=True
         except BaseException as exc:errors.append(str(exc))
@@ -295,6 +311,10 @@ def run_case(release,record,work,paths,case,port,abstract,device,host_process,sh
     assert linux['devices']['liveTransitionObserved'] is devices_granted
     assert linux['devices']['reconnectObserved'] is devices_granted
     assert observer['window'] and win['windowCreated'] and win['nativeChildCompleted']
+    if release['entry']['plan']['recipe']['runtime'].get('wineGraphics')=='wayland':
+        assert win['waylandDriverLoaded'] is True and win['x11DriverLoaded'] is False,win
+        assert linux['display']=={'x11EnvironmentPresent':False,'waylandEnvironmentPresent':True,
+                                 'x11SocketsVisible':False,'privateRuntimeDirectory':True},linux['display']
     assert win['wineDriveWrite'] is True
     assert win['settingsPreserved'] is True
     assert win['stateCounter']==counter,(kind,case,win['stateCounter'],counter)
@@ -315,7 +335,11 @@ def main():
     parser.add_argument('--probe',type=Path,required=True);parser.add_argument('--evidence',type=Path,required=True)
     parser.add_argument('--format',choices=('oci','flatpak','appimage'))
     parser.add_argument('--installed-releases',action='store_true',help='Also qualify signed installed lifecycle in disposable consumer homes')
+    parser.add_argument('--display',choices=('x11','wayland'),default='x11')
+    parser.add_argument('--qualify-fuse',action='store_true',help='Also exercise the installed managed AppImage FUSE adapter')
     args=parser.parse_args()
+    if args.qualify_fuse and (args.format != 'appimage' or not args.installed_releases):
+        parser.error('--qualify-fuse requires AppImage installed-release qualification')
     if platform.machine()!='x86_64' or os.getuid()==0:raise RuntimeError('run as a regular user on native Ubuntu x86_64')
     work=args.workspace.resolve();work.mkdir(parents=True,exist_ok=False)
     evidence=args.evidence.resolve();evidence.mkdir(parents=True,exist_ok=True)
@@ -324,8 +348,9 @@ def main():
     if (Path.home()/'.var/app'/app).exists():raise RuntimeError('pre-existing native application data retained; choose a fresh run')
     for name in ('data','config','cache','runtime'):
         directory=work/('xdg-'+name);directory.mkdir(mode=0o700);os.environ['XDG_'+name.upper()+'_HOME' if name!='runtime' else 'XDG_RUNTIME_DIR']=str(directory)
-    config_path=work/'containers.conf';config_path.write_text('[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\nruntime="crun"\n')
-    os.environ['CONTAINERS_CONF']=str(config_path)
+    if args.format in (None, 'oci'):
+        config_path=work/'containers.conf';config_path.write_text('[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\nruntime="crun"\n')
+        os.environ['CONTAINERS_CONF']=str(config_path)
     consumer=work/'consumer';os.environ['FLATPAK_USER_DIR']=str(consumer)
     workspace=work/'workspace';workspace.mkdir()
     paths={name:work/'fixtures'/(name+' café') for name in ('read','write','replacement','denied')}
@@ -333,6 +358,10 @@ def main():
     for path in paths.values():path.mkdir(parents=True);(path/'canary').write_bytes(b'cage-probe-canary\n')
     source_sha=prepare_payload(workspace,args.probe)
     recipe=fixture_recipe(app,workspace,paths)
+    if args.display=='wayland':
+        recipe['runtime']['wineGraphics']='wayland'
+        next(r for r in recipe['permissions']['requests'] if r['kind']=='display')['backend']='wayland'
+        recipe['launch']['env']={'WAYLAND_DEBUG':'client','WINEDEBUG':'+loaddll'}
     if args.installed_releases:
         # Hardware cases stay blocked; never sign synthetic null-device views
         # as the required controlled Windows device/hotplug evidence.
@@ -344,8 +373,11 @@ def main():
     with shm.open('xb') as output:output.write(b'cage-probe-canary\n')
     host_process=subprocess.Popen([sys.executable,'-c','import time;time.sleep(2400)','cage-parity-host-control'])
     result={'schemaVersion':'cage.runtime-parity-suite/v1','status':'running','applicationId':app,'sourceArchiveSha256':source_sha,
+            'displayBackend':args.display,
             'testedCommit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
-            'formats':{},'physicalUsbSynchronization':'unqualified','myHarmonyWorkflow':'not-qualified-by-probe-suite'}
+            'formats':{},'physicalUsbSynchronization':'unqualified','applicationWorkflow':'not-qualified-by-probe-suite'}
+    weston=None
+    compositor_log=None
     try:
         from importlib.util import spec_from_file_location,module_from_spec
         spec=spec_from_file_location('parity_linux_control',ROOT/'tests/probes/capability_probe.py');probe=module_from_spec(spec);spec.loader.exec_module(probe)
@@ -358,13 +390,26 @@ def main():
             write(evidence/'host.json',{'controls':controls,'host':{'architecture':platform.machine(),'kernel':platform.release()}})
             formats=(args.format,) if args.format else ('oci','flatpak','appimage')
             candidates=build_candidates(work,args.store.resolve(),app,recipe_path,evidence,formats)
+            if args.display=='wayland':
+                # Builds retain their existing disposable Xvfb path. Only
+                # payload execution uses Weston, without XWayland enabled.
+                compositor_log=evidence/'weston.log'
+                with compositor_log.open('w') as output:
+                    weston=subprocess.Popen(['weston','--no-config','--backend=headless-backend.so','--use-pixman',
+                        '--socket=cage-wayland','--idle-time=0','--width=1280','--height=900'],
+                        stdout=output,stderr=subprocess.STDOUT,env={**os.environ,'WAYLAND_DEBUG':'server'})
+                deadline=time.monotonic()+20
+                while not (Path(os.environ['XDG_RUNTIME_DIR'])/'cage-wayland').exists():
+                    if weston.poll() is not None or time.monotonic()>deadline:raise RuntimeError('headless Weston unavailable; retain logs')
+                    time.sleep(.1)
+                os.environ['WAYLAND_DISPLAY']='cage-wayland';os.environ.pop('DISPLAY',None);os.environ.pop('XAUTHORITY',None)
             if 'flatpak' in candidates:install_native(candidates['flatpak'],consumer,evidence)
             for kind in formats:
                 release=candidates[kind];record={'stateDirectory':str(work/'oci-state')};folder=evidence/kind
                 summary=[];snapshot=None;state_record=None
                 try:
                     for counter,case in enumerate(('shared-all','isolated','rebound'),1):
-                        case_result,linux,win=run_case(release,record,work,paths,case,port,'cage-parity-'+token,null,host_process,shm,folder/case,counter)
+                        case_result,linux,win=run_case(release,record,work,paths,case,port,'cage-parity-'+token,null,host_process,shm,folder/case,counter,compositor_log=compositor_log)
                         summary.append(case_result)
                         state_root=managed.state_root(record,release)
                         if counter==1:
@@ -393,12 +438,15 @@ def main():
                 spec=spec_from_file_location('installed_parity',ROOT/'scripts/test-capability-installed.py')
                 installed=module_from_spec(spec);spec.loader.exec_module(installed)
                 result['installedReleases']=installed.qualify(sys.modules[__name__],candidates,work,args.store.resolve(),paths,port,
-                    'cage-parity-'+token,null,host_process,shm,evidence/'installed')
+                    'cage-parity-'+token,null,host_process,shm,evidence/'installed',
+                    compositor_log=compositor_log, qualify_fuse=args.qualify_fuse)
             result['status']='passed'
     except BaseException as exc:
         result['status']='failed';result['error']=str(exc);raise
     finally:
         write(evidence/'runtime-parity.json',result)
+        if weston is not None:
+            weston.terminate();weston.wait(timeout=10)
         host_process.terminate();host_process.wait(timeout=10)
         null.remove();shm.unlink()
     print(json.dumps(result,indent=2))

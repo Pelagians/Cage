@@ -1,9 +1,9 @@
 set -eu
 echo "[cage] Install Chocolatey packages"
 wine_prefix="${WINEPREFIX:-$HOME/.wine}"
-choco_exe="${CFW_CHOCOLATEY_PREFIX_PATH:?CFW Chocolatey interface is missing}"
-choco_exe_win="${CFW_CHOCOLATEY_WINDOWS_PATH:?CFW Chocolatey interface is missing}"
-choco_launcher=("${CFW_CHOCOLATEY_PACKAGE_LAUNCHER:?CFW Chocolatey package launcher is missing}" "$choco_exe_win")
+choco_exe="${CAGE_CHOCOLATEY_PREFIX_PATH:?foundation Chocolatey interface is missing}"
+choco_exe_win="${CAGE_CHOCOLATEY_WINDOWS_PATH:?foundation Chocolatey interface is missing}"
+choco_launcher=("${CAGE_CHOCOLATEY_PACKAGE_LAUNCHER:?foundation Chocolatey package launcher is missing}" "$choco_exe_win")
 export ChocolateyInstall='C:\ProgramData\chocolatey'
 export ChocolateyToolsLocation='C:\tools'
 diagnostic_json="${CAGE_BUNDLE_MOUNT:-/opt/cage}/metadata/chocolatey-diagnostic.json"
@@ -43,11 +43,55 @@ cd "$choco_working_directory"
 # Selkies desktop interposers are native Linux session concerns and include
 # 64-bit-only libraries that must not be inherited by Wine's 32-bit children.
 unset LD_PRELOAD
+{{CHOCOLATEY_IDENTITY_CHECK}}
 
 set +e
-timeout "${CAGE_CHOCOLATEY_INSTALL_TIMEOUT:-1800s}" "${choco_launcher[@]}" install \
-  {{PACKAGE_ARGS}} -y --use-system-powershell{{SOURCE_ARG}}
-install_rc="$?"
+if {{EXACT_INSTALL}}; then
+  install_packages() (
+    {{CHOCOLATEY_IDENTITY_CHECK}}
+    if [[ -n "${CAGE_CHOCOLATEY_VERIFIED_FEED:-}" ]]; then
+      drive="$wine_prefix/dosdevices/q:"
+      test ! -e "$drive" && test ! -L "$drive" && test ! -e "$drive:" && test ! -L "$drive:" || exit 78
+      ln -s -- "$CAGE_CHOCOLATEY_VERIFIED_FEED" "$drive" || exit "$?"
+      trap 'unlink -- "$drive"' EXIT
+      timeout "${CAGE_CHOCOLATEY_INSTALL_TIMEOUT:-1800s}" "${choco_launcher[@]}" install \
+        "$@" -y --use-system-powershell -s 'Q:\' "${unofficial[@]}"
+      exit "$?"
+    fi
+    timeout "${CAGE_CHOCOLATEY_INSTALL_TIMEOUT:-1800s}" "${choco_launcher[@]}" install \
+      "$@" -y --use-system-powershell{{SOURCE_ARG}} "${unofficial[@]}"
+  )
+  install_rc=0
+  while true; do
+{{EXACT_INSTALL_COMMANDS}}
+    break
+  done
+else
+  timeout "${CAGE_CHOCOLATEY_INSTALL_TIMEOUT:-1800s}" "${choco_launcher[@]}" install \
+    {{PACKAGE_ARGS}} -y --use-system-powershell{{SOURCE_ARG}} "${unofficial[@]}"
+  install_rc="$?"
+fi
+if {{EXACT_INSTALL}} && [ "$install_rc" -eq 0 ]; then
+  {{CHOCOLATEY_IDENTITY_CHECK}}
+  inventory="$logs_dir/${CAGE_CHOCOLATEY_EVIDENCE_NAME:-chocolatey-package-evidence.json}.inventory"
+  timeout "${CAGE_CHOCOLATEY_VERIFY_TIMEOUT:-120s}" \
+    "${CAGE_CHOCOLATEY_QUERY_LAUNCHER:?}" "$choco_exe_win" list --limit-output "${unofficial[@]}" > "$inventory"
+  install_rc="$?"
+  if [ "$install_rc" -eq 0 ]; then
+    python3 - "$inventory" '{{EXACT_VERSIONS_JSON}}' <<'PY'
+import json
+from pathlib import Path
+import sys
+
+rows = [row.casefold() for row in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()]
+for package, version in json.loads(sys.argv[2]).items():
+    matches = [row for row in rows if row.startswith(package.casefold() + "|")]
+    if matches != [f"{package}|{version}".casefold()]:
+        raise SystemExit(f"Chocolatey inventory does not match exact request {package} {version}")
+PY
+    install_rc="$?"
+  fi
+fi
 timeout "${CAGE_CHOCOLATEY_SETTLE_TIMEOUT:-120s}" wineserver -w
 settle_rc="$?"
 lib_dir="$(dirname "$choco_exe")/lib"
@@ -60,6 +104,7 @@ python3 "$helper_path" --lib "$lib_dir" --output "$evidence_dir/${CAGE_CHOCOLATE
 query_rc="$?"
 rm -f "$helper_path"
 if [ "$install_rc" -ne 0 ]; then
+  cp "$(dirname "$choco_exe")/logs/chocolatey.log" "$logs_dir/failed-package-install.log" || :
   exit "$install_rc"
 fi
 if [ "$settle_rc" -ne 0 ]; then

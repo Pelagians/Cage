@@ -1,4 +1,4 @@
-"""Tests for Phase 6C real compatibility evidence and curated corpus."""
+"""Tests for real compatibility evidence and curated corpus."""
 from __future__ import annotations
 
 import hashlib
@@ -53,7 +53,6 @@ def _write_fixture_workspace(root: Path) -> Path:
         "compatibility": {
             "arch": "win64",
             "windowsVersion": "win10",
-            "graphics": {"backend": "wined3d"},
             "dllPolicy": {"mscoree": "disabled"},
         },
         "launch": {
@@ -164,7 +163,7 @@ class RealCompatibilityEvidenceTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "compat",
                     "test",
                     str(manifest_path),
@@ -198,7 +197,7 @@ class RealCompatibilityEvidenceTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "build",
                     str(manifest_path),
                     "--dry-run",
@@ -226,7 +225,7 @@ class RealCompatibilityEvidenceTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "compat",
                     "test",
                     str(manifest_path),
@@ -272,7 +271,7 @@ class CompatibilityCorpusTests(unittest.TestCase):
     def test_cli_compat_corpus_outputs_default_corpus(self):
         repo = Path(__file__).resolve().parents[1]
         proc = subprocess.run(
-            [sys.executable, "cmd/cage.py", "compat", "corpus"],
+            [sys.executable, "-m", "cage", "compat", "corpus"],
             cwd=repo,
             text=True,
             capture_output=True,

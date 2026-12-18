@@ -85,14 +85,14 @@ OCI cleanup checks the exact immutable image ID locally, independent of tag
 changes; it does not pull an image to satisfy the check.
 
 Cleanup rechecks the completed inventory while holding the producer lock.
-Changed files, unknown files, application-state markers, symlinked ancestors,
+Changed files,  files, application-state markers, symlinked ancestors,
 mounted subtrees, special files, missing packages/images, current interpreter
 paths and overlapping protected storage prevent cleanup. Recorded symlinks
 inside staging are unlinked without following their targets. Deletion only
 visits recorded entries: newly appearing files prevent directory removal.
 An interruption or late change may leave partly removed disposable staging;
 the remaining files are retained and automatic cleanup refuses the changed
-inventory. It never guesses how to finish deleting unknown data.
+inventory. It never guesses how to finish deleting  data.
 
 A directory name or old export receipt alone is not sufficient evidence of
 ownership. Older builds without the new completion record remain protected.
@@ -108,9 +108,9 @@ cage storage prune --tool-cache .cage/appimage-tools --apply
 This explicit option recognizes only current pinned AppImage build-tool archive
 and runtime-download hashes. Each file must have the expected name and actual
 checksum and meet the minimum age. The exporter and cleanup command share a
-cache lock. Unknown files, old unrecognized pins, directories, runner archives,
-Wine/FEX payload caches and Flatpak SDK/runtime stores remain untouched. Stop
-older Cage build processes before cleanup: older versions do not use these locks.
+cache lock. Unknown files, old unrecognized pins, directories, Wine/FEX payload 
+caches and Flatpak SDK/runtime stores remain untouched. Stop older Cage build 
+processes before cleanup: older versions do not use these locks.
 
 ## User data and rollback protection
 
@@ -129,18 +129,24 @@ and after; unrelated writes and delayed deallocation can affect that change.
 
 ## Validation
 
+The opt-in GUI proof cleanup is separate from operator pruning. After a saved
+passing result, the test checks that it still owns its fresh state directory
+and takes the runtime lock. It can retire only the recorded generations'
+Windows trees. It keeps documents, settings, receipts, and `proof-cleanup.log`;
+those retired test generations are not for relaunch or rollback.
+
 `tests/test_storage.py` exercises preview/apply, package integrity, live locks,
 changed bytes with restored timestamps, protected generations/candidates,
 symlink and parent-swap attacks, late unknown files, corrupt records, missing
 rollback artifacts, special files, exact OCI IDs, download-cache restrictions,
 and CLI exit codes. The update CI workflow cleans each new export's staging
-with `scripts/test-storage-poc.py`, verifies its retained artifact, then runs
+with `scripts/test-storage.py`, verifies its retained artifact, then runs
 the real application update/rollback proofs using that artifact.
 
 Local validation on the Asahi 16 KB host completed:
 
 - **512 tests and 187 subtests passed**, including wheel packaging and existing
-  container, CFW-consumer, desktop and update contracts.
+  container, desktop and update contracts.
 - Real AppImage, Flatpak and OCI exports passed preview, apply, provenance
   retention, and retained-package/image integrity checks. Receipts are in
   `dist/storage-controls-proof/result.json`; the live read-only doctor check

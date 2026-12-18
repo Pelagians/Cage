@@ -3,8 +3,7 @@
 The shared ARM runtime includes `fex-2610-cage1`, a small source patch to FEX
 2610's ARM64EC termination callback. Flatpak, AppImage and native containers
 consume the same checked DLL. The current target also includes Wine's native
-exit-order repair described below. FEX's WoW64 module, application archives,
-CFW and the x86_64 runtime retain their existing implementations.
+exit-order repair described below.
 
 ## Native exit ordering
 
@@ -133,7 +132,7 @@ and trusted delivery assertions. Results and exact CI runs are recorded in the
 Loose AppDir stress sessions on Asahi establish a separate 16 KiB shutdown check;
 they do not replace full installed-package qualification.
 
-The [original OCI diagnosis and recovery](shutdown-investigation.md#original-oci-diagnosis-2026-10-23)
+The [original OCI diagnosis and recovery](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/shutdown-investigation.md#original-oci-diagnosis-2026-10-23)
 also confirms this lock path in native Asahi OCI and 4 KiB CI captures. Recovery
 of the actually failed private prefix through an explicit `cage1` runtime
 migration passed 104 normal sessions, including original-runtime rollback and

@@ -2,6 +2,9 @@
 import io
 import hashlib
 import json
+import os
+from tests.bundle_fixtures import synthetic_foundation_profile
+
 from pathlib import Path
 import stat
 import subprocess
@@ -35,6 +38,59 @@ def cpio(entries):
 
 
 class ARMRuntimeTests(unittest.TestCase):
+    def test_native_wayland_target_is_exact_and_separate_from_retained_x11(self):
+        from core.manifest import Manifest
+        from runtime.desktop_launch import verify_wayland_driver
+        manifest=load_manifest(ROOT/'recipes/notepadplusplus-portable-arm64.cage.yaml').to_dict()
+        original=validate_desktop_recipe(Manifest.from_dict(manifest))
+        manifest['runtime']['wineGraphics']='wayland'
+        native=validate_desktop_recipe(Manifest.from_dict(manifest))
+        self.assertEqual(native,{**original,'id':original['id']+'-wayland','graphics':'wayland'})
+        self.assertEqual(existing_runtime_target(native),native)
+        with self.assertRaises(DesktopError):existing_runtime_target({**native,'payloadDigest':'0'*64})
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);wine=root/'bin/wine';wine.parent.mkdir();wine.write_bytes(b'fixture')
+            for part in ('aarch64-unix/winewayland.so','aarch64-windows/winewayland.drv'):
+                p=root/'lib64/wine-wow64/wine'/part;p.parent.mkdir(parents=True);p.write_bytes(b'fixture')
+            self.assertEqual(len(verify_wayland_driver(wine,native)['files']),2)
+            with self.assertRaises(DesktopError):verify_wayland_driver(wine)
+
+    def test_verified_payload_cache_does_not_require_retired_download_archives(self):
+        from runtime.arm64ec import materialize_payload
+        from runtime.desktop_launch import inventory_tree
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);payload=root/'files-fex-cage1-wine-exit1';payload.mkdir();(payload/'canary').write_bytes(b'pinned')
+            inventory=inventory_tree(payload);(root/'inventory-fex-cage1-wine-exit1.json').write_text(json.dumps(inventory))
+            target=runtime_target();target['payloadDigest']=digest_json(inventory)
+            with patch('runtime.arm64ec.runtime_target',return_value=target),patch('runtime.arm64ec.acquire_packages') as acquire:
+                self.assertEqual(materialize_payload(root),payload)
+                acquire.assert_not_called()
+                (payload/'canary').write_bytes(b'changed')
+                with self.assertRaises(DesktopError):materialize_payload(root)
+
+    def test_legacy_wayland_flatpak_uses_native_socket_without_x11(self):
+        from artifact.flatpak import create_flatpak_export_plan
+        target={**runtime_target(),'graphics':'wayland'}
+        source={'target':target,'state':{},'desktop':{'documentsDirectory':'Cage'},
+                'recipe':{'schemaVersion':'cage.app/v0'}}
+        with patch('artifact.flatpak.create_desktop_export_plan',return_value=source):
+            flags=create_flatpak_export_plan(None)['permissions']
+        self.assertIn('--socket=wayland',flags)
+        self.assertIn('--unshare=ipc',flags)
+        self.assertNotIn('--socket=x11',flags)
+        self.assertNotIn('--socket=fallback-x11',flags)
+        self.assertIn('--unshare=network',flags)
+
+    def test_arm_desktop_wayland_candidate_cannot_silently_launch_oci_x11(self):
+        from runtime.arm64ec import native_launch_script
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);metadata=root/'metadata';metadata.mkdir()
+            (metadata/'native-launch.json').write_text('{}')
+            (metadata/'seed-inventory.json').write_text('[]')
+            (metadata/'graph.json').write_text(json.dumps({'graphics':{'wineGraphics':'wayland'}}))
+            with self.assertRaisesRegex(DesktopError,'OCI launch remains unsupported'):
+                native_launch_script(root,[])
+
     def test_previous_sealed_native_bundle_keeps_its_exact_carrier_and_target(self):
         previous = json.loads((ROOT / 'runtime/legacy/wine-arm64ec-11.20-fex-2610.json').read_text())
         manifest = self.recipe()
@@ -71,7 +127,7 @@ class ARMRuntimeTests(unittest.TestCase):
             with self.assertRaises(DesktopError):
                 verify_container_runtime('podman', 'old-immutable-image')
 
-    def test_guard_installs_exact_bundled_dll_without_mutating_rpm_hardlink(self):
+    def test_guard_requires_exact_input_and_preserves_rpm_hardlink(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             dll = root / 'lib64/wine-wow64/wine/aarch64-windows/libarm64ecfex.dll'
@@ -82,6 +138,14 @@ class ARMRuntimeTests(unittest.TestCase):
             target = runtime_target()
             target['translation']['terminationGuard']['rpmDllSha256'] = hashlib.sha256(dll.read_bytes()).hexdigest()
             with patch('runtime.arm64ec.runtime_target', return_value=target):
+                archive = Path(os.environ.get('CAGE_FEX_TERMINATION_GUARD') or
+                               ROOT / 'runtime/vendor/fex-2610-cage1/libarm64ecfex.dll.xz')
+                if not archive.is_file():
+                    with self.assertRaisesRegex(DesktopError, 'locally supplied exact guard DLL'):
+                        install_termination_guard(root)
+                    self.assertTrue(dll.samefile(retained))
+                    self.assertEqual(dll.read_bytes(), b'pinned RPM fixture')
+                    return
                 install_termination_guard(root)
             source = json.loads((ROOT / 'runtime/vendor/fex-2610-cage1/source.json').read_text())
             self.assertEqual(hashlib.sha256(dll.read_bytes()).hexdigest(), source['dll']['sha256'])
@@ -95,7 +159,10 @@ class ARMRuntimeTests(unittest.TestCase):
             root = Path(td)
             dll = root / 'lib64/wine-wow64/wine/aarch64-windows/libarm64ecfex.dll'
             dll.parent.mkdir(parents=True); dll.write_bytes(b'foreign')
-            with self.assertRaisesRegex(DesktopError, 'exact pinned RPM'):
+            archive = Path(os.environ.get('CAGE_FEX_TERMINATION_GUARD') or
+                           ROOT / 'runtime/vendor/fex-2610-cage1/libarm64ecfex.dll.xz')
+            reason = 'exact pinned RPM' if archive.is_file() else 'locally supplied exact guard DLL'
+            with self.assertRaisesRegex(DesktopError, reason):
                 install_termination_guard(root)
             target = runtime_target(); target['translation']['terminationGuard']['sourceSha256'] = '0' * 64
             with patch('runtime.arm64ec.runtime_target', return_value=target), self.assertRaisesRegex(DesktopError, 'source/build identity'):
@@ -140,7 +207,7 @@ class ARMRuntimeTests(unittest.TestCase):
             document.write_text("document")
             state = Path(td) / "new-state"
             run = build_run_plan(bundle, engine="podman", files=[document], state_dir=state,
-                                 writable_files=True, require_runner=True)
+                                 writable_files=True)
             self.assertFalse(state.exists(), "planning must not initialize persistent state")
             self.assertNotIn(":ro", run["fileArguments"][0]["mount"])
             info = build_run_plan(bundle, engine="podman", state_dir=state, state_action="state-info")
@@ -160,11 +227,15 @@ class ARMRuntimeTests(unittest.TestCase):
             graph_path.write_text(json.dumps(graph))
             self.assertFalse(verify_bundle(bundle)["valid"])
 
-    def test_cfw_cannot_be_rebound_to_arm(self):
+    def test_x86_foundation_cannot_be_rebound_to_arm(self):
         from dataclasses import replace
         manifest = load_manifest(ROOT / "recipes/7zip.cage.yaml")
-        manifest = replace(manifest, runtime=replace(manifest.runtime, provider="wine-arm64ec", version="11.20"))
-        with self.assertRaisesRegex(ManifestError, "CFW prepared prefixes"):
+        module = manifest.modules[0]
+        profile = synthetic_foundation_profile()
+        bound = replace(module, install={**module.install, "runtimeArtifact": profile})
+        manifest = replace(manifest, modules=[bound],
+                           runtime=replace(manifest.runtime, provider="wine-arm64ec", version="11.20"))
+        with self.assertRaisesRegex(ManifestError, "foundations are not qualified for ARM64EC"):
             resolve_manifest_runtime(manifest)
 
     def test_oci_carrier_must_match_architecture_and_locked_payload(self):
@@ -183,10 +254,10 @@ class ARMRuntimeTests(unittest.TestCase):
     def test_podman_local_repository_and_bare_image_ids_are_frozen(self):
         digest = "a" * 64
         with patch("builder.executor.subprocess.run", return_value=subprocess.CompletedProcess([], 0,
-                   json.dumps(["localhost/cage/example@sha256:" + digest]), "")):
+                   json.dumps([{"RepoDigests": ["localhost/cage/example@sha256:" + digest]}]), "")):
             self.assertEqual(_immutable_image_ref("podman", "cage/example:test"), "localhost/cage/example@sha256:" + digest)
-        with patch("builder.executor.subprocess.run", side_effect=[
-                subprocess.CompletedProcess([], 0, "[]", ""), subprocess.CompletedProcess([], 0, digest, "")]):
+        with patch("builder.executor.subprocess.run", return_value=subprocess.CompletedProcess([], 0,
+                   json.dumps([{"RepoDigests": None, "Id": digest}]), "")):
             self.assertEqual(_immutable_image_ref("podman", "cage/example:test"), "sha256:" + digest)
 
     def test_cpio_rejects_traversal_links_and_setid_payload(self):

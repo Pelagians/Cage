@@ -1,6 +1,7 @@
 """Tests for Cage installability and console entrypoints."""
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 import zipfile
@@ -31,7 +32,8 @@ class InstallPackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source"
             shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns(
-                ".git", ".venv", ".cage", "sources", "__pycache__", "build", "dist", "*.egg-info",
+                ".git", ".venv", ".cage", ".cage-module-cache", "sources", "__pycache__",
+                "build", "dist", "*.egg-info",
             ))
             result = subprocess.run(
                 [sys.executable, "-m", "pip", "wheel", ".", "--no-deps",
@@ -41,6 +43,10 @@ class InstallPackagingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             wheel = next((Path(temporary) / "wheels").glob("cage-*.whl"))
             with zipfile.ZipFile(wheel) as archive:
+                for asset in ("macos-metalsharp-v2.0.json", "macos-app-tools.json", "macos_app.m", "macos_app_entry.py"):
+                    self.assertEqual(archive.read("runtime/" + asset), (ROOT / "runtime" / asset).read_bytes())
+                for notice in ("COPYING", "THIRD_PARTY_ACKNOWLEDGEMENTS.md"):
+                    self.assertTrue(any(name.endswith(".dist-info/licenses/" + notice) for name in archive.namelist()))
                 for path in (ROOT / "container/selkies/root").rglob("*"):
                     if path.is_file():
                         name = path.relative_to(ROOT).as_posix()
@@ -65,18 +71,6 @@ class InstallPackagingTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("usage: cage", proc.stdout)
         self.assertIn("bundle", proc.stdout)
-
-    def test_dev_script_shim_still_prints_help(self):
-        proc = subprocess.run(
-            [sys.executable, "cmd/cage.py", "--help"],
-            cwd=ROOT,
-            text=True,
-            capture_output=True,
-            timeout=30,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("usage: cage", proc.stdout)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,7 @@ import shutil
 from artifact.inspection import verify_bundle
 from artifact.graph import DESKTOP_SCHEMA_VERSION
 from artifact.linux_state import declared_outputs
-from core.compatibility import compatibility_environment
+from core.compatibility import compatibility_environment, compile_wine_dll_overrides
 from core.manifest import Manifest
 from runtime.desktop_launch import DesktopError, digest_json, inventory_tree, verify_inventory, windows_path
 
@@ -63,16 +63,29 @@ def desktop_target(provider="wine"):
     return json.loads((Path(__file__).resolve().parents[1] / "runtime/desktop-wine-11.0.json").read_text())
 
 
-def validate_desktop_recipe(manifest):
+def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, stored=False):
     target = desktop_target(manifest.runtime.provider)
     if not manifest.desktop or not manifest.launch:
         raise DesktopError("desktop export requires desktop metadata and a default launch")
     if manifest.runtime.provider != target["provider"] or manifest.runtime.version != target["version"]:
         raise DesktopError("the desktop target requires its pinned Wine provider/version")
-    if manifest.runtime.runner or manifest.runtime.image or manifest.runtime.digest or manifest.runtime.source or manifest.runtime.channel:
+    if manifest.runtime.image or manifest.runtime.digest or manifest.runtime.source or manifest.runtime.channel:
         raise DesktopError("custom OCI images/runners cannot be substituted for a qualified desktop runtime")
-    if manifest.runtime.wine_graphics != "xwayland" or (manifest.schema_version != "cage.app/v1" and manifest.runtime.network != "none") or manifest.build.network != "none":
-        raise DesktopError("the desktop POC supports X11/XWayland and offline build/run only")
+    wayland = manifest.runtime.wine_graphics == 'wayland'
+    if wayland:
+        if manifest.schema_version == 'cage.app/v1':
+            displays = [r for r in manifest.to_dict()['permissions']['requests'] if r['kind'] == 'display']
+            allowed = (target['architecture']=='x86_64' and target['provider']=='wine' and target['version']=='11.0'
+                       and len(displays)==1 and displays[0]['backend']=='wayland' and displays[0]['required'])
+        else:
+            # Installed legacy ARM apps retain their existing state/profile ABI.
+            # This explicit candidate does not qualify ARM v1 permission parity.
+            allowed = target['architecture']=='aarch64' and target['provider']=='wine-arm64ec' and target['version']=='11.20'
+        if not allowed:
+            raise DesktopError('native Wayland requires its pinned desktop target and matching display selection')
+        target = {**target, 'id':target['id']+'-wayland', 'graphics':'wayland'}
+    if (manifest.runtime.wine_graphics != "xwayland" and not wayland) or (manifest.schema_version != "cage.app/v1" and manifest.runtime.network != "none") or manifest.build.network != "none":
+        raise DesktopError("desktop builds require an admitted display backend and offline build/run")
     if manifest.exports:
         raise DesktopError("additional outputs need later desktop qualification")
     # Reuse the suite schema, but qualify only the default application here.
@@ -87,18 +100,28 @@ def validate_desktop_recipe(manifest):
                                                for mime in association['mime']):
             raise DesktopError("desktop associations require explicit valid MIME types")
     for module in manifest.modules:
+        if module.type == "chocolatey" and mono and target["architecture"] == "x86_64":
+            continue
+        if (locked_dependencies and not mono and target["architecture"] == "x86_64"
+                and module.type in {"windows-service", "install", "dll"}):
+            continue
         if module.type not in {"files", "registry", "check"} or (module.type == "check" and module.command):
-            raise DesktopError(f"desktop POC cannot qualify module {module.type}; CFW and Linux-state workflows remain container-only")
+            raise DesktopError(f"desktop builds do not support module {module.type}; foundation and Linux-state workflows remain container-only")
+    if mono:
+        from builder.desktop_mono import validate_requests
+        validate_requests(manifest)
+        if not stored:
+            _source_xdt_dll_overrides(manifest)
     policy = manifest.compatibility
     if policy.get("arch", "win64") != "win64" or policy.get("graphics", {}).get("backend", "wined3d") not in {"wined3d", "none", "auto"}:
-        raise DesktopError("desktop POC supports win64 prefixes and builtin Wine graphics only")
+        raise DesktopError("desktop builds require win64 prefixes and builtin Wine graphics")
     env = {**compatibility_environment(policy), **manifest.launch.env}
     for key in env:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
             raise DesktopError("invalid desktop environment key")
         if key in {"PATH", "WINEPREFIX", "WINE", "WINESERVER", "WINELOADER", "HOME", "FLATPAK_ID"} or key.startswith(("LD_", "DYLD_", "XDG_")):
             raise DesktopError(f"desktop environment key is runtime-owned: {key}")
-        if manifest.schema_version == 'cage.app/v1' and key.startswith('CAGE_'):
+        if manifest.schema_version == 'cage.app/v1' and (key.startswith('CAGE_') or key in {'DISPLAY','WAYLAND_DISPLAY','WAYLAND_SOCKET','XAUTHORITY'}):
             raise DesktopError('v1 managed environment keys are runtime-owned')
     if "WINEARCH" in manifest.launch.env:
         raise DesktopError("launch.env cannot override desktop WINEARCH")
@@ -136,8 +159,8 @@ def seal_desktop_bundle(bundle, target, runtime_evidence):
     graph.update(schemaVersion=DESKTOP_SCHEMA_VERSION, executionTarget=target,
                  builderRuntime=native, runnerRuntime=native,
                  graphics={"defaultMode": "desktop", "supportedModes": ["desktop"],
-                           "sessionBackend": "winemac" if target.get("os") == "darwin" else "x11",
-                           "wineGraphics": "winemac" if target.get("os") == "darwin" else "xwayland"})
+                           "sessionBackend": target["graphics"],
+                           "wineGraphics": {"wayland": "wayland", "winemac": "winemac"}.get(target["graphics"], "xwayland")})
     for node in graph["nodes"]:
         if node["kind"] == "runtime-image":
             node.update(kind="runtime-target", label=target["id"], runtime=native)
@@ -154,7 +177,7 @@ def seal_desktop_bundle(bundle, target, runtime_evidence):
     return receipt
 
 
-def create_desktop_export_plan(bundle):
+def create_desktop_export_plan(bundle, *, format=None):
     bundle = Path(bundle).resolve()
     verification = verify_bundle(bundle)
     if not verification.get("valid") or not verification.get("runnable"):
@@ -164,14 +187,41 @@ def create_desktop_export_plan(bundle):
     parse_payload = {**payload}
     if "compatibility" in parse_payload:
         parse_payload["compatibility"] = {k: v for k, v in parse_payload["compatibility"].items() if k != "schemaVersion"}
-    manifest = Manifest.from_dict(parse_payload)
-    target = validate_desktop_recipe(manifest)
+    manifest = Manifest.from_dict(parse_payload, stored=True)
     if declared_outputs(bundle):
         raise DesktopError("absolute Linux-state outputs are not portable desktop assets")
     path = bundle / "metadata/desktop-build.json"
     if path.is_symlink() or not path.is_file():
         raise DesktopError("bundle has no qualified desktop build; rebuild with cage build --target flatpak")
     receipt = json.loads(path.read_text())
+    foundation = receipt.get("runtimeEvidence", {}).get("foundation")
+    locked = receipt.get("runtimeEvidence", {}).get("dependencyLock")
+    if locked is not None:
+        if (not isinstance(locked, dict) or locked.get("format") not in ("flatpak", "appimage")
+                or (format is not None and locked["format"] != format)):
+            raise DesktopError("locked construction requires a separate build for each desktop format")
+        dependency_receipt = bundle / "metadata/dependency-construction.json"
+        if (dependency_receipt.is_symlink() or not dependency_receipt.is_file()
+                or dependency_receipt.stat().st_size > 2 * 1024**2):
+            raise DesktopError("desktop dependency construction receipt is missing or invalid")
+        material = dependency_receipt.read_bytes()
+        try:
+            construction = json.loads(material)
+        except (UnicodeError, ValueError) as exc:
+            raise DesktopError("desktop dependency construction receipt is malformed") from exc
+        if (hashlib.sha256(material).hexdigest() != locked.get("constructionSha256")
+                or not isinstance(construction, dict)
+                or construction.get("schemaVersion") != "cage.dependency-construction/v1"
+                or construction.get("lockSha256") != locked.get("lockSha256")):
+            raise DesktopError("desktop dependency construction receipt has changed")
+    if foundation and format is not None and foundation["construction"]["format"] != format:
+        raise DesktopError(f"native Mono requires a separate {format} application build")
+    if foundation and foundation["construction"]["format"] == "appimage":
+        from artifact.appimage import tools_lock
+        if foundation["construction"]["appimageToolsSha256"] != digest_json(tools_lock()):
+            raise DesktopError("AppImage tools changed since native Mono construction")
+    target = validate_desktop_recipe(manifest, mono=foundation is not None, locked_dependencies=locked is not None,
+                                     stored=True)
     target_path = bundle / "metadata/execution-target.json"
     if target_path.is_symlink() or not target_path.is_file() or json.loads(target_path.read_text()) != target:
         raise DesktopError("desktop execution target receipt is missing or inconsistent")
@@ -189,33 +239,54 @@ def create_desktop_export_plan(bundle):
     executable = windows_path(bundle / "prefix", manifest.launch.entrypoint)
     if not executable.is_file():
         raise DesktopError("desktop entrypoint is missing")
-    with executable.open("rb") as handle:
-        header = handle.read(64)
-        if header[:2] != b"MZ" or len(header) < 64:
-            raise DesktopError("desktop entrypoint is not a Windows PE executable")
-        handle.seek(int.from_bytes(header[60:64], "little"))
-        pe = handle.read(6)
-        machines = {b"\x64\x86"}
-        # The pinned native Wine 11 runtime includes its i386 WoW64 modules.
-        # Other runtime targets retain their existing x86_64 entrypoint gate.
-        if target["provider"] == "wine" and target["architecture"] == "x86_64":
-            machines.add(b"\x4c\x01")
-        if pe[:4] != b"PE\0\0" or pe[4:] not in machines:
-            raise DesktopError("desktop entrypoint architecture is unsupported by the pinned Wine target")
+    from compat.static_analysis import AnalysisError, pe_file_machine
+
+    try:
+        machine = pe_file_machine(executable)
+    except AnalysisError as exc:
+        raise DesktopError("desktop entrypoint is not a Windows PE executable") from exc
+    machines = {0x8664}
+    # The pinned native Wine 11 runtime includes its i386 WoW64 modules.
+    if target["provider"] == "wine" and target["architecture"] == "x86_64":
+        machines.add(0x14C)
+    if machine not in machines:
+        raise DesktopError("desktop entrypoint architecture is unsupported by the pinned Wine target")
     from runtime import desktop_launch
     launcher_hash = hashlib.sha256(Path(desktop_launch.__file__).read_bytes()).hexdigest()
+    environment = {**compatibility_environment(manifest.compatibility), **manifest.launch.env}
+    if foundation and "sourceXdt" in foundation["construction"].get("componentLocks", {}):
+        overrides = _source_xdt_dll_overrides(manifest)
+        if overrides:
+            environment["WINEDLLOVERRIDES"] = overrides
     plan = {"schemaVersion": "cage.desktop-export-plan/v0", "application": {"name": manifest.name, "version": manifest.version},
             "desktop": manifest.desktop, "launch": manifest.launch.to_dict(),
             "mimeTypes": sorted({mime for item in manifest.file_associations for mime in item.get('mime', [])}),
             "display": {"policy": "xft-dpi", "fallbackDpi": 96, "fonts": "freedesktop-desktop/v1"},
-            "environment": {**compatibility_environment(manifest.compatibility), **manifest.launch.env},
+            "environment": environment,
             "target": target, "seedDigest": receipt["seedDigest"],
             "sourceManifestDigest": receipt["manifestDigest"],
             "state": {"schemaVersion": "cage.desktop-state/v0", "managerVersion": 1, "launcherSha256": launcher_hash, "upgradePolicy": "explicit-qualified-generations" if manifest.desktop.get("updates") else "refuse-mismatch-retain-data"},
             "qualification": receipt["qualification"]}
+    if foundation:
+        plan["foundation"] = foundation
+    if locked:
+        plan["dependencyLock"] = locked
     if manifest.schema_version == 'cage.app/v1':
         if target.get('architecture') != 'x86_64' or manifest.runtime.provider != 'wine' or manifest.runtime.version != '11.0':
             raise DesktopError('managed v1 desktop exports initially require native x86_64 Wine 11.0')
         plan.update(recipe=manifest.to_dict())
         plan['state'].update(managerVersion=2, schemaVersion='cage.desktop-state/v2')
     return plan
+
+
+def _source_xdt_dll_overrides(manifest):
+    policy = manifest.compatibility.get("dllPolicy", {})
+    if ("WINEDLLOVERRIDES" in manifest.compatibility.get("env", {})
+            or "WINEDLLOVERRIDES" in manifest.launch.env
+            or policy.get("mscoree", "builtin") != "builtin"):
+        raise DesktopError("source-XDT desktop requires builtin mscoree; use typed DLL policy for other DLLs")
+    if policy:
+        return compile_wine_dll_overrides(
+            {"winemenubuilder.exe": "disabled", "mshtml": "disabled", **policy, "mscoree": "builtin"}
+        )
+    return ""

@@ -9,6 +9,7 @@ import platform
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import urllib.request
 
 from runtime.desktop_launch import DesktopError, inventory_tree, digest_json
@@ -39,8 +40,10 @@ def verify_runtime(store):
     """Bind every consumed runtime byte to the previously qualified payload."""
     target = runtime_target()
     store = store_path(store)
-    if store.is_symlink():
+    if any(path.is_symlink() for path in (store, *store.parents)):
         raise DesktopError("linked macOS runtime store rejected")
+    if not store.exists():
+        raise DesktopError("macOS runtime missing; run cage runners prepare-macos with the same --macos-store")
     runtime = store / target["runtimeDirectory"]
     if digest_json(inventory_tree(runtime)) != target["payloadDigest"]:
         raise DesktopError("macOS runtime inventory mismatch; cached runtime and application state retained")
@@ -50,17 +53,24 @@ def verify_runtime(store):
 def ensure_runtime(store=None):
     require_host()
     target, store = runtime_target(), store_path(store)
-    if store.exists() or store.is_symlink():
-        return verify_runtime(store)
-    store.mkdir(parents=True)
-    downloads, evidence = store / "downloads", store / "verification"
-    downloads.mkdir(); evidence.mkdir()
-    archive = provenance(target, downloads, evidence)
-    extract_runtime(archive, store, target["runtimeDirectory"], evidence)
-    runtime = verify_runtime(store)
-    audit_macho(runtime, evidence)
-    write(evidence / "runtime-seal.json", {"targetDigest": digest_json(target), "payloadDigest": target["payloadDigest"]})
-    return runtime
+    from artifact.storage import build_lock
+
+    with build_lock(store):
+        if store.exists():
+            return verify_runtime(store)
+        with tempfile.TemporaryDirectory(prefix=store.name + "-", dir=store.parent) as temp:
+            staging = Path(temp) / "runtime-store"
+            staging.mkdir()
+            downloads, evidence = staging / "downloads", staging / "verification"
+            downloads.mkdir()
+            evidence.mkdir()
+            archive = provenance(target, downloads, evidence)
+            extract_runtime(archive, staging, target["runtimeDirectory"], evidence)
+            audit_macho(verify_runtime(staging), evidence)
+            write(evidence / "runtime-seal.json", {
+                "targetDigest": digest_json(target), "payloadDigest": target["payloadDigest"]})
+            staging.rename(store)
+    return store / target["runtimeDirectory"]
 
 
 def execution_environment(runtime, prefix, home):

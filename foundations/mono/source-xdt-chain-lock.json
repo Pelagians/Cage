@@ -1,0 +1,114 @@
+{
+  "nugetContentHashes": {
+    "alphafs.2.2.6.nupkg": "shpn9XCIoujKzyWUygsiLRKuua46XET6+vOtuu0CwpXtjQDybWCNp7sN8DUJRjbZf/uufy6U9gM7cm/W10JHAw==",
+    "cage.source.xdt.3.0.0-source.d4d088b.nupkg": "FEbrIdqrHFFDhqWfrPJHoLbVp6ByExQ75+eldTvDR0jV3m3rVYZSwGPMCgF7LqCAbIfVmKNWUF1V4kc9DzuIWw==",
+    "log4net.3.3.1.nupkg": "fgQ8XkqF0r4/CRfAq8xZqlPrG0/9n4rJAa1HlFGQMXtCAxbbLzXyuXCbu65NUbcKzQ9KDYr4239NNqipVRCv6A==",
+    "microsoft.bcl.hashcode.6.0.0.nupkg": "GI4jcoi6eC9ZhNOQylIBaWOQjyGaR8T6N3tC1u8p3EXfndLCVNNWa+Zp+ocjvvS3kNBN09Zma2HXL0ezO0dRfw==",
+    "microsoft.codeanalysis.bannedapianalyzers.3.3.2.nupkg": "LlcsDRSYfkJFWOdDpysY/4Ph4llHc8DLOc3roFTz9+216vl+vwVGfbys2rcSmhZCTDv/0kxSs2oOdd9SX2NiVg==",
+    "microsoft.codeanalysis.bannedapianalyzers.3.3.4.nupkg": "0k2Jwpc8eq0hjOtX6TxRkHm9clkJ2PAQ3heEHgqIJZcsfdFosC/iyz18nsgTVDDWpID80rC7aiYK7ripx+Qndg==",
+    "microsoft.codeanalysis.fxcopanalyzers.2.9.8.nupkg": "FZhO7S+xinFrcRvPyIxPbFgY0Jg3X+KNkawhg7wwoVxnT/ySdoO162dyIMXfQQ6/qCmjNFHmTDXiNlpPNvKNyQ==",
+    "microsoft.codeanalysis.publicapianalyzers.3.0.0.nupkg": "r4faECioc7cIqZq1lMwbPOZOgRWb6Ndd83Co+XZB4m02gLkPUDEcjKciv8NNxCyMarjCI93DigYcF37SnqYY2g==",
+    "microsoft.codeanalysis.versioncheckanalyzer.2.9.8.nupkg": "iSjqkECKpagJPjzc7sMjD6rQWSznVYqTfUZ96yR0r0jDzA45TymBof350tlOfGDRvn4OrU/KKJav21/oZDttrA==",
+    "microsoft.codequality.analyzers.2.9.8.nupkg": "KevAiJKuolGKK84jDHMVGJjBAigH/86xyCVtbOzh5avUYzW7jPErdJW708byKKMiVKTwv027mbKCNnnOgNQHsA==",
+    "microsoft.csharp.4.3.0.nupkg": "P+MBhIM0YX+JqROuf7i306ZLJEjQYA9uUyRDE+OqwUI5sh41e2ZbPQV3LfAPh+29cmceE1pUffXsGfR4eMY3KA==",
+    "microsoft.netcore.analyzers.2.9.8.nupkg": "zbGttCZ8T5wJiBDhgIaFWTrYa/X7zbCnQ76PEu/B4gb64KY+yB9gjkndsKWR+2TbOId76PN7WrSQAn+W7gr5jQ==",
+    "microsoft.netframework.analyzers.2.9.8.nupkg": "8fZYJqeKBW5uuKBact26IeOBogchn5Km85klHqHneRY7Jxp+ERtrw8zJVumNFUVL68pIcf4uKPOY7zfBQ7eY3A==",
+    "microsoft.netframework.referenceassemblies.1.0.3.nupkg": "vUc9Npcs14QsyOD01tnv/m8sQUnGTGOw1BCmKcv77LBJY7OxhJ+zJF7UD/sCL3lYNFuqmQEVlkfS4Quif6FyYg==",
+    "microsoft.netframework.referenceassemblies.net48.1.0.3.nupkg": "zMk4D+9zyiEWByyQ7oPImPN/Jhpj166Ky0Nlla4eXlNL8hI/BtSJsgR8Inldd4NNpIAH3oh8yym0W2DrhXdSLQ==",
+    "newtonsoft.json.13.0.1.nupkg": "ppPFpBcvxdsfUonNcvITKqLl3bqxWbDCZIzDWHzjpdAHRFfZe0Dw9HmA0+za13IdyrgJwpkDTDA9fHaxOrt20A==",
+    "simpleinjector.5.5.0.nupkg": "ybPs0RE2x3mmBdXD/ZsPUwKGNSa8bZnI2HWeO2irwVHvzBkvYb+KQRaK2dIcKIWPD8cBgxekZdIi3YhRLfq8Xw==",
+    "system.reactive.6.1.0.nupkg": "M5cCC1ZMkZr9jbSQGTHnVkb5TDN67qWCV7AP8TAHdGkvDlu0puT5NzemESNn9+HkYIDpWpocP68/i+/ame2/2w==",
+    "system.runtime.compilerservices.unsafe.4.5.3.nupkg": "3TIsJhD1EiiT0w2CcDMN/iSSwnNnsrnbzeVHSKkaEgV85txMprmuO+Yq2AdSbeVGcg28pdNDTPK87tJhX7VFHw==",
+    "system.threading.tasks.extensions.4.5.4.nupkg": "zteT+G8xuGu6mS+mzDzYXbzS7rd3K6Fjb9RiZlYlJPam2/hU7JCBZBVEcywNuR+oZ1ncTvc/cq0faRr3P01OVg=="
+  },
+  "openShimSha256": "94a4afaea1c8b63a595ee77c477aadf87322ee0d6205eae8ed4e47cae78e05b7",
+  "packages": {
+    "alphafs.2.2.6.nupkg": "b0bce04a0b64d97c1865534833feab0543c65f88bc6892c6ff19614af48ecfdd",
+    "cage.source.xdt.3.0.0-source.d4d088b.nupkg": "85f4ddeb2d0b9afe923c3850f47a899f4fe677d05640b5692d7f55a3277595c8",
+    "log4net.3.3.1.nupkg": "8e588ff24ea9f855cab84225eee47b256e30e1969518f4b6436c56378ba2e702",
+    "microsoft.bcl.hashcode.6.0.0.nupkg": "f3b9b2bab0bf8cc717d5fdf6d7aee3ec54e36d9e85bd41347acae161319cbd6b",
+    "microsoft.codeanalysis.bannedapianalyzers.3.3.2.nupkg": "a6483b820dcacfc21d3de1f32d2c07257d2db7d890c7eda08d4d22efee7215e5",
+    "microsoft.codeanalysis.bannedapianalyzers.3.3.4.nupkg": "60f4c74d9f3144f30b00375c55844efdeab73bdb998ec0fe3ac191644fb4f9ef",
+    "microsoft.codeanalysis.fxcopanalyzers.2.9.8.nupkg": "47f4ee8feb9d9d1d765ab607572b03af494b40af7742f1916e25589a054afb97",
+    "microsoft.codeanalysis.publicapianalyzers.3.0.0.nupkg": "a4973d9dc14b90c30c8f9391ef233e83d161fc26231beaee1c65c74858b0669f",
+    "microsoft.codeanalysis.versioncheckanalyzer.2.9.8.nupkg": "7499c123cbf07cadbe9813b89a7d7491fefeca8c98d46cb538812647922962a7",
+    "microsoft.codequality.analyzers.2.9.8.nupkg": "03bd6ee4a49266505d53ba828641eb1aa5d16026d574eac9279b5d0a93018d9e",
+    "microsoft.csharp.4.3.0.nupkg": "6b774088f695ba4cb4c297079a94d5b40409346676bfdd7fa00ac0f9da49823f",
+    "microsoft.netcore.analyzers.2.9.8.nupkg": "5ddf7daefa32daf6f51ea0fb04cb5b51b90a9bdca4c77ae94f84fbe49b5e9ece",
+    "microsoft.netframework.analyzers.2.9.8.nupkg": "ebc658da7a07ebff2d0cf51b958c80e0af021c03a4ab9fe1f57984ccf07c6355",
+    "microsoft.netframework.referenceassemblies.1.0.3.nupkg": "141a093f90c7645d101ccd312e6f727781c965540eb92a52280f95411a698441",
+    "microsoft.netframework.referenceassemblies.net48.1.0.3.nupkg": "8a7e348538e7eb91351696911689f49e3d4f63f8bab517432bbe159b8b1104a2",
+    "newtonsoft.json.13.0.1.nupkg": "2b6b52556e27e1b7913f33eedeb95568110c746bd64afff74357f1683878323a",
+    "simpleinjector.5.5.0.nupkg": "54d539cb3850a3ab82465a0d29f49e2b6c87491f1ee48703da54b546a0b057f9",
+    "system.reactive.6.1.0.nupkg": "cc0098a1998ac47a34a8a63c14e55aee322cc3b74ded68dd5dd45157de6a6366",
+    "system.runtime.compilerservices.unsafe.4.5.3.nupkg": "96764c52a44ee1161151e48ef07489f72047a851cb55b99e9f01d6908536d1a9",
+    "system.threading.tasks.extensions.4.5.4.nupkg": "a304a963cc0796c5179f9c6b7d8022bbce3b2fa7c029eb6196f631f7b462d678"
+  },
+  "projectLocks": {
+    "chocolatey/src/chocolatey.console/packages.lock.json": "a714fd6403a32db93800515e653c7cf92dac9ba5e8486f7d6e95d3b76bffec14",
+    "chocolatey/src/chocolatey.resources/packages.lock.json": "cc98d5664a3da380731679dd32352cce5de6acb22cbcbcef645a5401d52bb147",
+    "chocolatey/src/chocolatey/packages.lock.json": "89889780a15be1fbb54773cc1a38da3492ba20c210b55a2153d826d082f82d99",
+    "nuget/src/NuGet.Core/NuGet.Commands/packages.lock.json": "4709fbd686a555b110cc95fbff7bc95ddbf2739db7268d41afad87931aaede3b",
+    "nuget/src/NuGet.Core/NuGet.Common/packages.lock.json": "564069a2e16a8b6bea1819cbfc4f03c19a894cbfcef17b09b3f1146211aa0f85",
+    "nuget/src/NuGet.Core/NuGet.Configuration/packages.lock.json": "d43d15e0ffa0e593ebd0eb0c96f5f76b55016d709d6cf1f5eef1f25beac0a528",
+    "nuget/src/NuGet.Core/NuGet.Credentials/packages.lock.json": "7ea956f6be9c67751cd19c3617fb8e8be04c744aba2fd817bf8c54b15e2333f8",
+    "nuget/src/NuGet.Core/NuGet.DependencyResolver.Core/packages.lock.json": "3e5930b7d1384e42cfbba4b06fb79268ee959c4c8682d272092e1ae36bbcb0f7",
+    "nuget/src/NuGet.Core/NuGet.Frameworks/packages.lock.json": "f9a5280c34297b7ee2073cbe970d62536facd02f7a9a14f5c9e34c3e1c4f82d0",
+    "nuget/src/NuGet.Core/NuGet.LibraryModel/packages.lock.json": "d52c8ed185311d1ce2297dce0ae54f966881b2e8199df4be0e0aa97f8ea20481",
+    "nuget/src/NuGet.Core/NuGet.PackageManagement/packages.lock.json": "2d0e0292157248b5cfbcce5ff3b2956d8ee922c5e24a3ca59312328df89707df",
+    "nuget/src/NuGet.Core/NuGet.Packaging/packages.lock.json": "c52ceb4fdf3dd6f79433f3b3d4d3f147a9b37a9149552655c4aefdf341ae9d5c",
+    "nuget/src/NuGet.Core/NuGet.ProjectModel/packages.lock.json": "3be2d4877a114423e48b9644ff4a73db2458306591fd7f81165a6ee6bc1af092",
+    "nuget/src/NuGet.Core/NuGet.Protocol/packages.lock.json": "65d0aa5ca5364907a0167bf3d7e430602cf34044f12e449a0c4ddf99be83ae71",
+    "nuget/src/NuGet.Core/NuGet.Resolver/packages.lock.json": "7ea956f6be9c67751cd19c3617fb8e8be04c744aba2fd817bf8c54b15e2333f8",
+    "nuget/src/NuGet.Core/NuGet.Versioning/packages.lock.json": "f9a5280c34297b7ee2073cbe970d62536facd02f7a9a14f5c9e34c3e1c4f82d0"
+  },
+  "schemaVersion": "cage.chocolatey-source-xdt-chain/v1",
+  "sdk": {
+    "config": "3386778a73b501d3918c3dc26685bd284aa632ca06f2f99e6bf642a3b325334b",
+    "image": "mcr.microsoft.com/dotnet/sdk@sha256:32ac63f80a3dfe48cf91ec1de80b0f394e37e353ee367c7fa87991c2111d22f4",
+    "version": "10.0.403"
+  },
+  "sources": {
+    "chocolatey": {
+      "file": "chocolatey-37541d3-scoop-source.tar.gz",
+      "origin": "https://github.com/chocolatey/choco",
+      "revision": "37541d3b7e7b3079d69e70a0bfd70f302b808e4d",
+      "sha256": "ce5daf624fd967d4a5142ff392b24aecdf4633b609f188d40e05be41812a5e31"
+    },
+    "nuget": {
+      "file": "nuget-client-d08e5cc.tar.gz",
+      "origin": "https://github.com/chocolatey/nuget.client",
+      "revision": "d08e5cc246b384fd424e99371168d7cf4534723e",
+      "sha256": "5f094e46b24d51b89209e4c10db2b41fc4e768b362571049b1ccb7e2184deeab"
+    },
+    "scoop": {
+      "file": "scoop-shim-12e61a7.tar.gz",
+      "origin": "https://github.com/ScoopInstaller/Shim",
+      "revision": "12e61a77fc9d869c536c29b6699b7bc6641c47b5",
+      "sha256": "b0b7deab6002966c40fab304590ba7fd56d4af3e63e78ff4f215984eb813badb"
+    }
+  },
+  "submodules": {
+    "Common": {
+      "file": "Common.tar.gz",
+      "origin": "https://github.com/aspnet/Common",
+      "revision": "e6fac8061686c18531e2621ccef97dd5e0687a65",
+      "sha256": "3aaedbbafd66a36bb7cc13fe6005d031cab21a34bd2fe42702536e2f1d4ea660"
+    },
+    "FileSystem": {
+      "file": "FileSystem.tar.gz",
+      "origin": "https://github.com/NuGet/FileSystem",
+      "revision": "f1f3f0820a573b96b2faaf5b7e6be9a036e4c7aa",
+      "sha256": "6e8292448d009c5c33b2a6faaa80770f806687891dca4b675aff4e6368b865e6"
+    },
+    "NuGet.Build.Localization": {
+      "file": "NuGet.Build.Localization.tar.gz",
+      "origin": "https://github.com/NuGet/NuGet.Build.Localization",
+      "revision": "f15db7b7c6f5affbea268632ef8333d2687c8031",
+      "sha256": "f15ef773f7440dcfae3964aacc29a6049bc8caf4f21e2cca908e658b65215215"
+    }
+  },
+  "xdtAssemblySha256": "1b7f3668874d2dbbea34b42b6544a45ab0a8f26db748ce0fe88952c8507ca189",
+  "xdtSourceArchiveSha256": "1ff994e39b73cb22e4ee1ebb39a5deab3a812cb6f7a97c37510e637a053a0059",
+  "xdtSourceRevision": "d4d088b6a9c793525b1a27a119cb66ba4587bb39"
+}

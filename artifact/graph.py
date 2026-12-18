@@ -15,7 +15,7 @@ from typing import Any
 from builder.pipeline import build_plan
 from core.manifest import Manifest, resolve_module_capabilities
 from runtime.providers import (
-    RuntimeBinding, required_cfw_runtime_artifact, resolve_manifest_runtime,
+    RuntimeBinding, required_foundation_artifact, resolve_manifest_runtime,
 )
 
 SCHEMA_VERSION = "cage.execution-graph/v0"
@@ -24,24 +24,27 @@ DEFAULT_GRAPHICS_MODE = "headless"
 SUPPORTED_GRAPHICS_MODES = ["headless", "selkies"]
 
 
-def build_execution_graph(manifest: Manifest) -> dict[str, Any]:
+def build_execution_graph(manifest: Manifest, *, phase_plan=None) -> dict[str, Any]:
     """Return a deterministic resolved execution graph for *manifest*."""
     runtime = resolve_manifest_runtime(manifest)
     runtime_node_id = _runtime_node_id(runtime)
     manifest_node_id = f"manifest:{manifest.name}:{manifest.version}"
-    phase_plan = build_plan(manifest)
+    if phase_plan is None:
+        phase_plan = build_plan(manifest)
     phase_nodes = [_phase_node(phase) for phase in phase_plan]
     capabilities = resolve_module_capabilities(manifest.modules)
+    native_wayland = (manifest.schema_version == 'cage.app/v1' and manifest.runtime.provider == 'wine'
+                      and manifest.runtime.version == '11.0' and manifest.runtime.wine_graphics == 'wayland')
     managed_desktop = bool((manifest.desktop.get('updates') or manifest.schema_version == 'cage.app/v1') and runtime.launcher == 'wine'
-                           and not manifest.runtime.runner and manifest.runtime.wine_graphics == 'xwayland')
+                           and (manifest.runtime.wine_graphics == 'xwayland' or native_wayland))
 
     builder_runtime_payload = _runtime_payload(runtime)
     runner_runtime_payload = dict(builder_runtime_payload)
     runner_runtime_payload["network"] = manifest.runtime.network
-    cfw_runtime = required_cfw_runtime_artifact(manifest)
+    foundation = required_foundation_artifact(manifest)
     runner_runtime_payload["sessionContract"] = (
-        str(cfw_runtime.get("sessionContract") or "unqualified-producer-runtime")
-        if cfw_runtime is not None
+        str(foundation.get("sessionContract") or "unqualified-producer-runtime")
+        if foundation is not None
         else runtime.session_contract or "cage.selkies-wayland/v1"
     )
     build_payload = {"network": manifest.build.network}

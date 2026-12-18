@@ -4,8 +4,8 @@ Cage's trusted release client verifies publisher signatures and exact package
 bytes **before** deployment. It delegates updates and rollback to the existing
 Flatpak package transactions and shared Wine generation manager. It does not
 introduce a second prefix format, compatibility implementation or hosted service.
-The existing local export, migration, hosted, CFW and external-runner commands
-keep their behavior.
+Local exports and migrations remain available through their existing
+commands. Historical prepared runtimes retain their original bindings.
 
 ## Install and use a release
 
@@ -26,19 +26,19 @@ prints the SHA-256 fingerprint of the raw Ed25519 public key after verification.
 No key is discovered or accepted automatically.
 
 ```sh
-cage release fetch https://publisher.example/releases/3.6/release.json \
+cage release fetch https://publisher.example/releases/8.8.8/release.json \
   --key publisher-public.pem --format flatpak
-cage release install https://publisher.example/releases/3.6/release.json \
+cage release install https://publisher.example/releases/8.8.8/release.json \
   --key publisher-public.pem --format flatpak
-cage release run io.github.Pelagians.Cage.SumatraPDF \
-  --key publisher-public.pem --format flatpak -- "$HOME/Documents/Cage/example.pdf"
+cage release run io.github.Pelagians.Cage.NotepadPlusPlus \
+  --key publisher-public.pem --format flatpak -- "$HOME/Documents/Cage/example.txt"
 
-cage release update https://publisher.example/releases/3.6.1/release.json \
-  --key publisher-public.pem --format flatpak -- "$HOME/Documents/Cage/example.pdf"
+cage release update https://publisher.example/releases/8.8.9/release.json \
+  --key publisher-public.pem --format flatpak -- "$HOME/Documents/Cage/example.txt"
 # Close the trial application normally to commit its new generation.
-cage release rollback io.github.Pelagians.Cage.SumatraPDF \
-  --key publisher-public.pem --format flatpak -- "$HOME/Documents/Cage/example.pdf"
-cage release info io.github.Pelagians.Cage.SumatraPDF \
+cage release rollback io.github.Pelagians.Cage.NotepadPlusPlus \
+  --key publisher-public.pem --format flatpak -- "$HOME/Documents/Cage/example.txt"
+cage release info io.github.Pelagians.Cage.NotepadPlusPlus \
   --key publisher-public.pem --format flatpak
 ```
 
@@ -46,12 +46,12 @@ Use `--format appimage` for the same workflow. AppImage installation creates the
 existing stable desktop menu entry; updates retain versioned packages and its
 launcher dispatches to the package matching the committed prefix. Flatpak uses
 its existing menu/file integration. Neither format changes default file handlers.
-AppImage has ordinary host-user filesystem/network access; a signature does not
-sandbox an application. Flatpak dependencies use the user's configured Flatpak
-remotes and their trust policy. Cage does not add a remote or silently downgrade
-a shared platform. Release metadata records the build runtime and qualification;
-it does not freeze the host OS, graphics drivers or independently updated Flatpak
-platforms.
+An application signature authenticates the package. Confinement is provided
+separately by the managed v2 adapter and its capability policy. Standalone
+AppImage launches and v1 AppImage releases have ordinary host-user access. Managed v2
+Flatpak requires the exact platform commit before installation; Cage does
+not add a remote or silently downgrade a shared platform. Qualification
+does not freeze the host kernel or drivers.
 
 Installation does not launch unless document arguments are supplied. A baseline
 must have initialized its managed state before updating. An already-installed exact signed
@@ -69,14 +69,14 @@ inspection uses `create`/`cp`/`rm`, without running code from the image.
 
 ```sh
 cage release install ./release.json --key publisher-public.pem --format oci \
-  --state-dir "$HOME/.local/share/my-sumatra-state" \
-  --exports-dir "$HOME/Documents/SumatraPDF"
-cage release run io.github.Pelagians.Cage.SumatraPDF \
-  --key publisher-public.pem --format oci -- "$HOME/Documents/SumatraPDF/example.pdf"
+  --state-dir "$HOME/.local/share/editor-state" \
+  --exports-dir "$HOME/Documents/NotepadPlusPlus"
+cage release run io.github.Pelagians.Cage.NotepadPlusPlus \
+  --key publisher-public.pem --format oci -- "$HOME/Documents/NotepadPlusPlus/example.txt"
 cage release update ./next-release.json --key publisher-public.pem --format oci \
-  -- "$HOME/Documents/SumatraPDF/example.pdf"
-cage release rollback io.github.Pelagians.Cage.SumatraPDF \
-  --key publisher-public.pem --format oci -- "$HOME/Documents/SumatraPDF/example.pdf"
+  -- "$HOME/Documents/NotepadPlusPlus/example.txt"
+cage release rollback io.github.Pelagians.Cage.NotepadPlusPlus \
+  --key publisher-public.pem --format oci -- "$HOME/Documents/NotepadPlusPlus/example.txt"
 ```
 
 Omitted directories default to private state/documents beneath the installation
@@ -86,9 +86,8 @@ container must be within its explicit exports directory. Launches reuse the
 qualified caller-UID desktop adapter, offline networking, explicit X11/Xauthority
 mounts and persistent Wine state. Sharing an X11 display remains a desktop trust
 grant. This client currently requires rootless Podman for its keep-id semantics;
-existing Docker, hosted, headless, CFW and Proton workflows remain available
-through their existing commands. Native container bundles are distributed through
-their existing OCI export, rather than a new archive/prefix layout.
+existing Docker, hosted and headless workflows use their existing commands.
+Container bundles use the existing OCI export and prefix layout.
 
 ## Recovery, persistence and storage
 
@@ -110,7 +109,7 @@ previous generation. Close the application before updating, rolling back or
 recovering. An unfinished delivery requires explicit recovery:
 
 ```sh
-cage release recover io.github.Pelagians.Cage.SumatraPDF \
+cage release recover io.github.Pelagians.Cage.NotepadPlusPlus \
   --key publisher-public.pem --format flatpak
 ```
 
@@ -123,10 +122,11 @@ operations require no network connection. Interrupted downloads retain only an
 unverified `.partial`; retry restarts that private partial, verifies size/hash,
 then atomically promotes it. Completed cached assets are never truncated.
 
-Rollback preserves the previous generation's settings and carries the **latest
-qualified documents** forward. Newer settings remain in the retained newer
-prefix. Legacy snapshots, failed candidates, old packages, image IDs and signed
-release history are not automatically pruned. Existing storage controls protect
+Legacy generation rollback preserves the previous settings and carries the
+**latest qualified documents** forward. A managed native source-XDT rollback
+reselects the exact previous generation and retains the candidate's separate
+settings and documents. Legacy snapshots, failed candidates, old packages,
+image IDs and signed history are not automatically pruned. Storage controls protect
 the default release cache; `cage storage status --package-dir CUSTOM_CACHE`
 reports custom caches and pending recovery. Keep the ledger, public key, cached
 artifacts and application state when making a recovery backup.
@@ -174,16 +174,16 @@ installs each under the shared desktop application ID. For example:
   "sequence": 1,
   "sourceRevision": "REPLACE_WITH_THE_40_OR_64_HEX_SOURCE_REVISION",
   "artifacts": [
-    {"format": "flatpak", "path": "SumatraPDF-3.6-x86_64.flatpak", "evidence": "flatpak-proof/result.json"},
-    {"format": "appimage", "path": "SumatraPDF-3.6-x86_64.AppImage", "evidence": "appimage-proof/result.json"},
-    {"format": "oci", "image": "localhost/sumatra:3.6", "path": "SumatraPDF-3.6-x86_64.oci.tar", "evidence": "oci-proof/result.json"}
+    {"format": "flatpak", "path": "NotepadPlusPlus-8.8.8-x86_64.flatpak", "evidence": "flatpak-proof/result.json"},
+    {"format": "appimage", "path": "NotepadPlusPlus-8.8.8-x86_64.AppImage", "evidence": "appimage-proof/result.json"},
+    {"format": "oci", "image": "localhost/editor:8.8.8", "path": "NotepadPlusPlus-8.8.8-x86_64.oci.tar", "evidence": "oci-proof/result.json"}
   ]
 }
 ```
 
 ```sh
 cage release create producer-spec.json --private-key publisher-keys/private.pem \
-  --output public/3.6/release.json
+  --output public/8.8.8/release.json
 ```
 
 The producer derives application/runtime/recipe identities from the existing
@@ -232,7 +232,7 @@ These remain per-application portable Wine proofs. Registry conversion, runtime
 upgrades, arbitrary legacy imports, macOS exports, automatic remote discovery and
 unqualified Windows applications are outside this release. ARM64 CI's 4 KiB
 results are separate from the completed [installed 16 KiB Asahi
-qualification](asahi-installed-qualification.md): 48 native GUI sessions across
+qualification](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/asahi-installed-qualification.md): 48 native GUI sessions across
 both applications and both desktop formats, with settings/documents/rollback
 checks and unchanged existing application data. That proof uses a private
 software-rendered X11 display; it does not qualify Wayland or GPU acceleration.

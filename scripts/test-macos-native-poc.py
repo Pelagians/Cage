@@ -14,6 +14,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from artifact.index import default_index_path, resolve_artifact
 from artifact.inspection import verify_bundle
 from core.manifest import load_manifest
 from core.media import stage_media
@@ -58,7 +59,16 @@ def main():
         if store.exists() or state.exists() or (work / "bundles").exists():
             raise RuntimeError("native planning created runtime, state or bundle files")
         bundle = work / "bundles" / (manifest.name + "-" + manifest.version)
+        missing = command(build, evidence / "missing-runtime-refusal.log", check=False)
+        if (missing.returncode != 14 or "macOS runtime missing" not in (evidence / "missing-runtime-refusal.log").read_text()
+                or store.exists() or (work / "bundles").exists()):
+            raise RuntimeError("native build did not refuse the missing runner before writing output")
+        command([*cli, "runners", "prepare-macos", "--macos-store", store],
+                evidence / "runtime-prepare.json", timeout=1200)
         command(build, evidence / "build.log", timeout=1200)
+        registered = resolve_artifact(manifest.name, index_path=default_index_path(bundle.parent))
+        if Path(registered["bundle"]) != bundle:
+            raise RuntimeError("native build did not register the verified bundle")
         verification = verify_bundle(bundle)
         write(evidence / "bundle-verification.json", verification)
         if not verification["valid"] or not verification["runnable"]:

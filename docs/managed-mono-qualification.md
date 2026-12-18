@@ -1,0 +1,265 @@
+# Private managed Mono qualification
+
+Run these checks as a non-root user on **x86_64 Ubuntu 24.04** with the
+required host AppArmor and namespace policy. [#39](https://github.com/Pelagians/Cage/pull/39)
+and [#43](https://github.com/Pelagians/Cage/pull/43) exercised managed
+consumers on GitHub-hosted Ubuntu. A private `ubuntu-24.04` job is an
+option for the exact workload; a dedicated VM is optional. Give each
+format, display backend and launch mode fresh writable state. Measure
+free disk before transfer; allow space for the archive, checkout, exact
+Flatpak runtime, two writable instances and AppImage tamper copy.
+A conventional Ubuntu container does not supply the required host
+AppArmor or FUSE behavior.
+
+An owner must approve the runner operator, private execution and transfer
+of the installed Cage wheel, dependency wheelhouse, exact archives and their
+adjacent export receipts. Transfer using an approved private channel or
+read-only guest media. No private inputs belong in GitHub Actions artifacts.
+Use `python3 -m venv`, then install Cage with `pip --no-index --find-links`
+from the transferred wheelhouse. Run the harness with that Python, from
+outside the checkout. Do not expose the guest to an untrusted network or
+share the host desktop's state directories.
+
+## Public hosted admission and consumer parity
+
+The existing `capability-parity.yml` native matrix runs the repository's
+redistributable probe as signed Flatpak and AppImage on Xvfb and Weston.
+It compiles and exports the cleared fixture locally, then uses installed
+Cage, disposable signing keys, and a fresh home and consumer store with
+only the exact Flatpak runtime prerequisite. The native lane does not
+install OCI engine dependencies; command guards catch any attempted
+Docker or Podman use. It checks signed install, compatible policy-update
+and rollback through the normal release CLI. This same-state fixture does
+not qualify a changed Mono application seed.
+
+The separate `native-fuse-host` job opens the real `/dev/fuse` and uses
+the managed mount helper to read a minimal SquashFS fixture, reject a
+write and unmount. The AppImage consumer cases then test default extraction
+and explicitly select FUSE for a signed workload. An unavailable device,
+failed mount, or failed FUSE launch is reported as its own failure; it does
+not supply evidence for extraction or vice versa. These cases keep
+AppArmor and the global user namespace restriction on. Dispatch
+`capability-parity.yml` with `native_only=true` to run just the hosted
+native matrix and FUSE host probe. Only allowlisted compact JSON evidence
+is uploaded by these jobs; fixtures, release packages, signing keys and
+consumer prefixes stay in job-local storage.
+
+### Exact private Mono archives
+
+The public pull-request workflow has no authorized input channel for the
+restricted archives. A protected environment on a public repository
+controls job admission, but does not make its logs or artifacts private.
+Do not upload the existing exact archives or prefix as an Actions
+artifact to get them into a consumer job. Hosted Ubuntu is a candidate
+for this qualification if the owner authorizes the runner operator and
+transfer under the input rights, and provides a trusted private workflow
+ref with private logs, a scoped short-lived credential to read the exact
+immutable objects, and an allowlist of receipts that may leave the job.
+For example, an approved private Actions repository can run the
+unchanged consumer harness after verifying package, receipt and wheel
+hashes, without caching or uploading any input bytes. Until those
+approvals exist, the public tests establish host and adapter capability
+with the cleared fixture only.
+
+On an approved private Actions repository, dispatch on a protected ref
+and pass `--allow-private-ci --compact-receipt "$RUNNER_TEMP/mono-result.json"`
+to the exact-archive command. The harness refuses that mode in a public
+repository, PR run or unprotected ref. Keep stdout and the full
+`--work` tree private; retain only the explicitly approved compact
+receipt. The harness blocks Docker and Podman invocations rather than
+requiring those binaries to be absent from a preconfigured VM.
+
+#### Admission for the source-XDT replacement
+
+Source-built Apache-2.0 XDT and the open Scoop shim remove the vendor
+XDT and proprietary ShimGen restrictions from this construction. They
+do not clear the prepared exports as a whole. Review the exact embedded
+Wine/Mono, PowerShell/.NET, Synchro, runtime libraries, Chocolatey helpers
+and workload binaries against the
+[distribution ledger](licensing/foundation-distribution-readiness.md).
+Use the approved private route for the existing exports. A public
+job-local rebuild of the full workload would still need exact input and
+use clearance, and would not test the retained archive bytes.
+
+The owner must name the private repository, protected branch, runner
+operator, approver and input store, then approve these operations for each
+exact package and export receipt: private transfer, hash verification,
+install/extract, execute and discard. Approve the installed Cage wheel
+and hash-locked wheelhouse separately, plus retention of the compact
+result and any sanitized diagnostics. No public redistribution
+authorization is needed for this request.
+
+The [exact predecessor archive and receipt table](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/managed-mono-qualification.md#admission-for-the-source-xdt-replacement)
+records the earlier X11/Wayland results and failed PowerShell controls.
+Use their matching historical Cage verifier for those artifacts.
+
+- Admit only protected `workflow_dispatch` on a reviewed commit of the
+  private repository. The plan must support private branch protection:
+  GitHub Free does not meet this requirement. Use a branch-restricted
+  environment with independent reviewers if available; otherwise require
+  equivalent approval at the private input store before issuing a
+  short-lived read credential scoped to the approved immutable objects.
+  GitHub Pro and Team support private branch protection, but their
+  environment required reviewers are public-only.
+- Verify archive, receipt and wheel SHA-256 values against a manifest
+  reviewed on the protected ref, independently of the input store. Download
+  to `RUNNER_TEMP`, install dependencies without an index, and use fresh
+  user stores plus Xvfb or headless Weston as appropriate. No prefix,
+  installer, raw log or signing key goes into Actions artifacts or caches.
+- Reuse the scoped Bubblewrap profile and host checks below. AppImage
+  extraction is the default; require the independent `/dev/fuse` preflight
+  before claiming the additional FUSE result. The harness's compact
+  receipt covers managed launch/restart and isolation; collect the separate
+  Wayland observer evidence below for native display attribution.
+
+For the beta cutover, keep the historical and replacement foundations in
+separate app IDs or state roots. Preserve the exact historical exports as
+verification and refusal controls; see the
+[historical verification scope](licensing/foundation-distribution-readiness.md#standalone-prepared-runtime-provenance).
+Exercise rollback between two versions of the source-XDT replacement.
+`nativeFoundationUpdateFrom` binds a reviewed same-construction version
+pair; it does not authorize an in-place historical-to-source-XDT prefix
+update.
+
+#### Temporary local KVM option
+
+An existing KVM-capable QEMU can run the same harness in a disposable
+Ubuntu guest without a hosted CI plan or an installed virtualization
+service. Verify hardware acceleration before provisioning; do not
+substitute software emulation when validating the host path. Budget
+4 vCPUs, 8–12 GiB guest RAM and at least 24 GiB of free guest disk
+for each format, plus private host space for the boot image, exact archives,
+read-only transfer media and recovery copies. Use a signed and
+checksum-verified Ubuntu 24.04 image.
+
+Prepare the guest tools and pinned runtime before presenting the workload
+archives. Give QEMU access only to the private scratch directory and
+KVM; attach the verified inputs read-only and keep host directories out
+of the guest. Run as a non-root guest user with the same AppArmor,
+namespace and display checks. Use fresh homes and Flatpak stores for
+each case; retain approved compact receipts and remove the disposable
+guest after the run. This path does not use `--allow-private-ci`.
+
+Install Ubuntu security updates and host tools: `apparmor-utils`,
+`bubblewrap`, `flatpak`, `ostree`, `libseccomp2`, `squashfs-tools`, `7zip`,
+`xauth`, and `python3-venv`. Check the actual `unsquashfs -version` is
+at least 4.6.1 (use a trusted patched build if the guest's package is
+older) and `7zz` is present. For managed FUSE install `squashfuse`
+and `fuse3` and require an accessible guest `/dev/fuse`. Confirm that
+the host SquashFS tool uses libfuse3 (including `auto_unmount`);
+the managed path does not need the AppImage runtime's libfuse.
+For Wayland observation add Weston and use its dedicated socket.
+
+### Admission and isolated inputs
+
+```sh
+test "$(uname -m)" = x86_64
+test "$(cat /sys/module/apparmor/parameters/enabled)" = Y
+test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+test "$(id -u)" -ne 0
+aa-status
+unsquashfs -version
+```
+
+If the guest policy does not already authorize the reviewed Bubblewrap tool,
+the administrator can install a root-owned dedicated copy of `/usr/bin/bwrap`
+and render `packaging/apparmor/cage-v1-userns.profile.in` for its absolute
+path. Load that specific profile with `sudo apparmor_parser -r` and put the
+qualified tool's directory first on the consumer user's `PATH`. Confirm that
+it can execute `bwrap --unshare-user --unshare-net --ro-bind / / /usr/bin/true`.
+Keep all global restrictions in effect. Do not replace an overlapping system
+profile or change the live host. Record the kernel, package/tool versions,
+profile, namespace policy and display socket with the evidence.
+
+Use a new user Flatpak installation via `FLATPAK_USER_DIR`, with only the
+signed exact Freedesktop runtime present. An owner can prepare it from the
+approved signed Flathub remote or a privately transferred signed repository.
+Use `flatpak update --user --commit=<platformCommit> <runtime-ref>` if needed;
+check that `flatpak info --user --show-commit <runtime-ref>` equals the pinned
+receipt. Do not install the Wine base or SDK in the consumer store. Use the
+real guest session `DISPLAY` and an absolute regular `XAUTHORITY` for X11.
+
+### Run a freshly exported workload
+
+Pass the package and receipt digests from the exact build. Run each format in
+fresh state with the exact Flatpak platform or AppImage host prerequisites.
+The older X11 pairs remain tied to their [original instructions](https://github.com/Pelagians/Cage/blob/f00405ef0aa05f4abeea6fe7631bf5af909d4bb8/docs/managed-mono-qualification.md#run-the-retained-x11-archives).
+
+```sh
+umask 077
+# Set ARCHIVE, RECEIPT, ARCHIVE_SHA and RECEIPT_SHA from the producer.
+# For Flatpak only, append --flatpak-store "$FLATPAK_USER_DIR".
+timeout --kill-after=30s 45m "$CAGE_VENV/bin/python" "$SOURCE/scripts/qualify-managed-mono.py" \
+  "$ARCHIVE" "$RECEIPT" --sha256 "$ARCHIVE_SHA" --receipt-sha256 "$RECEIPT_SHA" \
+  --work "$EVIDENCE/new-managed-attempt" >"$EVIDENCE/managed-attempt.log" 2>&1
+```
+
+`--check-inputs` performs only the receipt/byte checks and is safe on a
+non-qualifying host. The real mode checks AppArmor first, uses the production
+managed adapter and guards, and tests the bundled 7-Zip, local jq fixture,
+and Notepad++ in two isolated homes. A successful result
+records the effective policy, generation and output receipts, verifies the
+installed payload and checks AppImage tamper refusal. The network observation
+in this script is an effective capability/policy check; use the existing
+active network-denial probe in `scripts/test-capability-runtimes.py` with a
+separately reviewed Mono test fixture for an application-level denial result.
+Public Chocolatey jq is separate evidence. Retain logs and the entire attempt
+on failure; use a fresh work directory and Flatpak store for a corrected run.
+
+### Separate gates
+
+- **AppImage FUSE:** install the guest distribution's `squashfuse` built
+  with libfuse3, `fusermount3`, and confirm `/dev/fuse` is accessible to
+  the consumer. Repeat the exact AppImage command above with
+  `--appimage-mode fuse` and a fresh `--work`. For a signed managed
+  deployment use `cage release run APP_ID --format appimage --key KEY
+  --appimage-mode fuse`. Cage mounts the verified archive read-only using
+  a host tool, independently verifies the runtime closure and passes it
+  through the same Bubblewrap policy. It never uses package mount code
+  and never falls back to extraction when FUSE fails. Extraction remains
+  the default. Record a separate mount-only check, then actual workload
+  receipts. Interrupt a mounted run with SIGTERM and with process death;
+  confirm no FUSE mount remains and repeat normal start. Keep an
+  unavailable-prerequisite test and a modified-archive refusal. Do not
+  loosen AppArmor, make the mount visible to other users or grant FUSE
+  access to the application.
+- **Positive lifecycle:** build a distinct version pair **per format**
+  with the same foundation construction/producer receipt, actual
+  runtime/graphics, permissions and migration profile. Both must declare
+  the same settings and document paths. The successor declares the
+  predecessor's full compatibility identity under
+  `desktop.updates.nativeFoundationUpdateFrom`. Use exact package
+  hashes, a private static qualification of the precursor and candidate
+  exports, and unsigned-adapter trials in disposable state to obtain
+  signing evidence before testing the signed flow. For the signed pair:
+
+  ```sh
+  python scripts/qualify-native-v2-lifecycle.py "$PREVIOUS_RELEASE" "$NEXT_RELEASE" \
+    --key "$PRIVATE_TEST_PUBLIC_KEY" --format appimage --work "$EVIDENCE/lifecycle" \
+    --settings 'drive_c/users/cage/AppData/Roaming/CageDemo/settings.json' \
+    --document 'drive_c/users/cage/Documents/probe.txt'
+  ```
+
+  Substitute the fixture's actual Wine username and paths. Repeat with
+  `--format flatpak` and its own pair and state. Capture an interrupted
+  trial (use the fixture's wait-for-close stage) and recover with
+  `cage release recover`. Whichever prefix committed determines which
+  signed release recovers. Probe concurrent launch and incompatible
+  foundation/seed refusal on separate runs. Exact rollback reselects the
+  old generation; writes from the newer generation stay in that retained
+  generation. Runtime, graphics and foundation changes still require a
+  separate qualification contract. The earlier retained X11 versions
+  lack this policy and remain refusal controls.
+- **Wayland:** use the same `--target flatpak` / `--target appimage` options
+  as for X11, but set the recipe's `runtime.wineGraphics: wayland` and
+  require a single `display` request with `backend: wayland`. Verify the
+  resulting format-specific Wayland foundation receipt before export.
+  Run without `DISPLAY`, `XAUTHORITY`, or an X11 socket grant. In an owned,
+  mode-0700 `XDG_RUNTIME_DIR`, run `WAYLAND_DEBUG=server weston --no-config
+  --backend=headless-backend.so --use-pixman --socket=cage-mono --idle-time=0`
+  and set `WAYLAND_DISPLAY=cage-mono` for the managed launch. Capture the
+  compositor log independently, following `scripts/test-capability-runtimes.py`; require
+  Notepad++'s own surface and buffer activity and stable document bytes on
+  relaunch. A reviewed diagnostic export must independently log
+  `winewayland.drv` and the absence of `winex11.drv`; keep those results tied
+  to that Wayland archive. Keep the X11 exact archives as separate controls.

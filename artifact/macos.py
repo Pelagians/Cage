@@ -19,7 +19,7 @@ def validate_recipe(manifest):
     if (manifest.runtime.network != "host" or manifest.build.network != "host"
             or manifest.runtime.wine_graphics != "winemac"):
         raise DesktopError("native macOS requires explicit host access for build/run and winemac graphics; network isolation is not implemented")
-    if any((manifest.runtime.image, manifest.runtime.runner, manifest.runtime.digest,
+    if any((manifest.runtime.image, manifest.runtime.digest,
             manifest.runtime.channel, manifest.runtime.source, manifest.exports)):
         raise DesktopError("macOS runtime overrides and additional exports are unqualified")
     for entry in manifest.entrypoints:
@@ -33,8 +33,8 @@ def validate_recipe(manifest):
         if module.type == "registry" and (module.user != "application" or module.view != "default"):
             raise DesktopError("native registry builds initially support the default view/application user")
     policy = manifest.compatibility
-    if policy.get("arch", "win64") != "win64" or policy.get("graphics"):
-        raise DesktopError("macOS initially qualifies win64 prefixes with its default winemac profile; graphics overrides are unqualified")
+    if policy.get("arch", "win64") != "win64":
+        raise DesktopError("macOS initially qualifies win64 prefixes with its default winemac profile")
     if policy.get("dllPolicy"):
         raise DesktopError("custom DLL policy is not qualified by the initial macOS target")
     for name in {**policy.get("env", {}), **manifest.launch.env}:

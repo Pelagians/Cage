@@ -25,7 +25,7 @@ _ERROR_CODE_RE = re.compile(r"\bErrorCode:\s*(\d+)", re.IGNORECASE)
 _PIDKEY_RE = re.compile(r"[A-Z0-9]{5}(?:-?[A-Z0-9]{5}){4}", re.IGNORECASE)
 _SECRET_ASSIGNMENT_RE = re.compile(r"(?i)\b([A-Za-z0-9_-]*(?:password|passwd|token|secret|api[_-]?key|pidkey)[A-Za-z0-9_-]*)\s*[:=]\s*[^\s,;]+")
 _RUNTIME_TRANSPORT_RE = re.compile(
-    r"(?:Seed verified CFW prepared prefix[\s\S]{0,500}curl:\s*\(\d+\))|"
+    r"(?:Seed verified foundation prefix[\s\S]{0,500}curl:\s*\(\d+\))|"
     r"(?:^|\n)curl:\s*\(\d+\)|downloaded bootstrap checksum mismatch",
     re.IGNORECASE,
 )

@@ -13,11 +13,11 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-import urllib.request
 
 from artifact.desktop import create_desktop_export_plan, stage_desktop_fonts, stage_notices
 from artifact.flatpak import ICON
 from builder.flatpak import ensure_target, initialize_flatpak, run_flatpak
+from core.sources import open_publisher_download
 from runtime import desktop_launch
 from runtime.desktop_launch import DesktopError, digest_json, inventory_tree, verify_inventory
 from runtime.appimage_runtime import INTERPRETER_PLACEHOLDER, interpreter_slot
@@ -41,18 +41,22 @@ def tools_lock():
     return json.loads((ROOT / 'runtime/appimage-tools.json').read_text())
 
 
+def appimage_target(source, lock):
+    return {**source, 'id': 'appimage-' + source['id'],
+        'format': 'appimage', 'sourceTargetDigest': digest_json(source),
+        'privateRuntime': lock['privateRuntime'], 'toolsDigest': digest_json(lock),
+        'excludedUnixModules': lock['excludedUnixModules'],
+        'wineDllDirectory': ('lib64/wine-wow64/wine' if source['provider'] == 'wine-arm64ec' else 'lib/wine')}
+
+
 def create_appimage_export_plan(bundle, *, allow_host_access=False):
-    source = create_desktop_export_plan(bundle)
+    source = create_desktop_export_plan(bundle, format="appimage")
     managed = source.get('state', {}).get('managerVersion') == 2
     if not managed and not allow_host_access:
         raise DesktopError('AppImage cannot enforce runtime.network: none or filesystem isolation; '
                            'export requires --allow-host-access to explicitly accept ordinary host-process access')
     lock = tools_lock()
-    target = {**source['target'], 'id': 'appimage-' + source['target']['id'],
-        'format': 'appimage', 'sourceTargetDigest': digest_json(source['target']),
-        'privateRuntime': lock['privateRuntime'], 'toolsDigest': digest_json(lock),
-        'excludedUnixModules': lock['excludedUnixModules'],
-        'wineDllDirectory': ('lib64/wine-wow64/wine' if source['target']['provider'] == 'wine-arm64ec' else 'lib/wine')}
+    target = appimage_target(source['target'], lock)
     plan = {**source, 'target': target, 'sourceTarget': source['target'], 'format': 'appimage',
         'layout': {'runtime': 'usr/wine'},
         'state': {**source['state'], 'namespace': 'cage/appimage',
@@ -62,7 +66,8 @@ def create_appimage_export_plan(bundle, *, allow_host_access=False):
         'permissions': {'isolation': 'none', 'network': 'host', 'filesystem': 'host-user',
                         'explicitHostAccessAccepted': True, 'recipeNetworkPolicyEnforced': False},
         'tools': lock, 'prerequisites': ['Linux ' + target['architecture'],
-             'X11/XWayland; FUSE or extraction fallback; executable temporary storage'],
+             ('Wayland' if target['graphics']=='wayland' else 'X11/XWayland')
+             + '; FUSE or extraction fallback; executable temporary storage'],
         'distribution': 'local unsigned proof; application compatibility is qualified separately'}
     if managed:
         from core.capabilities import compile_capabilities, require_supported
@@ -83,7 +88,7 @@ def checked_download(spec, cache):
     if not path.exists():
         fd, name = tempfile.mkstemp(prefix='.download-', dir=cache)
         try:
-            with os.fdopen(fd, 'wb') as output, urllib.request.urlopen(spec['url'], timeout=120) as response:
+            with os.fdopen(fd, 'wb') as output, open_publisher_download(spec['url'], timeout=120) as response:
                 total = 0
                 while chunk := response.read(1024 * 1024):
                     total += len(chunk)
@@ -192,7 +197,7 @@ def platform_directory(platform_root, relative):
     return path
 
 
-def stage_native_libraries(appdir, platform_root, minimum_glibc):
+def stage_native_libraries(appdir, platform_root, minimum_glibc, *, graphics='x11'):
     """Resolve ELF imports without executing ldd, plus the qualified X11 dlopens."""
     appdir, platform_root = Path(appdir), Path(platform_root)
     native = appdir / 'usr/lib/cage-native'
@@ -220,7 +225,8 @@ def stage_native_libraries(appdir, platform_root, minimum_glibc):
                 queue.append(path)
                 if base.name == 'wine':
                     internal[path.name] = path
-    for name in [*DYNAMIC_LIBRARIES, *sorted(LIBC_LIBRARIES & available.keys()),
+    display_libraries = ['libwayland-client.so.0','libxkbcommon.so.0'] if graphics=='wayland' else []
+    for name in [*DYNAMIC_LIBRARIES, *display_libraries, *sorted(LIBC_LIBRARIES & available.keys()),
                  *sorted({'libnss_dns.so.2', 'libnss_files.so.2'} & available.keys())]:
         if name not in available:
             raise DesktopError('missing qualified X11 runtime dependency: ' + name)
@@ -355,7 +361,7 @@ def prepare_appdir(bundle, plan, context, *, store, cache):
     unpack_python(checked_download(plan['tools']['python'][arch], cache), appdir / 'usr')
     location = run_flatpak(['info', '--user', '--show-location',
         plan['sourceTarget']['platform'] + '/' + arch + '/' + plan['sourceTarget']['branch']], store=store)
-    closure = stage_native_libraries(appdir, Path(location) / 'files', plan['tools']['privateRuntime']['maximumGlibc'])
+    closure = stage_native_libraries(appdir, Path(location) / 'files', plan['tools']['privateRuntime']['maximumGlibc'], graphics=plan['target']['graphics'])
     closure['omittedUnixModules'] = omitted
     closure['relocatedWineLinks'] = relocated
     stage_desktop_fonts(appdir / 'usr', Path(location) / 'files')

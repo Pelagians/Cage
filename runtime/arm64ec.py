@@ -30,6 +30,9 @@ def existing_runtime_target(target):
     """
     if target == runtime_target():
         return target
+    current = runtime_target()
+    if target == {**current, 'id': current['id']+'-wayland', 'graphics': 'wayland'}:
+        return target
     for name in ('wine-arm64ec-11.20-fex-2610.json', 'wine-arm64ec-11.20-fex-2610-cage1.json'):
         previous = json.loads((LOCK.parent / 'legacy' / name).read_text())
         if target == previous:return target
@@ -53,13 +56,19 @@ def install_termination_guard(root):
     if sha256_file(source) != patch['sourceSha256']:
         raise DesktopError('FEX source/build identity mismatch')
     record = json.loads(source.read_text())['dll']
-    archive = vendor / 'libarm64ecfex.dll.xz'
-    if sha256_file(archive) != record['compressedSha256']:
-        raise DesktopError('FEX termination guard archive checksum mismatch')
-    decoder = lzma.LZMADecompressor(memlimit=128 * 1024**2)
-    data = decoder.decompress(archive.read_bytes(), max_length=record['size'] + 1)
-    if (not decoder.eof or decoder.unused_data or len(data) != record['size']
-            or hashlib.sha256(data).hexdigest() != record['sha256']):
+    external = os.environ.get('CAGE_FEX_TERMINATION_GUARD')
+    archive = Path(external) if external else vendor / 'libarm64ecfex.dll.xz'
+    if not archive.is_file():
+        raise DesktopError('ARM64EC producer requires a locally supplied exact guard DLL; '
+                           'rebuild it from source and set CAGE_FEX_TERMINATION_GUARD')
+    with archive.open('rb') as stream:
+        data = stream.read(record['size'] + 1)
+    if hashlib.sha256(data).hexdigest() == record['compressedSha256']:
+        decoder = lzma.LZMADecompressor(memlimit=128 * 1024**2)
+        data = decoder.decompress(data, max_length=record['size'] + 1)
+        if not decoder.eof or decoder.unused_data:
+            raise DesktopError('FEX termination guard archive checksum mismatch')
+    if len(data) != record['size'] or hashlib.sha256(data).hexdigest() != record['sha256']:
         raise DesktopError('FEX termination guard DLL checksum mismatch')
     destination = Path(root) / 'lib64/wine-wow64/wine/aarch64-windows/libarm64ecfex.dll'
     if destination.is_symlink() or not destination.is_file() or sha256_file(destination) != patch['rpmDllSha256']:
@@ -253,7 +262,6 @@ def materialize_payload(cache):
 def _materialize_payload(cache):
     from runtime.desktop_launch import digest_json
     cache = Path(cache).resolve()
-    packages = acquire_packages(cache / "packages")
     # Retain the original immutable cache: old export contexts may still use it.
     payload, receipt = cache / "files-fex-cage1-wine-exit1", cache / "inventory-fex-cage1-wine-exit1.json"
     if payload.exists():
@@ -262,6 +270,7 @@ def _materialize_payload(cache):
             raise DesktopError("ARM runtime inventory does not match pinned payload identity")
         verify_inventory(payload, inventory)
         return payload
+    packages = acquire_packages(cache / "packages")
     if not shutil.which("rpm2cpio"):
         raise DesktopError("ARM runtime preparation requires rpm2cpio (build dependency only)")
     with tempfile.TemporaryDirectory(dir=cache) as td:
@@ -355,6 +364,8 @@ def native_launch_script(bundle, file_arguments, state_action=None):
     plan = json.loads((bundle / "metadata/native-launch.json").read_text())
     inventory = json.loads((bundle / "metadata/seed-inventory.json").read_text())
     graph = json.loads((bundle / "metadata/graph.json").read_text())
+    if graph.get('graphics', {}).get('wineGraphics') == 'wayland':
+        raise DesktopError('native ARM Wayland is limited to desktop adapters; OCI launch remains unsupported')
     target = existing_runtime_target(graph['runnerRuntime'].get('executionTarget'))
     if (plan["target"] != {**target, "carrierImage": graph["runnerRuntime"]["image"]}
             or plan["seedDigest"] != digest_json(inventory)

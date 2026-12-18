@@ -1,7 +1,8 @@
-"""Tests for Phase 5B/5C OCI application image export."""
+"""Tests for OCI application image export."""
 from __future__ import annotations
 
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -46,6 +47,12 @@ def _bundle(tmp: str | Path) -> Path:
 
 
 class OCIExportPlanTests(unittest.TestCase):
+    def test_relative_bundle_path_is_verified_from_the_callers_working_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = _bundle(tmp)
+            plan = create_oci_export_plan(os.path.relpath(bundle), tag="localhost/relative:1")
+            self.assertTrue(plan["verification"]["runnable"])
+
     def test_create_oci_export_plan_uses_verified_bundle_and_resolved_runtime(self):
         with tempfile.TemporaryDirectory() as tmp:
             bundle = _bundle(tmp)
@@ -104,7 +111,6 @@ class OCIExportPlanTests(unittest.TestCase):
             self.assertIn("/var/lib/cage/state", launcher_text)
             self.assertIn("/exports", launcher_text)
             self.assertIn("wine", launcher_text)
-            self.assertIn("umu-run", launcher_text)
 
     def test_prepare_oci_build_context_rejects_existing_non_empty_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -119,6 +125,64 @@ class OCIExportPlanTests(unittest.TestCase):
 
             self.assertEqual((context / "do-not-delete.txt").read_text(encoding="utf-8"), "keep me")
 
+    def test_legacy_selkies_image_exposes_private_seed_to_the_runtime_user(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = _bundle(tmp)
+            bundle.chmod(0o700)
+            graph = bundle / "metadata/graph.json"
+            self.assertEqual(json.loads(graph.read_text())["runnerRuntime"]["sessionContract"],
+                             "cage.selkies-wayland/v1")
+            graph.chmod(0o600)
+            target = Path(tmp) / "private-target"
+            target.touch(mode=0o600)
+            (bundle / "prefix/test-link").symlink_to(target)
+            plan = create_oci_export_plan(bundle, tag="localhost/private:1")
+            context = prepare_oci_build_context(bundle, plan, Path(tmp) / "oci-context")
+            self.assertNotIn("RUN chmod -R", (context / "Containerfile").read_text())
+            self.assertEqual(stat.S_IMODE(context.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE((context / "bundle").stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE((context / "bundle/metadata/graph.json").stat().st_mode), 0o644)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(bundle.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(graph.stat().st_mode), 0o600)
+
+    def test_managed_export_binds_image_readable_seed_without_changing_bundle(self):
+        from runtime.desktop_launch import digest_json, inventory_tree
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = {**APP['runtime'], 'image': 'ghcr.io/pelagians/cage-wine@sha256:' + 'a' * 64}
+            desktop = {'id': 'io.test.Managed', 'name': 'Managed', 'summary': 'Managed fixture',
+                       'license': 'MIT', 'homepage': 'https://example.invalid', 'categories': ['Utility'],
+                       'documentsDirectory': 'Managed',
+                       'updates': {'profile': 'managed/v1', 'settings': [], 'documents': []}}
+            bundle = create_bundle(Manifest.from_dict({**APP, 'runtime': runtime, 'desktop': desktop}),
+                                   Path(tmp), dry_run=True)
+            materialize_runnable_prefix(bundle, entrypoint=APP['launch']['entrypoint'])
+            seed = bundle / 'prefix'
+            data = seed / 'drive_c/private/settings.txt'
+            data.parent.mkdir(mode=0o700)
+            data.write_text('preserve these bytes')
+            data.chmod(0o600)
+            (data.parent / 'settings-link').symlink_to(data.name)
+            receipt = bundle / 'metadata/prefix-materialization.json'
+            materialization = json.loads(receipt.read_text())
+            materialization['fileCount'] += 1
+            materialization['byteSize'] += data.stat().st_size
+            receipt.write_text(json.dumps(materialization))
+            original = inventory_tree(seed)
+
+            plan = create_oci_export_plan(bundle, tag='localhost/managed:1', graphics='desktop')
+            context = prepare_oci_build_context(bundle, plan, Path(tmp) / 'context')
+            staged = context / 'bundle/prefix'
+            self.assertEqual(digest_json(inventory_tree(staged)), plan['managedState']['seedDigest'])
+            self.assertNotEqual(digest_json(original), plan['managedState']['seedDigest'])
+            self.assertEqual(inventory_tree(seed), original)
+            copied = staged / data.relative_to(seed)
+            self.assertEqual(copied.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(copied.parent.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(copied.read_bytes(), data.read_bytes())
+            self.assertEqual((copied.parent / 'settings-link').readlink(), Path(data.name))
+
     def test_cli_export_oci_dry_run_returns_plan(self):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:
@@ -126,7 +190,7 @@ class OCIExportPlanTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "export",
                     "oci",
                     str(bundle),
@@ -203,7 +267,7 @@ class OCIExportBuildTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "export",
                     "oci",
                     str(bundle),

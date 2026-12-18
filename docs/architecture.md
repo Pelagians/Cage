@@ -1,12 +1,22 @@
 # Cage Architecture
 
-Cage compiles application recipes into immutable application artifacts for Wine/Proton-family runtimes.
+Cage is an application-first construction and distribution toolchain. It transforms declarative recipes and verified inputs into application artifacts for independently qualified compatibility runtimes and deployment targets.
 
 ## Component model
 
-```text
-application recipe or CLI input -> core/manifest + core/compatibility + core/sources -> compat/evidence -> runtime/providers -> builder/pipeline -> artifact/bundle -> artifact/index -> runtime/launcher -> artifact/oci -> artifact/kube
-```
+Application recipe → source verification → runtime resolution → ordered construction → artifact verification → target-specific distribution → application execution.
+
+The recipe describes the application rather than a manually configured Wine environment. Each target resolves its own runtime, construction requirements and execution contract.
+
+Current distribution targets include:
+
+- Flatpak for Linux desktop applications.
+- AppImage for portable standalone applications.
+- OCI for containerized, headless and streamed applications.
+
+Flatpak is the primary long-term desktop distribution target. Shared runtimes, deferred local construction, macOS and Android support are described in the [roadmap](roadmap.md).
+
+Application construction, distribution and persistent state remain separate concerns. Cage does not require a particular Linux distribution or downstream orchestration platform.
 
 ## Design decisions
 
@@ -26,7 +36,11 @@ Cage is application-first. The user-facing artifact is an application artifact; 
   logs/build.log
 ```
 
-It includes the built prefix, runtime binding, normalized recipe/manifest, launch definition, metadata, hashes/provenance, logs, and `metadata/graph.json` as build/provenance metadata. The canonical deployable direction is an OCI image digest containing this application artifact and embedded Cage metadata.
+The bundle includes the built prefix, runtime binding, normalized recipe and manifest, launch definition, metadata, hashes, provenance, logs and `metadata/graph.json` as build and provenance metadata.
+
+The verified application artifact is the central abstraction. OCI, Flatpak and AppImage are distinct distribution formats with independently qualified runtime and execution contracts.
+
+No individual distribution format defines Cage's application model. Immutable application content remains separate from writable application state.
 
 ### 2. Recipe schema v0
 
@@ -34,17 +48,23 @@ The primary shareable authoring format is strict YAML (`cage.app/v0`). JSON rema
 
 ### 3. Runtime abstraction layer
 
-Providers are pluggable through `runtime/catalog.json`; active v0 providers are `wine`, `staging`, and `umu-proton-ge`. `wine` and `staging` launch directly with Wine; `umu-proton-ge` launches the GE-Proton runner through UMU (`umu-run`). The catalog distinguishes mutable aliases (`latest`, `previous`, etc.) from pinned runtime image versions and writes both requested/resolved versions into bundle metadata. Providers must not know about Nereus, Kubernetes, or customer tenancy.
-
-Downloadable runner archives are modeled separately from runtime image providers. `runtime.runner` can request a cacheable Wine runner alias such as `pol-8.2`; `runtime/runner_catalog.py` resolves that alias to a pinned PlayOnLinux/Phoenicis upstream Wine tarball URL/SHA-256, while `runtime/runner_cache.py` downloads, verifies, extracts, and diagnoses the local runner cache. The `pol-*` labels are not a separate PlayOnLinux provider.
+`runtime/catalog.json` lists Wine Stable, Wine Staging, and the separate
+experimental ARM64EC carrier. The catalog distinguishes mutable aliases
+(`latest`, `previous`, etc.) from pinned runtime image versions and writes both
+requested and resolved versions into bundle metadata.
 
 ### 4. Builder pipeline
 
-The pipeline initializes the Wine prefix, executes module build steps in declaration order, writes launch metadata, and exports the prefix. CFW prefix seeding runs before Wine initialization.
+The pipeline initializes bare Wine or adopts a verified foundation, then
+executes ordered module steps, writes launch metadata, and exports the prefix.
 
 ### 5. Compatibility policy layer
 
-`core/compatibility.py` normalizes high-level Wine/Proton compatibility intent into `cage.compatibility-policy/v0`. The builder applies WINEARCH, Windows version emulation, compatibility env, deterministic DLL override policy, and requested DXVK/vkd3d prefix backend installation. The runtime launcher and OCI app-image launcher re-export the same policy from `metadata/graph.json`, so build-time and run-time compatibility intent do not drift.
+`core/compatibility.py` normalizes compatibility intent into
+`cage.compatibility-policy/v0`. The builder applies prefix architecture and
+Windows version; ordered DLL operations can change loader policy during the
+build. The launchers compile the global DLL policy and environment for launch.
+Renderer installation and fallback selection are not implemented.
 
 This layer intentionally avoids raw loader-order and trace-control schema. Those stay debug/research-only until hard app failures justify them.
 
@@ -63,17 +83,21 @@ This layer intentionally avoids raw loader-order and trace-control schema. Those
 
 `modules[].mappings[].mode: merge` is a files-module primitive: it layers the contents of a user-provided directory into a Windows target directory, which is the reproducible path for pre-installed app directories such as Office `Program Files` trees. BYO prefix import remains a possible convenience path, but the architectural bias is toward reproducible installers/media/files.
 
-Suite metadata (`entrypoints[]` and `fileAssociations[]`) records multi-entry app suites without requiring public app-specific recipes. `cage run --entrypoint <id>` can select named entrypoints, and host file arguments are mounted read-only and routed into Wine as `Z:` paths. Office/customer/proprietary recipes belong in customer/private repositories, not in public Cage.
+Suite metadata (`entrypoints[]` and `fileAssociations[]`) records multi-entry application suites. `cage run --entrypoint <id>` can select named entrypoints, and host file arguments are mounted read-only and routed into Wine as `Z:` paths.
+
+Application recipes and compatibility knowledge may be shared independently of application payloads where permitted. Public recipes may describe construction from authorized vendor downloads, user-provided installers, original installation media or other verified sources.
+
+Restricted application files, licensed prefixes, credentials and customer-specific material must remain private unless redistribution is authorized.
 
 Recipe profiles are unsupported; recipes declare modules and compatibility policy explicitly.
 
-`core/modules/` implements ordered application operations. Chocolatey package actions use `modules[].packages`; the CFW foundation is selected, verified, and adopted once before the ordered modules. CFW owns CLR, PowerShell, Synchro, Chocolatey bootstrap, profiles, and Wine policy. Cage validates the detached manifest and evidence, binds the exact producer image, verifies producer-owned feature policy without mutating it, proves local package lifecycle behavior, and installs each requested package action in recipe order. The former standalone `powershell-wrapper` module and Cage-side compatibility bootstrap are removed; ADR 0024 remains the trust boundary. See [ordered modules](ordered-modules.md) for plan, Linux image, media, and compatibility operations.
-
-### 8. Downloadable runner cache
-
-`cage runners list|ensure|diagnose` exposes the runner-cache lifecycle. Diagnostics parse ELF interpreters so old 32-bit Wine builds can fail with actionable evidence such as missing `/lib/ld-linux.so.2` instead of an opaque shell error. This is required for lab Office evidence because the Rustring/Bottles reference depends on legacy x86 Wine builds hosted by PlayOnLinux/Phoenicis.
-
-Real build/run execution keeps runner archives host-cached but container-executed: `runtime.runner` requests are mounted read-only at `/opt/cage-runner`, `CAGE_RUNNER_BIN` is exported, and the mounted `bin/` is prepended to `PATH` inside the runtime image. Host diagnostics may show missing 32-bit loader support, but execution can still proceed inside Wine runtime images because those images install i386 Wine support. CFW prepared-runtime consumers are the exception: they reject `runtime.runner` because the producer manifest binds Wine identity to the exact OCI image digest.
+`core/modules/` implements ordered application operations. Chocolatey package
+actions use `modules[].packages`. Cage verifies and adopts the applicable
+foundation once, proves a package lifecycle, then installs requested packages
+in recipe order. The source-XDT construction binds the producer source, inputs
+and Wine carrier. Use the [original verifier](licensing/foundation-distribution-readiness.md#standalone-prepared-runtime-provenance)
+for predecessor artifacts. See [ordered modules](ordered-modules.md)
+for plan, Linux image, media and compatibility operations.
 
 ### 9. Execution graph
 
@@ -89,7 +113,7 @@ Real build/run execution keeps runner archives host-cached but container-execute
 
 ### 12. Run planning and execution
 
-`runtime/launcher.py` implements the current `cage run` path. It consumes verified bundle output, emits `cage.run-plan/v0` for dry runs, and executes the plan with Podman/Docker when not in dry-run mode. Every mode uses the same catalog Selkies image and inherited `/init` lifecycle. Headless mode publishes no host ports. Visible Selkies mode requires `--network bridge` and publishes only the browser HTTPS endpoint on container port `3001` to host loopback. PixelFlux remains loopback-only inside the container. Bundles are mounted read-only and prefixes are copied before launch so runtime mutation affects state, not the sealed artifact. If a graph requests `runtime.runner`, run planning records runner cache status and real execution requires a populated cache so the selected Wine runner can be mounted into the container.
+`runtime/launcher.py` implements the current `cage run` path. It consumes verified bundle output, emits `cage.run-plan/v0` for dry runs, and executes the plan with Podman/Docker when not in dry-run mode. Every mode uses the same catalog Selkies image and inherited `/init` lifecycle. Headless mode publishes no host ports. Visible Selkies mode requires `--network bridge` and publishes only the browser HTTPS endpoint on container port `3001` to host loopback. PixelFlux remains loopback-only inside the container. Bundles are mounted read-only and prefixes are copied before launch so runtime mutation affects state, not the sealed artifact.
 
 ### 13. OCI application export
 
@@ -105,6 +129,26 @@ When `--push` is used, export records repo digest identity from image inspection
 
 Cage supports OCI output for distribution and Kubernetes execution as a downstream substrate, but Cage must not depend on Kubernetes internally. The Kubernetes path is manifest generation only: no namespace creation, no `kubectl apply`, no tenant/session policy, and no downstream production automation authority.
 
+### 15. Desktop application export
+
+Flatpak and AppImage exports consume verified, target-specific desktop bundles constructed through the shared recipe pipeline.
+
+Flatpak provides native Linux application distribution, sandboxing and platform dependency management. AppImage provides portable application files with bundled compatibility components.
+
+Both formats preserve application provenance and separate immutable application content from writable state. Managed profiles extend these contracts with capability verification, signed delivery, updates and rollback.
+
+See [Flatpak exports](desktop-exports.md), [AppImage exports](appimage-exports.md) and [trusted releases](trusted-releases.md).
+
 ## Non-goals
 
-Do not fork Wine/Proton, implement a general container runtime, include downstream policy, orchestration, or product logic, expose Wine prefix construction as the primary user mental model, or make mutable GUI bottle workflows the artifact model.
+Cage is not intended to:
+
+- Replace Wine or maintain an independent Wine implementation.
+- Implement a general-purpose container runtime.
+- Replace existing native application package managers.
+- Make mutable graphical Wine prefix management its primary application model.
+- Require proprietary accounts, services or centralized distribution infrastructure.
+- Incorporate downstream business logic, orchestration or tenant policy.
+- Circumvent software licensing or access controls.
+
+Cage composes existing technologies rather than unnecessarily duplicating their responsibilities.

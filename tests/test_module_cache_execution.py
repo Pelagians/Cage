@@ -13,7 +13,7 @@ from builder.executor import execute_inside_container
 from cage.cli import build_parser
 from compat.evidence import run_compat_test
 from core.manifest import Manifest
-from tests.bundle_fixtures import materialize_runnable_prefix
+from tests.bundle_fixtures import materialize_runnable_prefix, record_successful_build_task
 
 
 MANIFEST = {
@@ -39,11 +39,12 @@ class ModuleCacheExecutionTests(unittest.TestCase):
                 stdout = "container ok"
                 stderr = ""
 
-            def fake_run(*_args, **_kwargs):
+            def fake_run(argv, **_kwargs):
                 materialize_runnable_prefix(
                     bundle,
                     entrypoint=MANIFEST["launch"]["entrypoint"],
                 )
+                record_successful_build_task(bundle, argv)
                 return Completed()
 
             runtime_image = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
@@ -175,16 +176,16 @@ class ModuleCacheExecutionTests(unittest.TestCase):
         parser = build_parser()
 
         build_args = parser.parse_args([
-            "build", "examples/vscode-choco-selkies.cage.yaml", "--module-cache-dir", "/tmp/cage-modules"
+            "build", "recipes/7zip.cage.yaml", "--module-cache-dir", "/tmp/cage-modules"
         ])
         compat_args = parser.parse_args([
-            "compat", "test", "examples/vscode-choco-selkies.cage.yaml", "--module-cache-dir", "/tmp/cage-modules"
+            "compat", "test", "recipes/7zip.cage.yaml", "--module-cache-dir", "/tmp/cage-modules"
         ])
 
         self.assertEqual(build_args.module_cache_dir, "/tmp/cage-modules")
         self.assertEqual(compat_args.module_cache_dir, "/tmp/cage-modules")
 
-    def test_compat_real_build_uses_cfw_pinned_image(self):
+    def test_compat_real_build_uses_foundation_pinned_image(self):
         image = "ghcr.io/pelagians/cage-wine@sha256:" + "d" * 64
         data = {
             **MANIFEST,
@@ -192,9 +193,10 @@ class ModuleCacheExecutionTests(unittest.TestCase):
             "modules": [{"type": "chocolatey", "install": {
                 "packages": [],
                 "runtimeArtifact": {
-                    "id": "cfw-runtime-test",
+                    "id": "foundation-test",
                     "url": "https://example.invalid/runtime.tar.gz",
                     "evidenceUrl": "https://example.invalid/runtime.json",
+                    "schemaVersion": "cage.foundation-profile/v1",
                     "manifestUrl": "https://example.invalid/manifest.json",
                     "manifestSha256": "c" * 64,
                     "wineImage": image,
@@ -239,7 +241,7 @@ class ModuleCacheExecutionTests(unittest.TestCase):
             manifest_path.write_text(__import__("json").dumps(MANIFEST), encoding="utf-8")
             cache = root / "module-cache"
 
-            def fake_execute(manifest, bundle_path, *, engine, image_ref, timeout, workspace, runner_cache_dir=None, module_cache_dir=None, stop_before=None):
+            def fake_execute(manifest, bundle_path, *, engine, image_ref, timeout, workspace, module_cache_dir=None):
                 from builder.executor import BuildResult
                 self.assertEqual(Path(module_cache_dir), cache)
                 return BuildResult(

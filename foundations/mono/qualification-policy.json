@@ -1,0 +1,8 @@
+{
+  "schemaVersion": "cage.mono-qualification-policy/v1",
+  "publication": "local-only",
+  "experimental": "explicit-opt-in",
+  "publicApplicationTrials": 2,
+  "allowHistoricalProprietaryShim": false,
+  "distributionEligibility": "separate-review-required"
+}

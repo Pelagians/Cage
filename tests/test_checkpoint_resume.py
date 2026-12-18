@@ -30,7 +30,7 @@ VALID = {
     "runtime": {"provider": "wine", "version": "9.0"},
     "modules": [
         {"type": "winetricks", "verbs": ["corefonts"]},
-        {"type": "portable", "source": "file://app.zip", "target": "C:/Program Files/App"},
+        {"type": "extract", "source": "file://app.zip", "target": "C:/Program Files/App"},
     ],
     "launch": {
         "entrypoint": "C:/Program Files/App/App.exe",
@@ -58,6 +58,18 @@ class CheckpointInspectionTests(unittest.TestCase):
         bundle = create_bundle(_manifest(), parent, dry_run=True)
         (bundle / "prefix" / "drive_c" / "prepared.txt").write_text("prepared\n", encoding="utf-8")
         return bundle
+
+    def test_archive_runner_checkpoint_cannot_seed_an_ordinary_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = self._bundle_under_parent(root / "source")
+            graph_path = source / "metadata/graph.json"
+            graph = json.loads(graph_path.read_text())
+            graph["builderRuntime"]["runnerUrl"] = "https://example.invalid/wine.tar.gz"
+            graph_path.write_text(json.dumps(graph))
+            attempt = create_bundle(_manifest(), root / "attempt", dry_run=True)
+            with self.assertRaisesRegex(CheckpointError, "historical archive-runner"):
+                seed_bundle_from_checkpoint(source, attempt)
 
     def test_inspect_checkpoint_locates_nested_bundle_from_output_parent(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -387,7 +399,7 @@ class CheckpointInspectionTests(unittest.TestCase):
             source_parent.mkdir()
             self._bundle_under_parent(source_parent)
             inspect_proc = subprocess.run(
-                [sys.executable, "cmd/cage.py", "debug", "checkpoint", "inspect", str(source_parent)],
+                [sys.executable, "-m", "cage", "debug", "checkpoint", "inspect", str(source_parent)],
                 cwd=repo,
                 text=True,
                 capture_output=True,
@@ -396,7 +408,7 @@ class CheckpointInspectionTests(unittest.TestCase):
             resume_proc = subprocess.run(
                 [
                     sys.executable,
-                    "cmd/cage.py",
+                    "-m", "cage",
                     "debug",
                     "checkpoint",
                     "resume",
@@ -428,7 +440,7 @@ class CheckpointCompatIntegrationTests(unittest.TestCase):
             (checkpoint_bundle / "prefix" / "drive_c" / "prepared.txt").write_text("prepared\n", encoding="utf-8")
             manifest_path = _write_manifest(root / "recipe.cage.json")
 
-            def fake_build(manifest, bundle_path, *, engine, image_ref, timeout, workspace, runner_cache_dir=None, stop_before=None):
+            def fake_build(manifest, bundle_path, *, engine, image_ref, timeout, workspace):
                 self.assertTrue((bundle_path / "prefix" / "drive_c" / "prepared.txt").exists())
                 (bundle_path / "prefix" / "drive_c" / "attempt-only.txt").write_text("mutated\n", encoding="utf-8")
                 return BuildResult(
@@ -520,7 +532,7 @@ class CheckpointCompatIntegrationTests(unittest.TestCase):
             attempt_payload = {**VALID, "version": "2.0.0"}
             manifest_path = _write_manifest(root / "recipe.cage.json", attempt_payload)
 
-            def fake_build(manifest, bundle_path, *, engine, image_ref, timeout, workspace, runner_cache_dir=None, stop_before=None):
+            def fake_build(manifest, bundle_path, *, engine, image_ref, timeout, workspace):
                 self.assertTrue((bundle_path / "prefix" / "drive_c" / "prepared.txt").exists())
                 return BuildResult(
                     success=True,
@@ -546,52 +558,6 @@ class CheckpointCompatIntegrationTests(unittest.TestCase):
             self.assertTrue(result["success"])
             self.assertEqual(result["checkpoint"]["sourceBundle"], str(checkpoint_bundle.resolve()))
             self.assertEqual(Path(result["build"]["bundle"]).parent, checkpoint_parent)
-
-    def test_cli_rejects_stop_before_with_run_mode_without_traceback(self):
-        repo = Path(__file__).resolve().parents[1]
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            manifest_path = _write_manifest(root / "recipe.cage.json")
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    "cmd/cage.py",
-                    "compat",
-                    "test",
-                    str(manifest_path),
-                    "--workspace",
-                    str(root),
-                    "--output",
-                    str(root / "dist"),
-                    "--mode",
-                    "run",
-                    "--stop-before",
-                    "install-apps",
-                ],
-                cwd=repo,
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("--stop-before is unsupported", proc.stderr)
-        self.assertNotIn("Traceback", proc.stderr)
-
-    def test_compat_test_rejects_stop_before_install_apps_with_run_mode(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            manifest_path = _write_manifest(root / "recipe.cage.json")
-
-            with self.assertRaises(ValueError):
-                run_compat_test(
-                    manifest_path,
-                    output_dir=root / "dist",
-                    workspace=root,
-                    mode="run",
-                    stop_before="install-apps",
-                )
-
 
 if __name__ == "__main__":
     unittest.main()

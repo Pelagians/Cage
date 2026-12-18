@@ -1,17 +1,17 @@
-"""Pluggable runtime provider abstraction with runtime catalog binding."""
+"""Resolve runtime bindings from the catalog and exact candidates."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any, Protocol
+from typing import Any
 
-from core.chocolatey.assets.runtime_artifact import profile_identity
+from core.chocolatey.assets.runtime_artifact import matches_runner_target, profile_identity
 
 from core.manifest import ManifestError, RuntimeSpec
 from runtime.catalog import (
+    is_release_candidate,
     list_catalog_providers,
     resolve_catalog_version,
 )
-from runtime.runner_catalog import RunnerCatalogError, resolve_runner_spec
 
 
 @dataclass(frozen=True)
@@ -24,10 +24,6 @@ class RuntimeBinding:
     family: str | None = None
     runner: str | None = None
     runner_version: str | None = None
-    runner_source: str | None = None
-    runner_url: str | None = None
-    runner_sha256: str | None = None
-    runner_arch: str | None = None
     package_version: str | None = None
     launcher_version: str | None = None
     source: str | None = None
@@ -51,10 +47,6 @@ class RuntimeBinding:
             "family": self.family,
             "runner": self.runner,
             "runnerVersion": self.runner_version,
-            "runnerSource": self.runner_source,
-            "runnerUrl": self.runner_url,
-            "runnerSha256": self.runner_sha256,
-            "runnerArch": self.runner_arch,
             "packageVersion": self.package_version,
             "launcher": self.launcher,
             "launcherVersion": self.launcher_version,
@@ -73,20 +65,13 @@ class RuntimeBinding:
         return d
 
 
-class RuntimeProvider(Protocol):
-    name: str
-    def resolve(self, spec: RuntimeSpec) -> RuntimeBinding: ...
-
-
-_EXTRA_PROVIDERS: dict[str, RuntimeProvider] = {}
-
 def resolve_oci_image(provider: str, version: str,
                       channel: str | None = None,
                       *, published: bool = True) -> str | None:
     """Resolve provider/version to an OCI image ref from the catalog.
 
     By default this returns the published GHCR ref, because that is what a
-    normal Forge build should pull after CI publishes the runtime catalog.
+    normal Cage build should pull after CI publishes the runtime catalog.
     Pass ``published=False`` for the local developer tag.
     """
     entry = resolve_catalog_version(provider, version, channel)
@@ -98,20 +83,21 @@ def resolve_local_oci_image(provider: str, version: str,
                             channel: str | None = None) -> str | None:
     return resolve_oci_image(provider, version, channel, published=False)
 
-def register_provider(provider: RuntimeProvider):
-    _EXTRA_PROVIDERS[provider.name] = provider
-
 def resolve_runtime(spec: RuntimeSpec) -> RuntimeBinding:
     if spec.provider == "wine-macos":
         from runtime.macos import runtime_target
         target = runtime_target()
-        if spec.version != target["version"] or any((spec.runner, spec.image, spec.digest, spec.source, spec.channel)):
+        if spec.version != target["version"] or any((spec.image, spec.digest, spec.source, spec.channel)):
             raise ManifestError("native macOS requires its exact pinned runtime without overrides")
         return RuntimeBinding(provider=spec.provider, version=spec.version, launcher="wine",
                               architecture="arm64", runtime_usable=True,
                               session_contract="cage.macos-wine/v0", execution_target=target)
-    if spec.provider in _EXTRA_PROVIDERS:
-        return _EXTRA_PROVIDERS[spec.provider].resolve(spec)
+    if is_release_candidate(spec.provider, spec.version, spec.channel, spec.image):
+        family = "wine-development" if spec.channel == "development" else spec.channel
+        return RuntimeBinding(provider=spec.provider, version=spec.version, launcher="wine",
+                              requested_version=spec.version, resolved_version=spec.version,
+                              family=family, channel=spec.channel, source=spec.source,
+                              digest=spec.digest, oci_image=spec.image, runtime_usable=True)
 
     entry = resolve_catalog_version(spec.provider, spec.version, spec.channel)
     if entry is None:
@@ -123,31 +109,6 @@ def resolve_runtime(spec: RuntimeSpec) -> RuntimeBinding:
             "Add it to runtime/catalog.json before building."
         )
 
-    runner = entry.runner
-    runner_version = entry.runner_version
-    runner_source = None
-    runner_url = None
-    runner_sha256 = None
-    runner_arch = None
-    if spec.runner:
-        try:
-            runner_spec = resolve_runner_spec(spec.runner)
-        except RunnerCatalogError as exc:
-            raise ManifestError(str(exc)) from exc
-        if runner_spec.provider != spec.provider:
-            raise ManifestError(
-                f"runtime.runner {spec.runner!r} is for provider {runner_spec.provider}, "
-                f"not {spec.provider}"
-            )
-        runner = runner_spec.id
-        runner_version = runner_spec.version
-        runner_source = runner_spec.source
-        runner_url = runner_spec.url
-        runner_sha256 = runner_spec.sha256
-        runner_arch = runner_spec.arch
-
-    if spec.provider == "wine-arm64ec" and spec.runner:
-        raise ManifestError("Wine ARM64EC owns its pinned FEX modules; runtime.runner overrides are unsupported")
     from runtime.arm64ec import runtime_target
     return RuntimeBinding(
         provider=spec.provider,
@@ -155,12 +116,8 @@ def resolve_runtime(spec: RuntimeSpec) -> RuntimeBinding:
         requested_version=entry.requested_version,
         resolved_version=entry.resolved_version,
         family=entry.family,
-        runner=runner,
-        runner_version=runner_version,
-        runner_source=runner_source,
-        runner_url=runner_url,
-        runner_sha256=runner_sha256,
-        runner_arch=runner_arch,
+        runner=entry.runner,
+        runner_version=entry.runner_version,
         package_version=entry.package_version,
         launcher=entry.launcher,
         launcher_version=entry.launcher_version,
@@ -177,39 +134,49 @@ def resolve_runtime(spec: RuntimeSpec) -> RuntimeBinding:
     )
 
 
-def required_cfw_runtime_artifact(manifest) -> dict[str, Any] | None:
-    """Return one fully resolved, coherent CFW trust-root artifact."""
+def required_foundation_artifact(manifest) -> dict[str, Any] | None:
+    """Return the explicitly bound Chocolatey foundation profile."""
     artifacts: list[dict[str, Any]] = []
     identities: set[tuple[object, ...]] = set()
     for module in manifest.modules:
         if getattr(module, "type", None) != "chocolatey":
             continue
-        resolver = getattr(module, "_runtime_artifact", None)
-        artifact = resolver() if callable(resolver) else None
+        artifact = module._runtime_artifact()
         if isinstance(artifact, dict):
             normalized = dict(artifact)
             artifacts.append(normalized)
             identities.add(profile_identity(normalized))
     if len(identities) > 1:
-        raise ManifestError("Chocolatey modules declare conflicting CFW prepared runtimes")
+        raise ManifestError("Chocolatey modules declare conflicting foundations")
     return artifacts[0] if artifacts else None
 
 
-def required_cfw_runtime_image(manifest) -> str | None:
-    """Return the producer image from one coherent CFW trust-root artifact."""
-    artifact = required_cfw_runtime_artifact(manifest)
+def required_foundation_image(manifest) -> str | None:
+    """Return the exact Wine image bound by the foundation."""
+    artifact = required_foundation_artifact(manifest)
     return artifact["wineImage"] if artifact is not None else None
 
 
 def resolve_manifest_runtime(manifest) -> RuntimeBinding:
-    """Resolve a manifest runtime, honoring a CFW producer-image lock."""
+    """Resolve a manifest runtime, honoring its exact foundation image."""
     binding = resolve_runtime(manifest.runtime)
-    artifact = required_cfw_runtime_artifact(manifest)
+    artifact = required_foundation_artifact(manifest)
     if artifact is None:
         return binding
-    if binding.architecture in {"aarch64", "arm64"}:
-        raise ManifestError("CFW prepared prefixes are not qualified for ARM64EC; retain the producer's x86_64 runtime")
+    if binding.provider == "wine-macos":
+        raise ManifestError("Chocolatey foundations are unsupported for native macOS")
+    if binding.architecture == "aarch64":
+        raise ManifestError("Chocolatey foundations are not qualified for ARM64EC; use the bound x86_64 Wine runtime")
     image = artifact["wineImage"]
+    versions = artifact["wineVersions"]
+    target = artifact.get("runnerTarget")
+    if target is not None:
+        if not matches_runner_target(target, binding.provider, binding.channel, binding.version, manifest.runtime.image):
+            raise ManifestError("Chocolatey foundation must match the explicit runner family, version and image")
+    elif binding.family in {"wine-development", "soda", "soda-experimental"} or versions != ["wine-11.0"]:
+        if (binding.family != "wine-development" or image != binding.oci_image
+                or versions != [f"wine-{binding.version}"]):
+            raise ManifestError("Historical foundation must match the explicit runtime image and Wine version")
     return replace(
         binding,
         oci_image=image,
@@ -221,7 +188,7 @@ def resolve_manifest_runtime(manifest) -> RuntimeBinding:
 
 
 def list_providers() -> list[str]:
-    return sorted(set(list_catalog_providers()) | set(_EXTRA_PROVIDERS) | {"wine-macos"})
+    return list_catalog_providers()
 
 
 def resolve_image(provider: str, version: str) -> str | None:

@@ -3,11 +3,11 @@
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-import copy,json,re,yaml
+import copy,json,yaml
 from jsonschema import Draft202012Validator
-from core.manifest import load_manifest,Manifest,ManifestError
+from core.manifest import Manifest,ManifestError
 from core.manifest.helpers import _load_strict_yaml
-p=Path('docs/proposals/capability-parity')
+p=Path('docs/capabilities')
 schema=json.loads((p/'recipe-extension.schema.json').read_text());Draft202012Validator.check_schema(schema);v=Draft202012Validator(schema)
 keys=['schemaVersion','id','execution','permissions'];loaded={}
 for file in (p/'examples').glob('*.yaml'):
@@ -16,14 +16,14 @@ for file in (p/'examples').glob('*.yaml'):
  if data['schemaVersion']=='cage.app/v1':
   v.validate({k:data[k] for k in keys})
   if 'name' in data:Manifest.from_dict(data)
-base=loaded['myharmony.cage.yaml'];projection={k:base[k] for k in keys}
+base=loaded['probe-usb.cage.yaml'];projection={k:base[k] for k in keys}
 old={k:val for k,val in base.items() if k not in ['id','execution','permissions']};old['schemaVersion']='cage.app/v0'
-assert Manifest.from_dict(old).to_dict()==load_manifest(Path('recipes/myharmony.cage.yaml')).to_dict()
+assert Manifest.from_dict(old).launch == Manifest.from_dict(base).launch
 assert Manifest.from_dict(base).schema_version=='cage.app/v1'
-assert load_manifest(Path('recipes/myharmony.cage.yaml')).schema_version=='cage.app/v0'
+assert Manifest.from_dict(old).schema_version=='cage.app/v0'
 valid=[]
 def candidate(request):
- d=copy.deepcopy(projection);d['permissions']['requests']=[{'id':'probe','reason':'Exercise the proposed structural contract.',**request}];return d
+ d=copy.deepcopy(projection);d['permissions']['requests']=[{'id':'probe','reason':'Exercise the managed capability contract.',**request}];return d
 for request in [
  {'kind':'filesystem','location':{'base':'absolute','path':'/mnt/files'},'access':'read-only'},
  {'kind':'network'}, {'kind':'display','backend':'wayland'},
@@ -31,7 +31,7 @@ for request in [
  {'kind':'usb','access':'portal','interfaces':['usb'],'allow':[{'vendor':'046d','product':'c129'}]},
  {'kind':'audio','access':'playback'}, {'kind':'dbus','bus':'session','talk':['org.example.Service']},
  {'kind':'host-service','service':'printing'}, {'kind':'portal','interface':'file-chooser'}]:valid.append(candidate(request))
-f=copy.deepcopy(projection);f['execution']['fallbacks']=[{'target':'flatpak','request':'harmony-usb','grant':{'kind':'device-class','class':'all'}}];valid.append(f)
+f=copy.deepcopy(projection);f['execution']['fallbacks']=[{'target':'flatpak','request':'probe-usb','grant':{'kind':'device-class','class':'all'}}];valid.append(f)
 valid += [candidate({'kind':'portal','interface':'file-chooser','required':True}),candidate({'kind':'device-class','class':'all'}),candidate({'kind':'usb','access':'direct','interfaces':['usb','hidraw'],'allow':[{'vendor':'046d'}],'required':True,'presence':'required','hotplug':'required'})]
 for case in valid:
  v.validate(case)
@@ -70,14 +70,5 @@ for n,case in enumerate(negative):
  try:Manifest.from_dict({**base,**case})
  except ManifestError:pass
  else:raise AssertionError(f'production parser accepted invalid case {n}')
-links=[]
-for doc in [p/'README.md',p/'recipe-schema.md',p/'acceptance-tests.md']:
- for target in re.findall(r'\[[^\]]+\]\(([^)]+)\)',doc.read_text()):
-  if '://' in target or target.startswith('#'):continue
-  target=target.split('#',1)[0];assert (doc.parent/target).exists(),(doc,target);links.append(target)
-assert (Path('docs')/'proposals/capability-parity/README.md').exists()
-text=(p/'acceptance-tests.md').read_text();test_ids=re.findall(r'^\| ((?:PL|FS|NET|DEV|USB|UX|SVC|POL|ST|TR|ENV|APP|AUTH)[0-9]{2}) \|',text,re.M)
-assert len(test_ids)==len(set(test_ids))
-refs=set(re.findall(r'\b(?:PL|FS|NET|DEV|USB|UX|SVC|POL|ST|TR|ENV|APP|AUTH)[0-9]{2}\b',(p/'README.md').read_text()));assert refs<=set(test_ids),refs-set(test_ids)
-result={'draftSchemaValid':True,'yamlExamplesParsedByBothLoaders':len(loaded),'validFieldProjectionCases':len(valid)+sum(data['schemaVersion']=='cage.app/v1' for data in loaded.values()),'invalidStructuralCasesRejected':len(negative),'newLocalDocumentationLinksChecked':len(links)+1,'acceptanceSpecifications':len(test_ids),'v0ApplicationPayloadPreserved':True,'productionParserSupportsV1':True,'runtimeParityTestsExecuted':False,'deviceClassHotplugDefault':'startup-only','usbHotplugDefault':'required','removedFieldsRejected':True,'usbPresenceRequiresLaunchPrerequisite':True,'executionIsolationFieldRemoved':True,'networkRequestHasNoMode':True}
+result={'draftSchemaValid':True,'yamlExamplesParsedByBothLoaders':len(loaded),'validFieldProjectionCases':len(valid)+sum(data['schemaVersion']=='cage.app/v1' for data in loaded.values()),'invalidStructuralCasesRejected':len(negative),'v0ApplicationPayloadPreserved':True,'productionParserSupportsV1':True,'runtimeParityTestsExecuted':False,'deviceClassHotplugDefault':'startup-only','usbHotplugDefault':'required','removedFieldsRejected':True,'usbPresenceRequiresLaunchPrerequisite':True,'executionIsolationFieldRemoved':True,'networkRequestHasNoMode':True}
 print(json.dumps(result,indent=2))

@@ -16,7 +16,7 @@ from core.modules.base import files_exclusions
 from core.modules.registry import compile_reg
 from core.sources import verify_manifest_sources, audit_manifest_sources
 from runtime.desktop_launch import DesktopError, inventory_tree, windows_path
-from runtime.macos import ensure_runtime, execution_environment, command, sha256, write
+from runtime.macos import require_host, verify_runtime, execution_environment, command, sha256, write
 
 
 def input_path(root, value):
@@ -71,7 +71,8 @@ def build_macos_bundle(manifest, output, *, workspace, store=None, allow_host_ac
     policy = audit_manifest_sources(manifest, workspace=workspace)
     if not integrity["valid"] or not policy["valid"] or not manifest.sources or any(not s.sha256 for s in manifest.sources):
         raise DesktopError("native build requires verified checksum-pinned source declarations")
-    runtime = ensure_runtime(store)
+    require_host()
+    runtime = verify_runtime(store)
     bundle = create_bundle(manifest, Path(output), dry_run=False)
     (bundle / "logs/build.log").write_text("[cage] Native macOS build started; no Linux shell steps are executed.\n")
     write(bundle / "metadata/execution-target.json", target)

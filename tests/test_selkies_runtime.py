@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import base64
 import copy
-import json
 import os
 import re
 import subprocess
 import tempfile
 import unittest
+from tests.bundle_fixtures import synthetic_foundation_profile
+
 from pathlib import Path
 
 from artifact.bundle import create_bundle
@@ -59,18 +60,6 @@ class WineGraphicsContractTests(unittest.TestCase):
         data = copy.deepcopy(APP)
         data["runtime"]["wineGraphics"] = "automatic"
         with self.assertRaisesRegex(ManifestError, "runtime.wineGraphics"):
-            Manifest.from_dict(data)
-
-    def test_native_wayland_rejects_umu_until_proton_driver_is_proven(self):
-        data = copy.deepcopy(APP)
-        data["runtime"].update(
-            {
-                "provider": "umu-proton-ge",
-                "version": "GE-Proton11-1",
-                "wineGraphics": "wayland",
-            }
-        )
-        with self.assertRaisesRegex(ManifestError, "native Wayland"):
             Manifest.from_dict(data)
 
     def test_graph_records_wayland_session_and_wine_driver(self):
@@ -174,34 +163,26 @@ class SelkiesRunPlanTests(unittest.TestCase):
 
 
 class ProducerRuntimeQualificationTests(unittest.TestCase):
-    def test_cfw_release_declares_selkies_session_contract(self):
+    def test_foundation_release_declares_selkies_session_contract(self):
         import yaml
 
         data = yaml.safe_load(
             (ROOT / "recipes/notepadplusplus.cage.yaml").read_text(encoding="utf-8")
         )
-        artifact = json.loads(
-            (
-                ROOT / "core/chocolatey/assets/cfw-runtime-v1.0.7-wine-11.0.json"
-            ).read_text(encoding="utf-8")
-        )
+        artifact = synthetic_foundation_profile()
         data["modules"][0].setdefault("install", {})["runtimeArtifact"] = artifact
         graph = build_execution_graph(Manifest.from_dict(data))
         self.assertEqual(
             graph["runnerRuntime"]["sessionContract"], "cage.selkies-wayland/v1"
         )
 
-    def test_cfw_rejects_parallel_selkies_image_field(self):
+    def test_foundation_rejects_parallel_selkies_image_field(self):
         import yaml
 
         data = yaml.safe_load(
             (ROOT / "recipes/notepadplusplus.cage.yaml").read_text(encoding="utf-8")
         )
-        artifact = json.loads(
-            (
-                ROOT / "core/chocolatey/assets/cfw-runtime-v1.0.7-wine-11.0.json"
-            ).read_text(encoding="utf-8")
-        )
+        artifact = synthetic_foundation_profile()
         artifact["selkiesImage"] = (
             "ghcr.io/pelagians/cage-wine-selkies@sha256:" + "e" * 64
         )
@@ -211,17 +192,13 @@ class ProducerRuntimeQualificationTests(unittest.TestCase):
         ):
             Manifest.from_dict(data)
 
-    def test_unqualified_cfw_runtime_fails_closed_before_launch(self):
+    def test_unqualified_foundation_runtime_fails_closed_before_launch(self):
         import yaml
 
         data = yaml.safe_load(
             (ROOT / "recipes/notepadplusplus.cage.yaml").read_text(encoding="utf-8")
         )
-        artifact = json.loads(
-            (
-                ROOT / "core/chocolatey/assets/cfw-runtime-v1.0.7-wine-11.0.json"
-            ).read_text(encoding="utf-8")
-        )
+        artifact = synthetic_foundation_profile()
         artifact.pop("sessionContract")
         data["modules"][0].setdefault("install", {})["runtimeArtifact"] = artifact
         manifest = Manifest.from_dict(data)
@@ -247,11 +224,7 @@ class SelkiesImageContractTests(unittest.TestCase):
             "5ad8e46d11bac94a5f7202c0f4cee5872f2f731b8602bac42329d42717d65122"
         )
         bases = set()
-        for rel in (
-            "container/runtimes/wine/Dockerfile",
-            "container/runtimes/wine/Dockerfile",
-            "container/runtimes/umu-proton-ge/Dockerfile",
-        ):
+        for rel in ("container/runtimes/wine/Dockerfile",):
             with self.subTest(rel=rel):
                 text = (ROOT / rel).read_text(encoding="utf-8")
                 match = re.search(
@@ -290,46 +263,12 @@ class SelkiesImageContractTests(unittest.TestCase):
         from runtime.catalog import ci_matrix
 
         rows = ci_matrix()["include"]
-        self.assertEqual(len(rows), 9)
+        self.assertEqual(len(rows), 6)
         self.assertEqual(
-            {row["provider"] for row in rows}, {"wine", "staging", "umu-proton-ge"}
+            {row["provider"] for row in rows}, {"wine", "staging"}
         )
         self.assertTrue(all("desktop_dockerfile" not in row for row in rows))
         self.assertTrue(all(Path(row["dockerfile"]).is_file() for row in rows))
-
-    def test_umu_image_enables_i386_before_apt_resolution(self):
-        text = (ROOT / "container/runtimes/umu-proton-ge/Dockerfile").read_text(
-            encoding="utf-8"
-        )
-        add_arch = text.index("dpkg --add-architecture i386")
-        apt_update = text.index("apt-get update")
-        self.assertLess(add_arch, apt_update)
-
-    def test_umu_image_accepts_both_proven_ge_proton_driver_layouts(self):
-        text = (ROOT / "container/runtimes/umu-proton-ge/Dockerfile").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("files/lib64/wine/x86_64-unix/winex11.so", text)
-        self.assertIn("files/lib/wine/x86_64-unix/winex11.so", text)
-
-    def test_umu_selkies_image_pins_ge_proton_and_umu_release_assets(self):
-        text = (ROOT / "container/runtimes/umu-proton-ge/Dockerfile").read_text(
-            encoding="utf-8"
-        )
-        self.assertNotIn("unverified", text)
-        self.assertNotIn("git+https://", text)
-        self.assertIn(
-            "python3-umu-launcher_${UMU_LAUNCHER_VERSION}-1_amd64_debian-13.deb", text
-        )
-        self.assertIn(
-            "3de80fdcffdc5daabd65e7c9567aff4b8beeecc238eae11529fe737c0b4083f7", text
-        )
-        for digest in (
-            "ce6dd663ea01725a31805ed5c165723a253cdf0945a6642907330742ae2de5e4",
-            "51c580b66a833c73998fe00f0717eeac57197654040a2f2ed5189e3ee68d773d",
-            "86a2b2962a2509104201b3532bc829d058d666bc8220417f71bd4af660b6d05781e9f684b3982339d695a5fd4babe19e97ec42a82a78311faf99fc1257280623",
-        ):
-            self.assertIn(digest, text)
 
     def test_selkies_overlay_uses_shell_consumer_hook_and_cage_s6_services(self):
         autostart = ROOT / "container/selkies/root/usr/local/bin/pelagian-shell-consumer"
@@ -340,15 +279,10 @@ class SelkiesImageContractTests(unittest.TestCase):
         self.assertFalse(labwc.exists())
         init_text = init.read_text(encoding="utf-8")
         self.assertNotIn("autostart", init_text)
-        for rel in (
-            "container/runtimes/wine/Dockerfile",
-            "container/runtimes/wine/Dockerfile",
-            "container/runtimes/umu-proton-ge/Dockerfile",
-        ):
-            dockerfile_text = (ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn("/usr/local/bin/pelagian-shell-consumer", dockerfile_text)
-            self.assertNotIn("/defaults/autostart", dockerfile_text)
-            self.assertNotIn("autostart_wayland", dockerfile_text)
+        dockerfile_text = (ROOT / "container/runtimes/wine/Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("/usr/local/bin/pelagian-shell-consumer", dockerfile_text)
+        self.assertNotIn("/defaults/autostart", dockerfile_text)
+        self.assertNotIn("autostart_wayland", dockerfile_text)
         selector = (
             ROOT / "container/selkies/root/usr/local/libexec/cage-select-wine-graphics"
         )
@@ -455,13 +389,14 @@ class SelkiesImageContractTests(unittest.TestCase):
             )
 
     def test_container_ci_smokes_actual_labwc_environment_import(self):
-        workflow = (ROOT / ".github/workflows/containers.yml").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("load: ${{ github.event_name == 'pull_request' }}", workflow)
-        self.assertIn("Smoke actual Labwc environment import", workflow)
-        self.assertIn("CAGE_LABWC_SESSION_SENTINEL=actual-s6-environment", workflow)
-        self.assertIn("labwc-environment-imported", workflow)
+        workflows = ROOT / ".github/workflows"
+        for filename in ("containers.yml", "oci-verification.yml"):
+            self.assertIn("uses: ./.github/actions/oci-smoke", (workflows / filename).read_text())
+        self.assertIn("load: true", (workflows / "oci-verification.yml").read_text())
+        probe = (ROOT / ".github/actions/oci-smoke/action.yml").read_text()
+        self.assertIn("Smoke actual Labwc environment import", probe)
+        self.assertIn("CAGE_LABWC_SESSION_SENTINEL=actual-s6-environment", probe)
+        self.assertIn("labwc-environment-imported", probe)
 
     def test_build_execution_is_a_native_s6_task_not_labwc_autostart(self):
         autostart = (ROOT / "container/selkies/root/usr/local/bin/pelagian-shell-consumer").read_text(

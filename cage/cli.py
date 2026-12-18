@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Cage CLI — package and run application recipes for Wine/Proton-family runtimes."""
+"""Cage CLI — package and run Windows applications on Wine."""
 from __future__ import annotations
-import argparse, json, sys
+import argparse, json, subprocess, sys
+from dataclasses import replace
 from pathlib import Path
 
 from artifact.bundle import create_bundle, update_bundle_execution_metadata
@@ -43,8 +44,6 @@ from core.sources import audit_manifest_sources, verify_manifest_sources
 from core.media import MediaStageError, stage_media
 from runtime.providers import list_providers, resolve_manifest_runtime, resolve_runtime
 from runtime.launcher import RunError, build_run_plan, execute_run_plan
-from runtime.runner_cache import RunnerCacheError, diagnose_runner, ensure_runner
-from runtime.runner_catalog import RunnerCatalogError, RunnerSpec, resolve_runner_spec, runner_catalog_payload
 from runtime.desktop_launch import DesktopError
 from artifact.storage import StorageError, storage_status, prune_storage, doctor
 
@@ -72,14 +71,43 @@ def cmd_storage(args):
 
 def cmd_inspect(args):
     manifest = load_manifest(Path(args.manifest))
+    from foundations.service import select
+
     payload = manifest.to_dict()
-    payload["resolvedRuntime"] = resolve_manifest_runtime(manifest).to_dict()
+    runtime = manifest.runtime
+    if runtime.foundation == "mono-chocolatey" and not (runtime.image or runtime.digest):
+        # Native requests are bound by the selected desktop build target.
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+    construction = select(manifest)
+    if construction:
+        payload["foundationConstruction"] = construction
+        payload["resolvedRuntime"] = resolve_runtime(manifest.runtime).to_dict()
+        payload["resolvedRuntime"]["ociImage"] = construction["target"]["image"]
+    else:
+        payload["resolvedRuntime"] = resolve_manifest_runtime(manifest).to_dict()
     print(json.dumps(payload, indent=2, sort_keys=True))
     return 0
 
 
 def cmd_plan(args):
     manifest = load_manifest(Path(args.manifest))
+    from foundations.service import select
+
+    construction = select(manifest, force=getattr(args, "local_foundation", False),
+                          mono=getattr(args, "mono_foundation", False))
+    if getattr(args, "ordered_history", False):
+        from builder.compatibility_history import plan_history
+
+        image = construction["target"]["image"] if construction else resolve_manifest_runtime(manifest).oci_image
+        result = plan_history(manifest, image, construction, args.workspace)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    if construction:
+        print(json.dumps({"manifest": manifest.name, "version": manifest.version,
+                          "foundationConstruction": construction, "applicationBuild": "after foundation verification"},
+                         indent=2, sort_keys=True))
+        return 0
     binding = resolve_manifest_runtime(manifest)
     result = {
         "manifest": manifest.name,
@@ -90,10 +118,6 @@ def cmd_plan(args):
         "resolvedRuntimeVersion": binding.resolved_version,
         "runner": binding.runner,
         "runnerVersion": binding.runner_version,
-        "runnerSource": binding.runner_source,
-        "runnerUrl": binding.runner_url,
-        "runnerSha256": binding.runner_sha256,
-        "runnerArch": binding.runner_arch,
         "packageVersion": binding.package_version,
         "launcher": binding.launcher,
         "launcherVersion": binding.launcher_version,
@@ -103,6 +127,30 @@ def cmd_plan(args):
         "phases": build_plan(manifest),
     }
     print(json.dumps(result, indent=2))
+    return 0
+
+
+def cmd_foundations(args):
+    if args.mono_foundation:
+        from foundations.mono.qualification import construction_index
+    else:
+        from foundations.framework.qualification import construction_index
+
+    index = construction_index(include_experimental=args.include_experimental)
+    if args.exact_image:
+        if not args.mono_foundation:
+            raise ManifestError("--exact-image currently requires --mono-foundation")
+        from foundations.mono.producer import plan
+        from foundations.runner_contracts import promoted_definitions
+
+        matches = [row for row in index["foundations"] if row["target"]["image"] == args.exact_image]
+        matches += [plan(row) for row in promoted_definitions()
+                    if row["target"]["image"] == args.exact_image
+                    and (args.include_experimental or row["target"]["family"] != "soda-experimental")]
+        if len(matches) != 1:
+            raise ManifestError("no unique reviewed Mono definition for the exact image")
+        index["foundations"] = matches
+    print(json.dumps(index, indent=2, sort_keys=True))
     return 0
 
 
@@ -166,9 +214,6 @@ def cmd_failure_analyze(args):
     return 0
 
 def cmd_compat_test(args):
-    if args.stop_before:
-        print("cage: compat error: --stop-before is unsupported: no build phase boundary is implemented", file=sys.stderr)
-        return 2
     result = run_compat_test(
         Path(args.manifest),
         output_dir=Path(args.output),
@@ -182,10 +227,8 @@ def cmd_compat_test(args):
         entrypoints=args.entrypoint,
         all_entrypoints=args.all_entrypoints,
         run_files=args.file,
-        runner_cache_dir=Path(args.runner_cache_dir) if args.runner_cache_dir else None,
         module_cache_dir=Path(args.module_cache_dir) if args.module_cache_dir else None,
         resume_from_bundle=Path(args.resume_from_bundle) if args.resume_from_bundle else None,
-        stop_before=args.stop_before,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result.get("success") else 9
@@ -197,12 +240,99 @@ def cmd_compat_corpus(args):
     return 0
 
 
+def cmd_dependency_lock(args):
+    from builder.dependency_lock import MAX_DOCUMENT_BYTES, compile_lock, read_document
+
+    recipe, _ = read_document(args.manifest)
+    catalog, digest = read_document(args.catalog, expected=args.catalog_sha256)
+    if args.accept or args.proposal or args.proposal_sha256 or args.before_module is not None:
+        if not (args.accept and args.proposal and args.proposal_sha256 and args.before_module is not None):
+            raise ManifestError('proposal acceptance needs the proposal, SHA-256, explicit pins and insertion index')
+        proposal, _ = read_document(args.proposal, expected=args.proposal_sha256)
+        report = proposal.get('proposal', proposal)
+        if (not isinstance(report, dict) or report.get('schemaVersion') != 'cage.dependency-proposal/v1'
+                or report.get('catalogSha256') != digest):
+            raise ManifestError('proposal does not match the reviewed catalog')
+        runner = report.get('runner')
+        if runner and (not isinstance(runner, dict) or not isinstance(recipe.get('runtime'), dict)
+                       or runner.get('image') != recipe['runtime'].get('image')
+                       or runner.get('configSha256') != args.runner_config_sha256):
+            raise ManifestError('proposal was reviewed against another runtime')
+        try:
+            suggested = {operation['ref'] for row in report['observations']
+                         for operation in row['suggestedOperations'] if operation['type'] == 'dependency'}
+        except (KeyError, TypeError) as exc:
+            raise ManifestError('invalid dependency proposal observations') from exc
+        modules = recipe.get('modules')
+        if (not set(args.accept) <= suggested or not isinstance(modules, list)
+                or not 0 <= args.before_module <= len(modules)):
+            raise ManifestError('accepted pins must be proposed and inserted at an existing recipe boundary')
+        modules[args.before_module:args.before_module] = [{'type': 'dependency', 'ref': ref} for ref in args.accept]
+    result = compile_lock(recipe, catalog, digest, args.runner_config_sha256, args.workspace,
+                          target=args.target)
+    rendered = json.dumps(result, indent=2, sort_keys=True)
+    if len(rendered.encode('ascii')) + 1 > MAX_DOCUMENT_BYTES:
+        raise ManifestError('compiled dependency lock exceeds 2 MiB')
+    print(rendered)
+    return 0
+
+
+def cmd_bottles_import(args):
+    from builder.bottles_import import import_bottles
+    print(json.dumps(import_bottles(args.manifest, args.review, args.review_sha256), indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_analyze(args):
+    from builder.dependency_lock import _catalog, read_document
+    from compat.static_analysis import AnalysisError, analyze, propose, validate_runner
+
+    if bool(args.runner_inventory) != bool(args.runner_inventory_sha256):
+        raise ManifestError('runner inventory and its SHA-256 must be supplied together')
+    if bool(args.catalog) != bool(args.catalog_sha256):
+        raise ManifestError('catalog and its SHA-256 must be supplied together')
+    try:
+        inventory = None
+        inventory_digest = None
+        if args.runner_inventory:
+            value, inventory_digest = read_document(args.runner_inventory, expected=args.runner_inventory_sha256)
+            inventory = validate_runner(value)
+        result = analyze(args.target)
+        catalog = catalog_digest = None
+        if args.catalog:
+            value, catalog_digest = read_document(args.catalog, expected=args.catalog_sha256)
+            catalog = _catalog(value)
+        result['proposal'] = propose(result, inventory, catalog)
+        result['proposal']['catalogSha256'] = catalog_digest
+        result['proposal']['runtimeInventorySha256'] = inventory_digest
+        print(json.dumps(result, indent=2, sort_keys=True))
+    except (AnalysisError, OSError) as exc:
+        raise ManifestError(str(exc)) from exc
+    return 0
+
+
+def cmd_eagle(args):
+    from compat.eagle_adapter import diagnose
+    from compat.static_analysis import AnalysisError
+    try:
+        print(json.dumps(diagnose(args), indent=2, sort_keys=True))
+    except AnalysisError as exc:
+        raise ManifestError(str(exc)) from exc
+    return 0
+
+
 def cmd_build(args):
-    manifest = load_manifest(Path(args.manifest))
     if args.target == "macos":
+        manifest = load_manifest(Path(args.manifest))
         from artifact.macos import validate_recipe
         from builder.macos import build_macos_bundle
-        if any(getattr(args, name, None) for name in ("engine", "runtime_image", "image_tag", "runner_cache_dir", "module_cache_dir", "requalify_cfw_runtime")):
+        linux_options = (
+            "engine", "runtime_image", "image_tag", "module_cache_dir", "dependency_lock_sha256",
+            "dependency_authorization", "local_foundation", "mono_foundation", "verified_chocolatey_inputs",
+            "foundation_cache_dir", "foundation_inputs", "foundation_authorization", "foundation_offline",
+            "chocolatey_feed_dir",
+        )
+        if any(getattr(args, name, None) for name in linux_options):
             raise DesktopError("container runtime/cache options do not apply to native macOS")
         if args.dry_run:
             result = {"schemaVersion": "cage.macos-build-plan/v0", "target": validate_recipe(manifest),
@@ -212,30 +342,131 @@ def cmd_build(args):
             result = build_macos_bundle(manifest, Path(args.output), workspace=Path(args.workspace or Path.cwd()),
                                         store=args.macos_store, allow_host_access=args.allow_host_access,
                                         timeout=min(args.build_timeout, 900))
+            result["artifact"] = register_bundle(result["bundle"])
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
+    locked_config = None
+    desktop_lock = None
+    if getattr(args, 'dependency_lock_sha256', None):
+        from builder.dependency_lock import read_lock
+
+        if ((args.target == 'container' and args.engine not in (None, 'podman'))
+                or (args.target != 'container' and args.engine is not None)
+                or any(getattr(args, name, None) for name in (
+                'runtime_image', 'module_cache_dir', 'image_tag',
+                'mono_foundation', 'local_foundation', 'verified_chocolatey_inputs', 'foundation_offline',
+                'chocolatey_feed_dir', 'foundation_authorization', 'foundation_inputs', 'foundation_cache_dir'))):
+            raise ManifestError('locked dependency builds cannot override the locked inputs, runtime or execution backend')
+        manifest, locked_config, locked_inputs, locked_events = read_lock(
+            args.manifest, args.dependency_lock_sha256, args.workspace or Path.cwd(), args.dependency_authorization,
+            target=args.target)
+        if args.target == 'container':
+            args.runtime_image = manifest.runtime.image
+            args.engine = 'podman'
+        else:
+            desktop_lock = {'inputs': locked_inputs, 'events': locked_events, 'lockSha256': args.dependency_lock_sha256}
+    else:
+        if getattr(args, 'dependency_authorization', None):
+            raise ManifestError('--dependency-authorization requires a dependency lock')
+        manifest = load_manifest(Path(args.manifest))
     if manifest.runtime.provider == "wine-macos":
-        raise DesktopError("wine-macos recipes require --target macos; Linux/container targets are unchanged")
+        raise DesktopError("wine-macos recipes require --target macos")
+    from foundations.service import bind, select
+
+    verified_inputs = getattr(args, "verified_chocolatey_inputs", False)
     if getattr(args, "target", "container") in {"flatpak", "appimage"}:
         from artifact.desktop import validate_desktop_recipe
         from builder.flatpak import build_flatpak_bundle
+        runtime = manifest.runtime
+        chocolatey = [module for module in manifest.modules if module.type == "chocolatey"]
+        native_default = (
+            desktop_lock is None and manifest.schema_version == "cage.app/v1"
+            and (runtime.provider, runtime.version) == ("wine", "11.0")
+            and not any((runtime.image, runtime.digest, runtime.channel, runtime.source))
+            and bool(chocolatey)
+            and all((module.install or {}).get("runtimeArtifact") is None for module in chocolatey)
+        )
+        if native_default and runtime.foundation is None:
+            manifest = replace(manifest, runtime=replace(runtime, foundation="mono-chocolatey"))
+        mono = args.mono_foundation or manifest.runtime.foundation == "mono-chocolatey"
         if any(getattr(args, name, None) for name in (
-            "engine", "runtime_image", "image_tag", "runner_cache_dir", "module_cache_dir", "requalify_cfw_runtime"
+            "engine", "runtime_image", "image_tag", "module_cache_dir",
+            "local_foundation", "foundation_authorization",
         )):
             raise DesktopError("container runtime/cache options do not apply to desktop build targets")
+        if mono:
+            if not verified_inputs or not args.foundation_offline:
+                raise DesktopError("native Mono requires --verified-chocolatey-inputs and --foundation-offline")
+            if not args.dry_run and (args.foundation_inputs is None or args.chocolatey_feed_dir is None):
+                raise DesktopError("native Mono requires --foundation-inputs and --chocolatey-feed-dir")
+        elif verified_inputs or args.foundation_offline or args.foundation_inputs or args.chocolatey_feed_dir or args.foundation_cache_dir:
+            raise DesktopError("desktop foundation inputs require --mono-foundation")
         if args.dry_run:
-            result = {"schemaVersion": "cage.desktop-build-plan/v0", "target": validate_desktop_recipe(manifest),
-                      "phases": build_plan(manifest), "dryRun": True}
+            target = validate_desktop_recipe(manifest, mono=mono, locked_dependencies=desktop_lock is not None)
+            from builder.desktop_mono import native_plan
+            result = {"schemaVersion": "cage.desktop-build-plan/v0", "target": target,
+                      "phases": native_plan(manifest) if mono else build_plan(manifest), "dryRun": True}
+            if mono:
+                from foundations.desktop_mono import native_construction
+                from runtime.desktop_launch import digest_json
+
+                result["foundation"] = {
+                    "format": args.target,
+                    "constructionSha256": digest_json(native_construction(target, args.target)),
+                }
         else:
+            lock_options = {'dependency_lock': desktop_lock} if desktop_lock is not None else {}
             result = build_flatpak_bundle(manifest, Path(args.output),
                         workspace=Path(args.workspace or Path.cwd()), store=args.flatpak_store,
-                        timeout=min(args.build_timeout, 900))
+                        timeout=min(args.build_timeout, 900), mono_inputs=args.foundation_inputs,
+                        mono_feed=args.chocolatey_feed_dir, format=args.target, foundation_cache=args.foundation_cache_dir,
+                        **lock_options)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
+    if args.chocolatey_feed_dir:
+        raise ManifestError("--chocolatey-feed-dir requires a native desktop target")
+    construction = select(manifest, force=getattr(args, "local_foundation", False),
+                          mono=getattr(args, "mono_foundation", False),
+                          runtime_image=getattr(args, "runtime_image", None),
+                          default_mono=not locked_config)
+    if verified_inputs:
+        from builder.chocolatey_inputs import requests_for
+
+        try:
+            requests_for(manifest)
+        except ValueError as error:
+            raise ManifestError(str(error)) from error
+    workspace = Path(args.workspace).resolve() if args.workspace else Path.cwd().resolve()
+    foundation_metrics = None
+    if construction:
+        if getattr(args, "runtime_image", None) not in (None, construction["target"]["image"]):
+            raise ManifestError("--runtime-image cannot replace the local foundation runner")
+        if getattr(args, "engine", None) not in (None, "podman"):
+            raise ManifestError("local foundation construction requires rootless Podman and its exact runner")
+        if args.dry_run:
+            print(json.dumps({"dryRun": True, "foundationConstruction": construction,
+                              **({"verifiedChocolateyInputs": True} if verified_inputs else {}),
+                              "applicationBuild": "after foundation verification"}, indent=2, sort_keys=True))
+            return 0
+        from artifact.bundle import bundle_path_for
+
+        destination = bundle_path_for(manifest, Path(args.output))
+        if destination.exists():
+            raise FileExistsError(destination)
+        manifest, foundation_metrics = bind(
+            manifest, construction, root=getattr(args, "foundation_cache_dir", None),
+            authorization=getattr(args, "foundation_authorization", None), inputs=getattr(args, "foundation_inputs", None),
+            offline=getattr(args, "foundation_offline", False), timeout=args.build_timeout,
+        )
+        args.engine = "podman"
     bundle_path = create_bundle(
         manifest, Path(args.output), dry_run=args.dry_run,
     )
-    workspace = Path(args.workspace).resolve() if args.workspace else Path.cwd().resolve()
+    if locked_config:
+        (bundle_path / 'metadata/dependency-lock.json').write_text(json.dumps({
+            'lockSha256': args.dependency_lock_sha256, 'runnerImage': manifest.runtime.image,
+            'runnerConfigSha256': locked_config, 'scope': 'approved plan; see execution result for observed status',
+        }, indent=2) + '\n')
 
     if not args.dry_run:
         integrity = verify_manifest_sources(manifest, workspace=workspace)
@@ -275,7 +506,7 @@ def cmd_build(args):
     base_image = getattr(args, "runtime_image", None) or binding.oci_image or get_image_ref(
         manifest.runtime.provider, manifest.runtime.version)
     if ((manifest.desktop.get('updates') or manifest.schema_version=='cage.app/v1') and manifest.runtime.provider in {'wine', 'staging'}
-            and not manifest.runtime.runner and not args.dry_run and not args.runtime_image):
+            and binding.environment is None and not args.dry_run and not args.runtime_image):
         from builder.executor import _find_engine, _resolve_image_ref
         base_image = _resolve_image_ref(manifest, _find_engine(args.engine)) or base_image
     if manifest.runtime.provider == "wine-arm64ec" and not args.dry_run and not args.runtime_image:
@@ -301,6 +532,7 @@ def cmd_build(args):
             "ociImage": oci["outputTag"],
             "ociMapping": oci,
             "status": "dry-run — no Wine commands executed",
+            **({"verifiedChocolateyInputs": True} if verified_inputs else {}),
         }
         print(json.dumps(result, indent=2))
         return 0
@@ -310,23 +542,43 @@ def cmd_build(args):
           file=sys.stderr)
     sys.stderr.flush()
 
-    build_result = execute_inside_container(
-        manifest,
-        bundle_path,
-        engine=args.engine,
-        image_ref=base_image,
-        timeout=args.build_timeout,
-        workspace=workspace,
-        runner_cache_dir=Path(args.runner_cache_dir) if args.runner_cache_dir else None,
-        module_cache_dir=Path(args.module_cache_dir) if args.module_cache_dir else None,
-        requalify_cfw_runtime=getattr(args, "requalify_cfw_runtime", False),
-    )
+    foundation_options = {}
+    if foundation_metrics or getattr(args, "foundation_cache_dir", None) or getattr(args, "foundation_offline", False):
+        foundation_options = {"foundation_cache_dir": getattr(args, "foundation_cache_dir", None),
+                              "foundation_offline": getattr(args, "foundation_offline", False)}
+    if verified_inputs:
+        foundation_options["verified_chocolatey_inputs"] = True
+    if locked_config:
+        foundation_options['locked_image_config'] = locked_config
+    from contextlib import nullcontext
+    from builder.dependency_lock import staged_inputs
+
+    with (staged_inputs(workspace, locked_inputs) if locked_config else nullcontext(workspace)) as execution_workspace:
+        build_result = execute_inside_container(
+            manifest,
+            bundle_path,
+            engine=args.engine,
+            image_ref=base_image,
+            timeout=args.build_timeout,
+            workspace=execution_workspace,
+            module_cache_dir=Path(args.module_cache_dir) if args.module_cache_dir else None,
+            **foundation_options,
+        )
 
     # Write build result to bundle metadata
     (bundle_path / "metadata" / "execution-result.json").write_text(
         json.dumps(build_result.to_dict(), indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+    if locked_config and build_result.success:
+        from builder.dependency_lock import observed_dependencies
+        try:
+            receipt = observed_dependencies(bundle_path, locked_events, args.dependency_lock_sha256)
+        except ManifestError as exc:
+            update_bundle_execution_metadata(bundle_path, state='verification-failed', runnable=False, error=str(exc))
+            raise
+        (bundle_path / 'metadata/dependency-construction.json').write_text(
+            json.dumps(receipt, indent=2, sort_keys=True) + '\n', encoding='utf-8')
 
     # Write OCI mapping
     if manifest.runtime.provider == "wine-arm64ec":
@@ -349,6 +601,8 @@ def cmd_build(args):
         "ociMapping": oci,
         "execution": build_result.to_dict(),
     }
+    if foundation_metrics is not None:
+        result["foundation"] = foundation_metrics
     if not build_result.success:
         result["failureAnalysis"] = analyze_failure_path(bundle_path, write=True)
 
@@ -380,9 +634,10 @@ def cmd_run(args):
     target_path = Path(bundle) / "metadata/execution-target.json"
     if target_path.is_file() and json.loads(target_path.read_text()).get("os") == "darwin":
         from runtime.macos_launch import run_plan, execute
-        if (args.engine or args.entrypoint or args.runner_cache_dir or args.name
+        if (args.engine or args.entrypoint or args.name
                 or args.graphics not in {None, "desktop"} or args.network not in {None, "host"}
-                or args.writable_files):
+                or args.writable_files or args.bounded or args.receipt or args.receipt_sha256 or args.receipt_output
+                or args.selkies_port != 3001):
             raise DesktopError("container options do not apply to native macOS; --allow-host-access acknowledges ordinary host access")
         plan = run_plan(bundle, store=args.macos_store, state_dir=args.state_dir, files=args.files,
                         allow_host_access=args.allow_host_access)
@@ -397,13 +652,15 @@ def cmd_run(args):
         container_name=args.name,
         entrypoint=args.entrypoint,
         files=args.files,
-        runner_cache_dir=Path(args.runner_cache_dir) if args.runner_cache_dir else None,
-        require_runner=not args.dry_run,
         network=args.network,
         allow_non_runnable=args.dry_run,
         state_dir=args.state_dir,
         writable_files=args.writable_files,
         state_action=args.state_action,
+        bounded=args.bounded,
+        receipt=args.receipt,
+        receipt_sha256=args.receipt_sha256,
+        receipt_output=args.receipt_output,
     )
     if args.dry_run:
         print(json.dumps(plan, indent=2, sort_keys=True))
@@ -442,7 +699,8 @@ def cmd_release(args):
                             accepted=args.accept_permissions, adopt=args.adopt_existing)
         else:
             result = operate(args.application, args.key, args.format, action=operation,
-                             cache=args.cache_dir, files=getattr(args, 'files', ()))
+                             cache=args.cache_dir, files=getattr(args, 'files', ()),
+                             appimage_mode=getattr(args, 'appimage_mode', 'extract'))
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
 
@@ -529,54 +787,83 @@ def cmd_container_ref(args):
     print(ref)
     return 0
 
-# ---- downloadable runner commands ----
 
-def cmd_runners_list(args):
-    print(json.dumps(runner_catalog_payload(), indent=2, sort_keys=True))
-    return 0
+def cmd_container_oci(args):
+    from container.oci_transport import export_image, import_image, verify_archive
 
-
-def _runner_spec_from_args(args) -> RunnerSpec:
-    if args.url:
-        base = None
-        if not args.provider and not args.version:
-            try:
-                base = resolve_runner_spec(args.runner)
-            except RunnerCatalogError:
-                base = None
-        provider = args.provider or (base.provider if base else "wine")
-        version = args.version or (base.version if base else args.runner.removeprefix("pol-"))
-        arch = args.arch or (base.arch if base else "x86")
-        source = args.source or (base.source if base else "manual")
-        strip_components = args.strip_components if args.strip_components is not None else (base.strip_components if base else 1)
-        return RunnerSpec(
-            id=args.runner,
-            provider=provider,
-            version=version,
-            arch=arch,
-            source=source,
-            url=args.url,
-            sha256=args.sha256,
-            strip_components=strip_components,
-        )
-    return resolve_runner_spec(args.runner)
-
-
-def cmd_runners_ensure(args):
-    spec = _runner_spec_from_args(args)
-    result = ensure_runner(spec, cache_dir=Path(args.cache_dir) if args.cache_dir else None)
+    options = {"expected_config": args.config, "architecture": args.architecture}
+    try:
+        archive = Path(args.archive)
+        if args.container_command == "export-oci":
+            result = export_image("podman", args.image, archive, **options)
+        elif args.container_command == "import-oci":
+            result = import_image("podman", archive, expected_sha256=args.archive_sha256, **options)
+        else:
+            result = verify_archive(archive, expected_sha256=args.archive_sha256, **options)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        detail = getattr(error, "stderr", None)
+        raise RunError(f"OCI runtime transport: {detail.strip()[-2000:] if detail else error}") from error
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 
 
-def cmd_runners_diagnose(args):
-    candidate = Path(args.runner_or_path).expanduser()
-    path = candidate if candidate.exists() else Path(args.cache_dir or "~/.cache/cage/runners").expanduser() / args.runner_or_path
-    result = diagnose_runner(path)
+def cmd_runners_prepare_macos(args):
+    from runtime.macos import ensure_runtime, runtime_target
+
+    runtime = ensure_runtime(args.macos_store)
+    print(json.dumps({"runtime": str(runtime), "target": runtime_target()}, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_runners_discover(args):
+    from runtime.release_discovery import discover
+
+    try:
+        result = discover(family=args.family, previous=Path(args.previous) if args.previous else None,
+                          limit=args.limit)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        raise RunError(f"runtime release discovery failed: {error}") from error
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 
 # ---- bundle commands ----
+
+
+def cmd_prefix_audit(args):
+    from core.windows_paths import audit_drive, split_path
+
+    prefix = Path(args.prefix).absolute()
+    try:
+        case_sensitive = set()
+        for directory in args.case_sensitive:
+            drive, parts = split_path(directory)
+            if drive != "C":
+                raise ValueError("case-sensitive directories must be on C:/")
+            case_sensitive.add(parts)
+        root = prefix / "drive_c"
+        if args.prefix_command == "normalize":
+            from core.windows_normalize import materialize_normalization, plan_normalization
+            plan = plan_normalization(root, case_sensitive=case_sensitive)
+            valid = not (plan["conflicts"] or plan["unsafePaths"])
+            if valid and args.output:
+                output = Path(args.output)
+                if Path(output.absolute()).is_relative_to(prefix):
+                    raise ValueError("normalized C: output must be outside the original prefix")
+                materialize_normalization(root, output, plan, case_sensitive=case_sensitive)
+            print(json.dumps({"schemaVersion": "cage.prefix-normalization/v1", "prefix": str(prefix),
+                              "output": str(Path(args.output).absolute()) if valid and args.output else None,
+                              **plan}, indent=2))
+            return int(not valid)
+        result = audit_drive(root, case_sensitive=case_sensitive)
+    except (OSError, ValueError) as error:
+        raise RunError(str(error)) from error
+    print(json.dumps({
+        "schemaVersion": "cage.prefix-audit/v1",
+        "prefix": str(prefix),
+        "caseCollisions": result.collisions,
+        "unsafePaths": result.unsafe,
+    }, indent=2))
+    return int(bool(result.collisions or result.unsafe))
 
 
 def cmd_bundle_inspect(args):
@@ -733,10 +1020,6 @@ def cmd_providers(args):
                 "resolvedVersion": binding.resolved_version,
                 "runner": binding.runner,
                 "runnerVersion": binding.runner_version,
-                "runnerSource": binding.runner_source,
-                "runnerUrl": binding.runner_url,
-                "runnerSha256": binding.runner_sha256,
-                "runnerArch": binding.runner_arch,
                 "packageVersion": binding.package_version,
                 "ociImage": binding.oci_image,
                 "launcher": binding.launcher,
@@ -756,7 +1039,7 @@ def cmd_providers(args):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="cage",
-        description="Package and run application recipes for Wine/Proton-family runtimes.",
+        description="Package and run Windows applications on Wine.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -775,7 +1058,7 @@ def build_parser():
         command.add_argument('--build-dir', action='append', default=[], help='Additional export staging directory; repeatable')
         command.add_argument('--state-dir', action='append', default=[], help='Exact application state root containing state.json; repeatable')
         command.add_argument('--package-dir', action='append', default=[], help='Additional AppImage installation or Flatpak recovery cache; repeatable')
-        command.add_argument('--tool-cache', help='Explicit AppImage build-tool download cache; runtime/runner caches are never pruned')
+        command.add_argument('--tool-cache', help='Explicit AppImage build-tool download cache; runtime stores are never pruned')
         command.set_defaults(func=cmd_storage)
 
     # inspect
@@ -787,7 +1070,71 @@ def build_parser():
     p = sub.add_parser("plan", help="Print deterministic builder phases "
                                     "with OCI image reference")
     p.add_argument("manifest")
+    p.add_argument("--local-foundation", action="store_true", help="Plan an authorized native .NET Framework construction")
+    p.add_argument("--mono-foundation", action="store_true", help="Plan the local Wine Mono Chocolatey foundation")
+    p.add_argument("--ordered-history", action="store_true", help="Report ordered OCI construction identities without creating cache entries")
+    p.add_argument("--workspace", help="Workspace root for ordered history input verification (default: cwd)")
     p.set_defaults(func=cmd_plan)
+
+    p = sub.add_parser("prefix", help="Inspect a Wine prefix's Windows filesystem")
+    psub = p.add_subparsers(dest="prefix_command", required=True)
+    for operation, help_text in (
+        ("audit", "Report ambiguous names and unsafe paths in drive_c"),
+        ("normalize", "Plan or write a separate normalized C: tree, leaving the source prefix intact"),
+    ):
+        p = psub.add_parser(operation, help=help_text)
+        p.add_argument("prefix")
+        p.add_argument("--case-sensitive", action="append", default=[], metavar="C:/DIRECTORY",
+                       help="Use exact spelling for children of this directory")
+        if operation == "normalize":
+            target = p.add_mutually_exclusive_group(required=True)
+            target.add_argument("--dry-run", action="store_true")
+            target.add_argument("--output", help="Create a new normalized drive_c tree at this path")
+        p.set_defaults(func=cmd_prefix_audit)
+
+    p = sub.add_parser("foundations", help="List exact local foundation construction definitions offline")
+    p.add_argument("--mono-foundation", action="store_true", help="List local Wine Mono candidates instead")
+    p.add_argument("--include-experimental", action="store_true", help="Include the Soda Experimental definition")
+    p.add_argument("--exact-image", help="Select one reviewed Mono carrier by its immutable OCI reference")
+    p.set_defaults(func=cmd_foundations)
+
+    p = sub.add_parser('dependency', help='Compile reviewed dependency definitions into Cage operations')
+    dependency = p.add_subparsers(dest='dependency_command', required=True)
+    p = dependency.add_parser('lock', help='Resolve ordered references and verify the local input closure')
+    p.add_argument('manifest', type=Path)
+    p.add_argument('--catalog', type=Path, required=True)
+    p.add_argument('--catalog-sha256', required=True)
+    p.add_argument('--runner-config-sha256')
+    p.add_argument('--target', choices=('container', 'flatpak', 'appimage'), default='container')
+    p.add_argument('--workspace', type=Path, default=Path.cwd())
+    p.add_argument('--proposal', type=Path)
+    p.add_argument('--proposal-sha256')
+    p.add_argument('--accept', action='append', help='Explicit dependency pin to accept from the proposal')
+    p.add_argument('--before-module', type=int, help='Zero-based recipe boundary for accepted pins')
+    p.set_defaults(func=cmd_dependency_lock)
+    p = dependency.add_parser('import-bottles', help='Translate explicitly reviewed local Bottles steps')
+    p.add_argument('manifest', type=Path)
+    p.add_argument('--review', type=Path, required=True)
+    p.add_argument('--review-sha256', required=True)
+    p.set_defaults(func=cmd_bottles_import)
+
+    p = sub.add_parser('analyze', help='Inspect Windows files offline and report advisory dependency observations')
+    p.add_argument('target', type=Path)
+    p.add_argument('--runner-inventory', type=Path)
+    p.add_argument('--runner-inventory-sha256')
+    p.add_argument('--catalog', type=Path)
+    p.add_argument('--catalog-sha256')
+    p.set_defaults(func=cmd_analyze)
+
+    p = sub.add_parser('eagle', help='Inspect or trace using a pinned local Eagle carrier')
+    p.add_argument('--image', required=True)
+    p.add_argument('--config-sha256', required=True)
+    p.add_argument('--eagle-sha256', required=True)
+    p.add_argument('--providers-sha256', required=True)
+    p.add_argument('--profile', choices=('winrt', 'dwrite', 'com', 'wait', 'd2d', 'loader'))
+    p.add_argument('--target', type=Path)
+    p.add_argument('--target-sha256')
+    p.set_defaults(func=cmd_eagle)
 
     # build
     p = sub.add_parser("build", help="Create an immutable execution bundle "
@@ -807,18 +1154,25 @@ def build_parser():
     p.add_argument("--engine", default=None,
                    help="Container engine (docker, podman). "
                         "Auto-detect if omitted.")
-    p.add_argument("--build-timeout", "--timeout", dest="build_timeout", type=int, default=7200,
+    p.add_argument("--timeout", dest="build_timeout", type=int, default=7200,
                    help="Max seconds for container build and generated Wine phase timeout (default: 7200)")
     p.add_argument("--runtime-image",
                    help="Explicit container image used to execute the build")
     p.add_argument("--image-tag",
                    help="Optional OCI output tag (e.g. myapp:latest)")
-    p.add_argument("--runner-cache-dir",
-                   help="Runner cache directory for runtime.runner archives")
     p.add_argument("--module-cache-dir",
                    help="Module payload cache directory for downloads used during builds")
-    p.add_argument("--requalify-cfw-runtime", action="store_true",
-                   help="Test a prepared CFW prefix against an explicit universal candidate image")
+    p.add_argument("--local-foundation", action="store_true", help="Build or reuse an authorized native .NET Framework foundation")
+    p.add_argument("--mono-foundation", action="store_true", help="Build or reuse the local Wine Mono Chocolatey foundation")
+    p.add_argument("--verified-chocolatey-inputs", action="store_true",
+                   help="Verify every exact nupkg before building and use a read-only local feed")
+    p.add_argument("--foundation-cache-dir", type=Path, help="Private cache of verified local foundations")
+    p.add_argument("--foundation-inputs", type=Path, help="Directory of original, hash-pinned vendor dependencies")
+    p.add_argument("--chocolatey-feed-dir", type=Path, help="Local, recipe-pinned nupkg closure for desktop Mono")
+    p.add_argument("--foundation-authorization", type=Path, help="Local use authorization record for the exact construction")
+    p.add_argument("--foundation-offline", action="store_true", help="Do not pull a runner or fetch dependencies for foundation construction")
+    p.add_argument('--dependency-lock-sha256', help='Build from this exact, reviewed dependency lock instead of an ordinary recipe')
+    p.add_argument('--dependency-authorization', type=Path, help='Private use approval for restricted locked inputs')
     p.set_defaults(func=cmd_build)
 
     # run
@@ -845,9 +1199,12 @@ def build_parser():
                    help="Host loopback HTTPS port for --graphics selkies")
     p.add_argument("--name", help="Optional container name")
     p.add_argument("--timeout", type=int, default=None,
-                   help="Optional max seconds for the run process")
-    p.add_argument("--runner-cache-dir",
-                   help="Runner cache directory for runtime.runner archives")
+                   help="Max seconds for the run process (bounded Wine tasks default to 600)")
+    p.add_argument("--bounded", action="store_true",
+                   help="End the universal Selkies session when its task exits and require task status")
+    p.add_argument("--receipt", help="Capture a fresh file below C:/CageReceipts/ at task exit")
+    p.add_argument("--receipt-sha256", help="Expected SHA256 of the output's exact bytes")
+    p.add_argument("--receipt-output", help="New directory for captured output, outside the application bundle")
     p.set_defaults(func=cmd_run)
 
     for operation in ("update", "rollback", "rollback-repair"):
@@ -888,6 +1245,9 @@ def build_parser():
         rp.add_argument('--key', required=True, help='Publisher public key obtained through a trusted channel')
         rp.add_argument('--format', required=True, choices=['flatpak', 'appimage', 'oci'])
         rp.add_argument('--cache-dir', help='Private retained release cache and installation ledger')
+        if operation == 'run':
+            rp.add_argument('--appimage-mode', choices=('extract', 'fuse'), default='extract',
+                            help='Explicit managed AppImage execution adapter (default: extract)')
         if operation in ('install', 'update', 'rollback-repair'):
             rp.add_argument('--engine', default='podman')
             rp.add_argument('--state-dir', help='OCI persistent state parent, fixed at installation')
@@ -936,7 +1296,7 @@ def build_parser():
                     choices=list_providers(),
                     help="Runtime provider name")
     cp.add_argument("version",
-                    help="Version tag (e.g. 9.0, GE-Proton9-27)")
+                    help="Wine version tag (e.g. 11.0)")
     cp.add_argument("--engine", default="docker",
                     help="Container build engine (docker/podman)")
     cp.add_argument("--registry",
@@ -950,29 +1310,34 @@ def build_parser():
     cp.add_argument("version", help="Version tag")
     cp.set_defaults(func=cmd_container_ref)
 
-    # downloadable runners
-    p = sub.add_parser("runners", help="Manage downloadable Wine runner archives")
+    for operation, help_text in (
+        ("export-oci", "Export a local Podman runtime without changing its config identity"),
+        ("verify-oci", "Verify a single-platform OCI runtime archive offline"),
+        ("import-oci", "Load a verified config-addressed runtime archive into the selected Podman store"),
+    ):
+        cp = csub.add_parser(operation, help=help_text)
+        if operation == "export-oci":
+            cp.add_argument("image")
+        cp.add_argument("archive")
+        cp.add_argument("--config", required=True, help="Pinned runtime config digest, including sha256:")
+        cp.add_argument("--architecture", required=True, choices=["amd64", "arm64"])
+        if operation != "export-oci":
+            cp.add_argument("--archive-sha256", required=operation == "import-oci")
+        cp.set_defaults(func=cmd_container_oci)
+
+    # upstream candidate discovery
+    p = sub.add_parser("runners", help="Discover runtime candidates and prepare pinned native runners")
     rsub = p.add_subparsers(dest="runners_command", required=True)
 
-    rp = rsub.add_parser("list", help="List built-in downloadable runner aliases")
-    rp.set_defaults(func=cmd_runners_list)
+    rp = rsub.add_parser("discover", help="Report upstream source candidates without installing or promoting them")
+    rp.add_argument("--family", help="Limit discovery to one monitored runtime family")
+    rp.add_argument("--previous", help="Previous discovery JSON used to detect changed upstream tag identities")
+    rp.add_argument("--limit", type=int, default=3, help="Maximum returned candidates per family")
+    rp.set_defaults(func=cmd_runners_discover)
 
-    rp = rsub.add_parser("ensure", help="Download/extract a runner into the local cache")
-    rp.add_argument("runner", help="Runner alias such as pol-8.2, or custom id when --url is supplied")
-    rp.add_argument("--cache-dir", help="Runner cache directory (default: ~/.cache/cage/runners)")
-    rp.add_argument("--url", help="Override/download URL for a custom runner archive")
-    rp.add_argument("--sha256", help="Expected archive SHA-256 when --url is supplied")
-    rp.add_argument("--provider", help="Provider for a custom --url runner (default: wine)")
-    rp.add_argument("--version", help="Runner version for a custom --url runner")
-    rp.add_argument("--arch", default=None, help="Runner architecture for a custom --url runner")
-    rp.add_argument("--source", help="Runner source name for a custom --url runner")
-    rp.add_argument("--strip-components", type=int, default=None, help="Tar path components to strip while extracting")
-    rp.set_defaults(func=cmd_runners_ensure)
-
-    rp = rsub.add_parser("diagnose", help="Diagnose a cached runner alias or runner directory")
-    rp.add_argument("runner_or_path", help="Runner alias such as pol-8.2, or a runner directory/bin/wine path")
-    rp.add_argument("--cache-dir", help="Runner cache directory (default: ~/.cache/cage/runners)")
-    rp.set_defaults(func=cmd_runners_diagnose)
+    rp = rsub.add_parser("prepare-macos", help="Prepare the pinned Apple Silicon Wine runtime")
+    rp.add_argument("--macos-store", help="Destination for the verified native runtime")
+    rp.set_defaults(func=cmd_runners_prepare_macos)
 
     # bundle
     p = sub.add_parser("bundle", help="Inspect and verify Cage execution bundles")
@@ -1078,10 +1443,8 @@ def build_parser():
     cp.add_argument("--entrypoint", action="append", default=[], help="Suite entrypoint id to include in run-plan/run evidence; repeatable")
     cp.add_argument("--all-entrypoints", action="store_true", help="Collect run-plan/run evidence for every manifest entrypoint")
     cp.add_argument("--file", action="append", default=[], help="Host file to pass to selected entrypoint(s); repeatable")
-    cp.add_argument("--runner-cache-dir", help="Runner cache directory for runtime.runner archives")
     cp.add_argument("--module-cache-dir", help="Module payload cache directory for downloads used during builds")
     cp.add_argument("--resume-from-bundle", help="Prepared checkpoint bundle or output parent to seed into the new attempt")
-    cp.add_argument("--stop-before", choices=["install-apps"], help="Unsupported; retained only to report an explicit error")
     cp.set_defaults(func=cmd_compat_test)
 
     cp = csub.add_parser("corpus", help="Print the default curated compatibility corpus")
@@ -1202,9 +1565,6 @@ def main(argv=None):
     except KubeExportError as exc:
         print(f"cage: kube export error: {exc}", file=sys.stderr)
         return 7
-    except (RunnerCatalogError, RunnerCacheError) as exc:
-        print(f"cage: runner error: {exc}", file=sys.stderr)
-        return 10
     except MediaStageError as exc:
         print(f"cage: media error: {exc}", file=sys.stderr)
         return 11

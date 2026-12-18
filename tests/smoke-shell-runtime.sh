@@ -12,11 +12,18 @@ test "$(git -C "$shell_source" rev-parse FETCH_HEAD)" = "$shell_revision"
 git -C "$shell_source" checkout -q --detach FETCH_HEAD
 conformance="$shell_source/tests/consumer-conformance"
 name="cage-shell-smoke-$$"
+phase=graphicsStartup
+record_phase() {
+    if [[ -n "${CAGE_GRAPHICS_EVIDENCE:-}" && -n "$phase" ]]; then
+        printf '%s\t%s\n' "$phase" "$1" >> "$CAGE_GRAPHICS_EVIDENCE"
+    fi
+}
 # shellcheck disable=SC2317,SC2329
 cleanup() {
     result=$?
     trap - EXIT
     if (( result != 0 )); then
+        record_phase FAIL
         "$engine" logs "$name" >&2 || true
         # The container shell expands diagnostic paths.
         # shellcheck disable=SC2016
@@ -55,5 +62,26 @@ CONTAINER_ENGINE="$engine" "$conformance/start-shell-stream.sh" "$name" "$shell_
     test -S /run/pelagian-shell/bus
     test -S /run/pelagian-shell/wayland-1
 '
+record_phase PASS
+phase=graphicsReadiness
 "$engine" exec --user abc "$name" python3 /tmp/verify-shell-session.py notepad
+record_phase PASS
+if [[ -n "${CAGE_GRAPHICS_EVIDENCE:-}" ]]; then
+    phase=graphicsInteraction
+    interaction=0
+    "$engine" cp "$(dirname "$0")/probes/runtime-graphics-interaction.py" "$name:/tmp/cage-graphics-interaction.py"
+    timeout 35 "$engine" exec --user abc "$name" /lsiopy/bin/python /tmp/cage-graphics-interaction.py || interaction=$?
+    if (( interaction == 0 )); then record_phase PASS; else record_phase FAIL; fi
+    phase=graphicsShutdown
+    timeout 25 "$engine" stop --time 15 "$name"
+    test "$("$engine" inspect --format '{{.State.ExitCode}}' "$name")" = 0
+    "$engine" logs "$name" 2>&1 | grep -F 'All desktop processes terminated cleanly.'
+    record_phase PASS
+    if (( interaction != 0 )); then
+        # Interaction was recorded separately; cleanup must not overwrite
+        # a proven shutdown merely because input failed.
+        phase=
+        exit "$interaction"
+    fi
+fi
 printf 'Cage Wine shell smoke: PASS image=%s engine=%s\n' "$image" "$engine"

@@ -1,6 +1,7 @@
 """Minimal local .app export over Cage's sealed native bundle and state contract."""
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError, distribution
 import json
 from pathlib import Path
 import plistlib
@@ -125,9 +126,23 @@ def export_macos_app(bundle, *, output, allow_host_access=False, store=None, sta
             raise DesktopError("packaged Python version mismatch")
         if subprocess.check_output(["lipo", "-archs", python], text=True).strip() != "arm64":
             raise DesktopError("packaged Python is not native ARM64")
+        license_dir = resources / "cage-licenses"
+        license_dir.mkdir()
+        try:
+            installed = distribution("cage")
+        except PackageNotFoundError:
+            installed = None
+        for name in ("COPYING", "THIRD_PARTY_ACKNOWLEDGEMENTS.md"):
+            source = ROOT / name
+            if not source.is_file() and installed:
+                source = next((installed.locate_file(file) for file in installed.files or ()
+                               if file.name == name and file.parent.name == "licenses"), source)
+            if not source.is_file():
+                raise DesktopError("missing Cage license material: " + name)
+            shutil.copy2(source, license_dir / name)
         notices = resources / "NOTICE.txt"
         notices.write_text("Local Cage .app proof; ordinary user host access.\n"
-            "Cage source: https://github.com/Pelagians/Cage (project metadata declares MIT).\n"
+            "Cage source: https://github.com/Pelagians/Cage (GPL-3.0-only; see cage-licenses/).\n"
             "The exact Cage source snapshot is retained in cage-code/.\n"
             "CPython source/build: https://github.com/" + lock["repository"] + "/tree/" + lock["sourceCommit"] + "\n"
             "CPython archive SHA-256: " + lock["asset"]["sha256"] + "\n"

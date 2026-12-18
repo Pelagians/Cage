@@ -177,7 +177,7 @@ def verify_manifest(data, signature, key_path):
                 from core.manifest import Manifest
                 payload = dict(plan['recipe'])
                 if 'compatibility' in payload:payload['compatibility']={k:v for k,v in payload['compatibility'].items() if k!='schemaVersion'}
-                recipe = Manifest.from_dict(payload)
+                recipe = Manifest.from_dict(payload, stored=True)
                 if recipe.schema_version != 'cage.app/v1' or recipe.application_id != app['id']:raise ValueError()
                 if digest_json(recipe.to_dict()) != entry['recipeDigest']:raise ValueError()
                 capabilities = compile_capabilities(recipe, kind)
@@ -318,6 +318,28 @@ def verify_evidence(entry, proof):
     if proof.get('pageSize') not in entry['testedPageSizes']:raise ReleaseError('qualification page size differs from signed evidence')
     if entry['plan'].get('state',{}).get('managerVersion') == 2:
         verify_capability_evidence(entry,proof)
+        predecessor = entry['plan']['desktop'].get('updates', {}).get('nativeFoundationUpdateFrom')
+        if predecessor is not None:
+            evidence = proof.get('nativeFoundationTransition', {})
+            previous_plan = evidence.get('predecessorPlan')
+            previous_hash = evidence.get('predecessorPackageSha256')
+            from runtime.desktop_launch import validate_runtime_update, DesktopError
+
+            try:
+                edge = validate_runtime_update(previous_plan, entry['plan'])
+            except (AttributeError, KeyError, TypeError, ValueError, DesktopError) as exc:
+                raise ReleaseError('invalid qualified native foundation predecessor') from exc
+            if (edge != {'from': predecessor, 'to': entry['identity']}
+                    or previous_hash == entry['package']['sha256']
+                    or previous_hash not in qualified_hashes(proof, kind)
+                    or not qualified_identity(proof, predecessor)
+                    or not all(evidence.get(case) is True for case in ('updatedLaunch', 'exactRollback'))):
+                raise ReleaseError('native foundation update lacks exact predecessor, update and rollback proof')
+    elif entry['plan']['target'].get('graphics') == 'wayland':
+        display=proof.get('displayQualification',{})
+        if display!={'backend':'wayland','status':'passed','nativeDriverLoaded':True,
+                     'x11DriverLoaded':False,'windowRendered':True}:
+            raise ReleaseError('release lacks actual native Wayland driver/window qualification')
     repairs = entry['plan']['desktop'].get('updates', {}).get('rollbackRepairs', [])
     if proof.get('qualificationKind')=='rollback-repair' and not any(
             rule['toRuntimeDigest']==entry['identity']['runtimeDigest'] for rule in repairs):
@@ -362,6 +384,12 @@ def verify_evidence(entry, proof):
     for migration in entry['plan']['desktop'].get('updates', {}).get('runtimeMigrations', []):
         if migration['toRuntimeDigest'] != entry['identity']['runtimeDigest']:
             continue  # Shared recipes may describe other format/architecture pins.
+        if migration.get('displayBackend'):
+            display=proof.get('displayQualification',{})
+            if (entry['plan']['target'].get('graphics')!='wayland'
+                    or display!={'backend':'wayland','status':'passed','nativeDriverLoaded':True,
+                                 'x11DriverLoaded':False,'windowRendered':True}):
+                raise ReleaseError('display migration lacks actual native Wayland driver/window qualification')
         expected = {'from': migration['from'], 'to': entry['identity']}
         sessions = proof.get('sessions', [])
         hashes = proof.get('sourceExecutableHashes', {})
@@ -384,9 +412,11 @@ def verify_capability_evidence(entry, proof):
         required.add('devices')
         if any(x['grant'] and x['resolved'].get('hotplug')=='required' for x in capabilities['requests']):required.add('hotplug')
     cases=evidence.get('cases',{})
+    display=next((x['grant']['backend'] for x in capabilities['requests'] if x['grant'] and x['grant']['kind']=='display'),'x11')
+    if display=='wayland':required.add('display')
     if (evidence.get('contractDigest')!=capabilities['contractDigest'] or evidence.get('baseline')!='cage.local-desktop/v1'
             or host.get('bootedNative') is not True or host.get('architecture')!='x86_64'
-            or host.get('os')!='ubuntu' or host.get('version')!='24.04' or host.get('desktop')!='x11'
+            or host.get('os')!='ubuntu' or host.get('version')!='24.04' or host.get('desktop')!=display
             or host.get('wine')!='wine-11.0' or host.get('apparmorEnabled') is not True
             or not isinstance(host.get('kernel'),str) or not host['kernel']
             or not isinstance(host.get('tools'),dict) or not host['tools']
@@ -534,7 +564,7 @@ def create_release(spec_path, private, output, *, engine='podman'):
             entry['receipt']=stage(Path(str(source)+'.json'),entry['package']['name']+'.json')
             if kind=='flatpak':entry['flatpakCommit']=receipt.get('commit')
         if plan.get('state',{}).get('managerVersion')==2:
-            verify_capability_evidence(entry,proof)
+            verify_evidence(entry,proof)
         artifacts.append(entry)
     managers = {entry['plan']['state']['managerVersion'] for entry in artifacts}
     if len(managers) != 1 or not managers <= {1,2}:raise ReleaseError('release cannot mix state contract versions')

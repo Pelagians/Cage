@@ -1,36 +1,39 @@
 # Cage Roadmap
 
-Status: current planning index
-Date: 2026-07-08
+## 1. General Compatibility
 
-This file points to the active Cage roadmap documents and records explicit not-now items so scoped work does not silently expand.
+- Expand application and gaming compatibility.
+- Improve runner support, graphics, audio and peripheral integration.
+- Improve performance, storage efficiency and ARM64 support.
+- Support software and game preservation.
 
-## Current priority: consume the CFW prepared runtime
+## 2. Flatpak Ecosystem
 
-Source of truth: [ADR 0024 — CFW prepared-runtime provider](decisions/0024-cfw-prepared-runtime-provider.md). ADRs 0018–0023 preserve superseded approaches and evidence.
+Prioritize Flatpak for long-term desktop distribution while maintaining AppImage and OCI support.
 
-Phase 1 work:
+- Shared, independently versioned Wine and alternative runner runtimes.
+- Deferred local application construction from verified sources.
+- Public, community-maintained Cage recipe repository.
+- Wine-oriented Chocolatey repository.
+- Signed Flatpak remote with standard software centre integration.
+- Current integration and distribution-independent availability.
+- Independently hostable repositories.
 
-1. Keep `chocolatey.py` as a small first-class module that validates package and runtime-profile intent.
-2. Verify the detached CFW manifest before trusting archive or evidence hashes.
-3. Bind source revision, installer/input digests, behavioral proofs, and the exact producer Wine image.
-4. Safely replacement-seed the prepared prefix before all other modules, then perform only a bounded update.
-5. Verify CFW-owned policy without reconstructing or mutating CLR, PowerShell, Synchro, or Chocolatey compatibility state.
-6. Require a non-skipped package lifecycle before requested package installation and artifact export.
+## 3. macOS Support
 
-This serves Cage compatibility, but Cage remains non-blocking for the Nereus MVP. If this thread grows beyond roughly one week of effort, surface the company-level focus tradeoff before expanding scope.
+- Native Wine runners and standalone `.app` exports.
+- Apple Silicon compatibility.
 
-## Active roadmap docs
+## 4. Android Support
 
-- [Production Hardening Roadmap](production-hardening-roadmap.md) — runtime isolation, deterministic Chocolatey MVP path, module cache, capability sequencing.
-- [Legacy Installer Debugging Backlog](legacy-installer-debugging-backlog.md) — generic legacy-installer primitives and deprecated debugging threads.
+- Integration with Winlator and other compatible runtimes.
+- Portable application exports for Android.
 
-## Not-now register
+## Guiding Principles
 
-### Additional Wine versions
-
-Status: parked
-Source: ADR 0024
-Why parked: Phase 1 must first prove one immutable Wine 11 prepared runtime through the CFW producer and a non-skipped Cage consumer lifecycle.
-Reactivation condition: Wine 11 passes all producer proofs, immutable release validation, Cage import, package lifecycle, bundle/OCI verification, and execution with one producer identity.
-Expected shape when reactivated: CFW publishes separately proven Wine 9/10 artifacts with the same detached-manifest contract; Cage consumes them without adding version-specific compatibility logic.
+- Free and open-source infrastructure.
+- Declarative, reproducible application construction.
+- Independent and replaceable components.
+- Secure, verified distribution.
+- Community-driven compatibility and software preservation.
+- Upstream collaboration and lawful software distribution.
