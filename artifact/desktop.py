@@ -162,7 +162,7 @@ def seal_desktop_bundle(bundle, target, runtime_evidence):
                            "sessionBackend": target["graphics"],
                            "wineGraphics": {"wayland": "wayland", "winemac": "winemac"}.get(target["graphics"], "xwayland")})
     for node in graph["nodes"]:
-        if node["kind"] == "runtime-image":
+        if node["kind"] in {"runtime-image", "runtime-target"}:
             node.update(kind="runtime-target", label=target["id"], runtime=native)
     graph_path.write_text(json.dumps(graph, indent=2, sort_keys=True) + "\n")
     (bundle / "runtime/runtime.json").write_text(json.dumps(native, indent=2, sort_keys=True) + "\n")

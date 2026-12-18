@@ -49,9 +49,10 @@ receipt's provenance status means verified publisher input identities, not
 authenticated source-to-binary correspondence. Managed permissions, native
 packaging/signing, updates, CFW, i386 and graphics acceleration remain separate.
 
-Run the workflow by pushing a branch that changes its scoped files, opening a
-pull request, or using workflow dispatch once the definition is on the default
-branch. Each proof artifact contains `result.json`, provenance/signature/source
+Cage's shared verification workflow now selects the native proof for relevant
+pull requests and full verification runs. The original standalone driver was
+retired after the native workflow covered the same runtime and save/relaunch
+checks through the actual Cage CLI and relocated .app. Each proof artifact contains `result.json`, provenance/signature/source
 records, source and runtime inventories, GUI receipts, saved text, settings,
 process snapshots and logs. A source-only test pass is not a macOS runtime pass.
 

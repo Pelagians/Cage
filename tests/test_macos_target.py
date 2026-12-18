@@ -51,6 +51,12 @@ class MacOSTargetTests(unittest.TestCase):
         self.assertEqual(binding.execution_target['os'], 'darwin')
         self.assertIsNone(binding.oci_image)
         self.assertIsNone(resolve_image('wine-macos', '11.20'))
+        with tempfile.TemporaryDirectory() as td:
+            bundle = sealed(Path(td).resolve() / 'bundles')
+            graph = json.loads((bundle / 'metadata/graph.json').read_text())
+            node = next(node for node in graph['nodes'] if node['kind'] == 'runtime-target')
+            self.assertEqual(node['runtime'], graph['runnerRuntime'])
+
         from runtime.arm64ec import runtime_target as linux
         self.assertEqual(linux()['os'], 'linux')
         self.assertEqual(linux()['architecture'], 'aarch64')

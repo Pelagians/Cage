@@ -1,7 +1,6 @@
-"""Fail-closed acquisition boundaries for the standalone macOS experiment."""
+"""Fail-closed acquisition boundaries for the pinned macOS runner."""
 import copy
 import hashlib
-import importlib.util
 import io
 import json
 from pathlib import Path
@@ -10,10 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from runtime import macos as proof
+
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("macos_proof", ROOT / "scripts/test-macos-runtime-poc.py")
-proof = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(proof)
 
 
 class MacOSProofTests(unittest.TestCase):

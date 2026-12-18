@@ -70,7 +70,8 @@ python -m cage export macos-app dist/macos/notepadplusplus-portable-macos-8.8.8 
 open -a "$HOME/Applications/Notepad Cage.app" "$HOME/Documents/example.txt"
 ```
 
-The output must be new; existing applications are retained. `--dry-run` verifies
+Choose a new output path outside the source bundle. Cage publishes the .app
+after signing and verification succeed. `--dry-run` verifies
 the source and prints a plan without downloading or creating state or a package.
 The exporter needs the same native build tools as the CLI target. It includes
 the sealed bundle, a native AppKit host, a Cage source snapshot and checksum-pinned

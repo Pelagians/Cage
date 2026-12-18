@@ -82,16 +82,19 @@ def export_macos_app(bundle, *, output, allow_host_access=False, store=None, sta
                      cache=".cage/macos-app-tools"):
     require_host()
     plan = create_macos_app_plan(bundle, allow_host_access=allow_host_access, store=store, state_dir=state_dir)
-    verify_runtime(run_plan(bundle, store=store, allow_host_access=True)["runtimeStore"])
+    verify_runtime(plan["config"]["runtimeStore"])
     output = Path(output).absolute()
     if output.suffix != ".app":
         raise DesktopError("native application output must end in .app")
+    if output.is_relative_to(Path(plan["sourceBundle"])):
+        raise DesktopError("application output must be outside the source bundle")
     with build_lock(output):
         if output.exists() or output.is_symlink():
             raise DesktopError("application output already exists; existing package retained")
         context = Path(str(output) + ".build")
         context.mkdir()
-        contents = output / "Contents"
+        staged = context / output.name
+        contents = staged / "Contents"
         resources = contents / "Resources"
         resources.mkdir(parents=True)
         (contents / "MacOS").mkdir()
@@ -154,9 +157,10 @@ def export_macos_app(bundle, *, output, allow_host_access=False, store=None, sta
               "launcherSourceSha256": sha256(ROOT / "runtime/macos_app.m")})
         command(["xcrun", "clang", "-arch", "arm64", "-mmacosx-version-min=15.0", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
                  "-framework", "AppKit", ROOT / "runtime/macos_app.m", "-o", contents / "MacOS/CageLauncher"], context / "compile.log")
-        command(["codesign", "--force", "--sign", "-", "--timestamp=none", output], context / "sign.log")
+        command(["codesign", "--force", "--sign", "-", "--timestamp=none", staged], context / "sign.log")
         command([contents / "MacOS/CageLauncher", "--cage-verify"], context / "signature-verification.log")
-        inventory = inventory_tree(output)
+        inventory = inventory_tree(staged)
+        staged.rename(output)
         result = {"schemaVersion": "cage.macos-app-export-result/v0", "success": True, "output": str(output),
                   "plan": plan, "inventoryDigest": digest_json(inventory), "inventory": inventory,
                   "signature": "ad-hoc; local integrity only", "runtimeEmbedded": False}

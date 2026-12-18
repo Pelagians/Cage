@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Prove Cage's native CLI build/run, immutable seed and persistent prefix."""
+"""Prove native macOS build, CLI and app launches, and shared persistence."""
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,19 +10,36 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from artifact.index import default_index_path, resolve_artifact
 from artifact.inspection import verify_bundle
 from core.manifest import load_manifest
-from core.media import stage_media
-from runtime.macos import runtime_target, verify_runtime, execution_environment, download, command, sha256, write
-from runtime.desktop_launch import inventory_tree
+from core.sources import prepare_portable_source
+from runtime.macos import runtime_target, verify_runtime, execution_environment, command, sha256, write
+from runtime.desktop_launch import document_arguments, inventory_tree
 
-spec = importlib.util.spec_from_file_location("macos_gui", ROOT / "scripts/test-macos-runtime-poc.py")
-gui = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(gui)
+ORIGINAL = b"Original macOS document\n"
+FIRST = b"Cage macOS saved through Notepad++\n"
+SECOND = FIRST + b"Relaunch verified\n"
+
+
+def wait_for(predicate, description, process=None, seconds=90):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if predicate():
+            return
+        if process is not None and process.poll() is not None:
+            raise RuntimeError(f"{description}: driver exited {process.returncode}")
+        time.sleep(0.1)
+    raise TimeoutError(description)
+
+
+def runtime_processes(runtime):
+    listing = subprocess.check_output(["ps", "-axo", "pid=,ppid=,command="], text=True)
+    return listing, [line for line in listing.splitlines() if str(runtime) in line]
 
 
 def main():
@@ -47,10 +63,8 @@ def main():
             raise RuntimeError("Windows test helper artifact changed")
         recipe = ROOT / "recipes/notepadplusplus-portable-macos.cage.yaml"
         manifest = load_manifest(recipe)
-        source = manifest.sources[0]
-        archive = work / source.path; archive.parent.mkdir(parents=True)
-        download(source.url, archive, source.sha256, 128 * 1024**2)
-        stage_media(archive, name="notepadplusplus-portable", workspace=work)
+        write(evidence / "application-source.json",
+              prepare_portable_source(manifest, workspace=work, stage_name="notepadplusplus-portable"))
         cli = [sys.executable, "-m", "cage"]
         store, state = work / "runtime", work / "state"
         build = [*cli, "build", recipe, "--target", "macos", "--workspace", work, "--output", work / "bundles",
@@ -83,7 +97,7 @@ def main():
         runtime = verify_runtime(store)
         target = runtime_target()
         root = state / manifest.desktop["id"]
-        document = work / "Proof café with spaces.txt"; document.write_bytes(gui.ORIGINAL)
+        document = work / "Proof café with spaces.txt"; document.write_bytes(ORIGINAL)
         seed = inventory_tree(bundle / "prefix")
         run = [*cli, "run", bundle, document, "--macos-store", store, "--state-dir", state,
                "--allow-host-access", "--timeout", "180"]
@@ -92,9 +106,9 @@ def main():
             raise RuntimeError("native run planning created mutable state")
         identity = None
         rounds = []
-        packaged_first = gui.SECOND + b"Packaged launch verified\n"
+        packaged_first = SECOND + b"Packaged launch verified\n"
         packaged_second = packaged_first + b"Packaged relaunch verified\n"
-        for number, expected in ((1, gui.FIRST), (2, gui.SECOND), (3, packaged_first), (4, packaged_second)):
+        for number, expected in ((1, FIRST), (2, SECOND), (3, packaged_first), (4, packaged_second)):
             if number == 3:
                 output = work / "Notepad Cage.app"
                 export = [*cli, "export", "macos-app", bundle, "--output", output,
@@ -121,21 +135,21 @@ def main():
             with (evidence / f"cage-run-{number}.json").open("wb") as out, (evidence / f"cage-run-{number}.log").open("wb") as err:
                 app = subprocess.Popen(list(map(str, launch)), cwd=work, stdout=out, stderr=err)
                 processes.append(app)
-                gui.wait_for((root / "state.json").is_file, "Cage persistent state initialization", app, seconds=90)
+                wait_for((root / "state.json").is_file, "Cage persistent state initialization", app, seconds=90)
                 # Retained state already exists on relaunch. Starting the Wine
                 # driver at that point races Cage's quiescence check. Cage opens
                 # this log only after that check and generation preparation.
-                gui.wait_for(lambda: application_log.exists() and application_log.stat().st_mtime_ns != previous_log,
+                wait_for(lambda: application_log.exists() and application_log.stat().st_mtime_ns != previous_log,
                              "Cage application launch after quiescence check", app, seconds=90)
                 record = json.loads((root / "state.json").read_text())
                 prefix = root / record.get("active", "prefix")
                 helper_env = execution_environment(runtime, prefix, root / "home")
                 with (evidence / f"gui-driver-{number}.log").open("wb") as log:
-                    driver = subprocess.Popen([str(runtime / "bin/wine"), str(args.probe.absolute()), "--attach", str(number),
-                                               gui.windows(document), gui.windows(report)], env=helper_env, stdout=log, stderr=subprocess.STDOUT)
+                    driver = subprocess.Popen([str(runtime / "bin/wine"), str(args.probe.absolute()), str(number),
+                                               *document_arguments([document, report])], env=helper_env, stdout=log, stderr=subprocess.STDOUT)
                     processes.append(driver)
-                    gui.wait_for(ready.is_file, "Cage-launched visible Notepad++ editor and save", driver)
-                    gui.wait_for(lambda: document.read_bytes() == expected, "exact saved host bytes", driver, seconds=30)
+                    wait_for(ready.is_file, "Cage-launched visible Notepad++ editor and save", driver)
+                    wait_for(lambda: document.read_bytes() == expected, "exact saved host bytes", driver, seconds=30)
                     shutil.copyfile(document, evidence / f"saved-{number}.txt")
                     command(["screencapture", "-x", evidence / f"round-{number}.png"], evidence / f"screenshot-{number}.log", check=False)
                     close.touch()
@@ -150,7 +164,7 @@ def main():
             if (closed["applicationExitCode"] != 0 or not closed["registrySeedVerified"] or closed["launchCounter"] != number
                     or not run_result["success"] or not run_result["naturalServerShutdown"] or run_result["forcedCleanup"]):
                 raise RuntimeError("native close/state receipts do not establish success")
-            listing, remaining = gui.runtime_processes(runtime)
+            listing, remaining = runtime_processes(runtime)
             (evidence / f"processes-after-{number}.txt").write_text(listing)
             if remaining:
                 raise RuntimeError("native processes remain after Cage returned")
@@ -226,7 +240,8 @@ def main():
                 if (state_root / name).is_file():
                     shutil.copyfile(state_root / name, evidence / ("final-" + name))
         if (work / "Notepad Cage.app.build").exists():
-            shutil.copytree(work / "Notepad Cage.app.build", evidence / "app-build", dirs_exist_ok=True)
+            shutil.copytree(work / "Notepad Cage.app.build", evidence / "app-build",
+                            ignore=shutil.ignore_patterns("*.app"), dirs_exist_ok=True)
         for log in (Path.home() / "Library/Logs/Cage").glob("*/app-launch.log"):
             shutil.copyfile(log, evidence / "app-launch.log")
         write(evidence / "result.json", result)

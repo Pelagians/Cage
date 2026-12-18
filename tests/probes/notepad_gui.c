@@ -38,7 +38,6 @@ static const char fourth[] = "Packaged relaunch verified\n";
 static DWORD app_pid;
 static HWND main_window, editor;
 static RECT window_bounds;
-static int attach_mode;
 static const wchar_t *document_name;
 
 static LRESULT message(HWND window, UINT id, WPARAM w, LPARAM l) {
@@ -65,7 +64,7 @@ static BOOL CALLBACK find_main(HWND window, LPARAM unused) {
     GetWindowThreadProcessId(window, &pid);
     GetClassNameW(window, name, 128);
     GetWindowTextW(window, title, 4096);
-    if ((attach_mode ? wcsstr(title, document_name) != NULL : pid == app_pid)
+    if (wcsstr(title, document_name) != NULL
             && !wcscmp(name, L"Notepad++") && IsWindowVisible(window)) {
         app_pid = pid;
         main_window = window;
@@ -119,42 +118,31 @@ static int receipt(const wchar_t *path, int round, const char *phase, DWORD exit
             "\"phase\":\"%s\",\"applicationPid\":%lu,\"visibleEditor\":true,"
             "\"initialTextVerified\":true,\"editedTextVerified\":true,"
             "\"zoom\":3,\"windowWidth\":%ld,\"windowHeight\":%ld,"
-            "\"applicationExitCode\":%lu,\"registrySeedVerified\":%s,\"launchCounter\":%d}\n", round, phase, app_pid,
-            window_bounds.right - window_bounds.left, window_bounds.bottom - window_bounds.top, exit_code,
-            attach_mode ? "true" : "false", attach_mode ? round : 0);
+            "\"applicationExitCode\":%lu,\"registrySeedVerified\":true,\"launchCounter\":%d}\n", round, phase, app_pid,
+            window_bounds.right - window_bounds.left, window_bounds.bottom - window_bounds.top, exit_code, round);
     return fclose(file) == 0;
 }
 
 int wmain(int argc, wchar_t **argv) {
-    if (argc != 5) return 2;
-    attach_mode = !wcscmp(argv[1], L"--attach");
-    int round = _wtoi(argv[attach_mode ? 2 : 1]);
-    if (round < 1 || round > (attach_mode ? 4 : 2)) return 2;
+    if (argc != 4) return 2;
+    int round = _wtoi(argv[1]);
+    if (round < 1 || round > 4) return 2;
+    document_name = wcsrchr(argv[2], L'\\');
+    document_name = document_name ? document_name + 1 : argv[2];
+    wchar_t ready[32768], close_request[32768];
+    if (swprintf(ready, 32768, L"%ls.ready", argv[3]) < 0
+        || swprintf(close_request, 32768, L"%ls.close", argv[3]) < 0) return 4;
+
     const char *initial = round == 1 ? original : round == 2 ? first : round == 3 ? SECOND_TEXT : THIRD_TEXT;
-    document_name = wcsrchr(argv[3], L'\\');
-    document_name = document_name ? document_name + 1 : argv[3];
-    wchar_t command[32768], ready[32768], close_request[32768];
-    if (wcschr(argv[2], L'"') || wcschr(argv[3], L'"')) return 3;
-    if (swprintf(command, 32768, L"\"%ls\" -multiInst -nosession -noPlugin \"%ls\"", argv[2], argv[3]) < 0
-        || swprintf(ready, 32768, L"%ls.ready", argv[4]) < 0
-        || swprintf(close_request, 32768, L"%ls.close", argv[4]) < 0) return 4;
-    STARTUPINFOW startup = {0}; PROCESS_INFORMATION process = {0}; startup.cb = sizeof(startup);
-    if (!attach_mode && !CreateProcessW(argv[2], command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process)) {
-        fprintf(stderr, "CreateProcess: %lu\n", GetLastError()); return 5;
-    }
-    app_pid = process.dwProcessId;
     ULONGLONG start = GetTickCount64();
     while (GetTickCount64() - start < 90000) {
         EnumWindows(find_main, 0);
         if (editor && matches(initial)) break;
-        if (process.hProcess && WaitForSingleObject(process.hProcess, 0) == WAIT_OBJECT_0) return 6;
         Sleep(100);
     }
     if (!main_window || !editor || !matches(initial)) return 7;
-    if (attach_mode) {
-        process.hProcess = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, app_pid);
-        if (!process.hProcess || !registry_persistence(round)) return 16;
-    }
+    HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, app_pid);
+    if (!process || !registry_persistence(round)) return 16;
     GetWindowRect(main_window, &window_bounds);
     if (window_bounds.right <= window_bounds.left || window_bounds.bottom <= window_bounds.top) return 8;
     /* Verify settings were loaded by the new process before editing again. */
@@ -190,10 +178,9 @@ int wmain(int argc, wchar_t **argv) {
         Sleep(100);
     }
     message(main_window, WM_CLOSE, 0, 0);
-    if (WaitForSingleObject(process.hProcess, 30000) != WAIT_OBJECT_0) return 13;
-    DWORD exit_code = 1; GetExitCodeProcess(process.hProcess, &exit_code);
-    if (process.hThread) CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
+    if (WaitForSingleObject(process, 30000) != WAIT_OBJECT_0) return 13;
+    DWORD exit_code = 1; GetExitCodeProcess(process, &exit_code);
+    CloseHandle(process);
     if (exit_code) return 14;
-    return receipt(argv[4], round, "closed", exit_code) ? 0 : 15;
+    return receipt(argv[3], round, "closed", exit_code) ? 0 : 15;
 }
