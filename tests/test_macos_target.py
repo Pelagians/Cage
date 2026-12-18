@@ -57,7 +57,7 @@ class MacOSTargetTests(unittest.TestCase):
 
     def test_build_dry_run_is_pure_on_linux(self):
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
+            root = Path(td).resolve()
             with contextlib.redirect_stdout(io.StringIO()) as out, patch('runtime.macos.ensure_runtime') as acquire:
                 self.assertEqual(main(['build', str(ROOT / 'recipes/notepadplusplus-portable-macos.cage.yaml'),
                                        '--target', 'macos', '--dry-run', '--output', str(root / 'out'),
@@ -89,7 +89,7 @@ class MacOSTargetTests(unittest.TestCase):
 
     def test_runtime_mismatch_retains_cache_and_refuses_acquisition_on_linux(self):
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td); runtime = root / 'fixture'; runtime.mkdir(); f = runtime / 'wine'; f.write_bytes(b'original')
+            root = Path(td).resolve(); runtime = root / 'fixture'; runtime.mkdir(); f = runtime / 'wine'; f.write_bytes(b'original')
             target = dict(runtime_target(), runtimeDirectory='fixture', payloadDigest=digest_json(inventory_tree(runtime)))
             with patch('runtime.macos.runtime_target', return_value=target):
                 self.assertEqual(verify_runtime(root), runtime)
@@ -103,7 +103,7 @@ class MacOSTargetTests(unittest.TestCase):
 
     def test_sealed_bundle_tamper_and_dry_run_do_not_create_state(self):
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td); bundle = sealed(root / 'bundles')
+            root = Path(td).resolve(); bundle = sealed(root / 'bundles')
             self.assertTrue(verify_bundle(bundle)['valid'], verify_bundle(bundle)['errors'])
             with self.assertRaisesRegex(DesktopError, 'allow-host-access'):
                 run_plan(bundle, state_dir=root / 'state')
@@ -117,7 +117,7 @@ class MacOSTargetTests(unittest.TestCase):
 
     def test_existing_lifecycle_preserves_documents_and_refuses_different_identity(self):
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td); bundle = sealed(root / 'bundles')
+            root = Path(td).resolve(); bundle = sealed(root / 'bundles')
             receipt = json.loads((bundle / 'metadata/desktop-build.json').read_text())
             plan = launch_plan(manifest(), receipt['seedDigest']); identity = plan_identity(plan)
             state = root / 'state'; state.mkdir()
@@ -134,7 +134,7 @@ class MacOSTargetTests(unittest.TestCase):
 
     def test_native_file_operations_cannot_follow_a_prefix_link_to_host_data(self):
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td); prefix = root / 'prefix'; (prefix / 'drive_c').mkdir(parents=True)
+            root = Path(td).resolve(); prefix = root / 'prefix'; (prefix / 'drive_c').mkdir(parents=True)
             outside = root / 'outside'; outside.mkdir(); (outside / 'keep').write_text('retain')
             (prefix / 'drive_c/escape').symlink_to(outside, target_is_directory=True)
             source = root / 'inputs'; source.mkdir(); (source / 'file').write_text('new')
