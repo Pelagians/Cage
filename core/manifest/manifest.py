@@ -103,6 +103,15 @@ class RuntimeSpec:
                 "runtime.wineGraphics native Wayland requires a Wine provider; exact target support is checked by its adapter"
             )
 
+        if provider == "wine-macos":
+            from runtime.macos import runtime_target
+            if (version != runtime_target()["version"] or wine_graphics != "winemac"
+                    or network != "host" or set(data) - {"provider", "version", "network", "wineGraphics"}):
+                raise ManifestError("wine-macos requires its pinned version, winemac display and explicit host network; runtime overrides are unsupported")
+            return cls(provider=provider, version=version, network=network, wine_graphics=wine_graphics)
+        if wine_graphics == "winemac":
+            raise ManifestError("winemac display is only qualified for wine-macos")
+
         from runtime.catalog import is_release_candidate, list_catalog_providers, resolve_catalog_version
 
         channel = _optional_str(data, "channel")

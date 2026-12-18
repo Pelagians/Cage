@@ -66,10 +66,6 @@ def _valid_foundation_inventory(inventory):
 
 
 def _native_mono_receipt(bundle):
-    from artifact.desktop import validate_desktop_recipe
-    from builder.desktop_mono import validate_requests
-    from core.manifest import Manifest
-    from foundations.desktop_mono import verify_construction, verify_seed_receipt
     try:
         path = bundle / "metadata/desktop-build.json"
         feed = bundle / "metadata/chocolatey-verified-inputs.json"
@@ -77,6 +73,11 @@ def _native_mono_receipt(bundle):
         packages = bundle / "metadata/chocolatey-package-evidence.json"
         if not all(_is_contained_regular_file(item, bundle / "metadata") for item in (path, feed, seed, packages)):
             return None
+        from artifact.desktop import validate_desktop_recipe
+        from builder.desktop_mono import validate_requests
+        from core.manifest import Manifest
+        from foundations.desktop_mono import verify_construction, verify_seed_receipt
+
         receipt = json.loads(path.read_bytes())
         foundation = receipt["runtimeEvidence"]["foundation"]
         manifest = _load_json(bundle, "manifest.cage.json")
@@ -866,6 +867,7 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
         error=("graph graphics must match its desktop contract" if desktop_graph
                else "graph graphics must include defaultMode and support headless and selkies"),
     )
+    darwin_native = False
     if native_graph and status.get("runnable") is True:
         try:
             from runtime.arm64ec import native_launch_script
@@ -894,6 +896,10 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
                 and not runtime_pair["image"] and not builder_pair["image"] and not runner_pair["image"]
             )
             verify_inventory(bundle / "prefix", receipt.get("inventory", []))
+            if target.get("os") == "darwin" or runtime.get("provider") == "wine-macos":
+                from artifact.macos import verify_seal
+                verify_seal(bundle, target, receipt)
+                darwin_native = desktop_ok
             if native_mono:
                 desktop_ok = desktop_ok and native_mono["construction"]["target"] == target
         except (OSError, ValueError, KeyError, TypeError):
@@ -942,7 +948,7 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
     has_default_launch = structural_valid and status.get("hasDefaultLaunch") is True
     from runtime.catalog import execution_error
 
-    runtime_error = execution_error(graph.get("runnerRuntime") or {}) if structural_valid else None
+    runtime_error = execution_error(graph.get("runnerRuntime") or {}) if structural_valid and not darwin_native else None
     if runtime_error:
         warnings.append(runtime_error)
     runnable = (

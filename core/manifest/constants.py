@@ -5,7 +5,7 @@ SCHEMA_VERSION = "cage.app/v0"
 SUPPORTED_SCHEMA_VERSIONS = {SCHEMA_VERSION, "cage.app/v1"}
 
 ALLOWED_RUNTIME_NETWORK_MODES = {"none", "bridge", "host"}
-ALLOWED_WINE_GRAPHICS_MODES = {"xwayland", "wayland"}
+ALLOWED_WINE_GRAPHICS_MODES = {"xwayland", "wayland", "winemac"}
 
 ROOT_FIELDS = {
     "schemaVersion",

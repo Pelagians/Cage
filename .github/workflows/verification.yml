@@ -35,6 +35,7 @@ jobs:
       migration: ${{ steps.plan.outputs.migration }}
       installed: ${{ steps.plan.outputs.installed }}
       fex-source: ${{ steps.plan.outputs.fex-source }}
+      macos: ${{ steps.plan.outputs.macos }}
       arm-wayland: ${{ steps.plan.outputs.arm-wayland }}
     steps:
       - uses: actions/checkout@v4
@@ -52,6 +53,11 @@ jobs:
           if [[ "$FULL" == true ]]; then args+=(--full); fi
           if [[ "$SOURCE_ONLY" == true ]]; then args+=(--source-only); fi
           python3 .github/ci/impact.py "${args[@]}"
+
+  macos:
+    needs: plan
+    if: needs.plan.outputs.macos == 'true'
+    uses: ./.github/workflows/macos-runtime-proof.yml
 
   fast:
     needs: plan

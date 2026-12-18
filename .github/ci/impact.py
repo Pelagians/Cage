@@ -11,13 +11,24 @@ INTEGRATION = (
     "oci", "flatpak", "appimage", "arm", "capability",
     "updates", "migration", "installed", "arm-wayland",
 )
-LANES = ("fast", *INTEGRATION, "fex-source")
+LANES = ("fast", *INTEGRATION, "fex-source", "macos")
 DESKTOP = ("flatpak", "appimage", "arm", "capability", "updates", "migration", "arm-wayland")
 STATE = ("capability", "updates", "migration", "installed", "arm-wayland")
 
 # Match exact paths, or directory prefixes ending in /. Multiple matches
 # add their dependents. Unknown paths deliberately have no default owner.
 DEPENDENCIES = (
+    ((".github/workflows/macos-runtime-proof.yml", "artifact/macos.py", "artifact/macos_app.py",
+      "builder/macos.py", "runtime/macos.py", "runtime/macos_launch.py", "runtime/macos_app.m",
+      "runtime/macos_app_entry.py", "runtime/macos-app-tools.json", "runtime/macos-metalsharp-v2.0.json",
+      "scripts/test-macos-native-poc.py",
+      "tests/test_macos_app.py", "tests/test_macos_target.py", "tests/test_macos_runtime_proof.py",
+      "tests/probes/notepad_gui.c", "recipes/notepadplusplus-portable-macos.cage.yaml",
+      "artifact/inspection.py", "artifact/bundle.py", "cage/cli.py", "COPYING",
+      "THIRD_PARTY_ACKNOWLEDGEMENTS.md"), ("macos",)),
+    (("artifact/desktop.py", "artifact/appimage.py", "artifact/graph.py", "builder/pipeline.py",
+      "builder/flatpak.py", "core/manifest/", "core/modules/", "core/sources.py", "runtime/desktop_launch.py",
+      "artifact/storage.py", "runtime/providers.py", "pyproject.toml"), ("macos",)),
     (("README.md",), ()),
     (("builder/dependency_lock.py", "builder/bottles_fonts.py", "builder/bottles_import.py",
       "compat/static_analysis.py", "compat/eagle_adapter.py", "compat/eagle_probe.py", "compat/eagle_hints.py",

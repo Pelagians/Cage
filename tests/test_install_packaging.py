@@ -43,6 +43,10 @@ class InstallPackagingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             wheel = next((Path(temporary) / "wheels").glob("cage-*.whl"))
             with zipfile.ZipFile(wheel) as archive:
+                for asset in ("macos-metalsharp-v2.0.json", "macos-app-tools.json", "macos_app.m", "macos_app_entry.py"):
+                    self.assertEqual(archive.read("runtime/" + asset), (ROOT / "runtime" / asset).read_bytes())
+                for notice in ("COPYING", "THIRD_PARTY_ACKNOWLEDGEMENTS.md"):
+                    self.assertTrue(any(name.endswith(".dist-info/licenses/" + notice) for name in archive.namelist()))
                 for path in (ROOT / "container/selkies/root").rglob("*"):
                     if path.is_file():
                         name = path.relative_to(ROOT).as_posix()

@@ -84,6 +84,14 @@ def resolve_local_oci_image(provider: str, version: str,
     return resolve_oci_image(provider, version, channel, published=False)
 
 def resolve_runtime(spec: RuntimeSpec) -> RuntimeBinding:
+    if spec.provider == "wine-macos":
+        from runtime.macos import runtime_target
+        target = runtime_target()
+        if spec.version != target["version"] or any((spec.image, spec.digest, spec.source, spec.channel)):
+            raise ManifestError("native macOS requires its exact pinned runtime without overrides")
+        return RuntimeBinding(provider=spec.provider, version=spec.version, launcher="wine",
+                              architecture="arm64", runtime_usable=True,
+                              session_contract="cage.macos-wine/v0", execution_target=target)
     if is_release_candidate(spec.provider, spec.version, spec.channel, spec.image):
         family = "wine-development" if spec.channel == "development" else spec.channel
         return RuntimeBinding(provider=spec.provider, version=spec.version, launcher="wine",
@@ -155,6 +163,8 @@ def resolve_manifest_runtime(manifest) -> RuntimeBinding:
     artifact = required_foundation_artifact(manifest)
     if artifact is None:
         return binding
+    if binding.provider == "wine-macos":
+        raise ManifestError("Chocolatey foundations are unsupported for native macOS")
     if binding.architecture == "aarch64":
         raise ManifestError("Chocolatey foundations are not qualified for ARM64EC; use the bound x86_64 Wine runtime")
     image = artifact["wineImage"]

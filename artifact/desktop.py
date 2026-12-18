@@ -154,13 +154,15 @@ def seal_desktop_bundle(bundle, target, runtime_evidence):
     graph = json.loads(graph_path.read_text())
     graph["recipeRuntime"] = {"builder": graph["builderRuntime"], "runner": graph["runnerRuntime"]}
     native = {"provider": target["provider"], "version": target["version"], "resolvedVersion": target["version"],
-              "launcher": "wine", "executionTarget": target, "targetDigest": digest_json(target), "network": "none"}
+              "launcher": "wine", "executionTarget": target, "targetDigest": digest_json(target),
+              "network": "host" if target.get("os") == "darwin" else "none"}
     graph.update(schemaVersion=DESKTOP_SCHEMA_VERSION, executionTarget=target,
                  builderRuntime=native, runnerRuntime=native,
                  graphics={"defaultMode": "desktop", "supportedModes": ["desktop"],
-                           "sessionBackend": target['graphics'], "wineGraphics": "wayland" if target['graphics']=='wayland' else "xwayland"})
+                           "sessionBackend": target["graphics"],
+                           "wineGraphics": {"wayland": "wayland", "winemac": "winemac"}.get(target["graphics"], "xwayland")})
     for node in graph["nodes"]:
-        if node["kind"] == "runtime-image":
+        if node["kind"] in {"runtime-image", "runtime-target"}:
             node.update(kind="runtime-target", label=target["id"], runtime=native)
     graph_path.write_text(json.dumps(graph, indent=2, sort_keys=True) + "\n")
     (bundle / "runtime/runtime.json").write_text(json.dumps(native, indent=2, sort_keys=True) + "\n")
