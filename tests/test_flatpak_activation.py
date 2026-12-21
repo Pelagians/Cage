@@ -104,7 +104,7 @@ while not Path('stop').exists():
         with trial.connection() as stale:
             stale.bind(str(self.endpoint))
         def send(release, args):
-            return trial.forward(self.endpoint, release, args)
+            return trial.forward(self.endpoint, release, args, check=lambda existing, operation: operation())
         with self.owner():
             with self.assertRaises(cage.DesktopError):
                 with cage.lifecycle_lock(self.root):
@@ -131,6 +131,11 @@ while not Path('stop').exists():
                 send(self.release, ["editor"])
             drive.unlink()
             drive.symlink_to("/")
+            def deny(*, existing, operation):
+                self.assertTrue(existing)
+                raise cage.DesktopError("policy changed")
+            with self.assertRaisesRegex(cage.DesktopError, "policy changed"):
+                trial.forward(self.endpoint, self.release, ["editor"], check=deny)
             self.assertEqual(send(self.release, ["editor"]), 0)
         self.assertEqual((self.root / "received").read_text().splitlines(), ["started"] * 2)
         self.assertFalse(self.endpoint.exists())

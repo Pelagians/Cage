@@ -77,13 +77,13 @@ def stage_policy(output, parent_ref, decision, sign, *, reviewer):
     output.mkdir()
     (output / "files").mkdir()
     (output / "export").mkdir()
-    (output / "metadata").write_text(
-        f"[Runtime]\nname={policy.EXTENSION}\nruntime={parent_ref}\nsdk={parent_ref}\n"
-        f"[ExtensionOf]\nref=runtime/{parent_ref}\n")
     with tempfile.TemporaryDirectory() as home:
         keyring = Path(home) / "reviewer.gpg"
         keyring.write_bytes(_public_key(reviewer))
         _signed(output / "files/runtime-policy.json", decision, sign, keyring)
+    (output / "metadata").write_text(
+        f"[Runtime]\nname={policy.EXTENSION}\nruntime={parent_ref}\nsdk={parent_ref}\n"
+        f"[ExtensionOf]\nref=runtime/{parent_ref}\n")
     return output
 
 

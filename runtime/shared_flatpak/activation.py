@@ -67,7 +67,7 @@ def _endpoint(operation, path):
         os.close(fd)
 
 
-def forward(path, release, args):
+def forward(path, release, args, *, check):
     raw = request(args)
     deadline = time.monotonic() + 10
     with connection() as client:
@@ -83,7 +83,8 @@ def forward(path, release, args):
         peer(client)
         if client.recv(65) != release:
             raise cage.DesktopError("Close the running version before updating")
-        client.sendall(raw)
+        # Never hold the policy lock while waiting for the owner's check.
+        check(existing=True, operation=lambda: client.sendall(raw))
         if client.recv(2) != b"Y":
             raise cage.DesktopError("Activation refused")
     return 0
@@ -91,7 +92,7 @@ def forward(path, release, args):
 
 def session(root, release, args, folder, verify):
     """Own a bounded socket only while the validated generation is live."""
-    def run(command, **options):
+    def run(command, *, finish=None, **options):
         path = root / "activation.sock"
         if os.path.lexists(path):
             entry = path.lstat()
@@ -118,6 +119,7 @@ def session(root, release, args, folder, verify):
             bound = path.lstat()
             path.chmod(0o600)
             listener.listen(8)
+            primary = None
             try:
                 dispatch(args)
                 primary = children[0]
@@ -143,6 +145,11 @@ def session(root, release, args, folder, verify):
                 listener.close()
                 for proc in children:
                     proc.wait()
-                if path.is_socket() and os.path.samestat(path.lstat(), bound):
-                    path.unlink()
+                try:
+                    if path.is_socket() and os.path.samestat(path.lstat(), bound):
+                        path.unlink()
+                finally:
+                    # Only an admitted session owns a server to shut down.
+                    if primary is not None and finish:
+                        finish()
     return run

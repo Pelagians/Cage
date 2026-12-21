@@ -271,3 +271,50 @@ def test_c_drive_cannot_redirect_the_verified_executable(tmp_path):
     (devices / "c:").symlink_to("../other")
     with pytest.raises(desktop.DesktopError, match="drive"):
         launch.check_executable(tmp_path, {"prefix": "prefix"}, None)
+
+
+def test_revocation_between_quiescence_probes_stops_next_server(tmp_path, approve):
+    check = approve(decision())
+    (tmp_path / "prefix").mkdir()
+    (tmp_path / "generations/other").mkdir(parents=True)
+
+    def authorize(operation):
+        check(existing=True, operation=operation)
+        with pytest.raises(policy.Refusal):
+            approve(decision(2, approved={}, revoked=[COMMIT]))
+
+    with patch.object(subprocess, "run") as run, pytest.raises(desktop.DesktopError):
+        desktop.assert_quiescent(tmp_path, "server", {}, authorize=authorize)
+    assert run.call_count == 1
+    assert run.call_args.args[0] == ["server", "-w"]
+
+
+def test_denied_initial_dispatch_never_starts_cleanup(tmp_path, approve):
+    check = approve(decision())
+    drives = tmp_path / "prefix/dosdevices"
+    drives.mkdir(parents=True)
+    (drives / "z:").symlink_to("/")
+
+    def withdraw(prefix, operation):
+        with pytest.raises(policy.Refusal):
+            approve(decision(2, approved={}, revoked=[COMMIT]))
+        return check(existing=True, operation=operation)
+
+    session = launch.activation.session(tmp_path, b"a" * 64, ["editor"], None, withdraw)
+    with patch.object(subprocess, "Popen") as start, patch.object(subprocess, "run") as stop:
+        with pytest.raises(desktop.DesktopError, match="stale"):
+            desktop._run_application(["wine"], "server", {"WINEPREFIX": str(drives.parent)},
+                                     tmp_path, tmp_path, session=session)
+    start.assert_not_called()
+    stop.assert_not_called()
+
+
+def test_unsigned_policy_cannot_leave_an_exportable_context(tmp_path):
+    from artifact import shared_flatpak
+
+    target = tmp_path / "extension"
+    with (patch.object(shared_flatpak, "_public_key", return_value=b"public"),
+          patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, "gpgv")),
+          pytest.raises(subprocess.CalledProcessError)):
+        shared_flatpak.stage_policy(target, REF, decision(), lambda data: b"wrong", reviewer=b"test")
+    assert not (target / "metadata").exists()

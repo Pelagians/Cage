@@ -72,7 +72,7 @@ def publish(fd, temporary, name):
     os.fsync(fd)
 
 
-def bind(root, active):
+def bind(root, active, *, check=None):
     """Keep a single grant across generations. A disconnected mount must not become an empty folder."""
     receipt = cage._real_path(root, "workspace.json")
     prefix = cage._real_path(root, active)
@@ -82,6 +82,8 @@ def bind(root, active):
         if link.is_symlink() or backup.exists():
             raise cage.DesktopError("Missing workspace receipt. Restore the previous mapping.")
         target = directory(select_directory())
+        if check:
+            check()
         nonce = os.urandom(16).hex()
         with (target / (".cage-" + nonce)).open("xb") as marker:
             marker.write(nonce.encode())
@@ -99,7 +101,7 @@ def bind(root, active):
             if not link.is_dir() or backup.exists():
                 raise cage.DesktopError("Ambiguous local documents. Both versions retained.")
             if any(link.iterdir()):
-                record["imported"] = recover_documents(link, target, importing=True)
+                record["imported"] = recover_documents(link, target, importing=True, check=check)
                 cage._write_state_record(receipt, record)
                 checked_target(record)
                 link.rename(backup)
@@ -117,7 +119,7 @@ def bind(root, active):
     return target
 
 
-def recover_documents(source, destination, *, importing=False):
+def recover_documents(source, destination, *, importing=False, check=None):
     """Exceptional local files only. Keep originals and never walk a granted tree recursively."""
     changes, recovered = [], []
     if not source.exists():
@@ -152,6 +154,8 @@ def recover_documents(source, destination, *, importing=False):
                         "--cancel-label=Later", "--text=" + question +
                         "\nConflicting copies get a new name. Originals are retained."]):
         raise cage.DesktopError("Recovery paused. Open the application to try again.")
+    if check:
+        check()
     if grant is None:
         if importing:
             raise cage.DesktopError("Workspace unavailable")

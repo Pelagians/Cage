@@ -223,3 +223,16 @@ def test_rollback_predating_grant_never_copies_legacy_documents(grant, monkeypat
     assert (docs / "old").read_bytes() == b"legacy"
     assert (rollback / ws.DOCUMENTS / "new").samefile(folder / "new")
     assert not (rollback / ws.DOCUMENTS / "old").exists()
+
+
+def test_withdrawal_while_choosing_workspace_leaves_both_directories_unchanged(grant):
+    root, docs, folder = grant
+
+    def deny():
+        raise cage.DesktopError("policy changed")
+
+    with pytest.raises(cage.DesktopError, match="policy changed"):
+        ws.bind(root, "prefix", check=deny)
+    assert docs.is_dir() and not docs.is_symlink()
+    assert not (root / "workspace.json").exists()
+    assert not any(folder.iterdir())

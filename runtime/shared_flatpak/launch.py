@@ -43,7 +43,7 @@ def retry():
         raise cage.DesktopError("Setup paused. Open the application to retry.")
 
 
-def editor_trial(root, launch, prefix, pending, inventory=None, folder=None):
+def editor_trial(root, launch, prefix, pending, inventory=None, folder=None, *, check=None):
     """Remember only trials ready for editing, even across repeated failed preparations."""
     path = cage._real_path(root, "editor-trial.json")
     current = cage._generation(pending, pending["active"])
@@ -73,10 +73,11 @@ def editor_trial(root, launch, prefix, pending, inventory=None, folder=None):
                 # No permission to import files. Leave the old trial intact.
                 recovered = None
             elif folder is None:
-                files = workspace.recover_documents(cage._real_path(old, documents), cage._real_path(prefix, documents))
+                files = workspace.recover_documents(cage._real_path(old, documents),
+                                                    cage._real_path(prefix, documents), check=check)
             elif not cage._migration_path(old, documents, True, folder).is_symlink():
                 workspace.verify(root, prefix, folder)
-                files = workspace.recover_documents(cage._real_path(old, documents), folder, importing=True)
+                files = workspace.recover_documents(cage._real_path(old, documents), folder, importing=True, check=check)
     # The old receipt remains authoritative until all restored files are durable.
     next_trial = dict(candidate=pending["active"], identity=current["identity"],
                       previous=pending["previous"], runtimeMigration=current.get("runtimeMigration"))
@@ -188,10 +189,15 @@ def inside(files, *, rollback=False):
             if rollback or not isinstance(exc.__cause__, BlockingIOError):
                 raise
             check(existing=True)
-            return activation.forward(root / "activation.sock", release, args)
+            return activation.forward(root / "activation.sock", release, args, check=check)
 
         check(existing=(root / "state.json").is_file())
-        construction.recover_construction(root, launch, retry, app_commit=tip)
+
+        def confirm_retry():
+            retry()
+            check(existing=(root / "state.json").is_file())
+
+        construction.recover_construction(root, launch, confirm_retry, app_commit=tip)
         record = cage._read_generations(root)
         receipt = cage._real_path(root, "origin.json")
         origin = storage.read_json(receipt) if record else None
@@ -219,15 +225,19 @@ def inside(files, *, rollback=False):
                     _, initial = auth.bind_chain(first, [], receipt_data, record, "launch")
                 except cage.DesktopError:
                     continue
-                cage.prepare_generation(None, None, root, initial["identity"], first, "launch")
+                check(existing=True, operation=lambda: cage.prepare_generation(
+                    None, None, root, initial["identity"], first, "launch"))
                 record = cage._read_generations(root)
                 break
             else:
                 raise cage.DesktopError("unknown construction origin")
         bound, source, action = _select(launch, routes, record, origin, tip, rollback, decision)
-        check(existing=action == "launch")
-        version = subprocess.check_output(["/usr/cage/bin/wine", "--version"],
-                                          env={"PATH": "/usr/bin"}, text=True).strip()
+
+        def authorize(operation=None):
+            return check(existing=action == "launch", operation=operation)
+
+        version = authorize(lambda: subprocess.check_output(
+            ["/usr/cage/bin/wine", "--version"], env={"PATH": "/usr/bin"}, text=True, timeout=15)).strip()
         if version != plan["target"]["wineVersionOutput"]:
             raise cage.DesktopError("unexpected mounted Wine version")
         if action == "initialize":
@@ -245,12 +255,11 @@ def inside(files, *, rollback=False):
         if set(current) == {"prefix", "identity"}:
             if action != "launch":
                 raise cage.DesktopError("uncommitted first launch")
-            cage.prepare_generation(None, None, root, current["identity"], bound, "launch")
-        check(existing=action == "launch")
-        cage.assert_quiescent(root, "/usr/cage/bin/wineserver", {"PATH": "/usr/bin"})
+            authorize(lambda: cage.prepare_generation(None, None, root, current["identity"], bound, "launch"))
+        cage.assert_quiescent(root, "/usr/cage/bin/wineserver", {"PATH": "/usr/bin"}, authorize=authorize)
         folder = None
         if "drive_c/users/*/Documents" in bound["desktop"]["updates"]["documents"]:
-            folder = workspace.bind(root, current["prefix"])
+            folder = workspace.bind(root, current["prefix"], check=authorize)
 
         def validate_workspace(candidate):
             workspace.verify(root, candidate, folder)
@@ -266,7 +275,7 @@ def inside(files, *, rollback=False):
             if storage.read_json(candidate / ".cage-state.json") != cage.plan_identity(bound):
                 raise cage.DesktopError("changed activation generation")
             check_executable(root, {"prefix": str(candidate.relative_to(root))}, manifest)
-            return check(existing=action == "launch", operation=operation)
+            return authorize(operation)
 
         seed = cage._real_path(root, source["prefix"])
         inventory = None
@@ -280,23 +289,25 @@ def inside(files, *, rollback=False):
 
         elif action == "launch" and "storageDigest" in current:
             try:
-                retirement.retire_runner_files(root, record, fd)
+                authorize(lambda: retirement.retire_runner_files(root, record, fd))
             except (storage.StorageError, cage.DesktopError, OSError, KeyError, ValueError, TypeError):
                 print("Storage cleanup deferred.", file=sys.stderr)
+
         def before_trial(prefix, pending):
+            check()
             cage._generation(pending, pending["active"])["appCommit"] = tip
             if action == "update":
                 staging.close()
-                editor_trial(root, bound, prefix, pending, inventory, folder)
+                editor_trial(root, bound, prefix, pending, inventory, folder, check=authorize)
             transaction = storage.read_json(root / "transaction.json")
             if transaction["candidate"] != pending["active"] or transaction["status"] != "preparing":
                 raise cage.DesktopError("unexpected trial transaction")
             cage._write_state_record(root / "transaction.json", dict(transaction, status="trial"))
 
-        check(existing=action == "launch")
+        authorize()
         return cage._launch_locked(
             construction.DELIVERY, [], bound, inventory, root, cage.plan_identity(bound), seed, action, fd,
-            rollback_source=source["prefix"] if rollback else None, before_trial=before_trial,
+            rollback_source=source["prefix"] if rollback else None, before_trial=before_trial, authorize=authorize,
             workspace=validate_workspace if folder else None,
             session=activation.session(root, release, args, folder, verify), before_commit=verify)
 

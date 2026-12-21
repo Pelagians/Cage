@@ -23,7 +23,7 @@ One runtime extension point mounts `io.github.Pelagians.Cage.Policy/x86_64/1` at
 
 Every fresh invocation checks the mounted deployment before construction, Wine or file activation. A signed policy decision is stored atomically outside the prefix under the application's Flatpak data directory. A newer denial is recorded even on refusal. Retired deployments can continue a verified installation. Updates, first construction and rollback require approval. Denials are cumulative. Offline operation uses locally delivered policy without an expiry timer. Neither an unseen update nor deletion or restoration of all local data can be detected. This guard trusts Flatpak, the signed application and the complete platform. It cannot prevent a malicious base from executing initialization code or a host owner bypassing the launcher.
 
-A running session keeps its open work. No polling or forced exit occurs. New activations verify the policy before forwarding and require the same deployment and decision as the owner. Relaunch after closing to apply a changed decision. A fresh check before promotion protects interrupted trials when another launch has learned a denial.
+A running session keeps its open work. No polling or forced exit occurs. An admitted session still runs its normal server shutdown after its last window closes. A refused start never invokes server cleanup. New activations verify the policy before forwarding and require the same deployment and decision as the owner. Relaunch after closing to apply a changed decision. A fresh check before promotion protects interrupted trials when another launch has learned a denial.
 
 ## State and recovery
 

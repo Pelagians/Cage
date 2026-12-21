@@ -1067,7 +1067,8 @@ def launch(metadata_path, files):
 
 
 def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, seed, action, lock_fd, *,
-                   rollback_source=None, before_trial=None, workspace=None, session=None, before_commit=None):
+                   rollback_source=None, before_trial=None, workspace=None, session=None, before_commit=None,
+                   authorize=None):
     runtime_root = Path(plan["layout"]["runtime"])
     if plan.get("format") == "appimage" and not plan.get('managedNamespace'):
         # AppImage mounts and extracted AppDirs relocate between launches.
@@ -1111,10 +1112,14 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
         environment.pop('WAYLAND_SOCKET', None)
         if not environment.get('WAYLAND_DISPLAY') or not environment.get('XDG_RUNTIME_DIR'):
             raise DesktopError('native Wayland requires its granted compositor socket')
-    assert_quiescent(state_root, server, environment)
+    assert_quiescent(state_root, server, environment, authorize=authorize)
     folder = workspace(_real_path(state_root, _read_generations(state_root)["active"])) if workspace else None
-    prefix, pending = prepare_generation(seed, inventory, state_root, identity, plan, action,
-                                         rollback_source=rollback_source, workspace=folder)
+
+    def prepare():
+        return prepare_generation(seed, inventory, state_root, identity, plan, action,
+                                  rollback_source=rollback_source, workspace=folder)
+
+    prefix, pending = authorize(prepare) if authorize else prepare()
     environment["WINEPREFIX"] = str(prefix)
     configure_fonts(plan, prefix, wine, server, environment, state_root, lock_fd)
     previous_prefix = (_real_path(state_root, pending['previous']) if pending is not None
@@ -1178,7 +1183,7 @@ def configure_managed_drives(prefix, environment):
     _write_state_record(marker,drives)
 
 
-def assert_quiescent(root, server, environment):
+def assert_quiescent(root, server, environment, *, authorize=None):
     """An orphan Wine service must not race migration after a killed launcher."""
     root = Path(root)
     prefixes = [_real_path(root, "prefix")]
@@ -1188,9 +1193,15 @@ def assert_quiescent(root, server, environment):
     for prefix in prefixes:
         if not prefix.is_dir():
             continue
-        try:
-            subprocess.run([server, "-w"], env={**environment, "WINEPREFIX": str(prefix)},
+
+        def probe(path=prefix):
+            subprocess.run([server, "-w"], env={**environment, "WINEPREFIX": str(path)},
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1, check=True)
+        try:
+            if authorize:
+                authorize(probe)
+            else:
+                probe()
         except subprocess.TimeoutExpired as exc:
             raise DesktopError("Wine is still running in retained state; close it before updating or launching") from exc
 
@@ -1200,14 +1211,18 @@ def _run_application(command, server, environment, cwd, state_root, *, locked=Fa
     if not locked:
         with lifecycle_lock(state_root) as lock_fd:
             return _run_application(command, server, environment, cwd, state_root, locked=True, lock_fd=lock_fd, session=session)
+
+    def finish():
+        subprocess.run([server, "-k"], env=environment, timeout=15, check=False)
+        subprocess.run([server, "-w"], env=environment, timeout=30, check=True)
+
+    if session is not None:
+        return session(command, env=environment, cwd=cwd, pass_fds=(lock_fd,), finish=finish)
     try:
-        if session is not None:
-            return session(command, env=environment, cwd=cwd, pass_fds=(lock_fd,))
         return subprocess.run(command, env=environment, cwd=cwd,
                               pass_fds=() if lock_fd is None else (lock_fd,)).returncode
     finally:
-        subprocess.run([server, "-k"], env=environment, timeout=15, check=False)
-        subprocess.run([server, "-w"], env=environment, timeout=30, check=True)
+        finish()
 
 
 if __name__ == "__main__":
