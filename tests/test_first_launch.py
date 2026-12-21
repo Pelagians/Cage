@@ -1,0 +1,670 @@
+"""Offline tests for the opt-in signed Flatpak first-launch consumer."""
+import hashlib
+import io
+import json
+import subprocess
+from unittest.mock import patch
+import zipfile
+
+import pytest
+
+from runtime.shared_flatpak import first_launch as pilot
+from runtime.desktop_launch import DesktopError
+
+APP = "org.example.Cage.Portable"
+REF = "org.example.Cage.Wine/x86_64/11"
+COMMIT = "a" * 64
+EXE = "C:/Program Files/Portable/app.exe"
+PIN = hashlib.sha256(b"application").hexdigest()
+
+
+def recipe():
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr(zipfile.ZipInfo("app.exe"), b"application")
+    raw = dict(schemaVersion="cage.app/v0", name="portable", version="1",
+               runtime=dict(provider="wine", version="11.0", network="none"),
+               desktop=dict(id=APP, name="Portable", summary="Local proof", license="MIT",
+                            homepage="https://example.org/", documentsDirectory="Cage"),
+               launch=dict(entrypoint=EXE),
+               sources=[dict(id="local", type="archive", policy="bring-your-own-files",
+                             path="sources/payload.zip", sha256=hashlib.sha256(stream.getvalue()).hexdigest())],
+               modules=[dict(type="files", mappings=[dict(source="sources/local/media",
+                             target="C:/Program Files/Portable", mode="merge")]),
+                        dict(type="check", file=dict(path=EXE, sha256=PIN))])
+    return raw, stream.getvalue()
+
+
+def mounted():
+    return (f"[Application]\nname={APP}\nruntime=runtime/{REF}\n"
+            f"[Instance]\napp-commit={'b' * 64}\nruntime-commit={COMMIT}\n")
+
+
+def test_recompile_and_verify_local_copy(tmp_path):
+    raw, payload = recipe()
+    envelope, manifest, plan, script = pilot.compile_plan(raw, REF, COMMIT)
+    assert pilot.verify_delivery(pilot.canonical(envelope), mounted())[1:] == (plan, script, None)
+    assert "commands" not in json.dumps(envelope) and "baseCommit" not in plan["target"]
+    assert hashlib.sha256(script.encode()).hexdigest() == plan["buildScriptSha256"]
+    assert "/opt/cage" not in script and "/workspace/" not in script
+    local = tmp_path / "payload.zip"
+    local.write_bytes(payload)
+    inputs = pilot.stage(local, manifest, plan, tmp_path / "scratch")
+    local.write_bytes(b"changed")
+    assert (inputs / "sources/local/media/app.exe").read_bytes() == b"application"
+
+
+@pytest.mark.parametrize("change", ["app", "ref", "commit", "policy", "args", "unknown", "duplicate", "pin"])
+def test_delivery_mismatch(change):
+    envelope = pilot.compile_plan(recipe()[0], REF, COMMIT)[0]
+    info = mounted()
+    if change in {"app", "ref", "commit"}:
+        info = info.replace({"app": APP, "ref": REF, "commit": COMMIT}[change], "different")
+    elif change == "policy":
+        envelope["recipe"]["sources"][0]["policy"] = "redistributable"
+    elif change == "args":
+        envelope["recipe"]["launch"]["args"] = ["-ro"]
+    elif change == "pin":
+        envelope["recipe"]["sources"][0]["sha256"] = "c" * 64
+    elif change == "unknown":
+        envelope["commands"] = ["true"]
+    body = pilot.canonical(envelope)
+    if change == "duplicate":
+        body = b'{"recipe":{},' + body[1:]
+    with pytest.raises(DesktopError):
+        pilot.verify_delivery(body, info)
+
+
+def test_signature_failure_precedes_parsing_and_state(tmp_path):
+    path = tmp_path / "plan.json"
+    path.write_bytes(b"not JSON")
+    with patch.object(pilot, "DELIVERY", path), patch.object(pilot.subprocess, "run",
+            side_effect=subprocess.CalledProcessError(2, "gpgv")) as run, \
+            patch.object(pilot, "verify_delivery") as verify, patch.object(pilot, "construct") as launch:
+        with pytest.raises(subprocess.CalledProcessError):
+            pilot.authenticate(mounted())
+        assert run.call_args.kwargs["input"] == path.read_bytes()
+        verify.assert_not_called()
+        launch.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["inline", "mount", "check", "environment"])
+def test_out_of_scope_recipe(change):
+    raw = recipe()[0]
+    if change == "inline":
+        raw["modules"][0]["mappings"].append(dict(target="C:/extra.txt", content="inline"))
+    elif change == "mount":
+        raw["launch"]["args"] = ["/workspace/foo"]
+    elif change == "check":
+        del raw["modules"][1]["file"]["sha256"]
+    else:
+        raw["launch"]["env"] = {"BASH_ENV": "local"}
+    with pytest.raises(ValueError):
+        pilot.compile_plan(raw, REF, COMMIT)
+
+
+def test_linked_and_wrong_archive_rejected_before_extraction(tmp_path):
+    raw, payload = recipe()
+    _, manifest, plan, _ = pilot.compile_plan(raw, REF, COMMIT)
+    local = tmp_path / "payload.zip"
+    local.write_bytes(payload + b"extra")
+    link = tmp_path / "link"
+    link.symlink_to(local)
+    with patch.object(pilot, "stage_media") as extract:
+        for path in (local, link):
+            with pytest.raises(DesktopError):
+                pilot.stage(path, manifest, plan, tmp_path / (path.name + ".work"))
+        extract.assert_not_called()
+
+
+def test_copy_budget_precedes_extraction(tmp_path):
+    raw, payload = recipe()
+    _, manifest, plan, _ = pilot.compile_plan(raw, REF, COMMIT)
+    local = tmp_path / "payload.zip"
+    local.write_bytes(payload)
+    with patch.object(pilot, "ZIP_LIMIT", len(payload) - 1), patch.object(pilot, "stage_media") as extract:
+        with pytest.raises(DesktopError, match="limit"):
+            pilot.stage(local, manifest, plan, tmp_path / "work")
+        extract.assert_not_called()
+
+
+OTHER = "b" * 64
+
+
+def reviewed_pair(*, allow_mount=True, reuse=True):
+    primary = pilot.compile_plan(recipe()[0], REF, COMMIT)[0]
+    return primary, pilot.compile_overlap(primary, OTHER, allow_mount=allow_mount, reuse=reuse)
+
+
+@pytest.mark.parametrize("current,origin", [(COMMIT, OTHER), (OTHER, COMMIT)])
+def test_exact_runtime_selected_and_other_identity_kept_separate(current, origin):
+    primary, approval = reviewed_pair()
+    info = mounted().replace(COMMIT, current)
+    _, plan, script, compatible = pilot.verify_delivery(
+        pilot.canonical(primary), info, pilot.canonical(approval))
+    assert plan["target"]["commit"] == current
+    assert compatible["target"]["commit"] == origin
+    assert plan["buildScriptSha256"] == hashlib.sha256(script.encode()).hexdigest()
+    assert {pilot.digest_json(p) for p in (plan, compatible)} == {
+        primary["constructionDigest"], approval["alternateDigest"]}
+
+
+def test_separate_permission_for_state_and_execution():
+    primary, build_only = reviewed_pair(reuse=False)
+    _, reuse_only = reviewed_pair(allow_mount=False)
+    payload = pilot.canonical(primary)
+    info = mounted().replace(COMMIT, OTHER)
+    assert pilot.verify_delivery(payload, info, pilot.canonical(build_only))[-1] is None
+    assert pilot.verify_delivery(payload, mounted(), pilot.canonical(reuse_only))[-1]["target"]["commit"] == OTHER
+    for approval in (None, pilot.canonical(reuse_only)):
+        with pytest.raises(DesktopError, match="mounted"):
+            pilot.verify_delivery(payload, info, approval)
+
+
+@pytest.mark.parametrize("change", ["third", "app", "branch", "recipe", "digest", "duplicate", "extra"])
+def test_overlap_is_bound_to_one_exact_pair(change):
+    primary, approval = reviewed_pair()
+    info = mounted().replace(COMMIT, OTHER)
+    if change == "third":
+        info = info.replace(OTHER, "c" * 64)
+    elif change == "app":
+        info = info.replace(APP, APP + "Other")
+    elif change == "branch":
+        info = info.replace(REF, REF + "candidate")
+    elif change == "recipe":
+        primary = pilot.compile_plan(dict(primary["recipe"], version="2"), REF, COMMIT)[0]
+    elif change == "digest":
+        approval["alternateDigest"] = "0" * 64
+    elif change == "extra":
+        approval["anotherCommit"] = "d" * 64
+    raw = pilot.canonical(approval)
+    if change == "duplicate":
+        raw = b'{"reusePrefixes":false,' + raw[1:]
+    with pytest.raises(DesktopError):
+        pilot.verify_delivery(pilot.canonical(primary), info, raw)
+
+
+@pytest.mark.parametrize("other,mount,reuse", [
+    (COMMIT, True, True), ("*", True, True), (OTHER, 1, True),
+    (OTHER, True, "false"), (OTHER, False, False),
+])
+def test_no_implicit_runtime_approval(other, mount, reuse):
+    primary, _ = reviewed_pair()
+    with pytest.raises(DesktopError):
+        pilot.compile_overlap(primary, other, allow_mount=mount, reuse=reuse)
+
+
+def test_invalid_optional_signature_cannot_fall_back_to_primary(tmp_path):
+    primary, approval = reviewed_pair()
+    delivery = tmp_path / "plan.json"
+    delivery.write_bytes(pilot.canonical(primary))
+    (tmp_path / "overlap.json").write_bytes(pilot.canonical(approval))
+    with patch.object(pilot, "DELIVERY", delivery), patch.object(
+            pilot.subprocess, "run", side_effect=[None, subprocess.CalledProcessError(2, "gpgv")]) as run, \
+            patch.object(pilot, "verify_delivery") as verify, patch.object(pilot, "construct") as launch:
+        with pytest.raises(subprocess.CalledProcessError):
+            pilot.authenticate(mounted())
+        assert run.call_args.kwargs["input"] == pilot.canonical(approval)
+        verify.assert_not_called()
+        launch.assert_not_called()
+
+
+def test_seed_is_private_until_migration_and_removed_on_interruption(tmp_path):
+    raw, payload = recipe()
+    local = tmp_path / "payload.zip"
+    local.write_bytes(payload)
+    scratch = tmp_path / "scratch"
+    with patch.object(pilot, "SCRATCH", scratch), patch.object(pilot, "admit_construction"):
+        _, manifest, plan, script = pilot.compile_plan(raw, REF, COMMIT)
+
+        def build(*args, **kwargs):
+            (scratch / "bundle/prefix/dosdevices").mkdir()
+            (scratch / "bundle/prefix/drive_c/file").write_bytes(b"seed")
+
+        with patch.object(pilot.subprocess, "run", side_effect=build), pytest.raises(InterruptedError), \
+                patch("compat.static_analysis.pe_file_machine", return_value=0x8664):
+            with pilot.prepared_seed(local, manifest, plan, script, 1, owner=tmp_path) as (seed, inventory):
+                pilot.desktop.verify_inventory(seed, inventory)
+                assert (seed / "drive_c/file").read_bytes() == b"seed"
+                assert not (seed / ".cage-state.json").exists()
+                raise InterruptedError
+        assert not scratch.exists()
+        assert local.read_bytes() == payload
+        scratch.mkdir()
+        (scratch / "keep").write_text("untouched")
+        with pytest.raises(DesktopError, match="existing construction"), pilot.prepared_seed(local, manifest, plan, script, 1, owner=tmp_path):
+            pytest.fail("existing scratch directory was reused")
+        assert (scratch / "keep").read_text() == "untouched"
+
+
+def test_build_uses_signed_disk_paths():
+    _, _, plan, script = pilot.compile_plan(recipe()[0], REF, COMMIT)
+    assert "/var/tmp/cage-first-launch/inputs" in script
+    assert "/var/tmp/cage-first-launch/bundle" in script
+    assert plan["buildScriptSha256"] == hashlib.sha256(script.encode()).hexdigest()
+
+
+@pytest.mark.parametrize("damage", ["cancel", "link", "foreign", "marker", "inode", "retry"])
+def test_desktop_retry_only_reclaims_matching_private_work(tmp_path, damage):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(mode=0o700)
+    keep = scratch / "keep"
+    keep.write_text("never execute")
+    token = dict(nonce="b" * 32, inode=scratch.stat().st_ino + (damage == "inode"))
+    pilot.desktop._write_state_record(scratch / ".owner", token)
+    if damage != "foreign":
+        pilot.desktop._write_state_record(tmp_path / "work.json", token)
+    if damage == "marker":
+        (scratch / ".owner").write_text("{}")
+    if damage == "link":
+        scratch.rename(tmp_path / "foreign")
+        scratch.symlink_to(tmp_path / "foreign")
+
+    def confirm():
+        assert damage in {"cancel", "retry"}
+        if damage == "cancel":
+            raise DesktopError("paused")
+
+    with patch.object(pilot, "SCRATCH", scratch):
+        if damage == "retry":
+            pilot.recover_construction(tmp_path, {}, confirm)
+            assert not scratch.exists() and not (tmp_path / "work.json").exists()
+        else:
+            with pytest.raises(DesktopError):
+                pilot.recover_construction(tmp_path, {}, confirm)
+            assert keep.read_text() == "never execute"
+
+
+@pytest.mark.parametrize("crash", ["state", "origin", "changed", "wrong-release"])
+def test_desktop_crash_after_promotion_checks_exact_unlaunched_seed(tmp_path, crash):
+    seed = tmp_path / "seed"
+    (seed / "drive_c").mkdir(parents=True)
+    (seed / "drive_c/app.exe").write_bytes(b"pinned")
+    inv = pilot.desktop.inventory_tree(seed)
+    launch = dict(target={"version": "11.0"}, state=dict(managerVersion=1), constructionDigest="a" * 64)
+    write = pilot.desktop._write_state_record
+
+    def fail(path, value):
+        if path.name == ("state.json" if crash == "state" else "origin.json"):
+            raise InterruptedError
+        write(path, value)
+
+    from contextlib import nullcontext
+    with patch.object(pilot, "SCRATCH", tmp_path / "work"), patch.object(
+            pilot, "prepared_seed", return_value=nullcontext((seed, inv))):
+        with patch.object(pilot.desktop, "_write_state_record", side_effect=fail), pytest.raises(InterruptedError):
+            pilot.construct(None, None, None, None, tmp_path, dict(launch), 1, durable=True)
+        prefix = tmp_path / "prefix"
+        inode = prefix.stat().st_ino
+        if crash == "changed":
+            (prefix / "drive_c/app.exe").write_bytes(b"changed")
+        if crash == "wrong-release":
+            launch["constructionDigest"] = "b" * 64
+        if crash in {"changed", "wrong-release"}:
+            with pytest.raises(DesktopError):
+                pilot.recover_construction(tmp_path, launch, None)
+            assert not (tmp_path / "origin.json").exists()
+        else:
+            pilot.recover_construction(tmp_path, launch, None)
+            receipt = json.loads((tmp_path / "origin.json").read_bytes())
+            assert receipt["identity"] == json.loads((tmp_path / "state.json").read_bytes())
+            assert not (tmp_path / "origin.pending").exists()
+        assert prefix.stat().st_ino == inode
+
+
+@pytest.mark.parametrize("interrupt", [True, False])
+def test_durable_seed_flush_precedes_first_promotion(tmp_path, interrupt):
+    root, seed = tmp_path / "app", tmp_path / "seed"
+    (seed / "drive_c").mkdir(parents=True)
+    (seed / "drive_c/program").write_bytes(b"verified")
+    inventory = pilot.desktop.inventory_tree(seed)
+    identity = {"seedDigest": pilot.digest_json(inventory)}
+    flush = pilot.desktop._flush_tree
+
+    def check(partial):
+        assert partial == root / "prefix.partial"
+        assert not (root / "prefix").exists() and not (root / "state.json").exists()
+        assert json.loads((partial / ".cage-state.json").read_bytes()) == identity
+        if interrupt:
+            raise OSError("flush failed")
+        flush(partial)
+
+    with patch.object(pilot.desktop, "_flush_tree", side_effect=check) as before:
+        if interrupt:
+            with pytest.raises(OSError, match="flush failed"):
+                pilot.desktop.initialize_state(seed, inventory, root, identity, durable=True)
+            assert not (root / "prefix").exists() and not (root / "state.json").exists()
+        else:
+            pilot.desktop.initialize_state(seed, inventory, root, identity, durable=True)
+        before.assert_called_once_with(root / "prefix.partial")
+    pilot.desktop.initialize_state(seed, inventory, root, identity, durable=True)
+    assert (root / "prefix/drive_c/program").read_bytes() == b"verified"
+
+
+@pytest.mark.parametrize("point", ["rename", "child", "recursive", "marker", "directory", "done"])
+def test_resume_discard_only_for_owned_scratch(tmp_path, point):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(mode=0o700)
+    child = scratch / "bundle"
+    child.mkdir()
+    (child / "one").write_bytes(b"partial")
+    other = tmp_path / (".cage-discard-" + "a" * 32)
+    other.mkdir()
+    (other / "keep").write_bytes(b"unrelated")
+    (scratch / "alias").symlink_to(other)
+    work = tmp_path / "work.json"
+    token = dict(nonce="b" * 32, inode=scratch.stat().st_ino)
+    retired = tmp_path / (".cage-discard-" + token["nonce"])
+    for receipt in (work, scratch / ".owner"):
+        pilot.desktop._write_state_record(receipt, token)
+    sync = pilot._sync_directory
+
+    def interrupt(path):
+        if (point == "rename" and retired.exists() and path == tmp_path
+                or point == "recursive" and path == retired
+                or point == "directory" and not retired.exists() and work.exists()
+                or point == "done" and not work.exists()):
+            raise OSError("cut")
+        sync(path)
+
+    with patch.object(pilot, "SCRATCH", scratch):
+        with patch.object(pilot, "_sync_directory", side_effect=interrupt):
+            if point == "child":
+                def partial(path, *, dir_fd):
+                    (retired / path / "one").unlink()
+                    raise OSError("cut")
+
+                with patch.object(pilot.shutil, "rmtree", side_effect=partial):
+                    with pytest.raises(OSError, match="cut"):
+                        pilot._discard_work(work)
+                assert (retired / "bundle").is_dir() and (retired / ".owner").is_file()
+            elif point == "marker":
+                with patch.object(type(scratch), "rmdir", side_effect=OSError("cut")):
+                    with pytest.raises(OSError):
+                        pilot._discard_work(work)
+                assert not (retired / ".owner").exists()
+            else:
+                with pytest.raises(OSError, match="cut"):
+                    pilot._discard_work(work)
+        assert work.exists() == (point != "done")
+        for _ in range(2):
+            pilot.recover_construction(tmp_path, {}, lambda: pytest.fail("already retired"))
+        assert not scratch.exists() and not retired.exists() and not work.exists()
+        assert (other / "keep").read_bytes() == b"unrelated"
+
+
+@pytest.mark.parametrize("damage", ["inode", "missing", "bad", "nonce", "both", "link"])
+def test_unknown_retired_scratch_is_never_pruned(tmp_path, damage):
+    scratch = tmp_path / "scratch"
+    retired = tmp_path / (".cage-discard-" + "b" * 32)
+    retired.mkdir(mode=0o700)
+    token = dict(nonce="b" * 32, inode=retired.stat().st_ino + (damage == "inode"))
+    work = tmp_path / "work.json"
+    pilot.desktop._write_state_record(work, token if damage != "nonce" else dict(token, nonce="../other"))
+    if damage != "missing":
+        pilot.desktop._write_state_record(retired / ".owner", {} if damage == "bad" else token)
+    (retired / "keep").write_text("foreign")
+    if damage == "both":
+        scratch.mkdir(mode=0o700)
+    if damage == "link":
+        retired.rename(tmp_path / "external")
+        retired.symlink_to(tmp_path / "external")
+    with patch.object(pilot, "SCRATCH", scratch), pytest.raises(DesktopError):
+        pilot.recover_construction(tmp_path, {}, lambda: pytest.fail("foreign work"))
+    assert (retired / "keep").read_text() == "foreign" and work.exists()
+
+
+@pytest.mark.parametrize("fault", ["cancel", "identity", "edge", "traversal", "source-link",
+                                   "dest-link", "hardlink", "copy", "flush", "success"])
+def test_interrupted_editor_documents(tmp_path, fault):
+    from runtime.shared_flatpak import launch as editor
+
+    docs = "drive_c/users/Public/Documents"
+    launch = dict(state={"managerVersion": 1}, target={"version": "11.22"}, seedDigest="a" * 64,
+                  desktop={"updates": {"documents": ["drive_c/users/*/Documents"]}})
+    old, new = ("generations/" + c * 32 for c in "bc")
+    source, dest = (tmp_path / name / docs for name in (old, new))
+    identity = pilot.desktop.plan_identity(launch)
+    edge = {"from": {"seedDigest": "previous"}, "toRuntimeDigest": identity["runtimeDigest"]}
+
+    def trial(name):
+        return dict(active=name, previous="prefix",
+                    generations=[dict(prefix="prefix"), dict(prefix=name, identity=identity, runtimeMigration=edge)])
+
+    for name, path in ((old, source), (new, dest)):
+        path.mkdir(parents=True)
+        pilot.desktop._write_state_record(tmp_path / name / ".cage-state.json", identity)
+        (path / "same.txt").write_text("untouched")
+    editor.editor_trial(tmp_path, launch, tmp_path / old, trial(old))
+    receipt = tmp_path / "editor-trial.json"
+    first = json.loads(receipt.read_bytes())
+    (source / "story.txt").write_text("edits")
+    (dest / "story.txt").write_text("original")
+    (dest / "story (recovered 1).txt").write_text("keep")
+    (source / "nested").mkdir()
+    (source / "nested/new.txt").write_text("saved")
+    (source / "program.exe").write_bytes(b"MZ")
+    if fault == "identity":
+        (tmp_path / old / ".cage-state.json").write_text('{"seedDigest":"wrong"}')
+    elif fault == "edge":
+        first["previous"] = "another"
+    elif fault == "traversal":
+        first["candidate"] = "../external"
+    elif fault == "source-link":
+        (source / "link.txt").symlink_to(source / "story.txt")
+    elif fault == "dest-link":
+        (dest / "nested").symlink_to(source)
+    elif fault == "hardlink":
+        (source / "link.txt").hardlink_to(source / "story.txt")
+    pilot.desktop._write_state_record(receipt, first)
+    with patch.object(editor.subprocess, "call", return_value=int(fault == "cancel")) as ask:
+        if fault == "success":
+            editor.editor_trial(tmp_path, launch, tmp_path / new, trial(new))
+            assert (dest / "story (recovered 2).txt").read_text() == "edits"
+            assert (dest / "nested/new.txt").read_text() == "saved"
+            assert len(list(dest.glob("same*"))) == 1 and not (dest / "program.exe").exists()
+            assert json.loads(receipt.read_bytes())["candidate"] == new
+            ask.assert_called_once()
+        else:
+            target, method = ((editor.workspace.shutil, "copyfileobj") if fault == "copy" else (editor.os, "fsync"))
+            with patch.object(target, method, side_effect=OSError("cut")), pytest.raises(
+                    OSError if fault in {"copy", "flush"} else DesktopError):
+                editor.editor_trial(tmp_path, launch, tmp_path / new, trial(new))
+            assert json.loads(receipt.read_bytes()) == first
+            assert ask.call_count == int(fault in {"cancel", "copy", "flush"})
+            if fault in {"cancel", "copy", "flush"}:
+                # Never reuse the half-restored prefix on another retry.
+                third = "generations/" + "d" * 32
+                replacement = tmp_path / third / docs
+                replacement.mkdir(parents=True)
+                (replacement / "story.txt").write_text("original")
+                ask.return_value = 0
+                editor.editor_trial(tmp_path, launch, tmp_path / third, trial(third))
+                assert (replacement / "nested/new.txt").read_text() == "saved"
+                assert (replacement / "story (recovered 1).txt").read_text() == "edits"
+                assert json.loads(receipt.read_bytes())["candidate"] == third
+    assert (dest / "story.txt").read_text() == "original"
+    assert (dest / "story (recovered 1).txt").read_text() == "keep"
+    assert (source / "story.txt").read_text() == "edits"
+
+
+
+@pytest.mark.parametrize("extension", ["docx", "xlsx", "png", "wav", "zip", "bin"])
+def test_opaque_recovery_preserves_both_versions(tmp_path, extension):
+    from runtime.shared_flatpak import launch as editor
+    source, dest = tmp_path / "src", tmp_path / "dest"
+    source.mkdir()
+    dest.mkdir()
+    name = "test." + extension
+    payload = bytes(range(256)) * 3
+    (source / name).write_bytes(payload)
+    (dest / name.upper()).write_bytes(b"original")
+    with patch.object(editor.subprocess, "call", return_value=0):
+        entries = editor.workspace.recover_documents(source, dest)
+    target = "test (recovered 1)." + extension
+    assert entries == [dict(source=name, target=target, sha256=hashlib.sha256(payload).hexdigest())]
+    assert (dest / name.upper()).read_bytes() == b"original"
+    assert (dest / target).read_bytes() == (source / name).read_bytes() == payload
+
+
+def test_partial_requires_matching_intent_and_inode(tmp_path):
+    partial = tmp_path / "prefix.partial"
+    partial.mkdir()
+    saved = partial / "keep"
+    saved.write_bytes(b"unknown")
+    launch = dict(constructionDigest="d" * 64, target={}, seedDigest="b" * 64)
+    identity = pilot.desktop.plan_identity(launch)
+    write = pilot.desktop._write_state_record
+    with patch.object(pilot, "SCRATCH", tmp_path / "scratch"):
+        with pytest.raises(DesktopError, match="Unknown partial"):
+            pilot.recover_construction(tmp_path, launch, None)
+        write(tmp_path / "origin.pending", dict(constructionDigest=launch["constructionDigest"], identity=identity))
+        write(tmp_path / "partial.json", dict(inode=0, identity=identity))
+        with pytest.raises(DesktopError, match="Unknown partial"):
+            pilot.recover_construction(tmp_path, launch, None)
+        assert saved.read_bytes() == b"unknown"
+        write(tmp_path / "partial.json", dict(inode=partial.stat().st_ino, identity=identity))
+        pilot.recover_construction(tmp_path, launch, None)
+        assert not partial.exists() and not (tmp_path / "partial.json").exists()
+
+
+def test_storage_admission_precedes_staging(tmp_path):
+    with patch.object(pilot, "SCRATCH", tmp_path / "scratch"), patch.object(pilot, "stage") as stage, \
+            patch.object(pilot.shutil, "disk_usage") as space:
+        space.return_value.free = 3968 * 1024**2 - 1
+        with pilot.desktop.lifecycle_lock(tmp_path) as fd, pytest.raises(DesktopError, match="Insufficient"):
+            with pilot.prepared_seed(None, None, None, None, fd, owner=tmp_path):
+                pytest.fail("unexpected construction")
+        stage.assert_not_called()
+        assert not pilot.SCRATCH.exists() and not (tmp_path / "work.json").exists()
+        space.return_value.free += 1
+        pilot.admit_construction(tmp_path)
+
+
+@pytest.mark.parametrize("scenario", ["normal", "interrupted", "legacy"])
+def test_retire_only_verified_recovered_runner_files(tmp_path, scenario):
+    from runtime.shared_flatpak import retirement as storage
+    from runtime.shared_flatpak import launch as editor
+
+    cage = pilot.desktop
+    root = tmp_path / "state"
+    names = ["generations/" + letter * 32 for letter in "ab"]
+    origin, old, new = (root / name for name in ("prefix", *names))
+    for prefix in (origin, old, new):
+        windows = prefix / "drive_c/windows"
+        windows.mkdir(parents=True)
+        for name in ("runner.dll", "changed.exe", "linked.sys", "keep.bin"):
+            (windows / name).write_bytes(b"seed")
+    inventory = cage.inventory_tree(old)
+    launch = dict(state={"managerVersion": 1}, seedDigest=cage.digest_json(inventory), target={"version": "B"},
+                  desktop={"updates": {"documents": ["drive_c/users/*/Documents"]}})
+    identity = cage.plan_identity(launch)
+    first = cage.plan_identity(dict(launch, target={"version": "A"}))
+    edge = {"from": first, "toRuntimeDigest": identity["runtimeDigest"]}
+    with cage.lifecycle_lock(root) as fd:
+        cage._write_state_record(origin / ".cage-state.json", first)
+        for prefix, name in zip((old, new), names):
+            cage._write_state_record(prefix / ".cage-state.json", identity)
+            record = dict(schemaVersion="cage.desktop-generations/v1", active=name, previous="prefix",
+                          generations=[dict(prefix="prefix", identity=first),
+                                       dict(prefix=name, identity=identity, action="update", runtimeMigration=edge)])
+            editor.editor_trial(root, launch, prefix, record, inventory)
+            if scenario == "legacy" and prefix == old:
+                # Older trials bind the whole list, so their marker must stay byte-identical.
+                claim = storage.read_json(old / storage.MARKER)
+                del claim["filesDigest"]
+                cage._write_state_record(old / storage.MARKER, claim)
+                trial = root / "editor-trial.json"
+                cage._write_state_record(trial, dict(storage.read_json(trial), storageDigest=cage.digest_json(claim)))
+        cage.commit_generation(root, record)
+        windows = old / "drive_c/windows"
+        (windows / "foreign.dll").write_bytes(b"unowned")
+        (windows / "changed.exe").write_bytes(b"user changes")
+        (tmp_path / "external").hardlink_to(windows / "linked.sys")
+        trial = root / "editor-trial.json"
+        receipt = trial.read_bytes()
+        trial.write_text("{}")
+        with pytest.raises(storage.StorageError):
+            storage.retire_runner_files(root, record, fd)
+        trial.write_bytes(receipt)
+        with (root / "state.json").open() as other, pytest.raises(storage.StorageError):
+            storage.retire_runner_files(root, record, other.fileno())
+        marker = old / storage.MARKER
+        original = storage.read_json(marker)
+        pin = old / ".cage-keep"
+        pin.touch()
+        assert storage.retire_runner_files(root, record, fd) == 0
+        assert storage.read_json(marker) == original
+        pin.unlink()
+        cage._write_state_record(marker, dict(original, files={}))
+        with pytest.raises(storage.StorageError, match="file list|storage receipt"):
+            storage.retire_runner_files(root, record, fd)
+        cage._write_state_record(marker, original)
+        assert (windows / "runner.dll").exists()
+        if scenario == "interrupted":
+            with patch.object(cage, "_write_state_record", side_effect=OSError("cut after unlink")), pytest.raises(OSError):
+                storage.retire_runner_files(root, record, fd)
+            assert not (windows / "runner.dll").exists()
+            assert storage.read_json(marker) == original
+            assert storage.retire_runner_files(root, record, fd) == 0
+        else:
+            assert storage.retire_runner_files(root, record, fd) == 1
+        if scenario != "legacy":
+            del original["files"]
+        assert storage.read_json(marker) == original
+        assert storage.read_json(new / storage.MARKER)["files"]
+        assert cage._read_generations(root) == record
+        assert storage.retire_runner_files(root, record, fd) == 0
+    assert {item.name for item in windows.iterdir()} == {"foreign.dll", "changed.exe", "linked.sys", "keep.bin"}
+    for prefix in (origin, new):
+        assert (prefix / "drive_c/windows/runner.dll").read_bytes() == b"seed"
+
+
+def test_editor_normalizes_only_flatpak_home_alias(tmp_path, monkeypatch):
+    from pathlib import Path
+    from runtime.shared_flatpak import launch as editor
+
+    monkeypatch.setenv("XDG_DATA_HOME", "/home/tester/.var/app/editor/data")
+    with patch.object(Path, "is_symlink", return_value=True), patch.object(Path, "readlink", return_value=Path("var/home")), \
+            patch.object(editor.storage, "real_path", side_effect=Path):
+        assert editor.state_root(APP) == Path("/var/home/tester/.var/app/editor/data/" + APP)
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path)
+    monkeypatch.setenv("XDG_DATA_HOME", str(alias))
+    with pytest.raises(editor.storage.StorageError, match="linked"):
+        editor.state_root(APP)
+
+
+def test_optional_wine_sharing_preserves_private_files(tmp_path):
+    import errno
+
+    runtime, seed = tmp_path / "runtime", tmp_path / "seed"
+    source = runtime / "lib/wine/x86_64-windows"
+    target = seed / "drive_c/windows/system32"
+    source.mkdir(parents=True)
+    target.mkdir(parents=True)
+    for name in ("same.dll", "native.dll", "alias.dll", "external.dll", "other.txt"):
+        (source / name).write_bytes(b"wine")
+        (target / name).write_bytes(b"wine")
+    (target / "native.dll").write_bytes(b"mine")
+    (tmp_path / "external").hardlink_to(target / "alias.dll")
+    (target / "external.dll").unlink()
+    (target / "external.dll").symlink_to(tmp_path / "external")
+    with patch("fcntl.ioctl", side_effect=OSError(errno.ENOTTY, "unsupported")) as ioctl:
+        pilot.share_wine_files(seed, runtime)
+        ioctl.assert_called_once()
+    with patch("fcntl.ioctl") as ioctl:
+        pilot.share_wine_files(seed, runtime)
+        assert ioctl.call_count == 2  # Both regular DLLs, kernel compares bytes.
+    pilot.share_wine_files(seed, runtime)
+    assert (target / "native.dll").read_bytes() == b"mine"
+    (target / "same.dll").write_bytes(b"edit")
+    assert (source / "same.dll").read_bytes() == b"wine"
+    assert (target / "external.dll").is_symlink()
+    with pytest.raises(DesktopError, match="escaping payload"):
+        pilot.desktop.inventory_tree(seed)
+    target.rename(tmp_path / "linked")
+    target.symlink_to(tmp_path / "linked")
+    with patch("fcntl.ioctl") as ioctl:
+        pilot.share_wine_files(seed, runtime)
+        ioctl.assert_not_called()

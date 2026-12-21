@@ -109,11 +109,17 @@ def prepare_flatpak_context(bundle, plan, context, *, store):
     wrapper.write_text('#!/bin/sh\nexec /usr/bin/python3 -I /app/libexec/cage-desktop-launch.py /app/share/cage/'
                        + plan["desktop"]["id"] + '/desktop.json "$@"\n')
     wrapper.chmod(0o755)
+    stage_desktop_files(files, plan, 'cage-desktop-launch -- %F')
+    (context / "export-plan.json").write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n")
+    return build_dir
+
+
+def stage_desktop_files(files, plan, command):
     desktop = plan["desktop"]
     entries = files / "share/applications"
     entries.mkdir(parents=True, exist_ok=True)
     (entries / (desktop["id"] + ".desktop")).write_text(
-        desktop_launch.desktop_entry(plan, 'cage-desktop-launch -- %F'))
+        desktop_launch.desktop_entry(plan, command))
     icon = files / "share/icons/hicolor/scalable/apps" / (desktop["id"] + ".svg")
     icon.parent.mkdir(parents=True, exist_ok=True)
     icon.write_text(ICON)
@@ -126,8 +132,7 @@ def prepare_flatpak_context(bundle, plan, context, *, store):
                         f'<url type="homepage">{escape(desktop["homepage"])}</url>'
                         f'<launchable type="desktop-id">{desktop["id"]}.desktop</launchable>'
                         '<description><p>A Windows application packaged with Cage and Wine.</p></description></component>\n')
-    (context / "export-plan.json").write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n")
-    return build_dir
+    return metadata
 
 
 def export_flatpak(bundle, *, output, store, context_dir=None, timeout=900):

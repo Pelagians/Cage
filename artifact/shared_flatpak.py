@@ -1,0 +1,108 @@
+"""Publisher-side staging. Flatpak handles repository signing and deployment."""
+import base64
+import gzip
+import hashlib
+from importlib import metadata
+from pathlib import Path
+import subprocess
+from xml.sax.saxutils import quoteattr
+
+from artifact.flatpak import stage_desktop_files
+from runtime.desktop_launch import DesktopError
+from runtime.shared_flatpak import authorization, first_launch, policy
+from runtime.shared_flatpak.launch import launch_plan
+
+
+def _stage_launcher(files):
+    """Copy only hash-checked wheel members. Never walk a development checkout."""
+    packages = {"artifact", "builder", "cage", "compat", "core", "foundations", "runtime"}
+    dist = metadata.distribution("cage")
+    root = files / "libexec/cage"
+    for member in dist.files or []:
+        if ".." in member.parts or member.is_absolute():
+            continue
+        if member.parts[0] in packages and member.suffix in {".py", ".json"}:
+            dest = root / member
+        elif member.parts[1:2] == ("licenses",) and member.parts[0].endswith(".dist-info"):
+            dest = files / "share/licenses/cage" / Path(*member.parts[2:])
+        else:
+            continue
+        data = Path(dist.locate_file(member)).read_bytes()
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+        if not member.hash or member.hash.mode != "sha256" or member.hash.value != digest:
+            raise DesktopError("installed Cage wheel has been modified")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+    if (not (root / "runtime/shared_flatpak/launch.py").is_file()
+            or not (files / "share/licenses/cage/COPYING").is_file()):
+        raise DesktopError("install a complete non-editable Cage wheel before staging")
+    wrapper = files / "bin/cage-desktop-launch"
+    wrapper.parent.mkdir()
+    wrapper.write_text('#!/bin/sh\nexec /usr/bin/python3 -I -S -c \'import sys; '
+                       'sys.path.insert(0, "/app/libexec/cage"); from runtime.shared_flatpak.launch import main; '
+                       'sys.exit(main())\' "$@"\n')
+    wrapper.chmod(0o755)
+
+
+def _signed(path, value, sign):
+    raw = first_launch.canonical(value)
+    path.write_bytes(raw)
+    path.with_suffix(".json.sig").write_bytes(sign(raw))
+
+
+def stage_policy(output, parent_ref, decision, sign):
+    """One data-only extension per architecture and policy authority."""
+    if not policy.REF.fullmatch(parent_ref):
+        raise DesktopError("invalid policy parent")
+    policy.accept_runtime_policy(decision, None)
+    output = Path(output)
+    output.mkdir()
+    (output / "files").mkdir()
+    (output / "export").mkdir()
+    (output / "metadata").write_text(
+        f"[Runtime]\nname={policy.EXTENSION}\nruntime={parent_ref}\nsdk={parent_ref}\n"
+        f"[ExtensionOf]\nref=runtime/{parent_ref}\n")
+    _signed(output / "files/runtime-policy.json", decision, sign)
+    return output
+
+
+def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, histories=(),
+                      wine_version=None, mandatory=False, reuse_commit=None):
+    """Sign one recipe and reviewed paths. Return the seed-free contract for successor review.
+
+    reviewer is a trusted, independently provisioned binary public keyring.
+    sign takes bytes and returns a detached OpenPGP signature from the offline reviewer.
+    """
+    envelope, manifest, plan, _ = first_launch.compile_plan(recipe, ref, commit, wine_version=wine_version)
+    if manifest.desktop.get("updates", updates) != updates:
+        raise DesktopError("conflicting update policies")
+    launch = launch_plan(manifest.to_dict(), plan, updates)
+    routes = [authorization.recovery_approval(launch, [], [])]
+    routes.extend(authorization.recovery_approval(launch, previous, commits) for previous, commits in histories)
+    migration = authorization.desktop_routes(launch, routes, mandatory=mandatory)
+    output = Path(output)
+    output.mkdir()
+    files = output / "files"
+    data = files / "share/cage"
+    data.mkdir(parents=True)
+    _stage_launcher(files)
+    (data / "reviewer.gpg").write_bytes(reviewer)
+    _signed(data / "plan.json", envelope, sign)
+    _signed(data / "migration.json", migration, sign)
+    if reuse_commit:
+        overlap = first_launch.compile_overlap(envelope, reuse_commit, allow_mount=False, reuse=True)
+        _signed(data / "overlap.json", overlap, sign)
+    app = manifest.desktop["id"]
+    (output / "metadata").write_text(f"[Application]\nname={app}\nruntime={ref}\nsdk={ref}\n")
+    mime = sorted({m for item in manifest.file_associations for m in item["mime"]})
+    meta = stage_desktop_files(files, dict(desktop=manifest.desktop, mimeTypes=mime),
+                               "cage-desktop-launch" + (" %F" if mime else ""))
+    xml = meta.read_text().split("?>", 1)[1].replace(
+        "</component>", f"<releases><release version={quoteattr(manifest.version)}/></releases></component>")
+    meta.write_text(xml)
+    catalog = files / "share/app-info/xmls" / (app + ".xml.gz")
+    catalog.parent.mkdir(parents=True)
+    catalog.write_bytes(gzip.compress(("<components>" + xml + "</components>").encode(), mtime=0))
+    subprocess.run(["flatpak", "build-finish", "--command=cage-desktop-launch", "--socket=x11",
+                    "--share=ipc", "--unshare=network", output], check=True)
+    return launch

@@ -1,0 +1,410 @@
+"""Offline policy and local receipt tests for the shared Wine migration pilot."""
+from copy import deepcopy
+
+import pytest
+
+from runtime import desktop_launch as cage
+from runtime.shared_flatpak import authorization as auth
+from runtime.shared_flatpak.launch import _select
+from runtime.shared_flatpak import policy as recovery
+
+
+def contract(version, digit):
+    return dict(format="flatpak", state=dict(managerVersion=1), constructionDigest=digit * 64,
+                application=dict(name="portable", version="1"), launch=dict(entrypoint="C:/portable.exe"),
+                desktop=dict(id="org.example.Portable", updates=dict(profile="portable/v1",
+                                                                     settings=[], documents=[])),
+                target=dict(provider="wine", version=version, architecture="x86_64",
+                            flatpakRef="org.example.Wine/x86_64/" + version, commit=digit * 64))
+
+
+OLD = contract("11", "a")
+NEW = contract("11.21", "b")
+
+
+def local(seed):
+    identity = cage.plan_identity(dict(OLD, seedDigest=seed * 64))
+    return (dict(constructionDigest=OLD["constructionDigest"], identity=identity),
+            dict(identity=identity, application=OLD["application"], profile="portable/v1"))
+
+
+def bind_first(destination, old, receipt, generation):
+    record = dict(active="prefix", previous=None, generations=[dict(generation, prefix="prefix")])
+    return auth.bind_chain(destination, [old], receipt, record, "update")[0]
+
+
+def test_same_approval_reconstructs_two_distinct_exact_edges():
+    approval = auth.recovery_approval(NEW, [OLD], ["1"*64])
+    untouched = deepcopy(approval)
+    assert approval["destination"] == cage.digest_json(NEW)
+    for seed, other in (("1", "2"), ("2", "1")):
+        receipt, generation = local(seed)
+        bound = bind_first(NEW, approval["ancestors"][0], receipt, generation)
+        launch = dict(bound, seedDigest="c" * 64)
+        edge = cage.validate_runtime_update(dict(OLD, seedDigest=seed * 64), launch)
+        assert edge == {"from": generation["identity"], "toRuntimeDigest": cage.digest_json(NEW["target"])}
+        with pytest.raises(cage.DesktopError):
+            cage.validate_runtime_update(dict(OLD, seedDigest=other * 64), launch)
+        with pytest.raises(cage.DesktopError):
+            bind_first(NEW, OLD, local(other)[0], generation)
+    assert approval == untouched
+
+
+@pytest.mark.parametrize("field", ["seedDigest", "contractDigest", "runtimeDigest", "schemaVersion"])
+def test_matching_edited_markers_cannot_replace_verified_contract(field):
+    receipt, generation = local("1")
+    # Even editing both copies cannot preserve the original contract.
+    receipt["identity"][field] = "f" * 64
+    with pytest.raises(cage.DesktopError):
+        bind_first(NEW, OLD, receipt, generation)
+
+
+@pytest.mark.parametrize("field", ["application", "profile", "constructionDigest", "extra"])
+def test_refuse_wrong_origin_or_generation_metadata(field):
+    receipt, generation = local("1")
+    (generation if field in {"application", "profile"} else receipt)[field] = "wrong"
+    with pytest.raises(cage.DesktopError):
+        bind_first(NEW, OLD, receipt, generation)
+
+
+@pytest.mark.parametrize("path", ["application.version", "desktop.id", "desktop.updates.profile",
+                                  "desktop.updates.documents", "target.architecture", "target.provider",
+                                  "launch.entrypoint", "target.commit", "constructionDigest", "seedDigest"])
+def test_reject_unscoped_or_combined_source_changes(path):
+    prior = deepcopy(OLD)
+    node = prior
+    *parents, key = path.split(".")
+    for name in parents:
+        node = node[name]
+    node[key] = "*"
+    with pytest.raises(cage.DesktopError):
+        auth.validate_transition(NEW, prior)
+
+
+def test_reject_same_version_and_prebound_grants():
+    with pytest.raises(cage.DesktopError):
+        auth.validate_transition(NEW, NEW)
+    target = deepcopy(NEW)
+    target["desktop"]["updates"]["runtimeMigrations"] = []
+    with pytest.raises(cage.DesktopError):
+        auth.validate_transition(target, OLD)
+
+
+LAST = contract("11.22", "c")
+
+
+def history(seed="1"):
+    receipt, start = local(seed)
+    start.update(prefix="prefix")
+    record = dict(active="prefix", previous=None, generations=[start])
+    for i, (target, ancestors) in enumerate(((NEW, [OLD]), (LAST, [OLD, NEW])), 1):
+        plan, parent = auth.bind_chain(target, ancestors, receipt, record, "update")
+        plan["seedDigest"] = str(i + 1) * 64
+        entry = dict(prefix=f"generations/{i:032x}", action="update", identity=cage.plan_identity(plan),
+                     runtimeMigration=plan["desktop"]["updates"]["runtimeMigrations"][0],
+                     profile=start["profile"], application=start["application"])
+        assert entry["runtimeMigration"]["from"] == parent["identity"]
+        record.update(active=entry["prefix"], previous=parent["prefix"])
+        record["generations"].append(entry)
+    return receipt, record
+
+
+def review(destination, ancestors):
+    return auth.recovery_approval(destination, ancestors, [str(i)*64 for i in range(len(ancestors))])
+
+
+def test_rebind_second_hop_and_rollback_twice():
+    receipt, record = history()
+    other_receipt, other = history("4")
+    assert receipt != other_receipt
+    assert record["generations"][-1]["identity"] != other["generations"][-1]["identity"]
+    signed = review(LAST, [OLD, NEW])
+    assert "seedDigest" not in str(signed) and "runtimeMigrations" not in str(signed)
+    with pytest.raises(cage.DesktopError):
+        auth.bind_chain(LAST, [OLD, NEW], other_receipt, record, "launch")
+    for i, (target, ancestors) in enumerate(((NEW, [OLD]), (OLD, [])), 3):
+        plan, parent = auth.bind_chain(target, ancestors, receipt, record, "rollback")
+        assert parent == record["generations"][4 - i]
+        assert cage.plan_identity(plan) == parent["identity"]
+        entry = dict(parent, action="rollback", prefix=f"generations/{i:032x}")
+        entry.pop("runtimeMigration", None)
+        record.update(previous=record["active"], active=entry["prefix"])
+        record["generations"].append(entry)
+        assert auth.bind_chain(target, ancestors, receipt, record, "launch")[1] == entry
+    with pytest.raises(cage.DesktopError):
+        auth.bind_chain(OLD, [], receipt, record, "rollback")
+    # The new A copy can start a new branch. The last chronological entry was B.
+    assert auth.bind_chain(NEW, [OLD], receipt, record, "update")[1] == entry
+
+
+@pytest.mark.parametrize("damage", ["missing", "duplicate", "swapped", "parent", "rule", "profile",
+                                    "action", "previous", "active", "paired", "changed-contract"])
+def test_damaged_chain_is_refused(damage):
+    receipt, record = history()
+    entries = record["generations"]
+    ancestors = [OLD, NEW]
+    if damage == "missing":
+        entries.pop(0)
+    if damage == "duplicate":
+        entries[1]["prefix"] = entries[0]["prefix"]
+    if damage == "swapped":
+        entries[0], entries[1] = entries[1], entries[0]
+    if damage == "parent":
+        entries[1]["runtimeMigration"]["from"] = history("4")[0]["identity"]
+    if damage == "rule":
+        entries[2]["runtimeMigration"]["toRuntimeDigest"] = "a" * 64
+    if damage == "profile":
+        entries[1]["profile"] = "other/v1"
+    if damage == "action":
+        entries[1]["action"] = "rollback"
+    if damage in {"active", "previous"}:
+        record[damage] = "prefix"
+    if damage == "paired":
+        # Rewrite both the middle identity and its copy in the next edge.
+        entries[1]["identity"]["contractDigest"] = "e" * 64
+        entries[2]["runtimeMigration"]["from"] = entries[1]["identity"]
+    if damage == "changed-contract":
+        ancestors[1] = dict(NEW, constructionDigest="f" * 64)
+    with pytest.raises(cage.DesktopError):
+        auth.bind_chain(LAST, ancestors, receipt, record, "launch")
+
+
+def test_no_replay_shortcut_or_cycle():
+    receipt, record = history()
+    with pytest.raises(cage.DesktopError):
+        review(OLD, [OLD, NEW])
+    with pytest.raises(cage.DesktopError):
+        review(LAST, [OLD, dict(NEW, application=dict(name="other", version="1"))])
+    with pytest.raises(cage.DesktopError):
+        auth.bind_chain(OLD, [], receipt, record, "rollback")
+    with pytest.raises(cage.DesktopError):
+        auth.bind_chain(LAST, [OLD, NEW], receipt, record, "update")
+    assert review(LAST, [OLD, NEW]) != review(LAST, [OLD])
+
+
+def test_default_rollback_stays_on_previous_and_explicit_source_requires_exact_match(tmp_path):
+    _, record = history()
+    record["schemaVersion"] = "cage.desktop-generations/v1"
+    for g in record["generations"]:
+        prefix = tmp_path / g["prefix"]
+        (prefix / "drive_c").mkdir(parents=True)
+        (prefix / "drive_c/portable.exe").write_text(g["prefix"])
+        cage._write_state_record(prefix / ".cage-state.json", g["identity"])
+    cage._write_state_record(tmp_path / "state.json", record)
+    identity = record["generations"][0]["identity"]
+    with cage.lifecycle_lock(tmp_path):
+        args = (None, None, tmp_path, identity, OLD, "rollback")
+        with pytest.raises(cage.DesktopError, match="previous package"):
+            cage.prepare_generation(*args)
+        with pytest.raises(cage.DesktopError, match="exact retained"):
+            cage.prepare_generation(*args, rollback_source=record["previous"])
+        with pytest.raises(cage.DesktopError, match="missing or ambiguous"):
+            cage.prepare_generation(*args, rollback_source="../other")
+        assert not (tmp_path / "transaction.json").exists()
+        trial, pending = cage.prepare_generation(*args, rollback_source="prefix")
+        assert (trial / "drive_c/portable.exe").read_text() == "prefix"
+        assert pending["previous"] == record["active"]
+        assert cage._read_generations(tmp_path) == record
+
+
+APP_COMMITS = ["4" * 64, "5" * 64, "6" * 64]
+
+
+@pytest.mark.parametrize("length", [1, 2, 3])
+def test_recovery_selects_missing_steps_from_signed_history(length):
+    policy = auth.recovery_approval(LAST, [OLD, NEW], APP_COMMITS[:2])
+    assert "seedDigest" not in str(policy)
+    contracts = [OLD, NEW, LAST]
+    for seed in ("1", "7"):
+        receipt, record = history(seed)
+        entries = record["generations"][:length]
+        record.update(generations=entries, active=entries[-1]["prefix"],
+                      previous=entries[-2]["prefix"] if length > 1 else None)
+        steps = auth.recovery_path(LAST, policy, APP_COMMITS[2], receipt, record)
+        assert [s["appCommit"] for s in steps] == APP_COMMITS[length-1:]
+        for i, step in enumerate(steps, start=length-1):
+            expected = auth.recovery_approval(contracts[i], contracts[:i], APP_COMMITS[:i])
+            assert step["policyDigest"] == cage.digest_json(expected)
+            assert step["runtimeCommit"] == contracts[i]["target"]["commit"]
+            assert step["runtime"] == contracts[i]["target"]["flatpakRef"]
+
+
+@pytest.mark.parametrize("bad", [None, [], ["a" * 64], ["1" * 64] * 2, [None, "2" * 64],
+                                 ["*", "2" * 64], ["../elsewhere", "a" * 64], APP_COMMITS])
+def test_no_missing_repeated_or_symbolic_intermediate(bad):
+    with pytest.raises(cage.DesktopError):
+        auth.recovery_approval(LAST, [OLD, NEW], bad)
+
+
+def test_recovery_refuses_stale_tip_and_foreign_or_altered_history():
+    receipt, record = history()
+    policy = auth.recovery_approval(LAST, [OLD, NEW], APP_COMMITS[:2])
+    for wrong in (dict(policy, destination="0" * 64), dict(policy, unknown=True)):
+        with pytest.raises(cage.DesktopError):
+            auth.recovery_path(LAST, wrong, APP_COMMITS[2], receipt, record)
+    with pytest.raises(cage.DesktopError):
+        auth.recovery_path(LAST, policy, APP_COMMITS[1], receipt, record)
+    with pytest.raises(cage.DesktopError):
+        auth.recovery_path(LAST, policy, APP_COMMITS[2], history("8")[0], record)
+    stale = auth.recovery_approval(NEW, [OLD], APP_COMMITS[:1])
+    with pytest.raises(cage.DesktopError, match="predates"):
+        auth.recovery_path(NEW, stale, APP_COMMITS[1], receipt, record)
+    record["generations"][1]["identity"]["contractDigest"] = "e" * 64
+    with pytest.raises(cage.DesktopError):
+        auth.recovery_path(LAST, policy, APP_COMMITS[2], receipt, record)
+
+
+def test_recovery_after_two_rollbacks_does_not_use_chronological_depth():
+    receipt, record = history()
+    for i, parent in enumerate(reversed(record["generations"][:2]), start=3):
+        restored = dict(parent, prefix=f"generations/{i:032x}", action="rollback")
+        restored.pop("runtimeMigration", None)
+        record.update(previous=record["active"], active=restored["prefix"])
+        record["generations"].append(restored)
+    policy = auth.recovery_approval(LAST, [OLD, NEW], APP_COMMITS[:2])
+    steps = auth.recovery_path(LAST, policy, APP_COMMITS[2], receipt, record)
+    assert [step["appCommit"] for step in steps] == APP_COMMITS
+
+
+@pytest.mark.parametrize("seq", [True, False, None, 0, -1, "2", 1.5])
+def test_runtime_policy_requires_positive_sequence(seq):
+    with pytest.raises(cage.DesktopError):
+        recovery.runtime_policy(seq, [], approved={}, retired={})
+
+
+@pytest.mark.parametrize("revoked", [None, ["*"], ["0" * 63], ["A" * 64], [123],
+                                     ["a" * 64] * 2, ["b" * 64, "a" * 64]])
+def test_runtime_policy_requires_exact_ordered_commits(revoked):
+    with pytest.raises(cage.DesktopError):
+        recovery.runtime_policy(1, revoked, approved={}, retired={})
+
+
+def test_revocations_are_cumulative_scoped_and_idempotent():
+    old, head = "a" * 64, "b" * 64
+    ref = "org.example.Cage.Wine/x86_64/11.21"
+    initial = recovery.runtime_policy(1, [], approved={old: ref, head: ref}, retired={})
+    deny = recovery.runtime_policy(2, [old], approved={head: ref}, retired={})
+    both = recovery.runtime_policy(3, [old, head], approved={}, retired={})
+    recovery.accept_runtime_policy(initial, None)
+    recovery.accept_runtime_policy(deny, initial)
+    recovery.accept_runtime_policy(deny, deny)
+    recovery.accept_runtime_policy(both, deny)
+    recovery.require_runtime(deny, ref, head)
+    for bad in [initial, recovery.runtime_policy(2, [head], approved={}, retired={}), recovery.runtime_policy(4, [], approved={}, retired={}),
+                dict(both, runner="other"), dict(both, schemaVersion="unknown"), dict(both, seed="x")]:
+        with pytest.raises(cage.DesktopError):
+            recovery.accept_runtime_policy(bad, deny)
+    for refused in (old, head):
+        with pytest.raises(cage.DesktopError, match="withdrawn"):
+            recovery.require_runtime(both, ref, refused)
+    with pytest.raises(cage.DesktopError):
+        recovery.require_runtime(deny, "other/x86_64/11.21", head)
+
+
+def choose(routes, record=None, receipt=None):
+    if record:
+        record = deepcopy(record)
+        receipt = dict(receipt, appCommit="1" * 64)
+        for i, generation in enumerate(record["generations"][1:], 2):
+            generation["appCommit"] = str(i) * 64
+    return _select(LAST, routes, record, receipt, "3" * 64, False,
+                   dict(approved={}, retired={}, revoked=["b" * 64]))[2]
+
+
+def test_desktop_routes_require_an_explicit_start_and_an_explicit_jump():
+    receipt, record = history()
+    chain = auth.recovery_approval(LAST, [OLD, NEW], ["1" * 64, "2" * 64])
+    direct = auth.recovery_approval(LAST, [OLD], ["1" * 64])
+    fresh = auth.recovery_approval(LAST, [], [])
+    assert choose([chain], record, receipt) == "launch"
+    assert choose([fresh, chain]) == "initialize"
+    with pytest.raises(cage.DesktopError):
+        choose([chain, direct])
+    record.update(generations=record["generations"][:1], active="prefix", previous=None)
+    with pytest.raises(cage.DesktopError):
+        choose([chain, fresh], record, receipt)
+    assert choose([chain, fresh, direct], record, receipt) == "update"
+    selected = direct
+    steps = auth.recovery_path(LAST, selected, "3" * 64, receipt, record)
+    assert [step["runtimeCommit"] for step in steps] == ["a" * 64, "c" * 64]
+    bound, _ = auth.bind_chain(LAST, [OLD], receipt, record, "update")
+    bound["seedDigest"] = "f" * 64
+    record["generations"].append(dict(prefix="generations/" + "f" * 32, action="update",
+        identity=cage.plan_identity(bound), runtimeMigration=bound["desktop"]["updates"]["runtimeMigrations"][0],
+        profile="portable/v1", application=LAST["application"]))
+    record.update(active=record["generations"][-1]["prefix"], previous="prefix")
+    assert choose([fresh, direct, chain], record, receipt) == "launch"
+    assert len(auth.recovery_path(LAST, direct, "3" * 64, receipt, record)) == 1
+    record["generations"][-1]["identity"]["contractDigest"] = "0" * 64
+    with pytest.raises(cage.DesktopError):
+        auth.recovery_path(LAST, direct, "3" * 64, receipt, record)
+
+
+def test_desktop_routes_reject_duplicate_or_mismatched_destinations():
+    direct = auth.recovery_approval(LAST, [OLD], ["1" * 64])
+    for routes in ([], [direct, direct], [dict(direct, destination="0" * 64)],
+                   [auth.recovery_approval(NEW, [], [])]):
+        with pytest.raises(cage.DesktopError):
+            auth.desktop_routes(LAST, routes)
+
+
+def test_mandatory_route_forbids_shortcut_and_resumes_at_committed_middle():
+    receipt, record = history()
+    chain = auth.recovery_approval(LAST, [OLD, NEW], ["1" * 64, "2" * 64])
+    direct = auth.recovery_approval(LAST, [OLD], ["1" * 64])
+    fresh = auth.recovery_approval(LAST, [], [])
+    middle = auth.recovery_approval(LAST, [NEW], ["2" * 64])
+    routes = [fresh, middle, chain]
+    assert auth.desktop_routes(LAST, routes, mandatory=True)["mandatoryIntermediate"]
+    assert choose(routes) == "initialize"
+    for bad in ([fresh, chain], [*routes, direct], [fresh, direct, chain],
+                [fresh, dict(middle, appCommits=["4" * 64]), chain]):
+        with pytest.raises(cage.DesktopError):
+            auth.desktop_routes(LAST, bad, mandatory=True)
+    for depth in (3, 2, 1):
+        entries = record["generations"][:depth]
+        record.update(generations=entries, active=entries[-1]["prefix"],
+                      previous=entries[-2]["prefix"] if depth > 1 else None)
+        if depth == 1:
+            with pytest.raises(cage.DesktopError, match="intermediate runtime"):
+                choose(routes, record, receipt)
+        else:
+            assert choose(routes, record, receipt) == ("update" if depth == 2 else "launch")
+        selected = chain
+        assert len(auth.recovery_path(LAST, selected, "3" * 64, receipt, record)) == 4 - depth
+        with pytest.raises(cage.DesktopError):
+            auth.recovery_path(LAST, selected, "3" * 64, dict(receipt, constructionDigest="0" * 64), record)
+
+
+def test_authorized_origin_after_interruption_before_initial_launch(tmp_path):
+    receipt, entry = local("7")
+    origin = tmp_path / "prefix"
+    (origin / "drive_c").mkdir(parents=True)
+    cage._write_state_record(origin / ".cage-state.json", entry["identity"])
+    cage._write_state_record(tmp_path / "state.json", entry["identity"])
+    policy = auth.recovery_approval(NEW, [OLD], ["1"*64])
+    record = cage._read_generations(tmp_path)
+    assert len(auth.recovery_path(NEW, policy, "2"*64, receipt, record)) == 2
+    with pytest.raises(cage.DesktopError):
+        auth.bind_chain(NEW, [OLD], receipt, record, "update")
+    with cage.lifecycle_lock(tmp_path):
+        cage.prepare_generation(None, None, tmp_path, entry["identity"], OLD, "launch")
+    contract, source = auth.bind_chain(NEW, [OLD], receipt, cage._read_generations(tmp_path), "update")
+    assert source["identity"] == entry["identity"]
+    assert contract["desktop"]["updates"]["runtimeMigrations"][0]["from"] == entry["identity"]
+
+
+def test_signed_predecessor_commits_are_checked_and_same_runner_updates_are_distinct():
+    receipt, old = local("1")
+    record = dict(active="prefix", previous=None, generations=[dict(old, prefix="prefix")])
+    wrong = auth.recovery_approval(LAST, [OLD], ["4" * 64])
+    with pytest.raises(cage.DesktopError):
+        choose([wrong], record, receipt)
+    app2 = dict(OLD, application=dict(OLD["application"], version="2"), constructionDigest="e" * 64)
+    app3 = dict(app2, application=dict(app2["application"], version="3"), constructionDigest="f" * 64)
+    routes = [auth.recovery_approval(app3, [before], [commit * 64])
+              for before, commit in ((OLD, "1"), (app2, "2"))]
+    assert len(auth.desktop_routes(app3, routes)["routes"]) == 2
+    bound, source, action = _select(app3, routes, record, dict(receipt, appCommit="1" * 64), "3" * 64, False, {})
+    assert action == "update" and source["prefix"] == "prefix"
+    assert "runtimeMigrations" not in bound["desktop"]["updates"]
