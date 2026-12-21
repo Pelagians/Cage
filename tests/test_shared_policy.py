@@ -180,7 +180,7 @@ def test_denial_during_staging_precedes_construction_wine(tmp_path, approve):
           patch.object(first_launch, "admit_construction"),
           patch("compat.static_analysis.pe_file_machine", return_value=0x8664),
           patch.object(first_launch, "verify_staging", side_effect=withdraw),
-          patch.object(subprocess, "run") as run, pytest.raises(desktop.DesktopError)):
+          patch.object(subprocess, "Popen") as run, pytest.raises(desktop.DesktopError)):
         with first_launch.prepared_seed(archive, manifest, plan, script, 1, owner=tmp_path, check=check):
             pytest.fail("no seed may be published")
     run.assert_not_called()
@@ -201,7 +201,7 @@ def test_denial_while_flushing_trial_retains_active_pointer(tmp_path, approve):
             approve(decision(2, approved={}, revoked=[COMMIT]))
 
     with patch.object(desktop, "_flush_tree", side_effect=deny), pytest.raises(desktop.DesktopError):
-        desktop.commit_generation(tmp_path, pending, before_commit=lambda _: check())
+        desktop.commit_generation(tmp_path, pending, before_commit=lambda _, publish: check(operation=publish))
     assert json.loads(path.read_bytes()) == {"sentinel": "kept"}
 
 
@@ -248,3 +248,26 @@ def test_reuse_cannot_override_a_mandatory_step(tmp_path):
           patch.object(first_launch, "_signed_bytes", return_value=first_launch.canonical(signed)),
           pytest.raises(desktop.DesktopError, match="authorization mismatch")):
         launch._delivery(instance())
+
+
+def test_denial_during_first_flush_stops_prefix_promotion(tmp_path, approve):
+    check = approve(decision())
+    seed = tmp_path / "seed"
+    (seed / "drive_c").mkdir(parents=True)
+
+    def withdraw(partial):
+        with pytest.raises(policy.Refusal):
+            approve(decision(2, approved={}, revoked=[COMMIT]))
+
+    with patch.object(desktop, "_flush_tree", side_effect=withdraw), pytest.raises(desktop.DesktopError):
+        desktop.initialize_state(seed, desktop.inventory_tree(seed), tmp_path, {}, durable=True, authorize=check)
+    assert not (tmp_path / "prefix").exists()
+    assert not (tmp_path / "state.json").exists()
+
+
+def test_c_drive_cannot_redirect_the_verified_executable(tmp_path):
+    devices = tmp_path / "prefix/dosdevices"
+    devices.mkdir(parents=True)
+    (devices / "c:").symlink_to("../other")
+    with pytest.raises(desktop.DesktopError, match="drive"):
+        launch.check_executable(tmp_path, {"prefix": "prefix"}, None)

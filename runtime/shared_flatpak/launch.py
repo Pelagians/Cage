@@ -19,6 +19,7 @@ def launch_plan(recipe, plan, updates):
                   prefixArchitecture="win64")
     target["flatpakRef"] = target.pop("runtime")
     return dict(format="flatpak", layout={"runtime": "/usr/cage"}, environment={},
+                payloadSha256=recipe["sources"][0]["sha256"],
                 target=target, launch=recipe["launch"], constructionDigest=cage.digest_json(plan),
                 state={"managerVersion": 1}, desktop=dict(id=recipe["desktop"]["id"], updates=updates),
                 application=dict(name=recipe["name"], version=recipe["version"]))
@@ -102,6 +103,8 @@ def state_root(app_id):
 
 def check_executable(root, source, manifest):
     prefix = cage._real_path(root, source["prefix"])
+    if (cage._real_path(prefix, "dosdevices") / "c:").readlink() != Path("../drive_c"):
+        raise cage.DesktopError("changed application drive")
     exe = cage.windows_path(prefix, manifest.launch.entrypoint)
     cage._real_path(prefix, exe.relative_to(prefix))
     if construction.sha256_file(exe) != manifest.modules[-1].file["sha256"]:
@@ -243,6 +246,7 @@ def inside(files, *, rollback=False):
             if action != "launch":
                 raise cage.DesktopError("uncommitted first launch")
             cage.prepare_generation(None, None, root, current["identity"], bound, "launch")
+        check(existing=action == "launch")
         cage.assert_quiescent(root, "/usr/cage/bin/wineserver", {"PATH": "/usr/bin"})
         folder = None
         if "drive_c/users/*/Documents" in bound["desktop"]["updates"]["documents"]:
@@ -254,7 +258,7 @@ def inside(files, *, rollback=False):
 
         expected_record = cage._read_generations(root)
 
-        def verify(candidate):
+        def verify(candidate, operation):
             if cage._read_generations(root) != expected_record:
                 raise cage.DesktopError("committed state changed during trial")
             if folder:
@@ -262,7 +266,7 @@ def inside(files, *, rollback=False):
             if storage.read_json(candidate / ".cage-state.json") != cage.plan_identity(bound):
                 raise cage.DesktopError("changed activation generation")
             check_executable(root, {"prefix": str(candidate.relative_to(root))}, manifest)
-            check(existing=action == "launch")
+            return check(existing=action == "launch", operation=operation)
 
         seed = cage._real_path(root, source["prefix"])
         inventory = None
@@ -284,6 +288,10 @@ def inside(files, *, rollback=False):
             if action == "update":
                 staging.close()
                 editor_trial(root, bound, prefix, pending, inventory, folder)
+            transaction = storage.read_json(root / "transaction.json")
+            if transaction["candidate"] != pending["active"] or transaction["status"] != "preparing":
+                raise cage.DesktopError("unexpected trial transaction")
+            cage._write_state_record(root / "transaction.json", dict(transaction, status="trial"))
 
         check(existing=action == "launch")
         return cage._launch_locked(

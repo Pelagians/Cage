@@ -283,7 +283,7 @@ def update_flatpak(package, previous_package, *, rollback=False, repair=False, f
         except BaseException:
             # If interrupted, the same operation is available explicitly on the
             # next run. Never guess from an exit code after a durable commit.
-            _recover(directory, environment)
+            _recover(directory, environment, authorized=[candidate, previous])
             raise
         journal.update(status='committed', deployed=candidate['sha256'])
         _write_state_record(directory / 'transaction.json', journal)

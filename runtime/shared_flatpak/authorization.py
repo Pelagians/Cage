@@ -14,6 +14,7 @@ def validate_transition(destination, source=None):
     for contract in (destination,) if source is None else (destination, source):
         target = contract["target"]
         if (not re.fullmatch("[0-9a-f]{64}", contract["constructionDigest"])
+                or not re.fullmatch("[0-9a-f]{64}", contract.get("payloadSha256", ""))
                 or not re.fullmatch("[0-9a-f]{64}", target["commit"])
                 or not re.fullmatch(r"[A-Za-z0-9._-]+/x86_64/[A-Za-z0-9._-]+", target["flatpakRef"])):
             raise cage.DesktopError("expected exact construction and deployment")
@@ -23,6 +24,7 @@ def validate_transition(destination, source=None):
         if source["target"] == destination["target"]:
             app = destination["application"]
             if (dict(source, constructionDigest=destination["constructionDigest"],
+                     payloadSha256=destination["payloadSha256"],
                      application=dict(source["application"], version=app["version"])) != destination
                     or source["application"] == app or source["constructionDigest"] == destination["constructionDigest"]):
                 raise cage.DesktopError("invalid application-only update")
@@ -147,7 +149,7 @@ def desktop_routes(destination, routes, *, mandatory=False):
     for route in routes:
         if route != recovery_approval(destination, route["ancestors"], route["appCommits"]):
             raise cage.DesktopError("unexpected desktop migration route")
-        history = tuple(cage.digest_json(c) for c in route["ancestors"])
+        history = (tuple(cage.digest_json(c) for c in route["ancestors"]), tuple(route["appCommits"]))
         if history in histories:
             raise cage.DesktopError("duplicate desktop migration route")
         histories.add(history)

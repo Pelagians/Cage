@@ -10,7 +10,7 @@ from runtime.shared_flatpak import policy as recovery
 
 
 def contract(version, digit):
-    return dict(format="flatpak", state=dict(managerVersion=1), constructionDigest=digit * 64,
+    return dict(format="flatpak", state=dict(managerVersion=1), constructionDigest=digit * 64, payloadSha256="e" * 64,
                 application=dict(name="portable", version="1"), launch=dict(entrypoint="C:/portable.exe"),
                 desktop=dict(id="org.example.Portable", updates=dict(profile="portable/v1",
                                                                      settings=[], documents=[])),
@@ -408,3 +408,15 @@ def test_signed_predecessor_commits_are_checked_and_same_runner_updates_are_dist
     bound, source, action = _select(app3, routes, record, dict(receipt, appCommit="1" * 64), "3" * 64, False, {})
     assert action == "update" and source["prefix"] == "prefix"
     assert "runtimeMigrations" not in bound["desktop"]["updates"]
+
+
+def test_a_changed_archive_requires_an_application_only_edge():
+    with pytest.raises(cage.DesktopError, match="runtime-only"):
+        auth.validate_transition(dict(NEW, payloadSha256="f" * 64), OLD)
+    app = dict(OLD, application=dict(OLD["application"], version="2"),
+               payloadSha256="f" * 64, constructionDigest="c" * 64)
+    auth.validate_transition(app, OLD)
+    routes = [auth.recovery_approval(app, [OLD], [commit * 64]) for commit in "12"]
+    assert auth.desktop_routes(app, routes)["routes"] == routes
+    with pytest.raises(cage.DesktopError, match="duplicate"):
+        auth.desktop_routes(app, [routes[0], routes[0]])

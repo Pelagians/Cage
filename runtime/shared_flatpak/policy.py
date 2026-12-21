@@ -57,7 +57,7 @@ def require_runtime(policy, ref, commit, *, existing=False):
         raise Refusal("This application requires a compatibility runtime update. Open Software Updates to continue.")
 
 
-def _record(root, policy, *, learn):
+def _record(root, policy, *, learn, operation=None):
     # Independent of the long-lived launch lock so a refused secondary
     # activation can durably inform an already-running owner. Never replace
     # the lock inode with the atomic receipt.
@@ -82,6 +82,8 @@ def _record(root, policy, *, learn):
                 raise desktop.DesktopError("runtime authorization changed during launch")
             desktop._write_state_record(path, dict(authority=authority, policy=policy))
             construction._sync_directory(root.parent)
+        if operation:
+            return operation()
     finally:
         os.close(fd)
 
@@ -105,8 +107,8 @@ def authorize(root, parser):
     commit = instance["runtime-commit"]
     require_runtime(policy, ref, commit, existing=True)
 
-    def check(*, existing=False):
-        _record(root, policy, learn=False)
+    def check(*, existing=False, operation=None):
         require_runtime(policy, ref, commit, existing=existing)
+        return _record(root, policy, learn=False, operation=operation)
 
     return instance, policy, check

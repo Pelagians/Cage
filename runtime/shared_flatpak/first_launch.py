@@ -197,8 +197,16 @@ def admit_construction(root, *, editor=True):
             if not isinstance(name, str) or not re.fullmatch("generations/[a-f0-9]{32}", name):
                 raise DesktopError("Invalid recovery receipt. Files retained.")
             sources.add(name)
-        elif editor and any(desktop._real_path(root, name + "/.cage-state.json").exists() for name in candidates):
-            raise DesktopError("Missing trial receipt. Review saved work before updating.")
+        elif editor:
+            # A cut after marking a prepared generation can precede the first
+            # interactive trial. No application ever received this prefix.
+            marked = [name for name in candidates
+                      if desktop._real_path(root, name + "/.cage-state.json").exists()]
+            if marked:
+                transaction = json.loads(desktop._real_path(root, "transaction.json").read_bytes())
+                if (transaction.get("status") != "preparing" or marked != [transaction.get("candidate")]
+                        or transaction.get("previous") != record["active"]):
+                    raise DesktopError("Missing trial receipt. Review saved work before updating.")
         for name in sources:
             users = desktop._real_path(root, name + "/drive_c/users")
             if users.is_dir():
@@ -288,9 +296,12 @@ def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, runtime=RU
         env = {key: os.environ[key] for key in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR") if key in os.environ}
         env.update(HOME=str(home), PATH=f"{runtime}/bin:/usr/bin", LANG="C.UTF-8",
                    CAGE_BUILD_PREFIX=str(SCRATCH / "wine"), PYTHONSAFEPATH="1", WINEDEBUG="-all")
-        if check:
-            check()
-        subprocess.run(["/usr/bin/bash", run], cwd=SCRATCH, env=env, check=True, pass_fds=(lock_fd,))
+        def start():
+            return subprocess.Popen(["/usr/bin/bash", run], cwd=SCRATCH, env=env, pass_fds=(lock_fd,))
+
+        with (check(operation=start) if check else start()) as child:
+            if child.wait():
+                raise DesktopError("construction failed")
         verify_staging(bundle, plan, inputs, inventory)
         seed = bundle / "prefix"
         inventory = normalize_seed(seed)
@@ -428,7 +439,7 @@ def construct(payload, manifest, plan, script, root, launch, lock_fd, *, durable
             if app_commit:
                 intent["appCommit"] = app_commit
             desktop._write_state_record(root / "origin.pending", intent)
-        desktop.initialize_state(seed, inventory, root, identity, durable=durable)
+        desktop.initialize_state(seed, inventory, root, identity, durable=durable, authorize=check)
         if durable:
             desktop._write_state_record(root / "origin.json", intent)
             (root / "partial.json").unlink(missing_ok=True)

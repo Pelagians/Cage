@@ -107,12 +107,11 @@ def session(root, release, args, folder, verify):
             route, *items = values
             if cage._read_generations(root) != record:
                 raise cage.DesktopError("Generation changed")
-            verify(prefix)
             drives = cage._real_path(prefix, "dosdevices")
             if (drives / "z:").readlink() != Path("/") or (folder and (drives / "d:").readlink() != folder):
                 raise cage.DesktopError("Changed Wine mapping")
             paths = documents(items, folder)
-            children.append(subprocess.Popen([*command, *paths], **options))
+            children.append(verify(prefix, lambda: subprocess.Popen([*command, *paths], **options)))
 
         with connection() as listener:
             _endpoint(listener.bind, path)

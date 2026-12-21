@@ -76,9 +76,10 @@ with Path('received').open('a') as log:
 while not Path('stop').exists():
     time.sleep(.02)
 """)
-        def validate(prefix):
+        def validate(prefix, operation):
             if (root / "broken").exists():
                 raise storage.StorageError("bad record")
+            return operation()
         def run():
             with cage.lifecycle_lock(root) as fd:
                 session = trial.session(root, self.release, ["editor"], self.folder, validate)
@@ -142,7 +143,7 @@ while not Path('stop').exists():
         self.assertEqual(self.endpoint.read_bytes(), b"keep")
 
     def test_listener_failure_waits_for_live_window(self):
-        run = trial.session(self.root, self.release, ["editor"], self.folder, lambda prefix: None)
+        run = trial.session(self.root, self.release, ["editor"], self.folder, lambda prefix, operation: operation())
         child = "import time, pathlib; time.sleep(.15); pathlib.Path('finished').touch()"
         with patch.object(trial.select, "select", side_effect=OSError), self.assertRaises(OSError):
             run([sys.executable, "-c", child], cwd=self.root, env=dict(os.environ, WINEPREFIX=str(self.prefix)))

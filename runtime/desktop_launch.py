@@ -410,7 +410,7 @@ def _write_state_record(path, identity):
             temporary.unlink(missing_ok=True)
 
 
-def initialize_state(seed, inventory, state_root, identity, *, durable=False):
+def initialize_state(seed, inventory, state_root, identity, *, durable=False, authorize=None):
     """Copy once under a lock and atomically commit; never migrate an old prefix."""
     import fcntl
     seed, root = Path(seed), Path(state_root)
@@ -455,10 +455,17 @@ def initialize_state(seed, inventory, state_root, identity, *, durable=False):
             with (partial / ".cage-state.json").open("x") as marker:
                 marker.write(json.dumps(identity, sort_keys=True) + "\n")
             _flush_tree(partial)
-            if not os.path.samestat(owned, partial.lstat()) or os.path.lexists(prefix):
-                raise DesktopError("state changed during initialization; data retained")
-            partial.rename(prefix)
-            _write_state_record(record, identity)
+
+            def publish():
+                if not os.path.samestat(owned, partial.lstat()) or os.path.lexists(prefix):
+                    raise DesktopError("state changed during initialization; data retained")
+                partial.rename(prefix)
+                _write_state_record(record, identity)
+
+            if authorize:
+                authorize(operation=publish)
+            else:
+                publish()
         except BaseException:
             if partial.exists() and os.path.samestat(owned, partial.lstat()):
                 shutil.rmtree(partial)
@@ -966,9 +973,13 @@ def commit_generation(root, record, *, before_commit=None):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+    def publish():
+        _write_state_record(root / "state.json", record)
+
     if before_commit:
-        before_commit(prefix)
-    _write_state_record(root / "state.json", record)
+        before_commit(prefix, publish)
+    else:
+        publish()
     try:
         _write_state_record(root / "transaction.json", {"status": "committed", "active": record["active"]})
     except OSError:

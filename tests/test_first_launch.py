@@ -220,8 +220,12 @@ def test_seed_is_private_until_migration_and_removed_on_interruption(tmp_path):
         def build(*args, **kwargs):
             (scratch / "bundle/prefix/dosdevices").mkdir()
             (scratch / "bundle/prefix/drive_c/file").write_bytes(b"seed")
+            from unittest.mock import MagicMock
+            child = MagicMock()
+            child.__enter__.return_value.wait.return_value = 0
+            return child
 
-        with patch.object(pilot.subprocess, "run", side_effect=build), pytest.raises(InterruptedError), \
+        with patch.object(pilot.subprocess, "Popen", side_effect=build), pytest.raises(InterruptedError), \
                 patch("compat.static_analysis.pe_file_machine", return_value=0x8664):
             with pilot.prepared_seed(local, manifest, plan, script, 1, owner=tmp_path) as (seed, inventory):
                 pilot.desktop.verify_inventory(seed, inventory)
