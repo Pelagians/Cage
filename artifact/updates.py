@@ -70,8 +70,13 @@ def _ref(entry):
     return plan['desktop']['id'] + '/' + plan['target']['architecture'] + '/' + plan['branch']
 
 
+def _run_args(entry, *options):
+    commit = entry.get("commit")
+    return ["run", "--user", *options, *(["--commit=" + commit] if commit else []), _ref(entry)]
+
+
 def _state(entry, environment):
-    return json.loads(_command(['run', '--user', _ref(entry), '--cage-state-info'], environment))
+    return json.loads(_command([*_run_args(entry), '--cage-state-info'], environment))
 
 
 def _active(info):
@@ -122,15 +127,20 @@ def _retain(directory, entry, source):
     _write_state_record(Path(str(destination) + '.json'), receipt)
 
 
-def recover_flatpak(directory, *, environment=None):
+def recover_flatpak(directory, *, environment=None, authorized=None):
     directory = Path(directory)
     environment = dict(os.environ if environment is None else environment)
     with lifecycle_lock(directory):
-        return _recover(directory, environment)
+        return _recover(directory, environment, authorized=authorized)
 
 
-def _recover(directory, environment):
+def _recover(directory, environment, *, authorized=None):
     journal = json.loads(_real_path(directory, 'transaction.json').read_text())
+    if authorized is not None:
+        from artifact.releases import ReleaseError
+        if (journal.get("schemaVersion") != "cage.flatpak-update/v1"
+                or any(journal.get(field) not in authorized for field in ("candidate", "previous"))):
+            raise ReleaseError("recovery journal refers to an unsigned package/plan; all state retained")
     if journal.get('schemaVersion') == 'cage.flatpak-migration/v1':
         root = Path(journal['stateDirectory'])
         with lifecycle_lock(root):
@@ -145,7 +155,14 @@ def _recover(directory, environment):
             return {'recovered': True, 'packageSha256': selected['sha256'], 'stateRetained': True,
                     'legacySnapshot': journal['snapshot']}
     # Both baseline and candidate have the same ref and generation-aware helper.
-    active = _active(_state(journal['candidate'], environment))
+    deployed = journal['candidate']
+    if deployed.get('commit') and journal['previous'].get('commit'):
+        commit = _command(['info', '--user', '--show-commit', _ref(deployed)], environment)
+        if commit == journal['previous']['commit']:
+            deployed = journal['previous']
+        elif commit != deployed['commit']:
+            raise DesktopError('unrecognized Flatpak deployment; no helper executed')
+    active = _active(_state(deployed, environment))
     matches = [e for e in (journal['candidate'], journal['previous']) if e['identity'] == active]
     if active is None:
         selected = journal['previous']
@@ -181,7 +198,7 @@ def migrate_flatpak(package, previous_package, *, files=(), cache=None, state_di
             raise DesktopError('close the installed application before migration')
         # A short-lived metadata probe can remain in `flatpak ps` briefly
         # after its command exits. Check real running instances before it.
-        installed = json.loads(_command(['run', '--user', '--command=cat', _ref(candidate),
+        installed = json.loads(_command([*_run_args(previous, '--command=cat'),
                                         '/app/share/cage/' + app + '/desktop.json'], environment))
         if installed != previous['plan']:
             raise DesktopError('installed package does not match the supplied legacy export; no deployment changed')
@@ -203,7 +220,7 @@ def migrate_flatpak(package, previous_package, *, files=(), cache=None, state_di
             info = _state(candidate, environment)
             if (info.get('stateDirectory') != str(root.absolute()) or _active(info) != previous['identity']):
                 raise DesktopError('deployed application resolves a different state directory; trial refused')
-            _command(['run', '--user', _ref(candidate), '--cage-migrate', '--', *map(str, files)], environment, capture=False)
+            _command([*_run_args(candidate), '--cage-migrate', '--', *map(str, files)], environment, capture=False)
             if _active(_state(candidate, environment)) != candidate['identity']:
                 raise DesktopError('migration trial did not activate the baseline')
         except BaseException:
@@ -237,7 +254,7 @@ def update_flatpak(package, previous_package, *, rollback=False, repair=False, f
             raise DesktopError("unfinished package transaction; run cage recover-flatpak on this cache first")
         ref = _ref(candidate)
         metadata_path = '/app/share/cage/' + candidate['plan']['desktop']['id'] + '/desktop.json'
-        installed_plan = json.loads(_command(['run', '--user', '--command=cat', ref, metadata_path], environment))
+        installed_plan = json.loads(_command([*_run_args(previous, '--command=cat'), metadata_path], environment))
         if identity(installed_plan) != previous['identity']:
             raise DesktopError('installed package does not match --previous-package; no deployment changed')
         state = _state(previous, environment)
@@ -259,7 +276,7 @@ def update_flatpak(package, previous_package, *, rollback=False, repair=False, f
         _write_state_record(directory / 'transaction.json', journal)
         try:
             _install(directory, candidate, environment)
-            _command(['run', '--user', ref, '--cage-' + journal['action'], '--', *map(str, files)],
+            _command([*_run_args(candidate), '--cage-' + journal['action'], '--', *map(str, files)],
                      environment, capture=False)
             if _active(_state(candidate, environment)) != candidate['identity']:
                 raise DesktopError('trial did not activate the requested generation')

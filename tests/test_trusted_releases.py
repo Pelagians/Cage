@@ -463,6 +463,31 @@ class TrustedReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(r.ReleaseError,'commit'):delivery.operate('org.example.Proof',self.key,'flatpak',cache=self.cache)
             state.assert_not_called()
 
+    def test_signed_flatpak_recovery_checks_full_receipt_under_lock(self):
+        self.fake_runtime()
+        path = self.release('5', 5, kind='flatpak')
+        delivery.deploy(path, self.key, 'flatpak', cache=self.cache)
+        folder = delivery.installation(self.cache, 'org.example.Proof', 'flatpak')
+        transaction = folder / 'flatpak-transaction'
+        transaction.mkdir()
+        value = r.parse(path.read_bytes())['artifacts'][0]
+        entry = dict(sha256=value['package']['sha256'], identity=value['identity'],
+                     plan=value['plan'], commit=value['flatpakCommit'])
+        def recover(current):
+            (transaction / 'transaction.json').write_text(json.dumps(dict(
+                schemaVersion='cage.flatpak-update/v1', candidate=current, previous=entry)))
+            return delivery.operate('org.example.Proof', self.key, 'flatpak', action='recover', cache=self.cache)
+
+        with patch('artifact.release_install._flatpak_commit', return_value=entry['commit']), \
+                patch('artifact.updates._command', return_value=entry['commit']), \
+                patch('artifact.updates._state', return_value={'state': None}), \
+                patch('artifact.updates._install') as install:
+            with self.assertRaisesRegex(r.ReleaseError, 'unsigned'):
+                recover(dict(entry, commit='e' * 64))
+            install.assert_not_called()
+            self.assertTrue(recover(entry)['recovered'])
+            self.assertEqual(install.call_args.args[1], entry)
+
     def test_flatpak_recovery_refuses_foreign_commit_before_any_helper_runs(self):
         self.fake_runtime();path=self.release('5',5,kind='flatpak')
         delivery.deploy(path,self.key,'flatpak',cache=self.cache)
