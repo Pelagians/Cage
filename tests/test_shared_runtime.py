@@ -142,3 +142,22 @@ def test_reverify_staged_content(tmp_path, monkeypatch, name):
     with pytest.raises(DesktopError, match="inventory mismatch|staged platform changed"):
         runtime.stage_runtime(tmp_path / "context", *trees, REF, **pins(*trees))
     assert set(tmp_path.iterdir()) == set(trees)
+
+
+def test_local_mono_requires_mixed_pe_and_independent_receipt(tmp_path):
+    platform, wine = inputs(tmp_path)
+    expected = pins(platform, wine)
+    expected["wine_version"] = runtime.desktop_target()["version"]
+    definition = runtime.mono_definition(expected["platform_digest"], expected["wine_digest"], "a" * 64)
+    assert definition["publication"] == "local-only"
+    assert all("  /usr/cage/" in line for line in definition["loaderInventory"][1:])
+    foundation = tmp_path / "foundation"
+    foundation.mkdir()
+    (foundation / "receipt.json").write_text("{}")
+    output = tmp_path / "context"
+    with pytest.raises(DesktopError, match="unreviewed local Mono"):
+        runtime.stage_runtime(output, platform, wine, REF, mono=(foundation, "0" * 64), **expected)
+    assert not (output / "metadata").exists()
+    (wine / "lib/wine/i386-windows/ntdll.dll").unlink()
+    with pytest.raises(DesktopError, match="mixed-architecture"):
+        runtime._wine_files(wine, digest_json(inventory_tree(wine)), mono=True)

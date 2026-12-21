@@ -38,7 +38,7 @@ def _platform_files(platform, expected):
     return [item for item in rows if item["path"] != ".ref"]
 
 
-def _wine_files(wine, expected):
+def _wine_files(wine, expected, *, mono=False):
     rows = inventory_tree(wine)
     if digest_json(rows) != expected:
         raise DesktopError("Wine input inventory mismatch")
@@ -66,6 +66,10 @@ def _wine_files(wine, expected):
             raise DesktopError(f"unexpected Wine payload member: {name}")
     if not (directories | aliases | files) <= {item["path"] for item in rows}:
         raise DesktopError("incomplete Wine payload")
+    if mono:
+        if not any(row["path"] == optional + "/ntdll.dll" and row["type"] == "file" for row in rows):
+            raise DesktopError("Wine Mono requires the mixed-architecture Wine distribution")
+        return rows
     return [item for item in rows if item["path"] != optional and not item["path"].startswith(optional + "/")]
 
 
@@ -89,7 +93,7 @@ def _check_executables(files):
 
 
 def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_digest,
-                  wine_digest, wine_source, wine_version):
+                  wine_digest, wine_source, wine_version, mono=None):
     """Return a new build-export context. No acquisition, signing or publication.
 
     The publisher authenticates the platform deployment and upstream Wine
@@ -111,7 +115,7 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
         raise DesktopError("runtime output must be outside both inputs")
     if output.exists():
         raise FileExistsError(output)
-    runner = _wine_files(wine, wine_digest)
+    runner = _wine_files(wine, wine_digest, mono=mono is not None)
     system = _platform_files(platform, platform_digest)
     with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
         files = Path(scratch) / "files"
@@ -120,7 +124,7 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
         if inventory_tree(files, state_snapshot=True) != system:
             raise DesktopError("staged platform changed")
         shutil.copytree(wine, files / "cage", symlinks=True, copy_function=copy_file,
-                        ignore=lambda path, names: {"i386-windows"} if Path(path) == wine / "lib/wine" else set())
+                        ignore=None if mono is not None else lambda path, names: {"i386-windows"} if Path(path) == wine / "lib/wine" else set())
         verify_inventory(files / "cage", runner)
         _check_executables(files)
         output.mkdir(mode=0o700)
@@ -136,6 +140,11 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
         "wine": {"source": wine_source, "version": wine_version, "inventorySha256": wine_digest,
                  "stagedInventorySha256": digest_json(runner)},
     }
+    if mono is not None:
+        if wine_version != target["version"]:
+            raise DesktopError("unqualified Wine version for the local Mono runtime")
+        sources["mono"], sources["monoConstructionSha256"] = _stage_mono(files, *mono, platform_digest, wine_digest)
+        sources["wine"]["stagedInventorySha256"] = digest_json(inventory_tree(files / "cage"))
     (share / "component-sources.json").write_text(json.dumps(sources, indent=2) + "\n")
     (output / "export").mkdir()
     # Write the descriptor last. Only a fully verified context is exportable.
@@ -144,3 +153,54 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
         f"[Extension {EXTENSION}]\ndirectory=share/cage/policy\nversion=1\n"
         "no-autodownload=false\nautodelete=false\n")
     return output
+
+
+def mono_definition(platform, wine, display):
+    """Bind the local source-XDT inputs to a fresh /usr/cage producer observation."""
+    from foundations.desktop_mono import native_construction
+
+    native = native_construction(desktop_target(), "flatpak")
+    return dict(schemaVersion="cage.shared-mono/v1", publication="local-only",
+                componentLocks=native["componentLocks"], displaySha256=display,
+                targetCommits={"platform": desktop_target()["platformCommit"],
+                               "platformInventory": platform, "wineInventory": wine},
+                loaderInventory=[row.replace("/app/", "/usr/cage/") for row in native["loaderInventory"]])
+
+
+def _stage_mono(files, source, expected_receipt, platform, wine):
+    from artifact.flatpak import _serialized_seed_inventory
+    from builder.desktop_mono import stage_seed
+    from foundations.desktop_mono import verify_seed_receipt
+
+    source = real_path(source)
+    receipt = json.loads((source / "receipt.json").read_bytes())
+    if digest_json(receipt) != expected_receipt:
+        raise DesktopError("unreviewed local Mono foundation")
+    display = source / "display"
+    rows = inventory_tree(display)
+    if ({row["path"] for row in rows} != {"Xvfb", "libXfont2.so.2", "libaudit.so.1", "libbsd.so.0",
+            "libcap-ng.so.0", "libcrypto.so.4", "libfontenc.so.1", "libmd.so.0", "libunwind.so.8"}
+            or any(row["type"] != "file" for row in rows)):
+        raise DesktopError("unexpected private display closure")
+    definition = mono_definition(platform, wine, digest_json(rows))
+    verify_seed_receipt(receipt, definition)
+    runner = files / "cage"
+    for alias in ("winepath", "wineconsole"):
+        (runner / "bin" / alias).symlink_to("wine")
+    # A signed declaration alone cannot change the measured loader binding.
+    from core.sources import sha256_file
+    for row in definition["loaderInventory"][1:]:
+        pin, name = row.split()[-2:]
+        if sha256_file(files / name.removeprefix("/usr/")) != pin:
+            raise DesktopError("unexpected Mono loader")
+    home = files / "share/cage/mono"
+    home.mkdir()
+    shutil.copytree(display, home / "display", symlinks=True)
+    verify_inventory(home / "display", rows)
+    binaries = stage_seed(source / "prefix", receipt, home / "seed")
+    # The signed runtime includes the exact producer definition digest. The overlap
+    # contract excludes only the platform, which the reviewer approves as a pair.
+    contract = digest_json([definition["componentLocks"], wine, definition["displaySha256"]])
+    return dict(publication="local-only", contractSha256=contract,
+                seedDigest=digest_json(_serialized_seed_inventory(receipt["inventory"])),
+                chocolateyFiles=binaries), receipt["constructionSha256"]
