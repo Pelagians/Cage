@@ -169,6 +169,8 @@ def commits():
 
 
 threading.Thread(target=sample, daemon=True).start()
+# Flatpak 1.14 opens an existing system directory without initializing it.
+run("ostree", "init", "--repo=FLATPAK_SYSTEM_DIR/repo", "--mode=bare-user-only")
 assert not fp("list") and not fp("remotes") and not run("flatpak", "list", "--system")
 display = sp.Popen(["/tools/Xvfb", ":87", "-screen", "0", "1280x800x24", "-nolisten", "tcp", "-ac"],
                    env={**os.environ, "LD_LIBRARY_PATH": "/tools"})
