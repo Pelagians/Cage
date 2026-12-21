@@ -96,10 +96,10 @@ def publish_decision(sequence, revoked, approved):
         return export("runners", path, EXTENSION + "/x86_64/1")
 
 
-def publish_app(app, ref, commit, histories=()):
+def publish_app(app, ref, commit, histories=(), *, reuse=None, version="1"):
     exe = "C:/Program Files/Portable/" + program.name
     args = ["a", "-y", "C:/result.7z", "7z.exe"] if archive else ["/d", "/c", "echo tested>C:\\result.txt"]
-    recipe = dict(schemaVersion="cage.app/v0", name="portable", version="1",
+    recipe = dict(schemaVersion="cage.app/v0", name="portable", version=version,
                   runtime=dict(provider="wine", version="11.0", network="none"),
                   desktop=dict(id=app, name="Cage " + app.split(".")[-1], summary="Test local application construction",
                                license="LGPL-2.1-or-later", homepage="https://www.7-zip.org/", documentsDirectory="Cage"),
@@ -111,7 +111,7 @@ def publish_app(app, ref, commit, histories=()):
                            dict(type="check", file=dict(path=exe, sha256=sha(program)))])
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         path = Path(tmp) / "app"
-        contract = stage_application(path, recipe, ref, commit, histories=histories, sign=sign,
+        contract = stage_application(path, recipe, ref, commit, histories=histories, sign=sign, reuse_commit=reuse,
                                      reviewer=Path("reviewer.gpg").read_bytes(), release_date=date.today(),
                                      updates=dict(profile="archive/v1", settings=[], documents=[]),
                                      wine_version="11.22" if ref == special else None)
@@ -227,15 +227,53 @@ for i, app in enumerate(apps):
     shutil.copyfile(payload, data(app) / "payload.zip")
     (data(app) / "document.txt").write_text("retained")
     print(run("du", "-sk", data(app), "FLATPAK_USER_DIR"), "peak", peak)
+# Consecutive signed platform deployments reuse the original Wine payload.
+# Each one names both its immediate application predecessor and its physical builder.
+app = apps[0]
+state = data(app) / app
+prefix = state / "prefix"
+document = data(app) / "document.txt"
+original = (prefix.stat().st_ino, document.stat().st_ino, sha(document), sha(state / "origin.json"),
+            sha(prefix / ".cage-state.json"))
+builder = stable
+sizes = []
+for sequence in (2, 3):
+    ref = "runtime/" + ordinary
+    run("flatpak", "build-commit-from", "--force", "--src-ref=" + ref,
+        "--gpg-sign=" + keys["runners"], "runners", ref)
+    stable = run("ostree", "--repo=runners", "rev-parse", ref)
+    assert stable not in approved
+    approved[stable] = ordinary
+    publish_decision(sequence, [], approved)
+    for app_id in apps[:2]:
+        contract, previous = contracts[app_id]
+        contracts[app_id] = publish_app(app_id, ordinary, stable, [([contract], [previous])], reuse=builder)
+    fp("update", "-y", EXTENSION, ordinary, *apps[:2])
+    for app_id in apps[:2]:
+        check_launch(app_id)
+    assert original == (prefix.stat().st_ino, document.stat().st_ino, sha(document), sha(state / "origin.json"),
+                        sha(prefix / ".cage-state.json"))
+    ledger = (state / "state.json").read_bytes()
+    generations = json.loads(ledger)["generations"]
+    assert len(generations) == 1 and generations[0]["deployment"]["appCommit"] == contracts[app][1]
+    sizes.append(len(ledger))
+    print("reuse", stable, original, sizes, run("du", "-sk", prefix, document, state / "state.json"))
+assert sizes[0] == sizes[1]
+contract, previous = contracts[app]
+publish_app(app, ordinary, stable, [([contract], [previous])], version="2")
+fp("update", "-y", app)
+check_launch(app)
+assert len(json.loads((state / "state.json").read_bytes())["generations"]) == 2
 old = commits()
 victim = apps[-1]
 denied = [r3 if specialist else stable]
-second = publish_decision(2, denied, {stable: ordinary} if specialist else {})
+permitted = {c: ref for c, ref in approved.items() if c not in denied}
+second = publish_decision(4, denied, permitted)
 fp("update", "-y", EXTENSION)
 assert commits() == old and fp("info", "--show-commit", EXTENSION) == second
 for app in reversed(apps):
     check_launch(app, deny=app == victim or not specialist)
-assert json.loads((data(victim) / victim / "runtime-policy.json").read_bytes())["policy"]["sequence"] == 2
+assert json.loads((data(victim) / victim / "runtime-policy.json").read_bytes())["policy"]["sequence"] == 4
 fp("update", "-y", "--commit=" + first, EXTENSION)
 check_launch(victim, deny=True)
 fp("uninstall", "-y", victim)
@@ -249,7 +287,7 @@ if specialist:
     r4 = publish_runtime(special, "/inputs/r4/payload", "11.22", os.environ["R4_DIGEST"])
     fp("update", "-y", special)
     check_launch(victim, deny=True)
-    publish_decision(3, denied, {stable: ordinary, r4: special})
+    publish_decision(5, denied, {**permitted, r4: special})
     fp("update", "-y", EXTENSION)
     check_launch(victim, deny=True)
     contract, predecessor = contracts[victim]
