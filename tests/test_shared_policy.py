@@ -222,3 +222,29 @@ def test_machine_and_archive_change(tmp_path, monkeypatch):
     with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "/new.zip\n")):
         assert launch.select_input(manifest) == Path("/new.zip")
     assert archive.read_bytes() == b"old"
+
+
+def test_reuse_cannot_override_a_mandatory_step(tmp_path):
+    from datetime import date
+    from artifact.shared_flatpak import stage_application
+    from runtime.shared_flatpak import authorization
+
+    raw, _ = recipe()
+    with pytest.raises(desktop.DesktopError, match="unambiguous"):
+        stage_application(tmp_path, raw, REF, COMMIT, updates={}, reviewer=b"", sign=None,
+                          release_date=date.today(), mandatory=True, reuse_commit="d" * 64)
+    updates = dict(profile="portable/v1", settings=[], documents=[])
+    contracts = []
+    for digit in "def":
+        _, manifest, plan, script = first_launch.compile_plan(raw, REF, digit * 64)
+        contracts.append(launch.launch_plan(manifest.to_dict(), plan, updates))
+    a, b, c = contracts
+    middle = authorization.recovery_approval(c, [b], ["2" * 64])
+    chain = authorization.recovery_approval(c, [a, b], ["1" * 64, "2" * 64])
+    fresh = authorization.recovery_approval(c, [], [])
+    signed = authorization.desktop_routes(c, [fresh, middle, chain], mandatory=True)
+    compatible = first_launch.compile_plan(raw, REF, "d" * 64)[2]
+    with (patch.object(first_launch, "authenticate", return_value=(manifest, plan, script, compatible)),
+          patch.object(first_launch, "_signed_bytes", return_value=first_launch.canonical(signed)),
+          pytest.raises(desktop.DesktopError, match="authorization mismatch")):
+        launch._delivery(instance())

@@ -127,8 +127,6 @@ def verify_delivery(payload, info, approval=None):
     if (app["name"] != manifest.desktop["id"] or app["runtime"] != "runtime/" + envelope["runtime"]
             or commit != plan["target"]["commit"]):
         raise DesktopError("mounted application or runtime mismatch")
-    print("verified", digest_json(plan), app["name"], instance["app-commit"],
-          app["runtime"], commit, flush=True)
     return manifest, plan, script, compatible
 
 
@@ -437,4 +435,3 @@ def construct(payload, manifest, plan, script, root, launch, lock_fd, *, durable
             (root / "origin.pending").unlink()
             # Never let an old intent reappear after the application has modified the prefix.
             _sync_directory(root)
-        print("constructed", launch["seedDigest"], flush=True)

@@ -148,3 +148,14 @@ while not Path('stop').exists():
             run([sys.executable, "-c", child], cwd=self.root, env=dict(os.environ, WINEPREFIX=str(self.prefix)))
         self.assertTrue((self.root / "finished").exists())
         self.assertFalse(self.endpoint.exists())
+
+    def test_long_application_state_path(self):
+        base = self.root / ("long-application-id" * 7)
+        base.mkdir()
+        path = base / "activation.sock"
+        with trial.connection() as listener, trial.connection() as client:
+            trial._endpoint(listener.bind, path)
+            listener.listen(1)
+            trial._endpoint(client.connect, path)
+            with listener.accept()[0] as peer:
+                trial.peer(peer)

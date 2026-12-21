@@ -1,10 +1,12 @@
 """Publisher-side staging. Flatpak handles repository signing and deployment."""
 import base64
+from datetime import date
 import gzip
 import hashlib
 from importlib import metadata
 from pathlib import Path
 import subprocess
+import tempfile
 from xml.sax.saxutils import quoteattr
 
 from artifact.flatpak import stage_desktop_files
@@ -44,13 +46,29 @@ def _stage_launcher(files):
     wrapper.chmod(0o755)
 
 
-def _signed(path, value, sign):
+def _public_key(reviewer):
+    """Never copy an unchecked input or a signing key into the application."""
+    with tempfile.TemporaryDirectory() as home:
+        gpg = ["gpg", "--no-options", "--batch", "--no-autostart", "--homedir", home]
+        rows = subprocess.check_output([*gpg, "--with-colons", "--show-keys"], input=reviewer)
+        types = [row.partition(b":")[0] for row in rows.splitlines()]
+        if types.count(b"pub") != 1 or {b"sec", b"ssb"}.intersection(types):
+            raise DesktopError("one public reviewer key required")
+        subprocess.run([*gpg, "--import"], input=reviewer, check=True)
+        return subprocess.check_output([*gpg, "--export"])
+
+
+def _signed(path, value, sign, keyring):
     raw = first_launch.canonical(value)
+    signature = path.with_suffix(".json.sig")
+    signature.write_bytes(sign(raw))
+    with tempfile.TemporaryDirectory() as home:
+        subprocess.run(["gpgv", "--homedir", home, "--keyring", keyring.absolute(), signature, "-"],
+                       input=raw, check=True)
     path.write_bytes(raw)
-    path.with_suffix(".json.sig").write_bytes(sign(raw))
 
 
-def stage_policy(output, parent_ref, decision, sign):
+def stage_policy(output, parent_ref, decision, sign, *, reviewer):
     """One data-only extension per architecture and policy authority."""
     if not policy.REF.fullmatch(parent_ref):
         raise DesktopError("invalid policy parent")
@@ -62,17 +80,22 @@ def stage_policy(output, parent_ref, decision, sign):
     (output / "metadata").write_text(
         f"[Runtime]\nname={policy.EXTENSION}\nruntime={parent_ref}\nsdk={parent_ref}\n"
         f"[ExtensionOf]\nref=runtime/{parent_ref}\n")
-    _signed(output / "files/runtime-policy.json", decision, sign)
+    with tempfile.TemporaryDirectory() as home:
+        keyring = Path(home) / "reviewer.gpg"
+        keyring.write_bytes(_public_key(reviewer))
+        _signed(output / "files/runtime-policy.json", decision, sign, keyring)
     return output
 
 
-def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, histories=(),
+def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, release_date, histories=(),
                       wine_version=None, mandatory=False, reuse_commit=None):
     """Sign one recipe and reviewed paths. Return the seed-free contract for successor review.
 
     reviewer is a trusted, independently provisioned binary public keyring.
     sign takes bytes and returns a detached OpenPGP signature from the offline reviewer.
     """
+    if type(release_date) is not date or mandatory and reuse_commit:
+        raise DesktopError("expected a release date and unambiguous migration authorization")
     envelope, manifest, plan, _ = first_launch.compile_plan(recipe, ref, commit, wine_version=wine_version)
     if manifest.desktop.get("updates", updates) != updates:
         raise DesktopError("conflicting update policies")
@@ -86,19 +109,20 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, h
     data = files / "share/cage"
     data.mkdir(parents=True)
     _stage_launcher(files)
-    (data / "reviewer.gpg").write_bytes(reviewer)
-    _signed(data / "plan.json", envelope, sign)
-    _signed(data / "migration.json", migration, sign)
+    keyring = data / "reviewer.gpg"
+    keyring.write_bytes(_public_key(reviewer))
+    _signed(data / "plan.json", envelope, sign, keyring)
+    _signed(data / "migration.json", migration, sign, keyring)
     if reuse_commit:
         overlap = first_launch.compile_overlap(envelope, reuse_commit, allow_mount=False, reuse=True)
-        _signed(data / "overlap.json", overlap, sign)
+        _signed(data / "overlap.json", overlap, sign, keyring)
     app = manifest.desktop["id"]
     (output / "metadata").write_text(f"[Application]\nname={app}\nruntime={ref}\nsdk={ref}\n")
     mime = sorted({m for item in manifest.file_associations for m in item["mime"]})
     meta = stage_desktop_files(files, dict(desktop=manifest.desktop, mimeTypes=mime),
                                "cage-desktop-launch" + (" %F" if mime else ""))
     xml = meta.read_text().split("?>", 1)[1].replace(
-        "</component>", f"<releases><release version={quoteattr(manifest.version)}/></releases></component>")
+        "</component>", f"<releases><release version={quoteattr(manifest.version)} date={quoteattr(release_date.isoformat())}/></releases></component>")
     meta.write_text(xml)
     catalog = files / "share/app-info/xmls" / (app + ".xml.gz")
     catalog.parent.mkdir(parents=True)

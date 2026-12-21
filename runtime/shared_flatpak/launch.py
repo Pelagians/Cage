@@ -161,7 +161,7 @@ def _delivery(info):
     updates = cage.validate_update_policy(signed["updates"])
     launch = launch_plan(manifest.to_dict(), plan, updates)
     expected = auth.desktop_routes(launch, signed["routes"], mandatory=signed.get("mandatoryIntermediate", False))
-    if raw != construction.canonical(expected):
+    if raw != construction.canonical(expected) or compatible and signed.get("mandatoryIntermediate"):
         raise cage.DesktopError("migration authorization mismatch")
     return manifest, plan, script, compatible, launch, signed["routes"]
 
@@ -198,8 +198,9 @@ def inside(files, *, rollback=False):
         # contract. Neither an identical Wine version nor an approval suffices.
         if compatible and record and len(record["generations"]) == 1 and not rollback:
             target = compatible["target"]
-            if origin["constructionDigest"] == cage.digest_json(compatible):
-                policy.require_runtime(decision, target["runtime"], target["commit"], existing=True)
+            if (origin["constructionDigest"] == cage.digest_json(compatible)
+                    and decision["approved"].get(instance["runtime-commit"]) == target["runtime"]
+                    and (decision["approved"] | decision["retired"]).get(target["commit"]) == target["runtime"]):
                 launch = launch_plan(manifest.to_dict(), compatible, launch["desktop"]["updates"])
                 routes = [auth.recovery_approval(launch, [], [])]
         if record and set(cage._generation(record, record["active"])) == {"prefix", "identity"}:
@@ -303,9 +304,10 @@ def main():
             RuntimeError, subprocess.SubprocessError, storage.StorageError, configparser.Error):
         message = "Unable to verify or open this application. Check Software Updates and access to your files."
     print(message, file=sys.stderr)
-    if os.environ.get("DISPLAY"):
+    if os.environ.get("DISPLAY") and os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         try:
-            subprocess.run(["/usr/bin/zenity", "--error", "--no-markup", "--text=" + message, "--timeout=25"], timeout=35)
+            subprocess.run(["/usr/bin/zenity", "--error", "--no-markup", "--text=" + message],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
         except (OSError, subprocess.SubprocessError):
             pass
     return 1
