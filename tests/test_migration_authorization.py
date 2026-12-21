@@ -185,9 +185,11 @@ def test_no_replay_shortcut_or_cycle():
 def test_default_rollback_stays_on_previous_and_explicit_source_requires_exact_match(tmp_path):
     _, record = history()
     record["schemaVersion"] = "cage.desktop-generations/v1"
+    document = "drive_c/users/Public/Documents/Local48.txt"
     for g in record["generations"]:
         prefix = tmp_path / g["prefix"]
-        (prefix / "drive_c").mkdir(parents=True)
+        (prefix / document).parent.mkdir(parents=True)
+        (prefix / document).write_text(g["prefix"])
         (prefix / "drive_c/portable.exe").write_text(g["prefix"])
         cage._write_state_record(prefix / ".cage-state.json", g["identity"])
     cage._write_state_record(tmp_path / "state.json", record)
@@ -203,6 +205,11 @@ def test_default_rollback_stays_on_previous_and_explicit_source_requires_exact_m
         assert not (tmp_path / "transaction.json").exists()
         trial, pending = cage.prepare_generation(*args, rollback_source="prefix")
         assert (trial / "drive_c/portable.exe").read_text() == "prefix"
+        # documents=[] keeps each local version with its generation.
+        assert (trial / document).read_text() == "prefix"
+        (trial / document).write_text("new edit")
+        for g in record["generations"]:
+            assert (tmp_path / g["prefix"] / document).read_text() == g["prefix"]
         assert pending["previous"] == record["active"]
         assert cage._read_generations(tmp_path) == record
 

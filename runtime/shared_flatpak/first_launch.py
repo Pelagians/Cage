@@ -314,7 +314,7 @@ def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check=None
 def _build_portable(payload, manifest, plan, script, lock_fd, check):
     inputs = stage(payload, manifest, plan, SCRATCH)
     from compat.static_analysis import pe_file_machine
-    for path in inputs.rglob("*"):
+    for path in desktop._members(inputs):
         if path.is_file():
             with path.open("rb") as stream:
                 binary = stream.read(2) == b"MZ"

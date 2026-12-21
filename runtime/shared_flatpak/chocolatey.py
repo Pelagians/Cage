@@ -105,16 +105,16 @@ def check_foundation(plan):
         raise DesktopError("incorrect mounted Mono foundation")
 
 
-def _mounted(info):
-    parser = flatpak_instance(info)
+def _mounted(parser):
     instance = parser["Instance"]
     return [parser["Application"]["name"], parser["Application"]["runtime"],
             instance["app-commit"], instance["runtime-commit"], instance["runtime-extensions"]]
 
 
 def _isolated(info, expected, run):
-    instance = flatpak_instance(info)["Instance"]
-    if (not instance.getboolean("sandbox", False) or _mounted(info) != expected or instance.get("app-extensions")
+    parser = flatpak_instance(info)
+    instance = parser["Instance"]
+    if (not instance.getboolean("sandbox", False) or _mounted(parser) != expected or instance.get("app-extensions")
             or "instance-path" in instance or (run / "doc").exists() or (run / "bus").exists()
             or any(Path("/tmp/.X11-unix").glob("*"))):
         raise DesktopError("installer isolation or deployment changed")
@@ -185,7 +185,7 @@ def build(manifest, plan, scratch, lock_fd, check):
                  'from runtime.shared_flatpak.chocolatey import child; child(*sys.argv[1:])')
     command = ["/usr/bin/flatpak-spawn", "--sandbox", "--clear-env", "--watch-bus", "--no-network",
                "--directory=/", f"--sandbox-expose-path={exposed}", "/usr/bin/python3", "-I", "-S",
-               "-c", bootstrap, str(exposed), *_mounted(Path("/.flatpak-info").read_text())]
+               "-c", bootstrap, str(exposed), *_mounted(flatpak_instance(Path("/.flatpak-info").read_text()))]
 
     def start():
         # The trusted portal client retains the lock. Do not forward it or

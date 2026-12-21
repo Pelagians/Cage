@@ -607,6 +607,10 @@ def test_retire_only_verified_recovered_runner_files(tmp_path, scenario):
                 cage._write_state_record(trial, dict(storage.read_json(trial), storageDigest=cage.digest_json(claim)))
         cage.commit_generation(root, record)
         windows = old / "drive_c/windows"
+        local = old / "drive_c/users/Public/Documents/Local48.txt"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(b"unclaimed")
+        inode = local.stat().st_ino
         (windows / "foreign.dll").write_bytes(b"unowned")
         (windows / "changed.exe").write_bytes(b"user changes")
         (tmp_path / "external").hardlink_to(windows / "linked.sys")
@@ -644,6 +648,7 @@ def test_retire_only_verified_recovered_runner_files(tmp_path, scenario):
         assert storage.read_json(new / storage.MARKER)["files"]
         assert cage._read_generations(root) == record
         assert storage.retire_runner_files(root, record, fd) == 0
+    assert local.stat().st_ino == inode and local.read_bytes() == b"unclaimed"
     assert {item.name for item in windows.iterdir()} == {"foreign.dll", "changed.exe", "linked.sys", "keep.bin"}
     for prefix in (origin, new):
         assert (prefix / "drive_c/windows/runner.dll").read_bytes() == b"seed"
@@ -803,7 +808,7 @@ def test_foundation_and_portal_binding(tmp_path):
         with pytest.raises(DesktopError):
             choco.check_foundation(plan)
     info = mounted() + f"runtime-extensions=io.github.Pelagians.Cage.Policy={'1'*64};\nsandbox=true\n"
-    expected = choco._mounted(info)
+    expected = choco._mounted(choco.flatpak_instance(info))
     with patch.object(choco.Path, "glob", return_value=[]):
         choco._isolated(info, expected, tmp_path)
         for other in (info.replace("true", "false"), info + "instance-path=/home/user\n",

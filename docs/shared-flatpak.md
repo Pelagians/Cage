@@ -50,6 +50,10 @@ For C, explicitly sign the path from B for fresh B and reused B installations. A
 
 Withdrawal of the mounted deployment always blocks it. A withdrawn or unknown physical builder prevents continued reuse and rollback of its prefix. A retired builder can support an already established prefix. A retired mounted deployment can continue an existing verified installation. New selection, advancement and rollback destinations require approval. A separately signed route to an approved clean seed may still recover data when a historical deployment is withdrawn. Restore the exact authorized parent app and runtime before requesting `flatpak run APP_ID --cage-rollback`. Coordinating a shared runtime rollback can affect other apps. Keep all required refs available.
 
+### Recovering a local document
+
+With `documents=[]`, each Wine prefix keeps its own files. After an update or rollback, close the app and keep its data directory intact. In Files, show hidden files and open `~/.var/app/<app-id>/data/<app-id>/`. Check `drive_c/users/Public/Documents` inside `prefix` and each directory under `generations/`, including interrupted trials. Copy saved documents under distinct names to a separate folder and compare them before choosing a version. Do not restore a whole prefix or run programs from it.
+
 ### Interrupted updates
 
 The last committed generation supplies settings and determines which signed successor is eligible. An uncommitted editor trial supplies recovery data only. With A committed and an interrupted B, retry approved B or install a separately authorized A to D replacement. No B program runs to recover D. Restore a disconnected grant first. Existing mapped documents stay in place. An exceptional local Documents folder requires consent to import saved files. Conflicts receive numbered names. Program files, ambiguous links and inconsistent receipts require manual review. Keep the entire app data directory and workspace, including the interrupted prefix, while restoring evidence or contacting support.

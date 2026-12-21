@@ -746,7 +746,7 @@ def _migrate_paths(source, destination, patterns, *, replace_missing=False, exte
                 continue
             # inspect before copying; no escaping, special or linked user data.
             # Even an in-tree link could alias settings to application binaries.
-            members = [src, *src.rglob("*")] if src.is_dir() else [src]
+            members = [src, *_members(src)] if src.is_dir() else [src]
             for member in members:
                 mode = member.lstat().st_mode
                 if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)) or mode & 0o6000:
