@@ -127,6 +127,10 @@ def verify_delivery(payload, info, approval=None):
     if canonical(envelope) != payload:
         raise DesktopError("noncanonical delivery or construction digest mismatch")
     mounted = flatpak_instance(info)
+    if "mono" in plan:
+        multiarch = "multiarch" in mounted.get("Context", "features", fallback="").split(";")
+        if multiarch != ("multiarchFor" in plan["mono"]):
+            raise DesktopError("mounted multiarch permission differs from signed plan")
     app = mounted["Application"]
     instance = mounted["Instance"]
     commit = instance["runtime-commit"]

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from artifact.desktop import validate_desktop_recipe
 from builder import desktop_mono
+from core.chocolatey.assets.runtime_artifact import HOSTNAME_RE
 from core.manifest import Manifest
 from core.sources import sha256_file
 from runtime.capability_guard import flatpak_instance
@@ -17,45 +18,79 @@ from runtime.desktop_launch import DesktopError, _real_path, digest_json, invent
 
 EXTRA = Path("/app/extra")
 MONO = Path("/usr/share/cage/mono")
-CORE = ("chocolatey-core.extension", "1.3.3")
-EDITOR_PACKAGES = [CORE, ("notepadplusplus.install", "8.8.7")]
-JQ_PACKAGES = [("jq", "1.8.1")]
-# The only reviewed vendor downloads. The unmodified jq script also checks these hashes.
-JQ = {
-    "jq-windows-i386.exe": "414ec99417830178bd2f6e77fc78b34de3b12fc6b6c3229f07038c5811307124",
-    "jq-windows-amd64.exe": "23cb60a1354eed6bcc8d9b9735e8c7b388cd1fdcb75726b93bc299ef22dd9334",
-}
+OVERRIDES = ("ChocolateyUrlOverride", "ChocolateyUrl64bitOverride")
+
+
+def _https(url):
+    if not isinstance(url, str) or re.search(r"[\s\\?#\x00-\x1f\x7f]", url):
+        raise DesktopError("invalid extra-data URL")
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.port == 0 or not HOSTNAME_RE.fullmatch(parsed.hostname)):
+        raise DesktopError("expected a credential-free HTTPS URL")
+
+
+def _installers(module, packages):
+    """Resolve only package-local overrides, in signed request order."""
+    install = module.install or {}
+    overrides = install.get("installerOverrides", {})
+    if (set(install) - {"packages", "installerOverrides"} or not isinstance(overrides, dict)
+            or overrides.keys() - packages.keys()):
+        raise DesktopError("unknown installer option or package")
+    names = set()
+    for package in packages:
+        if package not in overrides:
+            continue
+        slots = overrides[package]
+        if not isinstance(slots, dict) or not slots or slots.keys() - set(OVERRIDES):
+            raise DesktopError("unsupported Chocolatey override")
+        for variable in OVERRIDES:
+            if variable not in slots:
+                continue
+            item = slots[variable]
+            if (not isinstance(item, dict) or set(item) != {"name", "url", "sha256"}
+                    or not all(isinstance(v, str) for v in item.values())
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,126}\.(?:exe|msi|zip)", item["name"], re.I | re.ASCII)
+                    or item["name"].casefold() in names or not re.fullmatch("[0-9a-f]{64}", item["sha256"])):
+                raise DesktopError("invalid or duplicate installer input")
+            _https(item["url"])
+            names.add(item["name"].casefold())
+            yield package, variable, item
+
+
+def _module(manifest):
+    if manifest.sources or [m.type for m in manifest.modules] != ["chocolatey", "check"]:
+        raise DesktopError("expected one package set and a checked executable")
+    return manifest.modules[0]
 
 
 def _inputs(manifest, supplied, feed):
+    module = _module(manifest)
     verified = desktop_mono.stage_feed(manifest, supplied, feed)
     source = verified["source"].rstrip("/")
-    # The reviewed base must accept a path suffix, even with an empty query or fragment.
-    if re.search(r"[\s\\?#\x00-\x1f\x7f]", source) or urlsplit(source).port == 0:
-        raise DesktopError("invalid extra-data feed base")
-    packages = verified["packages"]
-    ids = [(name, item["receipt"]["version"]) for name, item in packages.items()]
-    jq = ids == JQ_PACKAGES
-    if not jq and ids not in ([CORE, ("7zip.install", "26.6.0")], EDITOR_PACKAGES):
-        raise DesktopError("unqualified offline package set or installation order")
+    _https(source)
     downloads = []
-    for index, (name, version) in enumerate(ids):
-        item = packages[name]
-        expected = [{"id": CORE[0], "versionRange": CORE[1], "targetFramework": None}] if index else []
-        if item["dependencies"] != expected:
-            raise DesktopError("unreviewed Chocolatey dependency closure")
+    installed = {}
+    packages = verified["packages"]
+    for name, item in packages.items():
+        version = item["receipt"]["version"]
+        for dependency in item["dependencies"]:
+            pin = installed.get(dependency["id"].casefold())
+            if (not pin or dependency["targetFramework"] is not None
+                    or dependency["versionRange"] not in (pin, f"[{pin}]")):
+                raise DesktopError("expected a dependency pinned earlier in the offline feed")
+        installed[name.casefold()] = version
         path = feed / item["filename"]
         downloads.append(dict(name=path.name, size=path.stat().st_size, sha256=sha256_file(path),
                               url=f"{source}/package/{name}/{version}"))
-    if jq:
-        if downloads[0]["sha256"] != "2e860bd7198583bdf29b21642c7497b6836d30b76e06a72e4ef4249340805dec":
-            raise DesktopError("unreviewed jq package for URL overrides")
-        for filename, pin in JQ.items():
-            path = _real_path(supplied, filename)
-            if not path.is_file() or sha256_file(path) != pin:
-                raise DesktopError("incorrect jq installer")
-            downloads.append(dict(name=filename, size=path.stat().st_size, sha256=pin,
-                                  url="https://github.com/jqlang/jq/releases/download/jq-1.8.1/" + filename))
+    for package, _, item in _installers(module, packages):
+        # Never expose an override to an implicit dependency install.
+        if packages[package]["dependencies"]:
+            raise DesktopError("installer overrides require a dependency-free package")
+        path = _real_path(supplied, item["name"])
+        if not path.is_file() or not path.stat().st_size or sha256_file(path) != item["sha256"]:
+            raise DesktopError("incorrect installer input")
+        downloads.append(dict(item, size=path.stat().st_size))
     return downloads, verified
 
 
@@ -69,31 +104,34 @@ def acquisition(recipe, supplied, foundation):
 def compile_mono(manifest, delivery):
     target = validate_desktop_recipe(manifest, mono=True)
     foundation = delivery["foundation"]
-    if (manifest.sources or [m.type for m in manifest.modules] != ["chocolatey", "check"]
-            or set(delivery) - {"multiarchFor"} != {"downloads", "foundation"} or foundation["publication"] != "local-only"
+    module = _module(manifest)
+    if (set(delivery) - {"multiarchFor"} != {"downloads", "foundation"}
+            or foundation["publication"] != "local-only"
             or not {"choco.exe", "chocolatey.dll", "tools/shimgen.exe"} <= foundation["chocolateyFiles"].keys()
             or not re.fullmatch("[a-f0-9]{64}", foundation["seedDigest"])
             or not re.fullmatch("[a-f0-9]{64}", foundation["contractSha256"])):
-        raise DesktopError("expected a local Mono foundation, one package set and a checked executable")
+        raise DesktopError("expected a local Mono foundation")
     ops = desktop_mono.native_plan(manifest, files=foundation["chocolateyFiles"],
                                    seed=MONO / "seed", feed=EXTRA)
-    _, requests = desktop_mono.validate_requests(manifest)
-    if "multiarchFor" in delivery:
-        # Flatpak also inherits this permission in the portal's --sandbox child.
-        if (delivery["multiarchFor"] != manifest.desktop["id"]
-                or [(name, version) for name, version, _ in requests] not in (EDITOR_PACKAGES, JQ_PACKAGES)):
-            raise DesktopError("multiarch requires the named app and a reviewed installer")
+    if "multiarchFor" in delivery and delivery["multiarchFor"] != manifest.desktop["id"]:
+        raise DesktopError("multiarch requires the reviewed application ID")
+    requests = module.package_requests()
+    versions = {name: version for name, version, _ in requests}
     installers = []
-    if requests[0][0] == "jq":
-        # Only the sole, dependency-free install subshell inherits these.
-        (install,) = [op for op in ops if op["phase"] != "foundation-check" and op.get("moduleType") == "chocolatey"]
+    bindings = {}
+    for name, variable, item in _installers(module, versions):
+        installers.append((name, variable, item["name"], item["sha256"]))
+        bindings.setdefault(name, []).append(fr"{variable}='Z:\app\extra\{item['name']}'")
+    if bindings:
+        # The native consumer executes each exact request in a separate subshell.
+        install, = (op for op in ops if op.get("moduleType") == "chocolatey" and op["phase"] != "foundation-check")
         command, = install["commands"]
-        needle = "  install_packages jq --version 1.8.1 "
-        if len(requests) != 1 or command.count(needle) != 1:
-            raise DesktopError("unsupported installer override scope")
-        settings = r"ChocolateyUrlOverride='Z:\app\extra\jq-windows-i386.exe' ChocolateyUrl64bitOverride='Z:\app\extra\jq-windows-amd64.exe'"
-        install["commands"] = [command.replace(needle, "  " + settings + needle)]
-        installers = list(JQ.items())
+        for name, settings in bindings.items():
+            needle = f"  install_packages {name} --version {versions[name]} "
+            if command.count(needle) != 1:
+                raise DesktopError("unsupported installer override scope")
+            command = command.replace(needle, "  " + " ".join(settings) + needle)
+        install["commands"] = [command]
     script = desktop_mono.render(ops)
     return dict(target=target, manifestDigest=digest_json(manifest.to_dict()), mono=delivery,
                 payloadSha256=digest_json([requests, installers]), operationsDigest=digest_json(ops)), script

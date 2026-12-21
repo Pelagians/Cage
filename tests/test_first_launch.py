@@ -704,14 +704,14 @@ def test_optional_wine_sharing_preserves_private_files(tmp_path):
         ioctl.assert_not_called()
 
 
-def _mono(tmp_path):
+def _mono(tmp_path, packages_and_versions=None, dependency="1.3.3"):
     from runtime.shared_flatpak.chocolatey import acquisition
     raw, _ = recipe()
     del raw["sources"]
     packages = []
-    for name, version in [("chocolatey-core.extension", "1.3.3"), ("7zip.install", "26.6.0")]:
-        dep = '<dependency id="chocolatey-core.extension" version="1.3.3"/>' if packages else ""
-        pkg = tmp_path / f"{name}.{version}.nupkg"
+    for name, version in packages_and_versions or [("chocolatey-core.extension", "1.3.3"), ("7zip.install", "26.6.0")]:
+        dep = f'<dependency id="chocolatey-core.extension" version="{dependency}"/>' if packages and dependency else ""
+        pkg = tmp_path / f"{name.casefold()}.{version}.nupkg"
         with zipfile.ZipFile(pkg, "w") as archive:
             archive.writestr(f"{name}.nuspec", f"<package><metadata><id>{name}</id><version>{version}</version>"
                              f"<dependencies>{dep}</dependencies></metadata></package>")
@@ -775,25 +775,79 @@ def test_invalid_extra_data_feed(tmp_path, suffix):
         acquisition(raw, tmp_path, delivery["foundation"])
 
 
-def test_jq_overrides_are_local_to_one_dependency_free_install(tmp_path):
-    from runtime.shared_flatpak import chocolatey as choco
+@pytest.mark.parametrize("dependency", ["1.0.0", "[1.3.3,)", "*", " "])
+def test_dependency_must_match_earlier_pin(tmp_path, dependency):
+    with pytest.raises(DesktopError):
+        _mono(tmp_path, dependency=dependency)
+
+
+def _installer(tmp_path, name):
+    (tmp_path / name).write_bytes(b"application")
+    return dict(name=name, url="https://vendor.example/" + name, sha256=PIN)
+
+
+def test_scoped_installer_overrides(tmp_path):
+    from runtime.shared_flatpak.chocolatey import acquisition
     from runtime.shared_flatpak.launch import launch_plan
 
-    raw, delivery = _mono(tmp_path)
+    raw, delivery = _mono(tmp_path, [("jq", "1.8.1"), ("Example.Tool", "2.1.0")], dependency=None)
     _, _, _, ordinary = pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
     assert "ChocolateyUrl" not in ordinary
-    packages = raw["modules"][0]["install"]["packages"]
-    packages[:] = [dict(id="jq", version="1.8.1", sha512="1" * 128)]
-    _, _, plan, script = pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
+    slots = {"ChocolateyUrlOverride": _installer(tmp_path, "x86.exe"),
+             "ChocolateyUrl64bitOverride": _installer(tmp_path, "x64.exe")}
+    raw["modules"][0]["install"]["installerOverrides"] = {"jq": slots}
+    delivery = acquisition(raw, tmp_path, delivery["foundation"])
+    env, _, plan, script = pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
     override, = [line for line in script.splitlines() if "ChocolateyUrl" in line]
     assert override.lstrip().startswith("ChocolateyUrlOverride=")
     assert " ChocolateyUrl64bitOverride=" in override
-    assert all(name in override for name in choco.JQ)
+    assert all(item["name"] in override for item in slots.values())
     assert " install_packages jq --version 1.8.1 " in override
+    assert "  install_packages Example.Tool --version 2.1.0 " in script
     assert not any("Override" in key for key in launch_plan(raw, plan, {})["environment"])
-    packages.append(dict(id="7zip.install", version="26.6.0", sha512="2" * 128))
-    with pytest.raises((ValueError, DesktopError)):
-        pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
+    # Run the generated call sites with a probe instead of Chocolatey.
+    import shlex
+    install, = [part for part in shlex.split(script, comments=True) if "ChocolateyUrl" in part]
+    calls = [line for line in install.splitlines() if " install_packages " in line and " --version " in line]
+    probe = 'install_packages() ( echo "$1:${ChocolateyUrlOverride-unset}:${ChocolateyUrl64bitOverride-unset}"; )'
+    result = subprocess.check_output(["/bin/bash", "--norc", "-ec", "\n".join([probe, *calls])], env={}, text=True)
+    assert result.splitlines() == [r"jq:Z:\app\extra\x86.exe:Z:\app\extra\x64.exe", "Example.Tool:unset:unset"]
+    assert len(delivery["downloads"]) == 4
+    env["recipe"]["modules"][0]["install"]["installerOverrides"] = {"Example.Tool": slots}
+    with pytest.raises(DesktopError):
+        pilot.verify_delivery(pilot.canonical(env), mounted())
+
+
+@pytest.mark.parametrize("change", ["unknown", "dependency", "variable", "linked", "bytes", "duplicate",
+                                    "escape", "shell", "http", "credentials", "nupkg", "extra"])
+def test_override_refused_before_signing(tmp_path, change):
+    from runtime.shared_flatpak.chocolatey import acquisition
+    raw, delivery = _mono(tmp_path)
+    item = _installer(tmp_path, "vendor.exe")
+    slots = {"ChocolateyUrlOverride": item}
+    package = {"unknown": "absent", "dependency": "7zip.install"}.get(change, "chocolatey-core.extension")
+    raw["modules"][0]["install"]["installerOverrides"] = {package: slots}
+    if change == "variable":
+        slots["PATH"] = slots.pop("ChocolateyUrlOverride")
+    elif change == "linked":
+        (tmp_path / "alias.exe").symlink_to("vendor.exe")
+        item["name"] = "alias.exe"
+    elif change == "bytes":
+        item["sha256"] = COMMIT
+    elif change == "duplicate":
+        slots["ChocolateyUrl64bitOverride"] = item
+    elif change in {"escape", "shell", "nupkg"}:
+        item["name"] = {"escape": "../x.exe", "shell": "x'&.exe", "nupkg": "x.nupkg"}[change]
+        if change != "escape":
+            (tmp_path / item["name"]).write_bytes(b"application")
+    elif change == "http":
+        item["url"] = "http://vendor.example/x"
+    elif change == "credentials":
+        item["url"] = "https://u:p@vendor.example/x"
+    elif change == "extra":
+        item["arguments"] = "unsafe"
+    with pytest.raises(DesktopError):
+        acquisition(raw, tmp_path, delivery["foundation"])
 
 
 def test_foundation_and_portal_binding(tmp_path):
@@ -892,37 +946,33 @@ def test_installer_cannot_supply_parent_evidence(tmp_path, damage):
                 choco.build(manifest, plan, scratch, 4, guard)
 
 
-@pytest.mark.parametrize("package,version", [("notepadplusplus.install", "8.8.7"), ("jq", "1.8.1")])
+@pytest.mark.parametrize("package,version", [("notepadplusplus.install", "8.8.7"), ("Example", "3.4.5")])
 def test_multiarch_requires_explicit_app_and_reviewed_installer(tmp_path, package, version):
     from datetime import date
     from artifact import shared_flatpak as publisher
 
-    raw, delivery = _mono(tmp_path)
+    raw, delivery = _mono(tmp_path, [(package, version)])
     kwargs = dict(updates=dict(profile="editor/v1", settings=[], documents=[]),
                   reviewer=b"test", sign=None, release_date=date.today())
     with pytest.raises(DesktopError, match="multiarch"):
         publisher.stage_application(tmp_path, recipe()[0], REF, COMMIT, multiarch_for=APP, **kwargs)
     with pytest.raises(DesktopError, match="multiarch"):
-        pilot.compile_plan(raw, REF, COMMIT, mono=dict(delivery, multiarchFor=APP))
-
-    packages = raw["modules"][0]["install"]["packages"]
-    packages[-1].update(id=package, version=version)
-    if package == "jq":
-        packages.pop(0)
-    with pytest.raises(DesktopError, match="multiarch"):
         pilot.compile_plan(raw, REF, COMMIT, mono=dict(delivery, multiarchFor=APP + "Other"))
 
     for grant in (None, APP):
-        with (patch("runtime.shared_flatpak.chocolatey.acquisition", return_value=dict(delivery)),
-              patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
+        with (patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
               patch.object(publisher, "_signed") as signed, patch.object(subprocess, "run") as finish):
-            publisher.stage_application(tmp_path / str(grant), raw, REF, COMMIT, mono=(tmp_path, {}),
+            publisher.stage_application(tmp_path / str(grant), raw, REF, COMMIT, mono=(tmp_path, delivery["foundation"]),
                                         multiarch_for=grant, **kwargs)
         args = finish.call_args.args[0]
         assert ("--allow=multiarch" in args) == bool(grant)
         assert "--unshare=network" in args
         envelope = signed.call_args_list[0].args[1]
         assert envelope["mono"].get("multiarchFor") == grant
+        features = "[Context]\nfeatures=multiarch;\n"
+        pilot.verify_delivery(pilot.canonical(envelope), mounted() + (features if grant else ""))
+        with pytest.raises(DesktopError):
+            pilot.verify_delivery(pilot.canonical(envelope), mounted() + ("" if grant else features))
         if grant:
             del envelope["mono"]["multiarchFor"]
             with pytest.raises(DesktopError):
