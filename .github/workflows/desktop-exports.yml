@@ -30,13 +30,6 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Acquire pinned portable application
         run: python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
-      - name: Prepare pinned Wine platform and SDK in isolated store
-        run: |
-          python - <<'PY'
-          from artifact.desktop import desktop_target
-          from builder.flatpak import ensure_target
-          ensure_target(desktop_target(), '.cage/flatpak')
-          PY
       - name: Build, export, install and exercise actual GUI
         run: |
           mkdir -p dist/desktop-evidence
@@ -49,14 +42,8 @@ jobs:
             --output dist/desktop >dist/desktop-evidence/build.json
           python -m cage export flatpak dist/desktop/notepadplusplus-portable-8.8.8 \
             --output dist/notepadplusplus-8.8.8.flatpak >dist/desktop-evidence/export.json
-          # A separate consumer store contains only the platform and exported app.
-          export FLATPAK_USER_DIR="$PWD/.cage/consumer"
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user --noninteractive -y dist/notepadplusplus-8.8.8.flatpak
-          ! command -v wine
-          ! command -v cage
-          flatpak list --user >dist/desktop-evidence/consumer-installed.txt
-          python scripts/test-flatpak.py 2>&1 | tee dist/desktop-evidence/gui-test.log
+          bash .github/ci/flatpak-consumer.sh "$PWD/.cage/consumer" "$PWD/dist/desktop-evidence" \
+            dist/notepadplusplus-8.8.8.flatpak
           SH
       - name: Retain package metadata and behavioral evidence
         if: always()

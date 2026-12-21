@@ -1,0 +1,232 @@
+"""Run only inside a disposable offline namespace with a private Flatpak store.
+
+Use an installed wheel, X11 and prepared, independently verified input trees.
+The optional specialist pair stays out of public CI and production catalogues.
+"""
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess as sp
+import tempfile
+import threading
+import time
+import zipfile
+
+from artifact.desktop import desktop_target
+from artifact.shared_flatpak import stage_application, stage_policy
+from artifact.shared_runtime import stage_runtime
+from runtime import desktop_launch as cage
+from runtime.shared_flatpak.policy import EXTENSION, runtime_policy
+
+root = Path.cwd()
+home = Path.home()
+ordinary = "io.github.Pelagians.Cage.Wine/x86_64/11"
+special = "io.github.Pelagians.Cage.Specialist/x86_64/11"
+apps = ["org.example.Cage.ZipOne", "org.example.Cage.ZipTwo"]
+specialist = Path("/inputs/r3/payload").is_dir()
+if specialist:
+    apps.append("org.example.Cage.Special")
+assert root == Path("/work") and home == root / "home"
+home.mkdir()
+for var in ("XDG_RUNTIME_DIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+            "XDG_CONFIG_HOME", "GNUPGHOME", "FLATPAK_SYSTEM_DIR", "FLATPAK_USER_DIR"):
+    (root / var).mkdir(mode=0o700)
+    os.environ[var] = str(root / var)
+peak = 0
+
+
+def sample():
+    global peak
+    while True:
+        fs = os.statvfs(root)
+        peak = max(peak, (fs.f_blocks - fs.f_bfree) * fs.f_frsize)
+        time.sleep(.25)
+
+
+def run(*args, failure=False):
+    result = sp.run(args, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=240, text=True, errors="replace")
+    if bool(result.returncode) != failure:
+        print(*args, result.returncode, result.stdout[-2000:])
+        raise AssertionError("unexpected status")
+    return result.stdout.strip()
+
+
+def fp(cmd, *args, **options):
+    return run("flatpak", cmd, "--user", *args, **options)
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def sign(data):
+    return sp.check_output(["gpg", "--batch", "-u", keys["reviewer"], "--detach-sign", "-o", "-"], input=data)
+
+
+def export(repo, directory, ref):
+    which = "app" if repo == "applications" else "runtime"
+    flags = [] if which == "app" else ["--runtime", "--files=files"]
+    key = "--gpg-sign=" + keys[repo]
+    run("flatpak", "build-export", key, *flags, repo, directory, ref.split("/")[-1])
+    run("flatpak", "build-update-repo", key, repo)
+    result = run("ostree", "--repo=" + repo, "rev-parse", which + "/" + ref)
+    print("exported", ref, result, run("du", "-sk", repo))
+    return result
+
+
+def publish_runtime(ref, source, version, pin):
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        path = stage_runtime(Path(tmp) / "runtime", "/platform", source, ref,
+                             platform_commit=desktop_target()["platformCommit"],
+                             platform_digest=os.environ["PLATFORM_DIGEST"], wine_digest=pin,
+                             wine_version=version, wine_source="org.winehq.Wine" if ref == ordinary else "WineBuilder")
+        return export("runners", path, ref)
+
+
+def publish_decision(sequence, revoked, approved):
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        value = runtime_policy(sequence, sorted(revoked), approved=approved, retired={})
+        path = stage_policy(Path(tmp) / "extension", ordinary, value, sign)
+        print("policy", sequence, sum(item.stat().st_size for item in (path / "files").iterdir()))
+        return export("runners", path, EXTENSION + "/x86_64/1")
+
+
+def publish_app(app, ref, commit, histories=()):
+    exe = "C:/Program Files/7-Zip/7z.exe"
+    recipe = dict(schemaVersion="cage.app/v0", name="portable", version="1",
+                  runtime=dict(provider="wine", version="11.0", network="none"),
+                  desktop=dict(id=app, name="Cage " + app.split(".")[-1], summary="Create an archive with 7-Zip",
+                               license="LGPL-2.1-or-later", homepage="https://www.7-zip.org/", documentsDirectory="Cage"),
+                  launch=dict(entrypoint=exe, args=["a", "-y", "C:/result.7z", "7z.exe"]),
+                  sources=[dict(id="local", type="archive", policy="bring-your-own-files",
+                                path="sources/payload.zip", sha256=sha(payload))],
+                  modules=[dict(type="files", mappings=[dict(source="sources/local/media",
+                                target="C:/Program Files/7-Zip", mode="merge")]),
+                           dict(type="check", file=dict(path=exe, sha256=sha(Path("/inputs/seven/7z.exe"))))])
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        path = Path(tmp) / "app"
+        contract = stage_application(path, recipe, ref, commit, histories=histories, sign=sign,
+                                     reviewer=Path("reviewer.gpg").read_bytes(),
+                                     updates=dict(profile="archive/v1", settings=[], documents=[]),
+                                     wine_version="11.22" if ref == special else None)
+        return contract, export("applications", path, app + "/x86_64/stable")
+
+
+def data(app):
+    return home / ".var/app" / app / "data"
+
+
+def check_launch(app, deny=False):
+    # Observe opens on BOTH actual executables across the sandbox bind mount.
+    # Positive controls before and after denial exercise the same monitor.
+    ref = fp("info", "--show-runtime", app)
+    base = Path(fp("info", "--show-location", ref)) / "files/cage/bin"
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    assert fd >= 0
+    try:
+        for binary in ("wine", "wineserver"):
+            assert libc.inotify_add_watch(fd, bytes(base / binary), 32) > 0
+        state = data(app) / app
+        before = snapshot(state)
+        output = fp("run", app, failure=deny)
+        try:
+            events = os.read(fd, 65536)
+        except BlockingIOError:
+            events = b""
+        print("launch", app, "open events", len(events) // 16, output[-320:])
+        if deny:
+            assert not events and before == snapshot(state)
+        else:
+            assert events
+            active = json.loads((state / "state.json").read_text())["active"]
+            assert (state / active / "drive_c/result.7z").read_bytes().startswith(b"7z")
+    finally:
+        os.close(fd)
+
+
+def snapshot(state):
+    if not state.exists():
+        return []
+    return [row for row in cage.inventory_tree(state, state_snapshot=True)
+            if row["path"] not in {"runtime-policy.json", "launch.lock"}]
+
+
+def commits():
+    return {name: fp("info", "--show-commit", name) for name in [*apps, ordinary, *([special] if specialist else [])]}
+
+
+threading.Thread(target=sample, daemon=True).start()
+assert not fp("list") and not fp("remotes") and not run("flatpak", "list", "--system")
+display = sp.Popen(["/tools/Xvfb", ":87", "-screen", "0", "1280x800x24", "-nolisten", "tcp", "-ac"],
+                   env={**os.environ, "LD_LIBRARY_PATH": "/tools"})
+keys = {}
+for name in ("applications", "runners", "reviewer"):
+    run("gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
+        "--quick-gen-key", name + " <test@example.org>", "rsa2048", "sign", "1d")
+    rows = run("gpg", "--with-colons", "--list-keys", name)
+    keys[name] = next(line.split(":")[9] for line in rows.splitlines() if line.startswith("fpr:"))
+    run("gpg", "--output", name + ".gpg", "--export", keys[name])
+payload = root / "payload.zip"
+with zipfile.ZipFile(payload, "w") as archive:
+    for file in sorted(Path("/inputs/seven").rglob("*")):
+        if file.is_file():
+            archive.writestr(zipfile.ZipInfo(str(file.relative_to("/inputs/seven"))), file.read_bytes())
+stable = publish_runtime(ordinary, "/inputs/stable", "11.0", os.environ["STABLE_DIGEST"])
+approved = {stable: ordinary}
+if specialist:
+    r3 = publish_runtime(special, "/inputs/r3/payload", "11.22", os.environ["R3_DIGEST"])
+    approved[r3] = special
+first = publish_decision(1, [], approved)
+contracts = {}
+for app in apps:
+    ref, commit = (ordinary, stable) if app in apps[:2] else (special, r3)
+    contracts[app] = publish_app(app, ref, commit)
+for repo in ("runners", "applications"):
+    fp("remote-add", "--gpg-import=" + repo + ".gpg", repo, (root / repo).as_uri())
+for i, app in enumerate(apps):
+    fp("install", "-y", "applications", app)
+    if i == 0:
+        assert fp("info", "--show-commit", EXTENSION) == first
+        assert special.split("/")[0] not in fp("list", "--runtime")
+    print(fp("list", "--columns=ref,origin,active"))
+    data(app).mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(payload, data(app) / "payload.zip")
+    check_launch(app)
+    (data(app) / "document.txt").write_text("retained")
+    print(run("du", "-sk", data(app), "FLATPAK_USER_DIR"), "peak", peak)
+old = commits()
+victim = apps[-1]
+denied = [r3 if specialist else stable]
+second = publish_decision(2, denied, {stable: ordinary} if specialist else {})
+fp("update", "-y", EXTENSION)
+assert commits() == old and fp("info", "--show-commit", EXTENSION) == second
+for app in reversed(apps):
+    check_launch(app, deny=app == victim or not specialist)
+assert json.loads((data(victim) / victim / "runtime-policy.json").read_bytes())["policy"]["sequence"] == 2
+fp("update", "-y", "--commit=" + first, EXTENSION)
+check_launch(victim, deny=True)
+fp("uninstall", "-y", victim)
+fp("install", "-y", "--no-related", "applications", victim)
+check_launch(victim, deny=True)
+fp("update", "-y", EXTENSION)
+if specialist:
+    r4 = publish_runtime(special, "/inputs/r4/payload", "11.22", os.environ["R4_DIGEST"])
+    fp("update", "-y", special)
+    check_launch(victim, deny=True)
+    publish_decision(3, denied, {stable: ordinary, r4: special})
+    fp("update", "-y", EXTENSION)
+    check_launch(victim, deny=True)
+    contract, predecessor = contracts[victim]
+    publish_app(victim, special, r4, [([contract], [predecessor])])
+    fp("update", "-y", victim)
+    check_launch(victim)
+    fp("update", "-y", "--commit=" + r3, special)
+    check_launch(victim, deny=True)
+    fp("update", "-y", special)
+    check_launch(victim)
+assert all((data(app) / "document.txt").read_text() == "retained" for app in apps)
+print("PASSED", run("du", "-sk", "FLATPAK_USER_DIR", home, "runners", "applications"), "peak", peak)
