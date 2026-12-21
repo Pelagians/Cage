@@ -7,12 +7,11 @@ import re
 
 from runtime import desktop_launch as desktop
 from runtime.capability_guard import flatpak_instance
-from runtime.shared_flatpak import first_launch as construction
+from runtime.shared_flatpak import REF, first_launch as construction
 
 EXTENSION = "io.github.Pelagians.Cage.Policy"
 POLICY = Path("/usr/share/cage/policy/runtime-policy.json")
 COMMIT = re.compile("[a-f0-9]{64}")
-REF = re.compile(r"[A-Za-z0-9._-]+/x86_64/[A-Za-z0-9._-]+")
 
 
 class Refusal(desktop.DesktopError):
@@ -100,9 +99,10 @@ def authorize(root, parser):
     _record(root, policy, learn=True)
     runtime = parser["Application"]["runtime"]
     ref = runtime.removeprefix("runtime/")
-    if (not runtime.startswith("runtime/") or not REF.fullmatch(ref)
+    match = REF.fullmatch(ref)
+    if (not runtime.startswith("runtime/") or not match
             or not COMMIT.fullmatch(instance["app-commit"]) or not COMMIT.fullmatch(instance["runtime-commit"])
-            or instance["arch"] != "x86_64" or instance["branch"] != "stable" or instance.get("app-extensions")):
+            or instance["arch"] != match["architecture"] or instance["branch"] != "stable" or instance.get("app-extensions")):
         raise desktop.DesktopError("unsupported Flatpak instance")
     commit = instance["runtime-commit"]
     require_runtime(policy, ref, commit, existing=True)

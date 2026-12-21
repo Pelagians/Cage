@@ -2,6 +2,7 @@
 import re
 
 from runtime import desktop_launch as cage
+from runtime.shared_flatpak import REF
 
 RECOVERY = "cage.flatpak-recovery/v1"
 
@@ -16,7 +17,7 @@ def validate_transition(destination, source=None):
         if (not re.fullmatch("[0-9a-f]{64}", contract["constructionDigest"])
                 or not re.fullmatch("[0-9a-f]{64}", contract.get("payloadSha256", ""))
                 or not re.fullmatch("[0-9a-f]{64}", target["commit"])
-                or not re.fullmatch(r"[A-Za-z0-9._-]+/x86_64/[A-Za-z0-9._-]+", target["flatpakRef"])):
+                or not REF.fullmatch(target["flatpakRef"])):
             raise cage.DesktopError("expected exact construction and deployment")
     if source is not None:
         # An application-only release needs its own signed edge. Never combine

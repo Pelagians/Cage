@@ -15,9 +15,10 @@ SCHEMA = 'cage.app/v1'
 TARGETS = {'oci', 'flatpak', 'appimage'}
 BASES = {'home', 'xdg-desktop', 'xdg-documents', 'xdg-download', 'xdg-music',
          'xdg-pictures', 'xdg-videos', 'xdg-config', 'xdg-cache', 'xdg-data', 'absolute'}
+TARGET_FIELDS = {'architecture', 'windowsArchitecture', 'prefixArchitecture', 'provider', 'version'}
 COMMON = {'id', 'kind', 'reason', 'required'}
 FIELDS = {
-    'filesystem': {'location', 'access', 'create', 'wineDrive'}, 'network': set(),
+    'filesystem': {'location', 'access', 'create', 'wineDrive'}, 'network': set(), 'multiarch': set(),
     'display': {'backend'}, 'device-class': {'class', 'hotplug'},
     'usb': {'access', 'interfaces', 'allow', 'exclude', 'presence', 'hotplug'},
     'audio': {'access'}, 'dbus': {'bus', 'talk', 'own'},
@@ -117,9 +118,20 @@ def normalize(app_id, execution, permissions, desktop_id=None):
     app_id = _string(app_id, 'id', r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){2,}', 180)
     if desktop_id is not None and desktop_id != app_id:
         raise CapabilityError('id must equal desktop.id')
-    execution = _object(execution, {'environment', 'targets', 'fallbacks'}, 'execution', ['environment', 'targets'])
+    execution = _object(execution, {'environment', 'targets', 'fallbacks', 'runtimeTargets'}, 'execution', ['environment', 'targets'])
     _enum(execution['environment'], {'local-desktop', 'headless', 'remote-session'}, 'execution.environment')
     execution['targets'] = _set(execution['targets'], 'execution.targets', TARGETS)
+    if 'runtimeTargets' in execution:
+        rows = execution['runtimeTargets']
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 16:
+            raise CapabilityError('expected a bounded nonempty runtimeTargets list')
+        for row in rows:
+            _object(row, TARGET_FIELDS, 'runtime target', TARGET_FIELDS)
+            for key, value in row.items():
+                _string(value, key, r'[a-zA-Z0-9._-]+', limit=64)
+        if len({digest(row) for row in rows}) != len(rows):
+            raise CapabilityError('duplicate runtime target')
+        rows.sort(key=digest)
     permissions = _object(permissions, {'requests'}, 'permissions', ['requests'])
     if not isinstance(permissions['requests'], list) or len(permissions['requests']) > 256:
         raise CapabilityError('permissions.requests must be a bounded list')
@@ -135,7 +147,9 @@ def normalize(app_id, execution, permissions, desktop_id=None):
             raise CapabilityError('duplicate permission id: ' + rid)
         ids.add(rid)
         r['required'] = _bool(r.get('required', False), 'permission.required')
-        if kind in ('network', 'display'):
+        if kind == 'multiarch' and not r['required']:
+            raise CapabilityError('multiarch must be explicitly required')
+        if kind in ('network', 'display', 'multiarch'):
             if kind in singletons:
                 raise CapabilityError('duplicate singleton: ' + kind)
             singletons.add(kind)
@@ -220,6 +234,9 @@ def compile_capabilities(manifest, target, *, decisions=None, bindings=None):
     """Compile intent only. Successful host preflight is still required to run."""
     manifest = manifest.to_dict() if hasattr(manifest, 'to_dict') else manifest
     contract = normalize(manifest.get('id'), manifest.get('execution'), manifest.get('permissions'), manifest.get('desktop', {}).get('id'))
+    if 'runtimeTargets' in contract['execution'] or any(
+            r['kind'] == 'multiarch' for r in contract['permissions']['requests']):
+        raise CapabilityError('runtime targets and multiarch require shared Flatpak construction')
     if target not in contract['execution']['targets']:
         raise CapabilityError('target not selected by recipe')
     decisions, bindings = decisions or {}, bindings or {}

@@ -946,6 +946,58 @@ def test_installer_cannot_supply_parent_evidence(tmp_path, damage):
                 choco.build(manifest, plan, scratch, 4, guard)
 
 
+def _shared(item, grant=False):
+    from artifact.desktop import desktop_target
+    from core.capabilities import TARGET_FIELDS
+    app = item["desktop"]["id"]
+    item.update(schemaVersion="cage.app/v1", id=app,
+                execution=dict(environment="local-desktop", targets=["flatpak"], runtimeTargets=[
+                    {k: desktop_target(provider)[k] for k in TARGET_FIELDS}
+                    for provider in ("wine", "wine-arm64ec")]),
+                permissions=dict(requests=[dict(id="display", kind="display", backend="x11",
+                                                required=True, reason="Display application windows")]))
+    del item["runtime"]["network"]
+    if grant:
+        item["permissions"]["requests"].append(dict(id="mixed", kind="multiarch", required=True,
+                                                    reason="Run a verified PE32 installer"))
+    return item
+
+
+def test_explicit_execution_targets_and_portable_grant():
+    from core.capabilities import CapabilityError, compile_capabilities
+    raw = _shared(recipe()[0], True)
+    with pytest.raises(CapabilityError):
+        compile_capabilities(raw, "flatpak")
+    with pytest.raises(DesktopError, match="multiarch"):
+        pilot.compile_plan(raw, REF, COMMIT)
+    envelope, _, plan, _ = pilot.compile_plan(raw, REF, COMMIT, multiarch_for=APP)
+    assert plan["multiarchFor"] == APP
+    assert plan["target"]["architecture"] == plan["target"]["windowsArchitecture"] == "x86_64"
+    pilot.compile_overlap(envelope, "b"*64, allow_mount=True, reuse=True)
+    targets = raw["execution"]["runtimeTargets"]
+    with pytest.raises(DesktopError):
+        pilot.compile_plan(raw, REF.replace("x86_64", "aarch64"), COMMIT, multiarch_for=APP)
+    with pytest.raises(DesktopError):
+        pilot.compile_plan(raw, REF, COMMIT, wine_version="11.2", multiarch_for=APP)
+    targets.append(dict(targets[0], version="11.2"))
+    other = pilot.compile_plan(raw, REF, "b"*64, wine_version="11.2", multiarch_for=APP)[0]
+    primary = pilot.compile_plan(raw, REF, COMMIT, multiarch_for=APP)[0]
+    assert primary["constructionDigest"] != other["constructionDigest"]
+    for extra in ("features=multiarch;devel;", "features=multiarch;\nshared=ipc;network;"):
+        with pytest.raises(DesktopError):
+            pilot.verify_delivery(pilot.canonical(primary), mounted() + "[Context]\n" + extra)
+    del raw["execution"]["runtimeTargets"]
+    with pytest.raises(DesktopError, match="not requested"):
+        pilot.compile_plan(raw, REF, COMMIT, wine_version="11.2", multiarch_for=APP)
+    raw["execution"]["runtimeTargets"] = targets
+    targets.pop(0)
+    with pytest.raises(DesktopError, match="not requested"):
+        pilot.compile_plan(raw, REF, COMMIT, multiarch_for=APP)
+    targets[0]["architecture"] = "x86_64"
+    with pytest.raises(DesktopError, match="unknown runtime"):
+        pilot.compile_plan(raw, REF, COMMIT, multiarch_for=APP)
+
+
 @pytest.mark.parametrize("package,version", [("notepadplusplus.install", "8.8.7"), ("Example", "3.4.5")])
 def test_multiarch_requires_explicit_app_and_reviewed_installer(tmp_path, package, version):
     from datetime import date
@@ -957,9 +1009,13 @@ def test_multiarch_requires_explicit_app_and_reviewed_installer(tmp_path, packag
     with pytest.raises(DesktopError, match="multiarch"):
         publisher.stage_application(tmp_path, recipe()[0], REF, COMMIT, multiarch_for=APP, **kwargs)
     with pytest.raises(DesktopError, match="multiarch"):
-        pilot.compile_plan(raw, REF, COMMIT, mono=dict(delivery, multiarchFor=APP + "Other"))
+        pilot.compile_plan(raw, REF, COMMIT, mono=delivery, multiarch_for=APP)
 
     for grant in (None, APP):
+        if grant:
+            _shared(raw, True)
+            with pytest.raises(DesktopError, match="multiarch"):
+                pilot.compile_plan(raw, REF, COMMIT, mono=delivery, multiarch_for=APP + "Other")
         with (patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
               patch.object(publisher, "_signed") as signed, patch.object(subprocess, "run") as finish):
             publisher.stage_application(tmp_path / str(grant), raw, REF, COMMIT, mono=(tmp_path, delivery["foundation"]),
@@ -968,12 +1024,33 @@ def test_multiarch_requires_explicit_app_and_reviewed_installer(tmp_path, packag
         assert ("--allow=multiarch" in args) == bool(grant)
         assert "--unshare=network" in args
         envelope = signed.call_args_list[0].args[1]
-        assert envelope["mono"].get("multiarchFor") == grant
+        assert envelope.get("multiarchFor") == grant
         features = "[Context]\nfeatures=multiarch;\n"
         pilot.verify_delivery(pilot.canonical(envelope), mounted() + (features if grant else ""))
         with pytest.raises(DesktopError):
             pilot.verify_delivery(pilot.canonical(envelope), mounted() + ("" if grant else features))
         if grant:
-            del envelope["mono"]["multiarchFor"]
+            del envelope["multiarchFor"]
             with pytest.raises(DesktopError):
                 pilot.verify_delivery(pilot.canonical(envelope), mounted())
+
+
+@pytest.mark.parametrize("change", ["optional", "duplicate", "fallback", "wayland", "foreign", "duplicate-target"])
+def test_shared_recipe_rejects_ambiguous_grants(change):
+    raw = _shared(recipe()[0], True)
+    requests = raw["permissions"]["requests"]
+    execution = raw["execution"]
+    if change == "optional":
+        requests[1]["required"] = False
+    elif change == "duplicate":
+        requests.append(dict(requests[1], id="second"))
+    elif change == "fallback":
+        execution["fallbacks"] = [dict(target="flatpak", request="mixed", grant=dict(kind="network"))]
+    elif change == "wayland":
+        requests[0]["backend"] = "wayland"
+    elif change == "foreign":
+        raw["id"] += "Other"
+    else:
+        execution["runtimeTargets"] *= 2
+    with pytest.raises((ValueError, DesktopError)):
+        pilot.compile_plan(raw, REF, COMMIT, multiarch_for=APP)

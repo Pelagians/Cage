@@ -105,7 +105,7 @@ def compile_mono(manifest, delivery):
     target = validate_desktop_recipe(manifest, mono=True)
     foundation = delivery["foundation"]
     module = _module(manifest)
-    if (set(delivery) - {"multiarchFor"} != {"downloads", "foundation"}
+    if (set(delivery) != {"downloads", "foundation"}
             or foundation["publication"] != "local-only"
             or not {"choco.exe", "chocolatey.dll", "tools/shimgen.exe"} <= foundation["chocolateyFiles"].keys()
             or not re.fullmatch("[a-f0-9]{64}", foundation["seedDigest"])
@@ -113,8 +113,6 @@ def compile_mono(manifest, delivery):
         raise DesktopError("expected a local Mono foundation")
     ops = desktop_mono.native_plan(manifest, files=foundation["chocolateyFiles"],
                                    seed=MONO / "seed", feed=EXTRA)
-    if "multiarchFor" in delivery and delivery["multiarchFor"] != manifest.desktop["id"]:
-        raise DesktopError("multiarch requires the reviewed application ID")
     requests = module.package_requests()
     versions = {name: version for name, version, _ in requests}
     installers = []

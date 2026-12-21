@@ -15,8 +15,11 @@ from runtime.shared_flatpak import policy, retirement, workspace
 
 
 def launch_plan(recipe, plan, updates):
-    target = dict(plan["target"], architecture="x86_64", windowsArchitecture="x86_64",
-                  prefixArchitecture="win64")
+    target = plan["target"].copy()
+    # Preserve the construction digest of pre-v1 deployments.
+    if "architecture" not in target:
+        lock = construction.desktop_target(target["provider"])
+        target.update({k: lock[k] for k in construction.TARGET_FIELDS - target.keys()})
     target["flatpakRef"] = target.pop("runtime")
     environment = {"WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=b;mshtml="} if "mono" in plan else {}
     return dict(format="flatpak", layout={"runtime": "/usr/cage"}, environment=environment,
@@ -91,6 +94,10 @@ def check_executable(root, source, manifest):
     cage._real_path(prefix, exe.relative_to(prefix))
     if not exe.is_file() or construction.sha256_file(exe) != manifest.modules[-1].file["sha256"]:
         raise cage.DesktopError("changed executable retained")
+    if manifest.execution:
+        from compat.static_analysis import pe_file_machine
+        if pe_file_machine(exe) != 0x8664:
+            raise cage.DesktopError("unqualified Windows executable architecture")
     return prefix
 
 

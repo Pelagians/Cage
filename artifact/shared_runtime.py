@@ -10,6 +10,7 @@ from artifact.desktop import desktop_target
 from artifact.storage import real_path
 from compat.static_analysis import AnalysisError, pe_file_machine
 from runtime.desktop_launch import DesktopError, copy_file, digest_json, inventory_tree, verify_inventory
+from runtime.shared_flatpak import WINE_VERSION
 from runtime.shared_flatpak.policy import EXTENSION
 
 
@@ -105,9 +106,9 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
     family = r"(?:[A-Za-z_][A-Za-z0-9_]*\.){2,}[A-Za-z_][A-Za-z0-9_-]*"
     segment = r"[A-Za-z0-9_][A-Za-z0-9_+.-]*"
     if (not all(isinstance(x, str) for x in (ref, wine_version, wine_source))
-            or not re.fullmatch(family + r"/x86_64/[A-Za-z0-9_][A-Za-z0-9._-]*", ref)
+            or not re.fullmatch(family + "/" + target["architecture"] + r"/[A-Za-z0-9_][A-Za-z0-9._-]*", ref)
             or ref.split("/")[0] == EXTENSION or platform_commit != target["platformCommit"]
-            or not re.fullmatch(r"11\.[0-9]{1,2}", wine_version)
+            or not WINE_VERSION.fullmatch(wine_version)
             or not re.fullmatch(rf"(?:https://[A-Za-z0-9.-]+/)?{segment}(?:/{segment})*", wine_source)):
         raise DesktopError("invalid runtime ref, platform commit or Wine provenance")
     output, platform, wine = map(real_path, (output, platform, wine))
@@ -135,7 +136,9 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
     (share / "policy").mkdir()
     sources = {
         "runtime": ref,
-        "platform": {"ref": f'{target["platform"]}/x86_64/{target["branch"]}',
+        "target": dict(provider=target["provider"], architecture=target["architecture"],
+                       windowsArchitecture=target["windowsArchitecture"], prefixArchitecture=target["prefixArchitecture"]),
+        "platform": {"ref": f'{target["platform"]}/{target["architecture"]}/{target["branch"]}',
                      "commit": platform_commit, "inventorySha256": platform_digest},
         "wine": {"source": wine_source, "version": wine_version, "inventorySha256": wine_digest,
                  "stagedInventorySha256": digest_json(runner)},

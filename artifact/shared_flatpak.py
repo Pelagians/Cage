@@ -107,12 +107,10 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
         from runtime.shared_flatpak.chocolatey import acquisition
         mono = acquisition(recipe, *mono)
         extra = ["--extra-data={name}:{sha256}:{size}:{size}:{url}".format(**row) for row in mono["downloads"]]
-    if multiarch_for is not None:
-        if mono is None:
-            raise DesktopError("multiarch requires a reviewed Mono installer")
-        mono["multiarchFor"] = multiarch_for
+    envelope, manifest, plan, _ = first_launch.compile_plan(
+        recipe, ref, commit, wine_version=wine_version, mono=mono, multiarch_for=multiarch_for)
+    if "multiarchFor" in plan:
         extra.append("--allow=multiarch")
-    envelope, manifest, plan, _ = first_launch.compile_plan(recipe, ref, commit, wine_version=wine_version, mono=mono)
     if manifest.desktop.get("updates", updates) != updates:
         raise DesktopError("conflicting update policies")
     launch = launch_plan(manifest.to_dict(), plan, updates)

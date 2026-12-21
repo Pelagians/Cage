@@ -15,7 +15,9 @@ import tempfile
 import zipfile
 
 from artifact.bundle import create_bundle
-from artifact.desktop import normalize_seed
+from artifact.desktop import desktop_target, normalize_seed
+from core.capabilities import TARGET_FIELDS
+from runtime.shared_flatpak import REF, WINE_VERSION
 from builder.desktop_construction import construction_plan, preflight_sources, verify_staging
 from builder.pipeline import generate_build_script
 from core.manifest import Manifest
@@ -38,16 +40,40 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None):
+def _authorize(manifest, target, multiarch_for):
+    execution = manifest.execution
+    requests = manifest.permissions.get("requests", [])
+    if execution:
+        if (execution["targets"] != ["flatpak"] or execution["environment"] != "local-desktop"
+                or execution["fallbacks"] or manifest.runtime.wine_graphics != "xwayland"
+                or {r["kind"] for r in requests} - {"multiarch"} != {"display"}
+                or any(not r["required"] or r.get("backend", "x11") != "x11" for r in requests)):
+            raise DesktopError("shared construction requires local Flatpak X11 and only required capabilities")
+        rows = execution.get("runtimeTargets", [])
+        for row in rows:
+            lock = desktop_target(row["provider"])
+            if row["provider"] == "wine" and WINE_VERSION.fullmatch(row["version"]):
+                lock["version"] = row["version"]
+            if any(row[k] != lock[k] for k in TARGET_FIELDS):
+                raise DesktopError("unknown runtime target")
+        selected = {k: target[k] for k in TARGET_FIELDS}
+        if rows and selected not in rows or not rows and target["version"] != manifest.runtime.version:
+            raise DesktopError("selected runtime target was not requested")
+    requested = any(r["kind"] == "multiarch" for r in requests)
+    if multiarch_for != (manifest.desktop["id"] if requested else None):
+        raise DesktopError("multiarch needs both a recipe request and matching publisher approval")
+
+
+def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch_for=None):
     """Compile on both sides. The shared runner replaces the eager SDK/base target."""
-    if (not re.fullmatch(r"[A-Za-z0-9._-]+/x86_64/[A-Za-z0-9._-]+", ref)
-            or not re.fullmatch("[0-9a-f]{64}", commit)):
+    match = REF.fullmatch(ref)
+    if not match or not re.fullmatch("[0-9a-f]{64}", commit):
         raise DesktopError("expected an exact shared runtime ref and commit")
     manifest = Manifest.from_dict(recipe)
-    if (manifest.schema_version != "cage.app/v0" or manifest.compatibility or not manifest.launch
+    if (manifest.compatibility or not manifest.launch
             or manifest.launch.env or manifest.runtime.network != "none"
             or not manifest.modules or manifest.modules[-1].type != "check"):
-        raise DesktopError("construction requires an offline v0 recipe and a pinned executable")
+        raise DesktopError("construction requires an offline recipe and a pinned executable")
     check = manifest.modules[-1].file
     if (not check or check.get("path") != manifest.launch.entrypoint or not check.get("exists", True)
             or not re.fullmatch("[0-9a-f]{64}", check.get("sha256") or "")):
@@ -64,13 +90,20 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None):
     target = {key: plan["target"][key] for key in
               ("provider", "version", "graphics", "wineVersionOutput", "wine", "wineserver")}
     if wine_version is not None:
-        if not re.fullmatch(r"11\.[0-9]{1,2}", wine_version):
+        if not WINE_VERSION.fullmatch(wine_version):
             raise DesktopError("unqualified Wine version")
         target.update(version=wine_version, wineVersionOutput="wine-" + wine_version)
+    if match["architecture"] != plan["target"]["architecture"]:
+        raise DesktopError("runtime target does not match the qualified Flatpak architecture")
+    if manifest.execution:
+        target.update({k: plan["target"][k] for k in TARGET_FIELDS - target.keys()})
+    _authorize(manifest, target, multiarch_for)
+    approval = {"multiarchFor": multiarch_for} if multiarch_for is not None else {}
+    plan.update(approval)
     plan.update(schemaVersion=SCHEMA, target=dict(target, runtime=ref, commit=commit),
                 buildScriptSha256=hashlib.sha256(script.encode()).hexdigest())
     envelope = dict(schemaVersion=SCHEMA, recipe=recipe, runtime=ref, commit=commit,
-                    constructionDigest=digest_json(plan))
+                    constructionDigest=digest_json(plan), **approval)
     if wine_version is not None:
         envelope["wineVersion"] = wine_version
     if mono is not None:
@@ -81,7 +114,7 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None):
 def _portable(manifest):
     plan = construction_plan(manifest)
     if len(manifest.sources) != 1 or [m.type for m in manifest.modules] != ["files", "check"]:
-        raise DesktopError("construction requires a portable offline v0 recipe with one files step and one check")
+        raise DesktopError("construction requires a portable offline recipe with one files step and one check")
     source = manifest.sources[0]
     files = manifest.modules[0]
     if (source.policy != "bring-your-own-files" or source.type != "archive" or source.url or source.source
@@ -107,7 +140,8 @@ def _overlap(primary, alternate_commit, *, allow_mount, reuse):
             or alternate_commit == primary["commit"] or not (allow_mount or reuse)):
         raise DesktopError("invalid runtime overlap decision")
     alternate, _, plan, script = compile_plan(primary["recipe"], primary["runtime"], alternate_commit,
-                                               wine_version=primary.get("wineVersion"), mono=primary.get("mono"))
+                                               wine_version=primary.get("wineVersion"), mono=primary.get("mono"),
+                                               multiarch_for=primary.get("multiarchFor"))
     value = dict(schemaVersion="cage.flatpak-runtime-overlap/v1",
                  primarySha256=hashlib.sha256(canonical(primary)).hexdigest(),
                  alternateCommit=alternate_commit, alternateDigest=alternate["constructionDigest"],
@@ -123,14 +157,16 @@ def verify_delivery(payload, info, approval=None):
     """Only called after checking detached signatures on the exact delivered bytes."""
     value = json.loads(payload)
     envelope, manifest, plan, script = compile_plan(value["recipe"], value["runtime"], value["commit"],
-                                                   wine_version=value.get("wineVersion"), mono=value.get("mono"))
+                                                   wine_version=value.get("wineVersion"), mono=value.get("mono"),
+                                                   multiarch_for=value.get("multiarchFor"))
     if canonical(envelope) != payload:
         raise DesktopError("noncanonical delivery or construction digest mismatch")
     mounted = flatpak_instance(info)
-    if "mono" in plan:
-        multiarch = "multiarch" in mounted.get("Context", "features", fallback="").split(";")
-        if multiarch != ("multiarchFor" in plan["mono"]):
-            raise DesktopError("mounted multiarch permission differs from signed plan")
+    features = mounted.get("Context", "features", fallback="").split(";")
+    granted = {f for f in features if f and not f.startswith("!")}
+    expected = {"multiarch"} if "multiarchFor" in plan else set()
+    if granted != expected or "network" in mounted.get("Context", "shared", fallback="").split(";"):
+        raise DesktopError("mounted multiarch or network permissions differ from signed plan")
     app = mounted["Application"]
     instance = mounted["Instance"]
     commit = instance["runtime-commit"]
