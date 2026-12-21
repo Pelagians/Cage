@@ -23,7 +23,7 @@ SPEC.loader.exec_module(impact)
     ("artifact/appimage.py", "fast appimage capability updates migration installed arm-wayland"),
     *((path, "fast flatpak") for path in (
         "runtime/shared_flatpak/authorization.py", "runtime/shared_flatpak/first_launch.py",
-        "artifact/shared_flatpak.py", "artifact/shared_runtime.py", "scripts/test-shared-flatpak.py",
+        "artifact/shared_flatpak.py", "artifact/shared_runtime.py", "scripts/test-shared-flatpak.py", "scripts/test-shared-flatpak.sh",
         "tests/test_shared_policy.py", "tests/test_shared_runtime.py",
         "tests/test_migration_authorization.py", "tests/test_first_launch.py",
         "tests/test_flatpak_workspace.py", "tests/test_flatpak_activation.py")),

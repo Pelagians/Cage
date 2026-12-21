@@ -4,6 +4,7 @@ Use an installed wheel, X11 and prepared, independently verified input trees.
 The optional specialist pair stays out of public CI and production catalogues.
 """
 import ctypes
+from datetime import date
 import hashlib
 import json
 import os
@@ -27,6 +28,7 @@ ordinary = "io.github.Pelagians.Cage.Wine/x86_64/11"
 special = "io.github.Pelagians.Cage.Specialist/x86_64/11"
 apps = ["org.example.Cage.ZipOne", "org.example.Cage.ZipTwo"]
 specialist = Path("/inputs/r3/payload").is_dir()
+archive = Path("/inputs/seven/7z.exe").is_file()
 if specialist:
     apps.append("org.example.Cage.Special")
 assert root == Path("/work") and home == root / "home"
@@ -89,29 +91,31 @@ def publish_runtime(ref, source, version, pin):
 def publish_decision(sequence, revoked, approved):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         value = runtime_policy(sequence, sorted(revoked), approved=approved, retired={})
-        path = stage_policy(Path(tmp) / "extension", ordinary, value, sign)
+        path = stage_policy(Path(tmp) / "extension", ordinary, value, sign, reviewer=Path("reviewer.gpg").read_bytes())
         print("policy", sequence, sum(item.stat().st_size for item in (path / "files").iterdir()))
         return export("runners", path, EXTENSION + "/x86_64/1")
 
 
 def publish_app(app, ref, commit, histories=()):
-    exe = "C:/Program Files/7-Zip/7z.exe"
+    exe = "C:/Program Files/Portable/" + program.name
+    args = ["a", "-y", "C:/result.7z", "7z.exe"] if archive else ["/d", "/c", "echo tested>C:\\result.txt"]
     recipe = dict(schemaVersion="cage.app/v0", name="portable", version="1",
                   runtime=dict(provider="wine", version="11.0", network="none"),
-                  desktop=dict(id=app, name="Cage " + app.split(".")[-1], summary="Create an archive with 7-Zip",
+                  desktop=dict(id=app, name="Cage " + app.split(".")[-1], summary="Test local application construction",
                                license="LGPL-2.1-or-later", homepage="https://www.7-zip.org/", documentsDirectory="Cage"),
-                  launch=dict(entrypoint=exe, args=["a", "-y", "C:/result.7z", "7z.exe"]),
+                  launch=dict(entrypoint=exe, args=args),
                   sources=[dict(id="local", type="archive", policy="bring-your-own-files",
                                 path="sources/payload.zip", sha256=sha(payload))],
                   modules=[dict(type="files", mappings=[dict(source="sources/local/media",
-                                target="C:/Program Files/7-Zip", mode="merge")]),
-                           dict(type="check", file=dict(path=exe, sha256=sha(Path("/inputs/seven/7z.exe"))))])
+                                target="C:/Program Files/Portable", mode="merge")]),
+                           dict(type="check", file=dict(path=exe, sha256=sha(program)))])
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         path = Path(tmp) / "app"
         contract = stage_application(path, recipe, ref, commit, histories=histories, sign=sign,
-                                     reviewer=Path("reviewer.gpg").read_bytes(),
+                                     reviewer=Path("reviewer.gpg").read_bytes(), release_date=date.today(),
                                      updates=dict(profile="archive/v1", settings=[], documents=[]),
                                      wine_version="11.22" if ref == special else None)
+        run("appstreamcli", "validate", "--no-net", path / "files/share/metainfo" / (app + ".metainfo.xml"))
         return contract, export("applications", path, app + "/x86_64/stable")
 
 
@@ -140,10 +144,15 @@ def check_launch(app, deny=False):
         print("launch", app, "open events", len(events) // 16, output[-320:])
         if deny:
             assert not events and before == snapshot(state)
+            assert "compatibility runtime" in output or "Software Updates" in output
         else:
             assert events
             active = json.loads((state / "state.json").read_text())["active"]
-            assert (state / active / "drive_c/result.7z").read_bytes().startswith(b"7z")
+            drive = state / active / "drive_c"
+            if archive:
+                assert (drive / "result.7z").read_bytes().startswith(b"7z")
+            else:
+                assert (drive / "result.txt").read_bytes().strip() == b"tested"
     finally:
         os.close(fd)
 
@@ -171,10 +180,12 @@ for name in ("applications", "runners", "reviewer"):
     keys[name] = next(line.split(":")[9] for line in rows.splitlines() if line.startswith("fpr:"))
     run("gpg", "--output", name + ".gpg", "--export", keys[name])
 payload = root / "payload.zip"
-with zipfile.ZipFile(payload, "w") as archive:
-    for file in sorted(Path("/inputs/seven").rglob("*")):
-        if file.is_file():
-            archive.writestr(zipfile.ZipInfo(str(file.relative_to("/inputs/seven"))), file.read_bytes())
+# Public CI reuses the x64 command interpreter in its pinned Wine input.
+# A privately prepared archive fixture can exercise an independent payload.
+program = Path("/inputs/seven/7z.exe") if archive else Path("/inputs/stable/lib/wine/x86_64-windows/cmd.exe")
+with zipfile.ZipFile(payload, "w") as zipped:
+    for file in ([program, program.with_name("7z.dll")] if archive else [program]):
+        zipped.writestr(zipfile.ZipInfo(file.name), file.read_bytes())
 stable = publish_runtime(ordinary, "/inputs/stable", "11.0", os.environ["STABLE_DIGEST"])
 approved = {stable: ordinary}
 if specialist:

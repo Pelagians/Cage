@@ -50,7 +50,7 @@ DEPENDENCIES = (
     (("builder/flatpak.py", "builder/desktop_construction.py", "artifact/flatpak.py",
       "scripts/test-flatpak.py", "tests/test_desktop_construction.py"), ("flatpak", "appimage", "arm", *STATE)),
     (("runtime/shared_flatpak/", "artifact/shared_flatpak.py", "artifact/shared_runtime.py",
-      "compat/static_analysis.py", "scripts/test-shared-flatpak.py", "tests/test_shared_policy.py",
+      "compat/static_analysis.py", "scripts/test-shared-flatpak.py", "scripts/test-shared-flatpak.sh", "tests/test_shared_policy.py",
       "tests/test_shared_runtime.py", "tests/test_migration_authorization.py", "tests/test_first_launch.py",
       "tests/test_flatpak_workspace.py", "tests/test_flatpak_activation.py"), ("flatpak",)),
     # Public tests check offline specialist admission without downloading a third-party runner.
