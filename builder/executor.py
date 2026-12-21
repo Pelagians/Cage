@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from artifact.bundle import update_bundle_execution_metadata
-from artifact.inspection import verify_bundle, verify_prefix_materialization
+from artifact.inspection import _has_symlink_ancestor, verify_bundle, verify_prefix_materialization
 from container.manager import normalize_engine
 from core.chocolatey.assets import load_asset, load_asset_bytes
 from builder.pipeline import generate_build_script
@@ -439,17 +439,6 @@ def _matching_feed_entries(root: ET.Element, package_id: str) -> list[ET.Element
         if _feed_value(node, "title").casefold() == package_id.casefold():
             entries.append(node)
     return entries
-
-
-def _has_symlink_ancestor(path: Path) -> bool:
-    current = path.absolute()
-    while True:
-        if current.is_symlink():
-            return True
-        parent = current.parent
-        if parent == current:
-            return False
-        current = parent
 
 
 def _has_symlink_component(path: Path, root: Path) -> bool:

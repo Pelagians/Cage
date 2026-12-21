@@ -548,7 +548,7 @@ def cmd_build(args):
     if locked_config and build_result.success:
         from builder.dependency_lock import observed_dependencies
         try:
-            receipt = observed_dependencies(bundle_path, locked_events, args.dependency_lock_sha256)
+            receipt = observed_dependencies(bundle_path, locked_events, args.dependency_lock_sha256, manifest)
         except ManifestError as exc:
             update_bundle_execution_metadata(bundle_path, state='verification-failed', runnable=False, error=str(exc))
             raise

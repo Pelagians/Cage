@@ -118,22 +118,53 @@ def test_workspace_hash_is_not_post_install_evidence(tmp_path):
         compile_lock(recipe(ref), catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
 
 
-def test_failure_cannot_become_dependency_construction(tmp_path):
+@pytest.mark.parametrize("damage", ["none", "missing", "duplicate", "wrong-type", "skipped", "failed",
+                                    "reordered", "missing-service", "restart", "code-bool", "requested-int", "completed-str"])
+def test_dependency_evidence_matches_locked_plan(tmp_path, damage, monkeypatch):
+    from builder.pipeline import build_plan
+
+    ref = 'local@1/neutral'
+    lock = compile_lock(recipe(ref), catalog(**{ref: definition('ok')}), CATALOG_HASH, CONFIG, tmp_path)
+    path = tmp_path / 'lock.json'
+    path.write_text(json.dumps(lock))
+    manifest, *_ = read_lock(path, hashlib.sha256(path.read_bytes()).hexdigest(), tmp_path, None)
+    steps = [dict(id=p['id'], moduleIndex=p.get('moduleIndex'), moduleType=p.get('moduleType'),
+                  attempted=True, success=True) for p in build_plan(manifest)]
+    i = next(i for i, step in enumerate(steps) if step['moduleIndex'])
+    if damage in {"missing-service", "restart", "code-bool", "requested-int", "completed-str"}:
+        plan = build_plan(manifest)
+        plan[i].update(moduleType='windows-service', metadata={'restart': 'wine-reboot'})
+        monkeypatch.setattr('builder.dependency_lock.build_plan', lambda _: plan)
+        steps[i]['moduleType'] = "windows-service"
+        if damage != "missing-service":
+            steps[i]['windowsService'] = dict(expectedState=True, windowsVersionRestored=True,
+                                              windowsCode=3010, restartRequested=True, restartCompleted=damage != "restart")
+            if damage == "code-bool":
+                steps[i]['windowsService'].update(windowsCode=False, restartRequested=False)
+            if damage == "requested-int":
+                steps[i]['windowsService'].update(restartRequested=1)
+            if damage == "completed-str":
+                steps[i]['windowsService'].update(restartCompleted="no")
+    elif damage == "missing":
+        del steps[i]
+    elif damage == "duplicate":
+        steps.insert(i, steps[i])
+    elif damage == "reordered":
+        steps[i:i+2] = reversed(steps[i:i+2])
+    elif damage == "wrong-type":
+        steps[i]['moduleIndex'] = True
+    elif damage == "failed":
+        steps[i]['success'] = False
+    elif damage == "skipped":
+        steps[i]['attempted'] = False
     (tmp_path / 'metadata').mkdir()
-    (tmp_path / 'build').mkdir()
-    (tmp_path / 'build/build-plan.json').write_text('{"phases":[]}')
-    evidence = tmp_path / 'metadata/step-evidence.json'
-    event = {'dependency': 'sample@1/x86', 'moduleStart': 0, 'moduleEnd': 2}
-    steps = [{'id': 'install', 'moduleType': 'windows-service', 'moduleIndex': 1, 'success': True},
-             {'id': 'check', 'moduleIndex': 2, 'success': True}]
-    evidence.write_text(json.dumps({'steps': steps}))
-    with pytest.raises(ManifestError, match='complete observed operations'):
-        observed_dependencies(tmp_path, [event], CATALOG_HASH)
-    steps[0]['windowsService'] = {'windowsCode': 0, 'expectedState': True}
-    steps[1]['success'] = False
-    evidence.write_text(json.dumps({'steps': steps}))
-    with pytest.raises(ManifestError, match='complete observed operations'):
-        observed_dependencies(tmp_path, [event], CATALOG_HASH)
+    (tmp_path / 'metadata/step-evidence.json').write_text(json.dumps({'steps': steps}))
+    args = tmp_path, lock['dependencyEvents'], CATALOG_HASH, manifest
+    if damage == "none":
+        assert observed_dependencies(*args)['dependencies'][0]['operationIds']
+    else:
+        with pytest.raises(ManifestError, match="complete observed operations"):
+            observed_dependencies(*args)
 
 
 def test_bottles_import_refuses_unknown_actions_even_with_valid_review(tmp_path):
