@@ -46,14 +46,25 @@ def real_path(value):
 
 
 @contextmanager
-def directory_fd(path):
+def directory_fd(path, *, create_under=None, expected=None):
     path = Path(os.path.abspath(path))
     fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
     try:
-        for part in path.parts[1:]:
+        for i, part in enumerate(path.parts[1:], 1):
+            if create_under is not None and i >= len(create_under.parts):
+                if i == len(create_under.parts) and (not path.is_relative_to(create_under)
+                        or not os.path.samestat(expected, os.fstat(fd))):
+                    raise StorageError("document destination changed")
+                try:
+                    os.mkdir(part, dir_fd=fd)
+                    os.fsync(fd)
+                except FileExistsError:
+                    pass
             child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             os.close(fd)
             fd = child
+        if create_under == path and not os.path.samestat(expected, os.fstat(fd)):
+            raise StorageError("document destination changed")
         yield fd
     finally:
         os.close(fd)
@@ -216,7 +227,7 @@ def _verify_artifact(artifact, context, *, sync=False):
         raise StorageError('unknown retained artifact; staging retained')
 
 
-def usage(path):
+def usage(path, *, count_copies=False):
     """Logical and stat-block bytes are NOT exclusive/reclaimable extent counts."""
     path = real_path(path)
     logical = allocated = files = 0
@@ -224,7 +235,7 @@ def usage(path):
     def account(info):
         nonlocal logical, allocated, files
         key = info.st_dev, info.st_ino
-        if key in seen:
+        if not count_copies and key in seen:
             return
         seen.add(key)
         allocated += info.st_blocks * 512
@@ -234,8 +245,11 @@ def usage(path):
     info = path.lstat()
     account(info)
     if stat.S_ISDIR(info.st_mode):
+        def fail(error):
+            raise error
+
         with directory_fd(path) as root:
-            for _, dirs, names, fd in os.fwalk('.', dir_fd=root, follow_symlinks=False):
+            for _, dirs, names, fd in os.fwalk('.', dir_fd=root, follow_symlinks=False, onerror=fail):
                 for name in dirs + names:
                     child = os.stat(name, dir_fd=fd, follow_symlinks=False)
                     if child.st_dev != info.st_dev:
@@ -420,17 +434,20 @@ def inspect_release_cache(path):
         path = real_path(path)
         result['usage'] = usage(path)
         for receipt in sorted((path / 'installed').glob('*/*/installation.json')):
-            record = read_json(real_path(receipt))
-            if record.get('schemaVersion') != 'cage.release-installation/v1':
-                raise StorageError('unknown trusted installation ledger; retained')
-            app, kind = record['applicationId'], record['format']
-            if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_.-]{2,180}', app) or kind not in {'flatpak','appimage','oci'}:
-                raise StorageError('invalid trusted installation identity; retained')
-            entry = {key: record.get(key) for key in ('applicationId','format','highWater','pending','stateDirectory','exportsDirectory')}
-            entry['retainedReleaseCount'] = len(record.get('releases', []))
-            if record.get('pending'):
-                entry['recoveryHint'] = 'cage release recover ' + app + ' --format ' + kind + ' --key TRUSTED_PUBLIC_KEY --cache-dir ' + str(path)
-            result['installations'].append(entry)
+            try:
+                record = read_json(real_path(receipt))
+                if record.get('schemaVersion') not in ('cage.release-installation/v1', 'cage.release-installation/v2'):
+                    raise StorageError('unknown trusted installation ledger; retained')
+                app, kind = record['applicationId'], record['format']
+                if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_.-]{2,180}', app) or kind not in {'flatpak','appimage','oci'}:
+                    raise StorageError('invalid trusted installation identity; retained')
+                entry = {key: record.get(key) for key in ('applicationId','format','highWater','pending','stateDirectory','exportsDirectory')}
+                entry['retainedReleaseCount'] = len(record.get('releases', []))
+                if record.get('pending'):
+                    entry['recoveryHint'] = 'cage release recover ' + app + ' --format ' + kind + ' --key TRUSTED_PUBLIC_KEY --cache-dir ' + str(path)
+                result['installations'].append(entry)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, StorageError) as exc:
+                result.setdefault('errors', []).append(f"{receipt}: {exc}")
     except (OSError, ValueError, KeyError, TypeError, StorageError) as exc:
         result['error'] = str(exc)
     return result
