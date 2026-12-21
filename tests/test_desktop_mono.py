@@ -80,6 +80,8 @@ def test_beta_mono_receipts_are_verifiable_but_never_used_for_new_builds(format,
     definition = native_construction(desktop_target(), format)
     definition.update(target=target, targetCommits=target_commits(target))
     definition["componentLocks"].update(
+        # The sealed beta used the original deflated smoke package.
+        sharedSourceSha256="50e0b9e4133715c689a31f5929c9401279fa18332e5f0473522e62e002075bcc",
         nativeProducerSha256="3f2aac9e78d70f0d5979a3408660cd48dbff5b9a45b5f316903baf80ec68e454",
         nativeBuilderSha256="1dd50aaf99f10ca95d1f21369cb9b9a2ca22492554abe1066ba3fe6dec9afbd6",
     )
