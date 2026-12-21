@@ -17,6 +17,9 @@ from runtime.desktop_launch import DesktopError, _real_path, digest_json, invent
 
 EXTRA = Path("/app/extra")
 MONO = Path("/usr/share/cage/mono")
+CORE = ("chocolatey-core.extension", "1.3.3")
+EDITOR_PACKAGES = [CORE, ("notepadplusplus.install", "8.8.7")]
+JQ_PACKAGES = [("jq", "1.8.1")]
 # The only reviewed vendor downloads. The unmodified jq script also checks these hashes.
 JQ = {
     "jq-windows-i386.exe": "414ec99417830178bd2f6e77fc78b34de3b12fc6b6c3229f07038c5811307124",
@@ -32,14 +35,13 @@ def _inputs(manifest, supplied, feed):
         raise DesktopError("invalid extra-data feed base")
     packages = verified["packages"]
     ids = [(name, item["receipt"]["version"]) for name, item in packages.items()]
-    core = ("chocolatey-core.extension", "1.3.3")
-    jq = ids == [("jq", "1.8.1")]
-    if not jq and ids not in ([core, ("7zip.install", "26.6.0")], [core, ("notepadplusplus.install", "8.8.7")]):
+    jq = ids == JQ_PACKAGES
+    if not jq and ids not in ([CORE, ("7zip.install", "26.6.0")], EDITOR_PACKAGES):
         raise DesktopError("unqualified offline package set or installation order")
     downloads = []
     for index, (name, version) in enumerate(ids):
         item = packages[name]
-        expected = [{"id": core[0], "versionRange": core[1], "targetFramework": None}] if index else []
+        expected = [{"id": CORE[0], "versionRange": CORE[1], "targetFramework": None}] if index else []
         if item["dependencies"] != expected:
             raise DesktopError("unreviewed Chocolatey dependency closure")
         path = feed / item["filename"]
@@ -68,7 +70,7 @@ def compile_mono(manifest, delivery):
     target = validate_desktop_recipe(manifest, mono=True)
     foundation = delivery["foundation"]
     if (manifest.sources or [m.type for m in manifest.modules] != ["chocolatey", "check"]
-            or set(delivery) != {"downloads", "foundation"} or foundation["publication"] != "local-only"
+            or set(delivery) - {"multiarchFor"} != {"downloads", "foundation"} or foundation["publication"] != "local-only"
             or not {"choco.exe", "chocolatey.dll", "tools/shimgen.exe"} <= foundation["chocolateyFiles"].keys()
             or not re.fullmatch("[a-f0-9]{64}", foundation["seedDigest"])
             or not re.fullmatch("[a-f0-9]{64}", foundation["contractSha256"])):
@@ -76,6 +78,11 @@ def compile_mono(manifest, delivery):
     ops = desktop_mono.native_plan(manifest, files=foundation["chocolateyFiles"],
                                    seed=MONO / "seed", feed=EXTRA)
     _, requests = desktop_mono.validate_requests(manifest)
+    if "multiarchFor" in delivery:
+        # Flatpak also inherits this permission in the portal's --sandbox child.
+        if (delivery["multiarchFor"] != manifest.desktop["id"]
+                or [(name, version) for name, version, _ in requests] not in (EDITOR_PACKAGES, JQ_PACKAGES)):
+            raise DesktopError("multiarch requires the named app and a reviewed installer")
     installers = []
     if requests[0][0] == "jq":
         # Only the sole, dependency-free install subshell inherits these.

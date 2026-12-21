@@ -885,3 +885,40 @@ def test_installer_cannot_supply_parent_evidence(tmp_path, damage):
         else:
             with pytest.raises(DesktopError):
                 choco.build(manifest, plan, scratch, 4, guard)
+
+
+@pytest.mark.parametrize("package,version", [("notepadplusplus.install", "8.8.7"), ("jq", "1.8.1")])
+def test_multiarch_requires_explicit_app_and_reviewed_installer(tmp_path, package, version):
+    from datetime import date
+    from artifact import shared_flatpak as publisher
+
+    raw, delivery = _mono(tmp_path)
+    kwargs = dict(updates=dict(profile="editor/v1", settings=[], documents=[]),
+                  reviewer=b"test", sign=None, release_date=date.today())
+    with pytest.raises(DesktopError, match="multiarch"):
+        publisher.stage_application(tmp_path, recipe()[0], REF, COMMIT, multiarch_for=APP, **kwargs)
+    with pytest.raises(DesktopError, match="multiarch"):
+        pilot.compile_plan(raw, REF, COMMIT, mono=dict(delivery, multiarchFor=APP))
+
+    packages = raw["modules"][0]["install"]["packages"]
+    packages[-1].update(id=package, version=version)
+    if package == "jq":
+        packages.pop(0)
+    with pytest.raises(DesktopError, match="multiarch"):
+        pilot.compile_plan(raw, REF, COMMIT, mono=dict(delivery, multiarchFor=APP + "Other"))
+
+    for grant in (None, APP):
+        with (patch("runtime.shared_flatpak.chocolatey.acquisition", return_value=dict(delivery)),
+              patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
+              patch.object(publisher, "_signed") as signed, patch.object(subprocess, "run") as finish):
+            publisher.stage_application(tmp_path / str(grant), raw, REF, COMMIT, mono=(tmp_path, {}),
+                                        multiarch_for=grant, **kwargs)
+        args = finish.call_args.args[0]
+        assert ("--allow=multiarch" in args) == bool(grant)
+        assert "--unshare=network" in args
+        envelope = signed.call_args_list[0].args[1]
+        assert envelope["mono"].get("multiarchFor") == grant
+        if grant:
+            del envelope["mono"]["multiarchFor"]
+            with pytest.raises(DesktopError):
+                pilot.verify_delivery(pilot.canonical(envelope), mounted())
