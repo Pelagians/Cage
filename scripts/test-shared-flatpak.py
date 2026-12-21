@@ -207,6 +207,14 @@ for i, app in enumerate(apps):
     data(app).mkdir(parents=True, exist_ok=True)
     shutil.copyfile(payload, data(app) / "payload.zip")
     check_launch(app)
+    state = data(app) / app
+    ledger = (state / "state.json").read_bytes()
+    drive = state / json.loads(ledger)["active"] / "drive_c"
+    (drive / ("result.7z" if archive else "result.txt")).unlink()
+    (data(app) / "payload.zip").unlink()
+    check_launch(app)
+    assert (state / "state.json").read_bytes() == ledger
+    shutil.copyfile(payload, data(app) / "payload.zip")
     (data(app) / "document.txt").write_text("retained")
     print(run("du", "-sk", data(app), "FLATPAK_USER_DIR"), "peak", peak)
 old = commits()
@@ -221,9 +229,12 @@ assert json.loads((data(victim) / victim / "runtime-policy.json").read_bytes())[
 fp("update", "-y", "--commit=" + first, EXTENSION)
 check_launch(victim, deny=True)
 fp("uninstall", "-y", victim)
+fp("uninstall", "-y", EXTENSION)
 fp("install", "-y", "--no-related", "applications", victim)
+assert EXTENSION not in fp("list", "--runtime")
 check_launch(victim, deny=True)
-fp("update", "-y", EXTENSION)
+fp("install", "-y", "runners", EXTENSION)
+check_launch(victim, deny=True)
 if specialist:
     r4 = publish_runtime(special, "/inputs/r4/payload", "11.22", os.environ["R4_DIGEST"])
     fp("update", "-y", special)
