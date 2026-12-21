@@ -15,7 +15,7 @@ from runtime.shared_flatpak import authorization, first_launch, policy
 from runtime.shared_flatpak.launch import launch_plan
 
 
-def _stage_launcher(files):
+def _stage_launcher(files, *, mono=False):
     """Copy only hash-checked wheel members. Never walk a development checkout."""
     packages = {"artifact", "builder", "cage", "compat", "core", "foundations", "runtime"}
     dist = metadata.distribution("cage")
@@ -23,7 +23,12 @@ def _stage_launcher(files):
     for member in dist.files or []:
         if ".." in member.parts or member.is_absolute():
             continue
-        if member.parts[0] in packages and member.suffix in {".py", ".json"}:
+        asset = (mono and member.parts[:3] == ("core", "chocolatey", "assets")
+                 and (member.suffix == ".sh" or member.name == "cage-chocolatey-smoke.0.1.0.nupkg"))
+        # builder.executor's independent evidence check imports the engine name helper.
+        if mono and str(member) in {"container/__init__.py", "container/manager.py"}:
+            asset = True
+        if asset or member.parts[0] in packages and member.suffix in {".py", ".json"}:
             dest = root / member
         elif member.parts[1:2] == ("licenses",) and member.parts[0].endswith(".dist-info"):
             dest = files / "share/licenses/cage" / Path(*member.parts[2:])
@@ -88,7 +93,7 @@ def stage_policy(output, parent_ref, decision, sign, *, reviewer):
 
 
 def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, release_date, histories=(),
-                      wine_version=None, mandatory=False, reuse_commit=None):
+                      wine_version=None, mandatory=False, reuse_commit=None, mono=None):
     """Sign one recipe and reviewed paths. Return the seed-free contract for successor review.
 
     reviewer is a trusted, independently provisioned binary public keyring.
@@ -96,7 +101,12 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     """
     if type(release_date) is not date or mandatory and reuse_commit:
         raise DesktopError("expected a release date and unambiguous migration authorization")
-    envelope, manifest, plan, _ = first_launch.compile_plan(recipe, ref, commit, wine_version=wine_version)
+    extra = []
+    if mono is not None:
+        from runtime.shared_flatpak.chocolatey import acquisition
+        mono = acquisition(recipe, *mono)
+        extra = ["--extra-data={name}:{sha256}:{size}:{size}:{url}".format(**row) for row in mono["downloads"]]
+    envelope, manifest, plan, _ = first_launch.compile_plan(recipe, ref, commit, wine_version=wine_version, mono=mono)
     if manifest.desktop.get("updates", updates) != updates:
         raise DesktopError("conflicting update policies")
     launch = launch_plan(manifest.to_dict(), plan, updates)
@@ -110,7 +120,7 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     files = output / "files"
     data = files / "share/cage"
     data.mkdir(parents=True)
-    _stage_launcher(files)
+    _stage_launcher(files, mono=mono is not None)
     keyring = data / "reviewer.gpg"
     keyring.write_bytes(_public_key(reviewer))
     _signed(data / "plan.json", envelope, sign, keyring)
@@ -130,5 +140,5 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     catalog.parent.mkdir(parents=True)
     catalog.write_bytes(gzip.compress(("<components>" + xml + "</components>").encode(), mtime=0))
     subprocess.run(["flatpak", "build-finish", "--command=cage-desktop-launch", "--socket=x11",
-                    "--share=ipc", "--unshare=network", output], check=True)
+                    "--share=ipc", "--unshare=network", *extra, output], check=True)
     return launch

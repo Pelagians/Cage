@@ -38,39 +38,29 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def compile_plan(recipe, ref, commit, *, wine_version=None):
+def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None):
     """Compile on both sides. The shared runner replaces the eager SDK/base target."""
     if (not re.fullmatch(r"[A-Za-z0-9._-]+/x86_64/[A-Za-z0-9._-]+", ref)
             or not re.fullmatch("[0-9a-f]{64}", commit)):
         raise DesktopError("expected an exact shared runtime ref and commit")
     manifest = Manifest.from_dict(recipe)
-    plan = construction_plan(manifest)
-    if (manifest.schema_version != "cage.app/v0" or manifest.compatibility or manifest.launch.env
-            or manifest.runtime.network != "none"
-            or len(manifest.sources) != 1 or [m.type for m in manifest.modules] != ["files", "check"]):
-        raise DesktopError("construction requires a portable offline v0 recipe with one files step and one check")
-    source = manifest.sources[0]
-    files, check = manifest.modules
-    if (source.policy != "bring-your-own-files" or source.type != "archive" or source.url or source.source
-            or source.path != "sources/payload.zip" or len(files.mappings) != 1
-            or set(files.mappings[0]) != {"source", "target", "mode"}
-            or files.mappings[0]["source"] != "sources/local/media" or files.mappings[0]["mode"] != "merge"
-            or not check.file or check.file.get("path") != manifest.launch.entrypoint or not check.file.get("exists", True)
-            or not re.fullmatch("[0-9a-f]{64}", check.file.get("sha256") or "")):
-        raise DesktopError("construction requires one BYO ZIP and a pinned launch executable")
-
-    drive, folder = split_path(files.mappings[0]["target"])
-    exe_drive, entrypoint = split_path(manifest.launch.entrypoint)
-    if (drive != "C" or len(folder) < 2 or folder[0] != "Program Files" or exe_drive != drive
-            or entrypoint[:len(folder)] != folder or len(entrypoint) == len(folder)):
-        raise DesktopError("portable files must stay in a dedicated Program Files directory")
-
-    # Only the compiler can supply these literals in this subset (no inline data).
-    # The sandbox has neither the builder's two mounts nor permission to create them.
+    if (manifest.schema_version != "cage.app/v0" or manifest.compatibility or not manifest.launch
+            or manifest.launch.env or manifest.runtime.network != "none"
+            or not manifest.modules or manifest.modules[-1].type != "check"):
+        raise DesktopError("construction requires an offline v0 recipe and a pinned executable")
+    check = manifest.modules[-1].file
+    if (not check or check.get("path") != manifest.launch.entrypoint or not check.get("exists", True)
+            or not re.fullmatch("[0-9a-f]{64}", check.get("sha256") or "")):
+        raise DesktopError("construction requires a pinned launch executable")
     if any(token in json.dumps(manifest.to_dict()) for token in ("/opt/cage", "/workspace")):
         raise DesktopError("reserved construction path in recipe")
-    script = generate_build_script(manifest, settle_prefix=True)
-    script = script.replace("/opt/cage", str(SCRATCH / "bundle")).replace("/workspace", str(SCRATCH / "inputs"))
+    if mono is not None:
+        from runtime.shared_flatpak.chocolatey import compile_mono
+        if wine_version is not None:
+            raise DesktopError("unexpected Wine substitution for Mono")
+        plan, script = compile_mono(manifest, mono)
+    else:
+        plan, script = _portable(manifest)
     target = {key: plan["target"][key] for key in
               ("provider", "version", "graphics", "wineVersionOutput", "wine", "wineserver")}
     if wine_version is not None:
@@ -83,7 +73,32 @@ def compile_plan(recipe, ref, commit, *, wine_version=None):
                     constructionDigest=digest_json(plan))
     if wine_version is not None:
         envelope["wineVersion"] = wine_version
+    if mono is not None:
+        envelope["mono"] = mono
     return envelope, manifest, plan, script
+
+
+def _portable(manifest):
+    plan = construction_plan(manifest)
+    if len(manifest.sources) != 1 or [m.type for m in manifest.modules] != ["files", "check"]:
+        raise DesktopError("construction requires a portable offline v0 recipe with one files step and one check")
+    source = manifest.sources[0]
+    files = manifest.modules[0]
+    if (source.policy != "bring-your-own-files" or source.type != "archive" or source.url or source.source
+            or source.path != "sources/payload.zip" or len(files.mappings) != 1
+            or set(files.mappings[0]) != {"source", "target", "mode"}
+            or files.mappings[0]["source"] != "sources/local/media" or files.mappings[0]["mode"] != "merge"):
+        raise DesktopError("construction requires one BYO ZIP and a pinned launch executable")
+
+    drive, folder = split_path(files.mappings[0]["target"])
+    exe_drive, entrypoint = split_path(manifest.launch.entrypoint)
+    if (drive != "C" or len(folder) < 2 or folder[0] != "Program Files" or exe_drive != drive
+            or entrypoint[:len(folder)] != folder or len(entrypoint) == len(folder)):
+        raise DesktopError("portable files must stay in a dedicated Program Files directory")
+
+    script = generate_build_script(manifest, settle_prefix=True)
+    script = script.replace("/opt/cage", str(SCRATCH / "bundle")).replace("/workspace", str(SCRATCH / "inputs"))
+    return plan, script
 
 
 def _overlap(primary, alternate_commit, *, allow_mount, reuse):
@@ -92,7 +107,7 @@ def _overlap(primary, alternate_commit, *, allow_mount, reuse):
             or alternate_commit == primary["commit"] or not (allow_mount or reuse)):
         raise DesktopError("invalid runtime overlap decision")
     alternate, _, plan, script = compile_plan(primary["recipe"], primary["runtime"], alternate_commit,
-                                               wine_version=primary.get("wineVersion"))
+                                               wine_version=primary.get("wineVersion"), mono=primary.get("mono"))
     value = dict(schemaVersion="cage.flatpak-runtime-overlap/v1",
                  primarySha256=hashlib.sha256(canonical(primary)).hexdigest(),
                  alternateCommit=alternate_commit, alternateDigest=alternate["constructionDigest"],
@@ -108,7 +123,7 @@ def verify_delivery(payload, info, approval=None):
     """Only called after checking detached signatures on the exact delivered bytes."""
     value = json.loads(payload)
     envelope, manifest, plan, script = compile_plan(value["recipe"], value["runtime"], value["commit"],
-                                                   wine_version=value.get("wineVersion"))
+                                                   wine_version=value.get("wineVersion"), mono=value.get("mono"))
     if canonical(envelope) != payload:
         raise DesktopError("noncanonical delivery or construction digest mismatch")
     mounted = flatpak_instance(info)
@@ -146,7 +161,11 @@ def authenticate(info):
     payload = _signed_bytes(DELIVERY)
     path = DELIVERY.with_name("overlap.json")
     approval = _signed_bytes(path) if path.exists() or path.with_suffix(".json.sig").exists() else None
-    return verify_delivery(payload, info, approval)
+    result = verify_delivery(payload, info, approval)
+    if "mono" in result[1]:
+        from runtime.shared_flatpak.chocolatey import check_foundation
+        check_foundation(result[1])
+    return result
 
 
 def stage(payload, manifest, plan, scratch):
@@ -280,38 +299,46 @@ def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check=None
     staging.rename(SCRATCH)
     _sync_directory(SCRATCH.parent)
     try:
-        inputs = stage(payload, manifest, plan, SCRATCH)
-        from compat.static_analysis import pe_file_machine
-        for path in inputs.rglob("*"):
-            if path.is_file():
-                with path.open("rb") as stream:
-                    binary = stream.read(2) == b"MZ"
-                if (binary or path.suffix.lower() in {".exe", ".dll"}) and pe_file_machine(path) != 0x8664:
-                    raise DesktopError("unsupported portable application architecture")
-        inventory = desktop.inventory_tree(inputs)
-        bundle = SCRATCH / "bundle"
-        create_bundle(manifest, SCRATCH / "output", dry_run=False).rename(bundle)
-        run = bundle / "build/run.sh"
-        run.write_text(script)
-        verify_staging(bundle, plan, inputs, inventory)
-        home = SCRATCH / "home"
-        home.mkdir()
-        env = {key: os.environ[key] for key in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR") if key in os.environ}
-        env.update(HOME=str(home), PATH=f"{RUNTIME}/bin:/usr/bin", LANG="C.UTF-8",
-                   CAGE_BUILD_PREFIX=str(SCRATCH / "wine"), PYTHONSAFEPATH="1", WINEDEBUG="-all")
-        def start():
-            return subprocess.Popen(["/usr/bin/bash", run], cwd=SCRATCH, env=env, pass_fds=(lock_fd,))
-
-        with (check(operation=start) if check else start()) as child:
-            if child.wait():
-                raise DesktopError("construction failed")
-        verify_staging(bundle, plan, inputs, inventory)
-        seed = bundle / "prefix"
-        inventory = normalize_seed(seed)
+        if "mono" in plan:
+            from runtime.shared_flatpak.chocolatey import build
+            seed, inventory = build(manifest, plan, SCRATCH, lock_fd, check)
+        else:
+            seed = _build_portable(payload, manifest, plan, script, lock_fd, check)
+            inventory = normalize_seed(seed)
         share_wine_files(seed, RUNTIME)
         yield seed, inventory
     finally:
         _discard_work(owner / "work.json")
+
+
+def _build_portable(payload, manifest, plan, script, lock_fd, check):
+    inputs = stage(payload, manifest, plan, SCRATCH)
+    from compat.static_analysis import pe_file_machine
+    for path in inputs.rglob("*"):
+        if path.is_file():
+            with path.open("rb") as stream:
+                binary = stream.read(2) == b"MZ"
+            if (binary or path.suffix.lower() in {".exe", ".dll"}) and pe_file_machine(path) != 0x8664:
+                raise DesktopError("unsupported portable application architecture")
+    inventory = desktop.inventory_tree(inputs)
+    bundle = SCRATCH / "bundle"
+    create_bundle(manifest, SCRATCH / "output", dry_run=False).rename(bundle)
+    run = bundle / "build/run.sh"
+    run.write_text(script)
+    verify_staging(bundle, plan, inputs, inventory)
+    home = SCRATCH / "home"
+    home.mkdir()
+    env = {key: os.environ[key] for key in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR") if key in os.environ}
+    env.update(HOME=str(home), PATH=f"{RUNTIME}/bin:/usr/bin", LANG="C.UTF-8",
+               CAGE_BUILD_PREFIX=str(SCRATCH / "wine"), PYTHONSAFEPATH="1", WINEDEBUG="-all")
+    def start():
+        return subprocess.Popen(["/usr/bin/bash", run], cwd=SCRATCH, env=env, pass_fds=(lock_fd,))
+
+    with (check(operation=start) if check else start()) as child:
+        if child.wait():
+            raise DesktopError("construction failed")
+    verify_staging(bundle, plan, inputs, inventory)
+    return bundle / "prefix"
 
 
 def _sync_directory(path):

@@ -132,6 +132,9 @@ from runtime.shared_flatpak import launch
 for module in (shared_flatpak, shared_runtime, desktop_construction, cli, launch):
     assert Path(module.__file__).resolve().is_relative_to(root), module.__file__
 shared_flatpak._stage_launcher(Path("staged"))
+shared_flatpak._stage_launcher(Path("mono"), mono=True)
+assert not list(Path("staged").rglob("*.nupkg"))
+assert [p.name for p in Path("mono").rglob("*.nupkg")] == ["cage-chocolatey-smoke.0.1.0.nupkg"]
 runpy.run_module("cage", run_name="__main__")
 """
         result = subprocess.run([sys.executable, "-I", "-c", code, "--help"],

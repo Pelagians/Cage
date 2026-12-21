@@ -697,3 +697,191 @@ def test_optional_wine_sharing_preserves_private_files(tmp_path):
     with patch("fcntl.ioctl") as ioctl:
         pilot.share_wine_files(seed, runtime)
         ioctl.assert_not_called()
+
+
+def _mono(tmp_path):
+    from runtime.shared_flatpak.chocolatey import acquisition
+    raw, _ = recipe()
+    del raw["sources"]
+    packages = []
+    for name, version in [("chocolatey-core.extension", "1.3.3"), ("7zip.install", "26.6.0")]:
+        dep = '<dependency id="chocolatey-core.extension" version="1.3.3"/>' if packages else ""
+        pkg = tmp_path / f"{name}.{version}.nupkg"
+        with zipfile.ZipFile(pkg, "w") as archive:
+            archive.writestr(f"{name}.nuspec", f"<package><metadata><id>{name}</id><version>{version}</version>"
+                             f"<dependencies>{dep}</dependencies></metadata></package>")
+        packages.append(dict(id=name, version=version, sha512=hashlib.sha512(pkg.read_bytes()).hexdigest()))
+    raw["modules"][0] = dict(type="chocolatey", install=dict(packages=packages))
+    binaries = {n: PIN for n in ("choco.exe", "chocolatey.dll", "tools/shimgen.exe")}
+    foundation = dict(seedDigest=PIN, contractSha256=PIN, publication="local-only", chocolateyFiles=binaries)
+    return raw, acquisition(raw, tmp_path, foundation)
+
+
+def test_signed_offline_inputs_and_overlap(tmp_path):
+    from runtime.shared_flatpak.launch import launch_plan, select_input
+    raw, delivery = _mono(tmp_path)
+    env, manifest, plan, script = pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
+    assert select_input(manifest) is None
+    assert "wineconsole" in script and "/app/extra" in script and "--allow-unofficial-build" in script
+    downloads = delivery["downloads"]
+    assert [item["name"] for item in downloads] == ["chocolatey-core.extension.1.3.3.nupkg", "7zip.install.26.6.0.nupkg"]
+    for item in downloads:
+        data = (tmp_path / item["name"]).read_bytes()
+        assert item["size"] == len(data) and item["sha256"] == hashlib.sha256(data).hexdigest()
+        assert item["url"].startswith("https://community.chocolatey.org/api/v2/package/")
+    approval = pilot.compile_overlap(env, "c" * 64, allow_mount=False, reuse=True)
+    _, verified, _, other = pilot.verify_delivery(pilot.canonical(env), mounted(), pilot.canonical(approval))
+    assert verified == plan and other["target"]["commit"] == "c" * 64
+    assert launch_plan(raw, plan, {})["payloadSha256"] == launch_plan(raw, other, {})["payloadSha256"]
+    downloads.reverse()
+    with pytest.raises(DesktopError):
+        pilot.verify_delivery(pilot.canonical(env), mounted())
+
+
+@pytest.mark.parametrize("change", ["pin", "order", "bytes", "source", "missing", "version"])
+def test_offline_closure_refuses_before_signing(tmp_path, change):
+    from runtime.shared_flatpak.chocolatey import acquisition
+    raw, delivery = _mono(tmp_path)
+    module = raw["modules"][0]
+    packages = module["install"]["packages"]
+    if change == "pin":
+        del packages[1]["sha512"]
+    elif change == "bytes":
+        (tmp_path / delivery["downloads"][1]["name"]).write_bytes(b"changed")
+    elif change == "source":
+        module["packageSource"] = "https://user:secret@example.org/"
+    elif change == "missing":
+        packages.pop(0)
+    elif change == "version":
+        packages[1]["version"] = "latest"
+    else:
+        packages.reverse()
+    with pytest.raises(ValueError):
+        acquisition(raw, tmp_path, delivery["foundation"])
+
+
+@pytest.mark.parametrize("suffix", ["?", "#", " bad", "\\x", ":65537"])
+def test_invalid_extra_data_feed(tmp_path, suffix):
+    from runtime.shared_flatpak.chocolatey import acquisition
+
+    raw, delivery = _mono(tmp_path)
+    raw["modules"][0]["packageSource"] = "https://feed.example" + suffix
+    with pytest.raises(ValueError):
+        acquisition(raw, tmp_path, delivery["foundation"])
+
+
+def test_jq_overrides_are_local_to_one_dependency_free_install(tmp_path):
+    from runtime.shared_flatpak import chocolatey as choco
+    from runtime.shared_flatpak.launch import launch_plan
+
+    raw, delivery = _mono(tmp_path)
+    _, _, _, ordinary = pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
+    assert "ChocolateyUrl" not in ordinary
+    packages = raw["modules"][0]["install"]["packages"]
+    packages[:] = [dict(id="jq", version="1.8.1", sha512="1" * 128)]
+    _, _, plan, script = pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
+    override, = [line for line in script.splitlines() if "ChocolateyUrl" in line]
+    assert override.lstrip().startswith("ChocolateyUrlOverride=")
+    assert " ChocolateyUrl64bitOverride=" in override
+    assert all(name in override for name in choco.JQ)
+    assert " install_packages jq --version 1.8.1 " in override
+    assert not any("Override" in key for key in launch_plan(raw, plan, {})["environment"])
+    packages.append(dict(id="7zip.install", version="26.6.0", sha512="2" * 128))
+    with pytest.raises((ValueError, DesktopError)):
+        pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
+
+
+def test_foundation_and_portal_binding(tmp_path):
+    from runtime.shared_flatpak import chocolatey as choco
+    raw, delivery = _mono(tmp_path)
+    _, _, plan, _ = pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
+    with patch.object(choco, "MONO", tmp_path / "mono"):
+        file = tmp_path / "component-sources.json"
+        file.write_text(json.dumps(dict(runtime=REF, mono=delivery["foundation"])))
+        choco.check_foundation(plan)
+        file.write_text(json.dumps(dict(runtime=REF, mono=dict(delivery["foundation"], contractSha256=COMMIT))))
+        with pytest.raises(DesktopError):
+            choco.check_foundation(plan)
+    info = mounted() + f"runtime-extensions=io.github.Pelagians.Cage.Policy={'1'*64};\nsandbox=true\n"
+    expected = choco._mounted(info)
+    with patch.object(choco.Path, "glob", return_value=[]):
+        choco._isolated(info, expected, tmp_path)
+        for other in (info.replace("true", "false"), info + "instance-path=/home/user\n",
+                      info.replace(COMMIT, "e"*64), info.replace("1"*64, "2"*64)):
+            with pytest.raises(DesktopError):
+                choco._isolated(other, expected, tmp_path)
+        (tmp_path / "doc").mkdir()
+        with pytest.raises(DesktopError):
+            choco._isolated(info, expected, tmp_path)
+
+
+@pytest.mark.parametrize("damage", ["none", "installed", "report", "documents", "entrypoint"])
+def test_installer_cannot_supply_parent_evidence(tmp_path, damage):
+    from runtime.shared_flatpak import chocolatey as choco
+    from pathlib import Path
+    from shutil import copyfile
+    from unittest.mock import MagicMock
+
+    raw, delivery = _mono(tmp_path)
+    scratch = tmp_path / "tmp/cage-first-launch"
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    for file in tmp_path.glob("*.nupkg"):
+        file.rename(extra / file.name)
+    (tmp_path / "seed").mkdir()
+    delivery["foundation"]["seedDigest"] = pilot.digest_json([])
+    _, manifest, plan, _ = pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
+    scratch.mkdir(parents=True)
+    out = scratch / "out"
+    seed = out / "prefix"
+    aggregate = out / "metadata/chocolatey-package-evidence.json"
+
+    def child(argv, **kwargs):
+        assert "--sandbox" in argv and "--no-network" in argv and "--clear-env" in argv
+        assert [v for v in argv if v.startswith("--sandbox-expose")] == [f"--sandbox-expose-path={out}"]
+        assert not any("--forward-fd" in v for v in argv)
+        (seed / "dosdevices").mkdir(parents=True)
+        (seed / "dosdevices/c:").symlink_to("../drive_c")
+        docs = seed / "drive_c/users/Public/Documents"
+        docs.mkdir(parents=True)
+        if damage == "documents":
+            (docs / "unexpected").touch()
+        exe = seed / "drive_c/Program Files/Portable/app.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"changed" if damage == "entrypoint" else b"application")
+        aggregate.parent.mkdir()
+        aggregate.with_name("chocolatey-package-evidence-1.json").write_text("{}")
+        if damage == "report":
+            aggregate.touch()
+        for name, version, _ in manifest.modules[0].package_requests():
+            lib = seed / "drive_c/ProgramData/chocolatey/lib" / name
+            lib.mkdir(parents=True)
+            package = lib / (name + ".nupkg")
+            copyfile(extra / f"{name}.{version}.nupkg", package)
+            with zipfile.ZipFile(package) as archive:
+                (lib / (name + ".nuspec")).write_bytes(archive.read(name + ".nuspec"))
+            if damage == "installed":
+                package.write_bytes(b"changed")
+        process = MagicMock()
+        process.__enter__.return_value.wait.return_value = 0
+        return process
+
+    def guard(operation=None):
+        if operation:
+            with patch.object(choco.subprocess, "Popen", child):
+                return operation()
+
+    original = Path.read_text
+    def read(path, *args, **kwargs):
+        if path == Path("/.flatpak-info"):
+            return mounted() + "runtime-extensions=example\n"
+        return original(path, *args, **kwargs)
+
+    with patch.object(choco, "MONO", tmp_path), patch.object(choco, "EXTRA", extra), \
+            patch.dict(choco.os.environ, XDG_CACHE_HOME=str(tmp_path)), patch.object(Path, "read_text", read):
+        if damage == "none":
+            assert choco.build(manifest, plan, scratch, 4, guard)[0] == seed
+            assert len(json.loads(aggregate.read_bytes())["requested"]) == 2
+        else:
+            with pytest.raises(DesktopError):
+                choco.build(manifest, plan, scratch, 4, guard)

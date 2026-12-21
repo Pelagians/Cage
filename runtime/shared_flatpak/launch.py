@@ -18,14 +18,17 @@ def launch_plan(recipe, plan, updates):
     target = dict(plan["target"], architecture="x86_64", windowsArchitecture="x86_64",
                   prefixArchitecture="win64")
     target["flatpakRef"] = target.pop("runtime")
-    return dict(format="flatpak", layout={"runtime": "/usr/cage"}, environment={},
-                payloadSha256=recipe["sources"][0]["sha256"],
+    environment = {"WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=b;mshtml="} if "mono" in plan else {}
+    return dict(format="flatpak", layout={"runtime": "/usr/cage"}, environment=environment,
+                payloadSha256=plan.get("payloadSha256") or recipe["sources"][0]["sha256"],
                 target=target, launch=recipe["launch"], constructionDigest=cage.digest_json(plan),
                 state={"managerVersion": 1}, desktop=dict(id=recipe["desktop"]["id"], updates=updates),
                 application=dict(name=recipe["name"], version=recipe["version"]))
 
 
 def select_input(manifest):
+    if manifest.modules[0].type == "chocolatey":
+        return None
     archive = Path(os.environ["XDG_DATA_HOME"]) / "payload.zip"
     if (not archive.is_symlink() and archive.is_file() and archive.stat().st_size <= construction.ZIP_LIMIT
             and construction.sha256_file(archive) == manifest.sources[0].sha256):
@@ -86,7 +89,7 @@ def check_executable(root, source, manifest):
         raise cage.DesktopError("changed application drive")
     exe = cage.windows_path(prefix, manifest.launch.entrypoint)
     cage._real_path(prefix, exe.relative_to(prefix))
-    if construction.sha256_file(exe) != manifest.modules[-1].file["sha256"]:
+    if not exe.is_file() or construction.sha256_file(exe) != manifest.modules[-1].file["sha256"]:
         raise cage.DesktopError("changed executable retained")
     return prefix
 
