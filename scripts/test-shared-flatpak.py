@@ -168,6 +168,14 @@ def commits():
     return {name: fp("info", "--show-commit", name) for name in [*apps, ordinary, *([special] if specialist else [])]}
 
 
+# Ubuntu's Flatpak queries system services even for a private user install.
+# Supply only a disposable bus inside the test PID and network namespaces.
+# The outer namespace has no host bus, and ends all test processes on exit.
+if shutil.which("dbus-daemon"):
+    address = "unix:path=/run/test-bus"
+    sp.run(["dbus-daemon", "--session", "--fork", "--address=" + address], check=True)
+    os.environ["DBUS_SYSTEM_BUS_ADDRESS"] = address
+
 threading.Thread(target=sample, daemon=True).start()
 # Flatpak 1.14 opens an existing system directory without initializing it.
 run("ostree", "init", "--repo=FLATPAK_SYSTEM_DIR/repo", "--mode=bare-user-only")
