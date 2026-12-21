@@ -61,20 +61,95 @@ def runner_claim(root, entry, *, allow_retired=False):
     return receipt
 
 
+def trial_receipt(entry, previous):
+    return dict(candidate=entry["prefix"], identity=entry["identity"], previous=previous,
+                runtimeMigration=entry.get("runtimeMigration"), storageDigest=entry["storageDigest"])
+
+
+def transaction(entry, previous, status):
+    value = dict(action=entry["action"], candidate=entry["prefix"], previous=previous, status=status)
+    if "runtimeMigration" in entry:
+        value["runtimeMigration"] = entry["runtimeMigration"]
+    return value
+
+
+def verify_trial(root, entry, previous):
+    """Recheck the live candidate before dispatch and promotion, including after the final flush."""
+    if read_json(root / "transaction.json") != transaction(entry, previous, "trial"):
+        raise StorageError("changed trial transaction")
+    if entry["action"] == "update":
+        if read_json(root / "editor-trial.json") != trial_receipt(entry, previous):
+            raise StorageError("changed recovery receipt")
+        runner_claim(root, entry)
+
+
+def interrupted_trial(root, record):
+    """Read only data from an abandoned update. Never use its contract to select the next release."""
+    path = real_path(root / "editor-trial.json")
+    prior = read_json(path) if path.exists() else None
+    active = record["active"]
+    parent = desktop._generation(record, active)
+    tx_path = real_path(root / "transaction.json")
+    if not tx_path.exists():
+        if prior is not None or record.get("previous"):
+            raise StorageError("missing trial transaction")
+        return None
+    tx = read_json(tx_path)
+    if tx["status"] == "committed":
+        if tx != dict(active=active, status="committed"):
+            raise StorageError("conflicting committed transaction")
+    elif tx["candidate"] == active:
+        # The authoritative pointer reached disk before the advisory status.
+        if tx != transaction(parent, record["previous"], "trial"):
+            raise StorageError("conflicting promotion")
+    elif (tx["status"] not in {"preparing", "trial"} or tx["previous"] != active
+          or not re.fullmatch("generations/[0-9a-f]{32}", tx["candidate"])
+          or tx["action"] not in {"update", "rollback"}
+          or any(tx["candidate"] == e["prefix"] for e in record["generations"])):
+        raise StorageError("conflicting trial transaction")
+    elif tx["status"] == "trial" and tx["action"] == "update":
+        if (not prior or tx["candidate"] != prior["candidate"]
+                or tx.get("runtimeMigration") != prior["runtimeMigration"]):
+            raise StorageError("missing interrupted trial")
+    # Rollbacks have no editor receipt. The last committed update remains
+    # the only valid completed trial, even across successive rollbacks.
+    entries = record["generations"]
+    latest = next((g for g in reversed(entries) if "storageDigest" in g), None)
+    if prior is None:
+        if latest:
+            raise StorageError("missing editor receipt")
+        return None
+    name = prior["candidate"]
+    if latest and name == latest["prefix"]:
+        if prior != trial_receipt(latest, entries[entries.index(latest) - 1]["prefix"]):
+            raise StorageError("unexpected committed trial")
+        return None
+    if any(entry["prefix"] == name for entry in entries):
+        raise StorageError("stale editor receipt")
+    if tx["status"] == "committed" or tx["action"] != "update" or tx["candidate"] == active:
+        raise StorageError("unmatched editor receipt")
+    source = dict(prefix=name, identity=prior["identity"], storageDigest=prior["storageDigest"])
+    edge = auth.incoming(parent, source["identity"])
+    if prior != trial_receipt(dict(source, runtimeMigration=edge), active):
+        raise StorageError("wrong interrupted trial parent")
+    runner_claim(root, source)
+    return source
+
+
 def retire_runner_files(root, record, lock_fd):
     """Called by the verified, quiescent editor under launch.lock. Never scan for orphans."""
     root = real_path(root)
     if not os.path.samestat(os.fstat(lock_fd), real_path(root / 'launch.lock').stat()):
         raise StorageError('wrong lifecycle lock')
     fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    active = desktop._generation(record, record['active'])
     if (record != desktop._read_generations(root)
             or any(real_path(root / p).exists() for p in ('work.json', 'origin.pending', 'prefix.partial'))
-            or read_json(root / 'transaction.json') != dict(active=record['active'], status='committed')):
+            or read_json(root / 'transaction.json') not in (dict(active=record['active'], status='committed'),
+                                                           transaction(active, record['previous'], 'trial'))):
         raise StorageError('incomplete or changed transaction')
-    active = desktop._generation(record, record['active'])
     trial = read_json(root / 'editor-trial.json')
-    if trial != dict(candidate=record['active'], identity=active['identity'], previous=record['previous'],
-                     runtimeMigration=active.get('runtimeMigration'), storageDigest=active['storageDigest']):
+    if trial != trial_receipt(active, record['previous']):
         raise StorageError('recovery still pending')
     # All logical parents can still be selected by consecutive rollback.
     protected = {g['prefix'] for g in auth.lineage(record)} | {record['previous'], 'prefix'}

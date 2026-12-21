@@ -1,4 +1,4 @@
-"""Offline checks for the experimental editor, including the portal boundary."""
+"""Offline checks for editor trials and portal mappings."""
 import json
 import os
 from pathlib import Path
@@ -127,24 +127,26 @@ def test_atomic_save_and_generation_replacement(grant):
 
 @pytest.mark.parametrize("fault", ["detached", "replaced", "during-copy"])
 def test_trial_keeps_previous_receipt_on_lost_grant(grant, monkeypatch, fault):
-    from runtime.shared_flatpak import launch as probe
+    from tests.test_first_launch import publish_trial
 
     root, docs, folder = grant
     ws.bind(root, "prefix")
-    launch = dict(state={"managerVersion": 1}, seedDigest="a" * 64, target={"version": "B"},
+    launch = dict(state={"managerVersion": 1}, seedDigest=cage.digest_json([]), target={"version": "B"},
                   desktop={"updates": {"documents": ["drive_c/users/*/Documents"]}})
     identity = cage.plan_identity(launch)
     old, new = ("generations/" + c * 32 for c in "bc")
 
     def pending(name):
-        return dict(active=name, previous="prefix", generations=[dict(prefix="prefix"),
-                    dict(prefix=name, identity=identity, runtimeMigration={"edge": "A-B"})])
+        cage._write_state_record(root / "transaction.json", dict(
+            status="preparing", action="update", previous="prefix", candidate=name))
+        return dict(active=name, previous="prefix", generations=[dict(prefix="prefix", identity=identity),
+                    dict(prefix=name, identity=identity)])
 
     local = root / old / ws.DOCUMENTS
     local.mkdir(parents=True)
     (local / "story").write_bytes(b"private")
     cage._write_state_record(root / old / ".cage-state.json", identity)
-    probe.editor_trial(root, launch, root / old, pending(old))
+    publish_trial(root, root / old, pending(old), [])
     receipt = root / "editor-trial.json"
     prior = receipt.read_bytes()
     alias = root / new / ws.DOCUMENTS
@@ -167,7 +169,7 @@ def test_trial_keeps_previous_receipt_on_lost_grant(grant, monkeypatch, fault):
     else:
         detach()
     with pytest.raises(cage.DesktopError):
-        probe.editor_trial(root, launch, root / new, pending(new), folder=folder)
+        publish_trial(root, root / new, pending(new), [], folder=folder)
     assert receipt.read_bytes() == prior
     assert (local / "story").read_bytes() == b"private"
     assert not (folder / "story").exists()

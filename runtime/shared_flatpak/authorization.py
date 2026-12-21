@@ -58,10 +58,21 @@ def recovery_approval(destination, ancestors, commits):
                 constructionDigest=destination["constructionDigest"], updates=destination["desktop"]["updates"])
 
 
+def deployed(generation):
+    """Only the deployment moves on reuse. The generation retains its construction identity."""
+    return generation.get("deployment", generation)
+
+
+def incoming(parent, identity):
+    source = deployed(parent)["identity"]
+    if source["runtimeDigest"] != identity["runtimeDigest"]:
+        return {"from": source, "toRuntimeDigest": identity["runtimeDigest"]}
+
+
 def lineage(record):
     """Replay committed entries only. A rollback copies its logical parent into a new prefix."""
     entries = record["generations"]
-    if (not entries or entries[0]["prefix"] != "prefix" or entries[0].get("action")
+    if (not entries or entries[0]["prefix"] != "prefix" or entries[0].get("action") or "appCommit" in entries[0]
             or len({g["prefix"] for g in entries}) != len(entries)
             or record["active"] != entries[-1]["prefix"]
             or record["previous"] != (entries[-2]["prefix"] if len(entries) > 1 else None)):
@@ -69,10 +80,7 @@ def lineage(record):
     path = [entries[0]]
     for g in entries[1:]:
         if g.get("action") == "update":
-            expected = {"from": path[-1]["identity"], "toRuntimeDigest": g["identity"]["runtimeDigest"]}
-            if expected["from"]["runtimeDigest"] == expected["toRuntimeDigest"]:
-                expected = None
-            if g.get("runtimeMigration") != expected:
+            if g.get("runtimeMigration") != incoming(path[-1], g["identity"]):
                 raise cage.DesktopError("broken migration link")
             path.append(g)
         elif (g.get("action") == "rollback" and len(path) > 1 and "runtimeMigration" not in g
@@ -83,17 +91,72 @@ def lineage(record):
     return path
 
 
-def bind_chain(destination, ancestors, receipt, record, action):
-    """Rebuild each v1 contract including its installation-specific incoming rule."""
+def deployment_path(record, rollback=False, *, origin=None):
+    """A successful compatible launch establishes a new signed route origin, not a new prefix."""
     path = lineage(record)
-    if action == "rollback":
-        path = path[:-1]
+    end = len(path) - int(rollback)
+    for i in range(len(path) - 1, -1, -1):
+        if "deployment" in path[i]:
+            value = path[i]["deployment"].copy()
+            proof = value.pop("historyDigest", None)
+            if origin is None or proof != _provenance(record, origin, path[i], value):
+                raise cage.DesktopError("changed deployment history")
+            if i < end:
+                return path[i:end]
+    return path[:end]
+
+
+def _provenance(record, origin, entry, deployment):
+    # Local consistency check, not a signature. Include the original receipt and all
+    # physical parents even when the signed route now begins at a reused deployment.
+    index = record["generations"].index(entry)
+    base = {k: v for k, v in entry.items() if k != "deployment"}
+    return cage.digest_json([origin, record["generations"][:index], base, deployment])
+
+
+def remember(record, origin, deployment):
+    entry = cage._generation(record, record["active"])
+    value = {k: v for k, v in deployment.items() if k != "historyDigest"}
+    entry["deployment"] = dict(value, historyDigest=_provenance(record, origin, entry, value))
+
+
+def physical(contract, generation):
+    """Restore the two fields a signed same-recipe platform rebuild may change."""
+    if "deployment" not in generation:
+        return contract
+    saved = generation["deployment"]
+    return dict(contract, target=dict(contract["target"], commit=saved["builtCommit"]),
+                constructionDigest=saved["builtDigest"])
+
+
+def _verify_origin(first, receipt, record, start):
+    origin = record["generations"][0]
+    if receipt.get("identity") != origin["identity"] or set(receipt) != {"identity", "constructionDigest"}:
+        raise cage.DesktopError("wrong chain origin")
+    original = first
+    if "deployment" in start:
+        # Reconstruct the immutable physical contract independently of the
+        # logical deployment. Rollback copies the same marker and seed.
+        original = dict(physical(first, start), seedDigest=start["identity"]["seedDigest"])
+        built = next(g for g in record["generations"] if g["identity"] == start["identity"])
+        if "runtimeMigration" in built:
+            desktop = original["desktop"]
+            original["desktop"] = dict(desktop, updates=dict(desktop["updates"],
+                                                            runtimeMigrations=[built["runtimeMigration"]]))
+        if cage.plan_identity(original) != start["identity"]:
+            raise cage.DesktopError("wrong reused generation")
+    if start["identity"] == origin["identity"] and receipt["constructionDigest"] != original["constructionDigest"]:
+        raise cage.DesktopError("wrong chain origin")
+
+
+def bind_chain(destination, ancestors, receipt, record, action, *, path=None):
+    """Rebuild each contract with its local seed and exact incoming migration."""
+    if path is None:
+        path = deployment_path(record, action == "rollback")
     if (action not in {"update", "launch", "rollback"} or not path
             or len(path) != len(ancestors) + (action != "update")):
         raise cage.DesktopError("wrong migration step")
-    first = ancestors[0] if ancestors else destination
-    if receipt != dict(constructionDigest=first["constructionDigest"], identity=path[0]["identity"]):
-        raise cage.DesktopError("wrong chain origin")
+    _verify_origin(ancestors[0] if ancestors else destination, receipt, record, path[0])
     previous = None
     for i, contract in enumerate([*ancestors, destination]):
         if previous is not None and previous["target"] != contract["target"]:
@@ -101,40 +164,17 @@ def bind_chain(destination, ancestors, receipt, record, action):
             desktop = contract["desktop"]
             updates = dict(desktop["updates"], runtimeMigrations=[rule])
             contract = dict(contract, desktop=dict(desktop, updates=updates))
-        if i == len(path):  # Only the new seed is unknown.
+        if i == len(path):
             return contract, path[-1]
         generation = path[i]
         previous = dict(contract, seedDigest=generation["identity"]["seedDigest"])
         bare_origin = (len(record["generations"]) == 1 and action == "launch"
                        and set(generation) == {"prefix", "identity"})
-        if (cage.plan_identity(previous) != generation["identity"]
+        if (cage.plan_identity(previous) != deployed(generation)["identity"]
                 or (not bare_origin and (generation.get("application") != contract["application"]
                     or generation.get("profile") != contract["desktop"]["updates"]["profile"]))):
             raise cage.DesktopError("unverified migration history")
     return previous, path[-1]
-
-
-def recovery_path(destination, policy, tip, receipt, record):
-    """Called under the lock after verifying the signed policy and mounted tip."""
-    ancestors, commits = policy["ancestors"], policy["appCommits"]
-    if (policy != recovery_approval(destination, ancestors, commits)
-            or not re.fullmatch("[0-9a-f]{64}", tip) or tip in commits):
-        raise cage.DesktopError("invalid recovery target")
-    contracts = [*ancestors, destination]
-    index = len(lineage(record)) - 1
-    if index >= len(contracts):
-        raise cage.DesktopError("installed target predates the active generation")
-    # Depth alone cannot identify the current release. Rebuild its entire local contract.
-    bind_chain(contracts[index], ancestors[:index], receipt, record, "launch")
-    result = []
-    for i in range(index, len(contracts)):
-        contract = contracts[i]
-        expected = recovery_approval(contract, ancestors[:i], commits[:i])
-        result.append(dict(appCommit=commits[i] if i < len(commits) else tip,
-                           runtime=contract["target"]["flatpakRef"],
-                           runtimeCommit=contract["target"]["commit"],
-                           policyDigest=cage.digest_json(expected)))
-    return result
 
 
 # Desktop delivery. Each alternative is a complete reviewer-approved

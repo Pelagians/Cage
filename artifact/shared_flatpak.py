@@ -103,6 +103,8 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     routes = [authorization.recovery_approval(launch, [], [])]
     routes.extend(authorization.recovery_approval(launch, previous, commits) for previous, commits in histories)
     migration = authorization.desktop_routes(launch, routes, mandatory=mandatory)
+    if reuse_commit and len(routes) == 1:
+        raise DesktopError("prefix reuse requires a signed predecessor history and app commit")
     output = Path(output)
     output.mkdir()
     files = output / "files"

@@ -101,7 +101,7 @@ def bind(root, active, *, check=None):
             if not link.is_dir() or backup.exists():
                 raise cage.DesktopError("Ambiguous local documents. Both versions retained.")
             if any(link.iterdir()):
-                record["imported"] = recover_documents(link, target, importing=True, check=check)
+                record["imported"] = recover_documents(link, target, check=check)
                 cage._write_state_record(receipt, record)
                 checked_target(record)
                 link.rename(backup)
@@ -119,7 +119,7 @@ def bind(root, active, *, check=None):
     return target
 
 
-def recover_documents(source, destination, *, importing=False, check=None):
+def recover_documents(source, destination, *, check=None):
     """Exceptional local files only. Keep originals and never walk a granted tree recursively."""
     changes, recovered = [], []
     if not source.exists():
@@ -136,9 +136,7 @@ def recover_documents(source, destination, *, importing=False, check=None):
         for name in sorted(files):
             src = folder / name
             if src.suffix.lower() in {".exe", ".dll", ".com", ".msi", ".lnk", ".bat", ".cmd", ".ps1"}:
-                if importing:
-                    raise cage.DesktopError("Move program files out of local Documents before importing.")
-                continue
+                raise cage.DesktopError("Move program files out of local Documents before importing.")
             info = src.lstat()
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise cage.DesktopError("Linked or special document retained. Recovery paused.")
@@ -148,8 +146,7 @@ def recover_documents(source, destination, *, importing=False, check=None):
     if not changes:
         return []
     # Consent may take arbitrarily long. Resolve conflicts only afterwards.
-    question = ("Import saved local documents into the selected workspace?" if importing else
-                "Recover saved files from the interrupted update?")
+    question = "Import saved local documents into the selected workspace?"
     if subprocess.call(["zenity", "--question", "--title=the application", "--ok-label=Recover",
                         "--cancel-label=Later", "--text=" + question +
                         "\nConflicting copies get a new name. Originals are retained."]):
@@ -157,10 +154,7 @@ def recover_documents(source, destination, *, importing=False, check=None):
     if check:
         check()
     if grant is None:
-        if importing:
-            raise cage.DesktopError("Workspace unavailable")
-        destination.mkdir(parents=True, exist_ok=True)
-        grant = destination.stat()
+        raise cage.DesktopError("Workspace unavailable")
     for src, dst, digest in changes:
         parent = destination
         for component in dst.parent.relative_to(destination).parts:

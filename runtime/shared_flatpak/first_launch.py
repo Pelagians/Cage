@@ -86,17 +86,22 @@ def compile_plan(recipe, ref, commit, *, wine_version=None):
     return envelope, manifest, plan, script
 
 
-def compile_overlap(primary, alternate_commit, *, allow_mount, reuse):
+def _overlap(primary, alternate_commit, *, allow_mount, reuse):
     """Review exactly one other build of this same recipe on this same branch."""
     if (not isinstance(allow_mount, bool) or not isinstance(reuse, bool)
             or alternate_commit == primary["commit"] or not (allow_mount or reuse)):
         raise DesktopError("invalid runtime overlap decision")
-    alternate, _, _, _ = compile_plan(primary["recipe"], primary["runtime"], alternate_commit,
-                                          wine_version=primary.get("wineVersion"))
-    return dict(schemaVersion="cage.flatpak-runtime-overlap/v1",
-                primarySha256=hashlib.sha256(canonical(primary)).hexdigest(),
-                alternateCommit=alternate_commit, alternateDigest=alternate["constructionDigest"],
-                allowAlternateMount=allow_mount, reusePrefixes=reuse)
+    alternate, _, plan, script = compile_plan(primary["recipe"], primary["runtime"], alternate_commit,
+                                               wine_version=primary.get("wineVersion"))
+    value = dict(schemaVersion="cage.flatpak-runtime-overlap/v1",
+                 primarySha256=hashlib.sha256(canonical(primary)).hexdigest(),
+                 alternateCommit=alternate_commit, alternateDigest=alternate["constructionDigest"],
+                 allowAlternateMount=allow_mount, reusePrefixes=reuse)
+    return value, plan, script
+
+
+def compile_overlap(primary, alternate_commit, *, allow_mount, reuse):
+    return _overlap(primary, alternate_commit, allow_mount=allow_mount, reuse=reuse)[0]
 
 
 def verify_delivery(payload, info, approval=None):
@@ -114,12 +119,10 @@ def verify_delivery(payload, info, approval=None):
     if approval is not None:
         decision = json.loads(approval)
         other = decision["alternateCommit"]
-        expected = compile_overlap(envelope, other, allow_mount=decision["allowAlternateMount"],
-                                   reuse=decision["reusePrefixes"])
+        expected, alternate, other_script = _overlap(
+            envelope, other, allow_mount=decision["allowAlternateMount"], reuse=decision["reusePrefixes"])
         if canonical(expected) != approval:
             raise DesktopError("runtime approval does not match the reviewed plan")
-        _, _, alternate, other_script = compile_plan(value["recipe"], value["runtime"], other,
-                                                             wine_version=value.get("wineVersion"))
         if commit == other and expected["allowAlternateMount"]:
             plan, alternate, script = alternate, plan, other_script
         if expected["reusePrefixes"]:
@@ -178,7 +181,7 @@ def stage(payload, manifest, plan, scratch):
     return inputs
 
 
-def admit_construction(root, *, editor=True):
+def admit_construction(root):
     """Budget an ordinary copy, even on reflink filesystems."""
     from artifact.storage import usage
     mib = 1024 ** 2
@@ -197,7 +200,7 @@ def admit_construction(root, *, editor=True):
             if not isinstance(name, str) or not re.fullmatch("generations/[a-f0-9]{32}", name):
                 raise DesktopError("Invalid recovery receipt. Files retained.")
             sources.add(name)
-        elif editor:
+        else:
             # A cut after marking a prepared generation can precede the first
             # interactive trial. No application ever received this prefix.
             marked = [name for name in candidates
@@ -264,9 +267,9 @@ def share_wine_files(seed, runtime):
 
 
 @contextmanager
-def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, runtime=RUNTIME, editor=True, check=None):
+def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check=None):
     """Keep the verified scratch seed alive only for the state transaction."""
-    admit_construction(owner, editor=editor)
+    admit_construction(owner)
     # Publish the private work directory only after its matching receipt.
     if SCRATCH.is_symlink() or SCRATCH.exists():
         raise DesktopError("existing construction directory retained")
@@ -294,7 +297,7 @@ def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, runtime=RU
         home = SCRATCH / "home"
         home.mkdir()
         env = {key: os.environ[key] for key in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR") if key in os.environ}
-        env.update(HOME=str(home), PATH=f"{runtime}/bin:/usr/bin", LANG="C.UTF-8",
+        env.update(HOME=str(home), PATH=f"{RUNTIME}/bin:/usr/bin", LANG="C.UTF-8",
                    CAGE_BUILD_PREFIX=str(SCRATCH / "wine"), PYTHONSAFEPATH="1", WINEDEBUG="-all")
         def start():
             return subprocess.Popen(["/usr/bin/bash", run], cwd=SCRATCH, env=env, pass_fds=(lock_fd,))
@@ -305,7 +308,7 @@ def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, runtime=RU
         verify_staging(bundle, plan, inputs, inventory)
         seed = bundle / "prefix"
         inventory = normalize_seed(seed)
-        share_wine_files(seed, runtime)
+        share_wine_files(seed, RUNTIME)
         yield seed, inventory
     finally:
         _discard_work(owner / "work.json")
@@ -384,7 +387,7 @@ def _discard_work(work, *, confirm=None):
     _sync_directory(work.parent)
 
 
-def recover_construction(root, launch, confirm, *, app_commit=None):
+def recover_construction(root, launch, confirm, *, app_commit):
     """Under the lifecycle lock, resume only an exact unlaunched construction."""
     _discard_work(desktop._real_path(root, "work.json"), confirm=confirm)
     pending = desktop._real_path(root, "origin.pending")
@@ -401,9 +404,7 @@ def recover_construction(root, launch, confirm, *, app_commit=None):
         return
     intent = json.loads(pending.read_bytes())
     identity = desktop.plan_identity(dict(launch, seedDigest=intent["identity"]["seedDigest"]))
-    expected = dict(constructionDigest=launch["constructionDigest"], identity=identity)
-    if app_commit:
-        expected["appCommit"] = app_commit
+    expected = dict(constructionDigest=launch["constructionDigest"], identity=identity, appCommit=app_commit)
     if intent != expected:
         raise DesktopError("interrupted construction belongs to a different release")
     if prefix.exists():
@@ -426,23 +427,14 @@ def recover_construction(root, launch, confirm, *, app_commit=None):
     _sync_directory(root)
 
 
-def construct(payload, manifest, plan, script, root, launch, lock_fd, *, durable=False, check=None, app_commit=None):
-    with prepared_seed(payload, manifest, plan, script, lock_fd,
-                       owner=root, editor=durable, check=check) as (seed, inventory):
-        launch["seedDigest"] = digest_json(inventory)
+def construct(payload, manifest, plan, script, root, launch, lock_fd, *, check, app_commit):
+    with prepared_seed(payload, manifest, plan, script, lock_fd, owner=root, check=check) as (seed, inventory):
         desktop.migration_space(root, seed)
-        identity = desktop.plan_identity(launch)
-        if check:
-            check()
-        if durable:
-            intent = dict(constructionDigest=launch["constructionDigest"], identity=identity)
-            if app_commit:
-                intent["appCommit"] = app_commit
-            desktop._write_state_record(root / "origin.pending", intent)
-        desktop.initialize_state(seed, inventory, root, identity, durable=durable, authorize=check)
-        if durable:
-            desktop._write_state_record(root / "origin.json", intent)
-            (root / "partial.json").unlink(missing_ok=True)
-            (root / "origin.pending").unlink()
-            # Never let an old intent reappear after the application has modified the prefix.
-            _sync_directory(root)
+        identity = desktop.plan_identity(dict(launch, seedDigest=digest_json(inventory)))
+        intent = dict(constructionDigest=launch["constructionDigest"], identity=identity, appCommit=app_commit)
+        check(operation=lambda: desktop._write_state_record(root / "origin.pending", intent))
+        desktop.initialize_state(seed, inventory, root, identity, durable=True, authorize=check)
+        desktop._write_state_record(root / "origin.json", intent)
+        (root / "partial.json").unlink(missing_ok=True)
+        (root / "origin.pending").unlink()
+        _sync_directory(root)

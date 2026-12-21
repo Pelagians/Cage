@@ -43,51 +43,29 @@ def retry():
         raise cage.DesktopError("Setup paused. Open the application to retry.")
 
 
-def editor_trial(root, launch, prefix, pending, inventory=None, folder=None, *, check=None):
-    """Remember only trials ready for editing, even across repeated failed preparations."""
-    path = cage._real_path(root, "editor-trial.json")
+def editor_trial(root, parent, prefix, pending, inventory, folder, *, check, prior):
+    """Publish the next trial only after recovery. The old trial never supplies executable state."""
     current = cage._generation(pending, pending["active"])
-    documents = workspace.DOCUMENTS
-
-    recovered, files = None, []
-    if path.exists():
-        prior = storage.read_json(path)
-        proof = prior.pop("storageDigest", None)
-        name = prior["candidate"]
-        committed = {g["prefix"] for g in pending["generations"] if g != current}
-        if not re.fullmatch("generations/[0-9a-f]{32}", name) or name == pending["active"]:
-            raise cage.DesktopError("Invalid interrupted editor trial")
-        if name not in committed:
-            old = cage._real_path(root, name)
-            identity = json.loads(cage._real_path(old, ".cage-state.json").read_bytes())
-            expected = cage.plan_identity(dict(launch, seedDigest=identity["seedDigest"]))
-            if (identity != expected or prior != dict(candidate=name, identity=expected,
-                    previous=pending["previous"], runtimeMigration=current.get("runtimeMigration"))):
-                raise cage.DesktopError("Interrupted editor trial does not match this update. Files retained.")
-            if proof is None and (old / storage.MARKER).exists():
-                raise cage.DesktopError("Missing recovery ownership digest. Files retained.")
-            if proof is not None:
-                recovered = dict(prefix=name, identity=identity, storageDigest=proof)
-                retirement.runner_claim(root, recovered)
-            if "drive_c/users/*/Documents" not in launch["desktop"]["updates"]["documents"]:
-                # No permission to import files. Leave the old trial intact.
-                recovered = None
-            elif folder is None:
-                files = workspace.recover_documents(cage._real_path(old, documents),
-                                                    cage._real_path(prefix, documents), check=check)
-            elif not cage._migration_path(old, documents, True, folder).is_symlink():
-                workspace.verify(root, prefix, folder)
-                files = workspace.recover_documents(cage._real_path(old, documents), folder, importing=True, check=check)
-    # The old receipt remains authoritative until all restored files are durable.
-    next_trial = dict(candidate=pending["active"], identity=current["identity"],
-                      previous=pending["previous"], runtimeMigration=current.get("runtimeMigration"))
-    if inventory is not None:
-        retirement.record_runner_files(prefix, current, inventory, recovered, files)
-        next_trial["storageDigest"] = current["storageDigest"]
+    if retirement.interrupted_trial(root, parent) != prior:
+        raise cage.DesktopError("interrupted trial changed during preparation")
+    files = []
+    if prior and folder is not None:
+        old = cage._real_path(root, prior["prefix"])
+        if not cage._migration_path(old, workspace.DOCUMENTS, True, folder).is_symlink():
+            workspace.verify(root, prefix, folder)
+            files = workspace.recover_documents(cage._real_path(old, workspace.DOCUMENTS), folder, check=check)
+    retirement.record_runner_files(prefix, current, inventory, prior, files)
     construction._sync_directory(prefix.parent)
     if folder is not None:
         workspace.verify(root, prefix, folder)
-    cage._write_state_record(path, next_trial)
+
+    def publish():
+        if retirement.interrupted_trial(root, parent) != prior:
+            raise cage.DesktopError("interrupted trial changed during recovery")
+        cage._write_state_record(cage._real_path(root, "editor-trial.json"),
+                                 retirement.trial_receipt(current, pending["previous"]))
+
+    check(publish)
 
 
 def state_root(app_id):
@@ -113,46 +91,57 @@ def check_executable(root, source, manifest):
     return prefix
 
 
-def _select(launch, routes, record, origin, tip, rollback, runtime_policy):
-    """Try only complete signed paths. A required predecessor is never skipped."""
+def _select(launch, routes, record, origin, tip, rollback, runtime_policy, compatible=None, *, recover=False):
+    """Match the exact observed deployments to one complete, verified signed path."""
     if not record:
         if rollback or not any(not route["ancestors"] for route in routes):
             raise cage.DesktopError("no approved origin")
         return launch, None, "initialize"
-    path = auth.lineage(record)
-    if rollback:
-        path = path[:-1]
+    path = auth.deployment_path(record, rollback, origin=origin)
     origin = origin.copy()
     first = origin.pop("appCommit")
-    observed = [g["appCommit"] if g["prefix"] != "prefix" else first for g in path]
+    observed = [first if g["prefix"] == "prefix" and "deployment" not in g
+                else auth.deployed(g)["appCommit"] for g in path]
     missing = None
     denied = False
     for route in routes:
-        ancestors = route["ancestors"]
-        commits = route["appCommits"]
-        if observed[:len(commits)] != commits[:len(observed)]:
+        ancestors, commits = route["ancestors"], route["appCommits"]
+        if not path or tip in commits or observed != [*commits, tip][:len(path)]:
             continue
-        if rollback and observed != [*commits, tip]:
+        remaining = len(commits) + 1 - len(path)
+        if rollback and remaining:
             continue
         try:
-            if rollback:
-                bound, source = auth.bind_chain(launch, ancestors, origin, record, "rollback")
-                return bound, source, "rollback"
-            steps = auth.recovery_path(launch, route, tip, origin, record)
-            if len(steps) > 2:
-                for step in steps[1:-1]:
-                    policy.require_runtime(runtime_policy, step["runtime"], step["runtimeCommit"])
-                missing = steps[1]["appCommit"][:12]
+            if remaining > 1:
+                auth.bind_chain(ancestors[len(path)-1], ancestors[:len(path)-1], origin, record, "launch", path=path)
+                for step in ancestors[len(path):]:
+                    target = step["target"]
+                    policy.require_runtime(runtime_policy, target["flatpakRef"], target["commit"])
+                missing = commits[len(path)][:12]
                 continue
-            action = "update" if len(steps) == 2 else "launch"
-            bound, source = auth.bind_chain(launch, ancestors, origin, record, action)
+            action = "rollback" if rollback else "update" if remaining else "launch"
+            bound, source = auth.bind_chain(launch, ancestors, origin, record, action, path=path)
+            if remaining and not recover and compatible == auth.physical(ancestors[-1], source):
+                try:
+                    for previous in (ancestors[-1], compatible):
+                        target = previous["target"]
+                        policy.require_runtime(runtime_policy, target["flatpakRef"], target["commit"], existing=True)
+                except policy.Refusal:
+                    # The signed update still permits rebuilding from an approved clean seed.
+                    return bound, source, action
+                return dict(launch, seedDigest=source["identity"]["seedDigest"]), source, "reuse"
+            if action != "update" and "deployment" in source:
+                if compatible != auth.physical(launch, source):
+                    raise cage.DesktopError("missing signed prefix reuse decision")
+                target = compatible["target"]
+                policy.require_runtime(runtime_policy, target["flatpakRef"], target["commit"], existing=True)
             return bound, source, action
         except policy.Refusal:
             denied = True
         except cage.DesktopError:
             continue
     if denied:
-        raise policy.Refusal("A required intermediate runtime is unavailable. An approved replacement is needed.")
+        raise policy.Refusal("A required intermediate runtime or prefix is unavailable. An approved replacement is needed.")
     if missing:
         raise policy.Refusal(f"Install and run intermediate release {missing} first. Your files have been retained.")
     raise policy.Refusal("An approved recovery release is required. Your files have been retained.")
@@ -203,15 +192,8 @@ def inside(files, *, rollback=False):
         origin = storage.read_json(receipt) if record else None
         if not record and (receipt.exists() or (root / "prefix").exists() or (root / "generations").exists()):
             raise cage.DesktopError("incomplete application state retained")
-        # A signed deployment pair may explicitly retain one existing origin
-        # contract. Neither an identical Wine version nor an approval suffices.
-        if compatible and record and len(record["generations"]) == 1 and not rollback:
-            target = compatible["target"]
-            if (origin["constructionDigest"] == cage.digest_json(compatible)
-                    and decision["approved"].get(instance["runtime-commit"]) == target["runtime"]
-                    and (decision["approved"] | decision["retired"]).get(target["commit"]) == target["runtime"]):
-                launch = launch_plan(manifest.to_dict(), compatible, launch["desktop"]["updates"])
-                routes = [auth.recovery_approval(launch, [], [])]
+        if compatible:
+            compatible = launch_plan(manifest.to_dict(), compatible, launch["desktop"]["updates"])
         if record and set(cage._generation(record, record["active"])) == {"prefix", "identity"}:
             # A power cut can precede the first launch. Authenticate the
             # original contract before adding the missing profile metadata.
@@ -231,7 +213,16 @@ def inside(files, *, rollback=False):
                 break
             else:
                 raise cage.DesktopError("unknown construction origin")
-        bound, source, action = _select(launch, routes, record, origin, tip, rollback, decision)
+        prior = None
+        if record:
+            try:
+                prior = retirement.interrupted_trial(root, record)
+            except (storage.StorageError, KeyError, TypeError, ValueError, OSError) as exc:
+                raise policy.Refusal("Restore the interrupted update records or contact support. Files retained.") from exc
+            if prior and rollback:
+                raise policy.Refusal("Recover the interrupted update with an approved replacement first. Files retained.")
+        bound, source, action = _select(launch, routes, record, origin, tip, rollback, decision,
+                                         compatible, recover=prior is not None)
 
         def authorize(operation=None):
             return check(existing=action == "launch", operation=operation)
@@ -243,8 +234,8 @@ def inside(files, *, rollback=False):
         if action == "initialize":
             payload = select_input(manifest)
             check()
-            construction.construct(payload, manifest, plan, script, root, dict(launch), fd,
-                                   durable=True, check=check, app_commit=tip)
+            construction.construct(payload, manifest, plan, script, root, launch, fd,
+                                   check=check, app_commit=tip)
             record = cage._read_generations(root)
             origin = storage.read_json(receipt)
             bound, source, action = _select(launch, routes, record, origin, tip, False, decision)
@@ -256,6 +247,8 @@ def inside(files, *, rollback=False):
             if action != "launch":
                 raise cage.DesktopError("uncommitted first launch")
             authorize(lambda: cage.prepare_generation(None, None, root, current["identity"], bound, "launch"))
+            record = cage._read_generations(root)
+            current = cage._generation(record, record["active"])
         cage.assert_quiescent(root, "/usr/cage/bin/wineserver", {"PATH": "/usr/bin"}, authorize=authorize)
         folder = None
         if "drive_c/users/*/Documents" in bound["desktop"]["updates"]["documents"]:
@@ -265,14 +258,19 @@ def inside(files, *, rollback=False):
             workspace.verify(root, candidate, folder)
             return folder
 
-        expected_record = cage._read_generations(root)
+        trial = None
+
+        def verify_committed():
+            if cage._read_generations(root) != record or storage.read_json(receipt) != origin:
+                raise cage.DesktopError("committed state changed during trial")
 
         def verify(candidate, operation):
-            if cage._read_generations(root) != expected_record:
-                raise cage.DesktopError("committed state changed during trial")
+            verify_committed()
+            if trial:
+                retirement.verify_trial(root, trial, record["active"])
             if folder:
                 validate_workspace(candidate)
-            if storage.read_json(candidate / ".cage-state.json") != cage.plan_identity(bound):
+            if storage.read_json(candidate / ".cage-state.json") != identity:
                 raise cage.DesktopError("changed activation generation")
             check_executable(root, {"prefix": str(candidate.relative_to(root))}, manifest)
             return authorize(operation)
@@ -294,22 +292,51 @@ def inside(files, *, rollback=False):
                 print("Storage cleanup deferred.", file=sys.stderr)
 
         def before_trial(prefix, pending):
-            check()
-            cage._generation(pending, pending["active"])["appCommit"] = tip
+            nonlocal trial
+            entry = cage._generation(pending, pending["active"])
+            entry["appCommit"] = tip
+            if rollback and "deployment" in source:
+                entry["appCommit"] = source.get("appCommit", origin["appCommit"])
+                auth.remember(pending, origin, source["deployment"])
+            transaction = retirement.transaction(entry, pending["previous"], "preparing")
+
+            def guarded(operation=None):
+                if storage.read_json(root / "transaction.json") != transaction:
+                    raise cage.DesktopError("unexpected trial transaction")
+                return verify(prefix, operation)
+
+            guarded()
             if action == "update":
                 staging.close()
-                editor_trial(root, bound, prefix, pending, inventory, folder, check=authorize)
-            transaction = storage.read_json(root / "transaction.json")
-            if transaction["candidate"] != pending["active"] or transaction["status"] != "preparing":
-                raise cage.DesktopError("unexpected trial transaction")
-            cage._write_state_record(root / "transaction.json", dict(transaction, status="trial"))
+                editor_trial(root, record, prefix, pending, inventory, folder, check=guarded, prior=prior)
+            guarded(lambda: cage._write_state_record(root / "transaction.json", dict(transaction, status="trial")))
+            trial = entry
 
+        # The chooser and seed construction can take arbitrarily long. Never
+        # overwrite changed transaction evidence when preparing a new trial.
+        if action in {"update", "rollback"}:
+            verify_committed()
+            if retirement.interrupted_trial(root, record) != prior:
+                raise cage.DesktopError("interrupted trial changed during staging")
         authorize()
-        return cage._launch_locked(
-            construction.DELIVERY, [], bound, inventory, root, cage.plan_identity(bound), seed, action, fd,
+        identity = cage.plan_identity(bound) if action == "update" else source["identity"]
+        result = cage._launch_locked(
+            construction.DELIVERY, [], bound, inventory, root, identity, seed, action, fd,
+            migration_from=current["deployment"]["identity"] if action == "update" and "deployment" in current else None,
             rollback_source=source["prefix"] if rollback else None, before_trial=before_trial, authorize=authorize,
             workspace=validate_workspace if folder else None,
             session=activation.session(root, release, args, folder, verify), before_commit=verify)
+        if action == "reuse" and result == 0:
+            cage._flush_tree(seed)
+
+            def advance():
+                auth.remember(record, origin, dict(appCommit=tip, identity=cage.plan_identity(bound),
+                                                   builtCommit=compatible["target"]["commit"],
+                                                   builtDigest=compatible["constructionDigest"]))
+                cage._write_state_record(root / "state.json", record)
+
+            verify(seed, advance)
+        return result
 
 
 def main():

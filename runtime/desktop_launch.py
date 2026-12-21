@@ -807,7 +807,8 @@ def state_info(root, identity):
             "retainedCandidates": sorted(retained)}
 
 
-def prepare_generation(seed, inventory, root, identity, plan, action, *, rollback_source=None, workspace=None):
+def prepare_generation(seed, inventory, root, identity, plan, action, *, rollback_source=None, workspace=None,
+                       migration_from=None):
     """Called with the lifecycle lock held. Return prefix and pending commit.
 
     A pending generation is never the active one. Interrupted/failed candidates
@@ -836,7 +837,13 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
                           or (policy or {}).get('nativeFoundationUpdateFrom') != current['identity']
                           or current['identity'].get('runtimeDigest') != identity['runtimeDigest'])):
         raise DesktopError('v2 state-affecting transition is unqualified; all prefixes and recovery generations retained')
-    transition = runtime_migration(current, identity, plan) if not native_v2 and action in {'update', 'migrate'} else None
+    # Shared Flatpaks can authenticate a newer deployment of this same prefix.
+    previous = current
+    if migration_from is not None:
+        if action != "update" or migration_from != current["deployment"]["identity"]:
+            raise DesktopError("changed deployment before migration")
+        previous = dict(current, identity=migration_from)
+    transition = runtime_migration(previous, identity, plan) if not native_v2 and action in {'update', 'migrate'} else None
     repair_source = None
     if action == 'rollback-repair':
         repair_source, transition = rollback_repair_source(record, identity, plan)
@@ -857,7 +864,9 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
         migration_space(root, seed)
         snapshot_legacy(root, identity)
         action = 'update'
-    if current["identity"] == identity and action not in {"rollback", "rollback-repair"}:
+    # An authorized migration can return to the physical builder after reuse.
+    # Matching that old marker must never skip the new trial.
+    if migration_from is None and current["identity"] == identity and action not in {"rollback", "rollback-repair"}:
         if policy and identity.get("schemaVersion") == "cage.desktop-state/v1" and not current.get("profile"):
             current.update(profile=policy["profile"], application=plan.get("application", {}))
             _write_state_record(root / "state.json", record)
@@ -1068,7 +1077,7 @@ def launch(metadata_path, files):
 
 def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, seed, action, lock_fd, *,
                    rollback_source=None, before_trial=None, workspace=None, session=None, before_commit=None,
-                   authorize=None):
+                   authorize=None, migration_from=None):
     runtime_root = Path(plan["layout"]["runtime"])
     if plan.get("format") == "appimage" and not plan.get('managedNamespace'):
         # AppImage mounts and extracted AppDirs relocate between launches.
@@ -1117,7 +1126,7 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
 
     def prepare():
         return prepare_generation(seed, inventory, state_root, identity, plan, action,
-                                  rollback_source=rollback_source, workspace=folder)
+                                  rollback_source=rollback_source, workspace=folder, migration_from=migration_from)
 
     prefix, pending = authorize(prepare) if authorize else prepare()
     environment["WINEPREFIX"] = str(prefix)

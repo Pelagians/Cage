@@ -1,4 +1,4 @@
-"""Offline policy and local receipt tests for the shared Wine migration pilot."""
+"""Signed deployment paths and local receipts for shared Wine runtimes."""
 from copy import deepcopy
 
 import pytest
@@ -207,30 +207,27 @@ def test_default_rollback_stays_on_previous_and_explicit_source_requires_exact_m
         assert cage._read_generations(tmp_path) == record
 
 
-APP_COMMITS = ["4" * 64, "5" * 64, "6" * 64]
-
-
 @pytest.mark.parametrize("length", [1, 2, 3])
 def test_recovery_selects_missing_steps_from_signed_history(length):
-    policy = auth.recovery_approval(LAST, [OLD, NEW], APP_COMMITS[:2])
-    assert "seedDigest" not in str(policy)
-    contracts = [OLD, NEW, LAST]
+    chain = auth.recovery_approval(LAST, [OLD, NEW], ["1"*64, "2"*64])
+    assert "seedDigest" not in str(chain)
     for seed in ("1", "7"):
         receipt, record = history(seed)
         entries = record["generations"][:length]
         record.update(generations=entries, active=entries[-1]["prefix"],
                       previous=entries[-2]["prefix"] if length > 1 else None)
-        steps = auth.recovery_path(LAST, policy, APP_COMMITS[2], receipt, record)
-        assert [s["appCommit"] for s in steps] == APP_COMMITS[length-1:]
-        for i, step in enumerate(steps, start=length-1):
-            expected = auth.recovery_approval(contracts[i], contracts[:i], APP_COMMITS[:i])
-            assert step["policyDigest"] == cage.digest_json(expected)
-            assert step["runtimeCommit"] == contracts[i]["target"]["commit"]
-            assert step["runtime"] == contracts[i]["target"]["flatpakRef"]
+        if length == 1:
+            with pytest.raises(recovery.Refusal, match="intermediate release " + "2"*12):
+                choose([chain], record, receipt, revoked=False)
+        else:
+            assert choose([chain], record, receipt) == ("update" if length == 2 else "launch")
+        # Every intermediate contract and exact application commit must appear in the signed route.
+        assert chain["ancestors"] == [OLD, NEW] and chain["appCommits"] == ["1"*64, "2"*64]
+        assert chain["destination"] == cage.digest_json(LAST)
 
 
 @pytest.mark.parametrize("bad", [None, [], ["a" * 64], ["1" * 64] * 2, [None, "2" * 64],
-                                 ["*", "2" * 64], ["../elsewhere", "a" * 64], APP_COMMITS])
+                                 ["*", "2" * 64], ["../elsewhere", "a" * 64], ["1"*64, "2"*64, "3"*64]])
 def test_no_missing_repeated_or_symbolic_intermediate(bad):
     with pytest.raises(cage.DesktopError):
         auth.recovery_approval(LAST, [OLD, NEW], bad)
@@ -238,32 +235,33 @@ def test_no_missing_repeated_or_symbolic_intermediate(bad):
 
 def test_recovery_refuses_stale_tip_and_foreign_or_altered_history():
     receipt, record = history()
-    policy = auth.recovery_approval(LAST, [OLD, NEW], APP_COMMITS[:2])
-    for wrong in (dict(policy, destination="0" * 64), dict(policy, unknown=True)):
+    route = auth.recovery_approval(LAST, [OLD, NEW], ["1"*64, "2"*64])
+    for wrong in (dict(route, destination="0" * 64), dict(route, unknown=True)):
         with pytest.raises(cage.DesktopError):
-            auth.recovery_path(LAST, wrong, APP_COMMITS[2], receipt, record)
+            auth.desktop_routes(LAST, [wrong])
     with pytest.raises(cage.DesktopError):
-        auth.recovery_path(LAST, policy, APP_COMMITS[1], receipt, record)
+        choose([route], record, receipt, tip="2"*64)
     with pytest.raises(cage.DesktopError):
-        auth.recovery_path(LAST, policy, APP_COMMITS[2], history("8")[0], record)
-    stale = auth.recovery_approval(NEW, [OLD], APP_COMMITS[:1])
-    with pytest.raises(cage.DesktopError, match="predates"):
-        auth.recovery_path(NEW, stale, APP_COMMITS[1], receipt, record)
+        choose([route], record, history("8")[0])
+    stale = auth.recovery_approval(NEW, [OLD], ["1"*64])
+    with pytest.raises(cage.DesktopError):
+        choose([stale], record, receipt, destination=NEW, tip="2"*64)
     record["generations"][1]["identity"]["contractDigest"] = "e" * 64
     with pytest.raises(cage.DesktopError):
-        auth.recovery_path(LAST, policy, APP_COMMITS[2], receipt, record)
+        choose([route], record, receipt)
 
 
 def test_recovery_after_two_rollbacks_does_not_use_chronological_depth():
     receipt, record = history()
     for i, parent in enumerate(reversed(record["generations"][:2]), start=3):
-        restored = dict(parent, prefix=f"generations/{i:032x}", action="rollback")
+        restored = dict(parent, prefix=f"generations/{i:032x}", action="rollback",
+                        appCommit=str(5-i)*64)
         restored.pop("runtimeMigration", None)
         record.update(previous=record["active"], active=restored["prefix"])
         record["generations"].append(restored)
-    policy = auth.recovery_approval(LAST, [OLD, NEW], APP_COMMITS[:2])
-    steps = auth.recovery_path(LAST, policy, APP_COMMITS[2], receipt, record)
-    assert [step["appCommit"] for step in steps] == APP_COMMITS
+    route = auth.recovery_approval(LAST, [OLD, NEW], ["1"*64, "2"*64])
+    with pytest.raises(recovery.Refusal, match="intermediate release " + "2"*12):
+        choose([route], record, receipt, revoked=False)
 
 
 @pytest.mark.parametrize("seq", [True, False, None, 0, -1, "2", 1.5])
@@ -301,14 +299,16 @@ def test_revocations_are_cumulative_scoped_and_idempotent():
         recovery.require_runtime(deny, "other/x86_64/11.21", head)
 
 
-def choose(routes, record=None, receipt=None):
+def choose(routes, record=None, receipt=None, *, destination=LAST, tip="3"*64, revoked=True):
     if record:
         record = deepcopy(record)
         receipt = dict(receipt, appCommit="1" * 64)
         for i, generation in enumerate(record["generations"][1:], 2):
-            generation["appCommit"] = str(i) * 64
-    return _select(LAST, routes, record, receipt, "3" * 64, False,
-                   dict(approved={}, retired={}, revoked=["b" * 64]))[2]
+            generation.setdefault("appCommit", str(i) * 64)
+    middle = NEW["target"]
+    decision = recovery.runtime_policy(1, [middle["commit"]] if revoked else [], retired={},
+                                       approved={} if revoked else {middle["commit"]: middle["flatpakRef"]})
+    return _select(destination, routes, record, receipt, tip, False, decision)[2]
 
 
 def test_desktop_routes_require_an_explicit_start_and_an_explicit_jump():
@@ -324,20 +324,19 @@ def test_desktop_routes_require_an_explicit_start_and_an_explicit_jump():
     with pytest.raises(cage.DesktopError):
         choose([chain, fresh], record, receipt)
     assert choose([chain, fresh, direct], record, receipt) == "update"
-    selected = direct
-    steps = auth.recovery_path(LAST, selected, "3" * 64, receipt, record)
-    assert [step["runtimeCommit"] for step in steps] == ["a" * 64, "c" * 64]
     bound, _ = auth.bind_chain(LAST, [OLD], receipt, record, "update")
     bound["seedDigest"] = "f" * 64
     record["generations"].append(dict(prefix="generations/" + "f" * 32, action="update",
         identity=cage.plan_identity(bound), runtimeMigration=bound["desktop"]["updates"]["runtimeMigrations"][0],
         profile="portable/v1", application=LAST["application"]))
     record.update(active=record["generations"][-1]["prefix"], previous="prefix")
+    with pytest.raises(cage.DesktopError):
+        choose([direct], record, receipt)  # wrong app commit on the same runtime
+    record["generations"][-1]["appCommit"] = "3"*64
     assert choose([fresh, direct, chain], record, receipt) == "launch"
-    assert len(auth.recovery_path(LAST, direct, "3" * 64, receipt, record)) == 1
     record["generations"][-1]["identity"]["contractDigest"] = "0" * 64
     with pytest.raises(cage.DesktopError):
-        auth.recovery_path(LAST, direct, "3" * 64, receipt, record)
+        choose([direct], record, receipt)
 
 
 def test_desktop_routes_reject_duplicate_or_mismatched_destinations():
@@ -370,10 +369,8 @@ def test_mandatory_route_forbids_shortcut_and_resumes_at_committed_middle():
                 choose(routes, record, receipt)
         else:
             assert choose(routes, record, receipt) == ("update" if depth == 2 else "launch")
-        selected = chain
-        assert len(auth.recovery_path(LAST, selected, "3" * 64, receipt, record)) == 4 - depth
-        with pytest.raises(cage.DesktopError):
-            auth.recovery_path(LAST, selected, "3" * 64, dict(receipt, constructionDigest="0" * 64), record)
+        with pytest.raises(cage.DesktopError, match="approved recovery"):
+            choose([chain], record, dict(receipt, constructionDigest="0"*64), revoked=False)
 
 
 def test_authorized_origin_after_interruption_before_initial_launch(tmp_path):
@@ -384,12 +381,13 @@ def test_authorized_origin_after_interruption_before_initial_launch(tmp_path):
     cage._write_state_record(tmp_path / "state.json", entry["identity"])
     policy = auth.recovery_approval(NEW, [OLD], ["1"*64])
     record = cage._read_generations(tmp_path)
-    assert len(auth.recovery_path(NEW, policy, "2"*64, receipt, record)) == 2
+    assert auth.bind_chain(OLD, [], receipt, record, "launch")[1]["identity"] == entry["identity"]
     with pytest.raises(cage.DesktopError):
         auth.bind_chain(NEW, [OLD], receipt, record, "update")
     with cage.lifecycle_lock(tmp_path):
         cage.prepare_generation(None, None, tmp_path, entry["identity"], OLD, "launch")
     contract, source = auth.bind_chain(NEW, [OLD], receipt, cage._read_generations(tmp_path), "update")
+    assert choose([policy], cage._read_generations(tmp_path), receipt, destination=NEW, tip="2"*64) == "update"
     assert source["identity"] == entry["identity"]
     assert contract["desktop"]["updates"]["runtimeMigrations"][0]["from"] == entry["identity"]
 

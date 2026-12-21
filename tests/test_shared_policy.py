@@ -152,7 +152,7 @@ def test_scratch_swapped_during_prompt_is_retained(tmp_path):
         scratch.symlink_to(foreign)
 
     with patch.object(first_launch, "SCRATCH", scratch), pytest.raises(desktop.DesktopError, match="changed"):
-        first_launch.recover_construction(tmp_path, {}, consent)
+        first_launch.recover_construction(tmp_path, {}, consent, app_commit=COMMIT)
     assert (foreign / "keep").read_text() == "retained"
 
 
@@ -318,3 +318,440 @@ def test_unsigned_policy_cannot_leave_an_exportable_context(tmp_path):
           pytest.raises(subprocess.CalledProcessError)):
         shared_flatpak.stage_policy(target, REF, decision(), lambda data: b"wrong", reviewer=b"test")
     assert not (target / "metadata").exists()
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch, request):
+    """Run the installed entry and real prefix lifecycle with deterministic Wine and signed inputs."""
+    from contextlib import nullcontext
+    from runtime.shared_flatpak import authorization as auth
+
+    seed = tmp_path / "seed"
+    for file in ("drive_c/Program Files/Portable/app.exe", "drive_c/windows/core.dll"):
+        (seed / file).parent.mkdir(parents=True)
+        (seed / file).write_bytes(b"application")
+    (seed / "dosdevices").mkdir()
+    (seed / "dosdevices/c:").symlink_to("../drive_c")
+    root = tmp_path / APP
+    info = tmp_path / "info"
+    (tmp_path / "reviewer.gpg").write_bytes(b"fixture")
+    monkeypatch.setattr(first_launch, "DELIVERY", tmp_path / "plan.json")
+    monkeypatch.setattr(launch, "Path", lambda path: info if path == "/.flatpak-info" else Path(path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    raw, payload = recipe()
+    (tmp_path / "payload.zip").write_bytes(payload)
+    monkeypatch.setattr(first_launch, "prepared_seed", lambda *a, **kw: nullcontext((seed, desktop.inventory_tree(seed))))
+    monkeypatch.setattr(desktop, "assert_quiescent", lambda *a, **kw: None)
+    updates = dict(profile="portable/v1", settings=[], documents=getattr(request, "param", []))
+
+    def run(tip, runtime, *history, reuse=None, version="1", policy_value=None, rollback=False, status=0):
+        envelope, manifest, plan, _ = first_launch.compile_plan(dict(raw, version=version), REF, runtime)
+        contract = launch.launch_plan(manifest.to_dict(), plan, updates)
+        routes = [auth.recovery_approval(contract, [], [])]
+        if history:
+            contracts, commits = zip(*history)
+            routes.append(auth.recovery_approval(contract, list(contracts), list(commits)))
+        signed = {"plan.json": envelope, "migration.json": auth.desktop_routes(contract, routes),
+                  "runtime-policy.json": policy_value or decision(approved={k * 64: REF for k in "abcd"})}
+        overlap = tmp_path / "overlap.json"
+        if reuse:
+            signed[overlap.name] = first_launch.compile_overlap(envelope, reuse, allow_mount=False, reuse=True)
+            overlap.touch()
+        else:
+            overlap.unlink(missing_ok=True)
+        info.write_text(instance().replace("b" * 64, tip).replace(COMMIT, runtime))
+        def session(root, release, args, folder, verify):
+            return lambda *a, env, **kw: verify(Path(env["WINEPREFIX"]), lambda: status)
+
+        with (patch.object(first_launch, "_signed_bytes", lambda p: first_launch.canonical(signed[p.name])),
+              patch.object(subprocess, "check_output", return_value=plan["target"]["wineVersionOutput"]),
+              patch.object(launch.activation, "session", session)):
+            assert launch.inside([], rollback=rollback) == status
+        return contract, tip
+
+    return root, run
+
+
+@pytest.mark.parametrize("start", ["fresh", "update", "reuse", "retire"])
+def test_compatible_deployment_precedes_next_release(installed, start):
+    root, run = installed
+    a, b = "a" * 64, "b" * 64
+    history = []
+    if start != "fresh":
+        history.append(run("1" * 64, a))
+    reuse = a if start in {"reuse", "retire"} else None
+    second = run("2" * 64, b, *history, reuse=reuse)
+    run("2" * 64, b, *history, reuse=reuse)
+    if reuse:
+        assert desktop._read_generations(root)["active"] == "prefix"
+    if start == "retire":
+        run("2" * 64, b, *history, reuse=a, policy_value=decision(2, retired={b: REF}))
+    else:
+        if reuse:
+            history.clear()
+        run("3" * 64, b, *history, second, version="2")
+        assert len(desktop._read_generations(root)["generations"]) == 2 + (start == "update")
+
+
+@pytest.mark.parametrize("destination", ["b", "d"])
+def test_interrupted_trial_replaced_from_committed_parent(installed, destination):
+    root, run = installed
+    first = run("1" * 64, COMMIT)
+    run("2" * 64, "b" * 64, first, status=1)
+    trial = root / storage.read_json(root / "editor-trial.json")["candidate"]
+    saved = trial / "local.bin"
+    saved.write_bytes(b"saved\0work")
+    assert desktop._read_generations(root)["active"] == "prefix"
+    if destination == "b":
+        run("2" * 64, "b" * 64, first)
+    else:
+        run("4" * 64, "d" * 64, first, policy_value=decision(
+            2, revoked=["b" * 64], approved={COMMIT: REF, "d" * 64: REF}))
+    record = desktop._read_generations(root)
+    assert record["previous"] == "prefix" and root / record["active"] != trial
+    assert saved.read_bytes() == b"saved\0work"
+
+
+def test_failed_rollback_preserves_both_generations_and_allows_retry(installed):
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    run("2"*64, "b"*64, first)
+    before = desktop._read_generations(root)
+    run("1"*64, COMMIT, rollback=True, status=1)
+    trial = root / storage.read_json(root / "transaction.json")["candidate"]
+    (trial / "unsaved").write_bytes(b"work")
+    assert desktop._read_generations(root) == before
+    run("1"*64, COMMIT, rollback=True)
+    assert (trial / "unsaved").read_bytes() == b"work"
+    assert desktop._read_generations(root)["previous"] == before["active"]
+
+
+@pytest.mark.parametrize("fault", ["receipt", "transaction", "parent"])
+def test_trial_evidence_change_during_replacement_stops_dispatch(installed, monkeypatch, fault):
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    run("2"*64, "b"*64, first, status=1)
+    trial = root / "editor-trial.json"
+    old = trial.read_bytes()
+    saved = root / storage.read_json(trial)["candidate"] / "private"
+    saved.write_bytes(b"draft")
+    prepare = desktop.prepare_generation
+
+    def interrupt(*args, **kwargs):
+        result = prepare(*args, **kwargs)
+        if fault == "receipt":
+            trial.rename(root / "recovery-copy")
+        else:
+            tx = root / "transaction.json"
+            field = "status" if fault == "transaction" else "previous"
+            desktop._write_state_record(tx, dict(storage.read_json(tx), **{field: "wrong"}))
+        return result
+
+    monkeypatch.setattr(desktop, "prepare_generation", interrupt)
+    with pytest.raises(desktop.DesktopError):
+        run("4"*64, "d"*64, first)
+    assert (root / "recovery-copy" if fault == "receipt" else trial).read_bytes() == old
+    assert desktop._read_generations(root)["active"] == "prefix" and saved.read_bytes() == b"draft"
+
+
+def test_overlap_cannot_strand_a_recoverable_trial(installed):
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    run("2"*64, "b"*64, first, status=1)
+    run("4"*64, "d"*64, first, reuse=COMMIT, policy_value=decision(
+        2, approved={COMMIT: REF, "d"*64: REF}, revoked=["b"*64]))
+    assert desktop._read_generations(root)["previous"] == "prefix"
+
+
+def test_origin_commit_has_one_authoritative_source(installed):
+    root, run = installed
+    first, _ = run("1"*64, COMMIT)
+    record = desktop._read_generations(root)
+    record["generations"][0]["appCommit"] = "3"*64
+    desktop._write_state_record(root / "state.json", record)
+    with pytest.raises(desktop.DesktopError):
+        run("2"*64, "b"*64, (first, "3"*64), reuse=COMMIT)
+
+
+def test_series_of_directly_approved_rebuilds_and_real_migrations(installed):
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    prefix = root / "prefix"
+    marker = prefix / ".cage-state.json"
+    provenance = (prefix.stat().st_ino, marker.read_bytes(), (root / "origin.json").read_bytes())
+    second = run("2"*64, "b"*64, first, reuse=COMMIT)
+    size = (root / "state.json").stat().st_size
+    third = run("3"*64, "c"*64, second, reuse=COMMIT)
+    run("3"*64, "c"*64, second, reuse=COMMIT)
+    assert (root / "state.json").stat().st_size == size
+    assert provenance == (prefix.stat().st_ino, marker.read_bytes(), (root / "origin.json").read_bytes())
+    assert not (root / "generations").exists()
+    # A pair naming only C cannot authorize the physical A prefix under D.
+    fourth = run("4"*64, "d"*64, third, reuse="c"*64)
+    migrated = desktop._read_generations(root)
+    assert len(migrated["generations"]) == 2
+    assert migrated["generations"][-1]["runtimeMigration"]["from"] == migrated["generations"][0]["deployment"]["identity"]
+    # A later compatible rebuild can also retain a genuinely migrated generation.
+    fifth = run("5"*64, "b"*64, third, fourth, reuse="d"*64)
+    assert desktop._read_generations(root)["active"] == migrated["active"]
+    run("6"*64, "b"*64, fifth, version="2")
+    run("5"*64, "b"*64, third, fourth, rollback=True, reuse="d"*64)
+    run("5"*64, "b"*64, third, fourth, reuse="d"*64)
+    assert len(desktop._read_generations(root)["generations"]) == 4
+
+
+@pytest.mark.parametrize("failure", ["nonzero", "write", "withdraw", "retired", "changed-origin"])
+def test_advancement_requires_success_and_still_current_authority(installed, monkeypatch, failure):
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    before = (root / "state.json").read_bytes()
+    b = "b"*64
+
+    def advance(**options):
+        return run("2"*64, b, first, reuse=COMMIT, **options)
+
+    if failure == "nonzero":
+        advance(status=1)
+    elif failure == "retired":
+        with pytest.raises(policy.Refusal):
+            advance(policy_value=decision(2, retired={b: REF}))
+    elif failure == "write":
+        with patch.object(desktop, "_write_state_record", side_effect=OSError("full")), pytest.raises(OSError):
+            advance()
+    else:
+        def interrupt(prefix):
+            if failure == "changed-origin":
+                path = root / "origin.json"
+                desktop._write_state_record(path, dict(storage.read_json(path), appCommit="4"*64))
+            else:
+                with pytest.raises(policy.Refusal):
+                    run("2"*64, b, first, reuse=COMMIT, policy_value=decision(2, revoked=[b]))
+        monkeypatch.setattr(desktop, "_flush_tree", interrupt)
+        with pytest.raises(desktop.DesktopError):
+            advance()
+    assert (root / "state.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("withdrawn", ["a", "b"])
+def test_reuse_requires_permitted_construction_and_mounted_deployments(installed, withdrawn):
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    second = run("2"*64, "b"*64, first, reuse=COMMIT)
+    newer = decision(2, approved={n*64: REF for n in "abd" if n != withdrawn}, revoked=[withdrawn*64])
+    with pytest.raises(policy.Refusal):
+        run("2"*64, "b"*64, first, reuse=COMMIT, policy_value=newer)
+    run("4"*64, "d"*64, second, reuse=COMMIT, policy_value=newer)
+    assert len(desktop._read_generations(root)["generations"]) == 2
+
+
+def test_reuse_requires_a_complete_signed_path(installed):
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    for bad in ([], [(first[0], "4"*64)]):
+        with pytest.raises(desktop.DesktopError):
+            run("2"*64, "b"*64, *bad, reuse=COMMIT)
+    middle = run("2"*64, "b"*64, first, reuse=COMMIT)
+    with pytest.raises(desktop.DesktopError):
+        run("2"*64, "b"*64, first)  # no overlap
+    with pytest.raises(desktop.DesktopError):
+        run("3"*64, "c"*64, first, middle)  # starts from a stale predecessor
+    barrier = dict(middle[0], constructionDigest="c"*64, target=dict(middle[0]["target"], commit="c"*64))
+    with pytest.raises(policy.Refusal, match="intermediate release"):
+        run("4"*64, "d"*64, middle, (barrier, "3"*64))
+    with pytest.raises(policy.Refusal, match="intermediate runtime"):
+        run("4"*64, "d"*64, middle, (barrier, "3"*64), policy_value=decision(
+            2, revoked=["c"*64], approved={n*64: REF for n in "abd"}))
+    assert desktop._read_generations(root)["active"] == "prefix"
+
+
+def test_repeated_interrupted_replacements_retire_only_verified_runner_files(installed):
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    prior = []
+    for n, runtime in enumerate("bbc", 2):
+        run(str(n)*64, runtime*64, first, status=1)
+        trial = root / storage.read_json(root / "editor-trial.json")["candidate"]
+        (trial / "draft").write_bytes(b"saved\0work")
+        prior.append(trial)
+    run("5"*64, "d"*64, first)
+    active = desktop._read_generations(root)
+    # Power loss after publishing state but before updating advisory transaction status.
+    desktop._write_state_record(root / "transaction.json", launch.retirement.transaction(
+        active["generations"][-1], active["previous"], "trial"))
+    run("5"*64, "d"*64, first)
+    for trial in prior:
+        assert (trial / "draft").read_bytes() == b"saved\0work"
+        assert not (trial / "drive_c/windows/core.dll").exists()
+        assert (trial / "drive_c/Program Files/Portable/app.exe").read_bytes() == b"application"
+    for generation in active["generations"]:
+        assert (root / generation["prefix"] / "drive_c/windows/core.dll").is_file()
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt", "marker", "transaction", "lost-transaction", "ownership"])
+def test_replacement_never_overwrites_ambiguous_recovery_evidence(installed, damage):
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    run("2"*64, "b"*64, first, status=1)
+    receipt = root / "editor-trial.json"
+    old = root / storage.read_json(receipt)["candidate"]
+    tx = root / "transaction.json"
+    if damage == "missing":
+        receipt.rename(root / "saved")
+    if damage == "corrupt":
+        receipt.write_text("{")
+    if damage == "marker":
+        (old / ".cage-state.json").write_text("{}")
+    if damage == "transaction":
+        desktop._write_state_record(tx, dict(storage.read_json(tx), previous="foreign"))
+    if damage == "lost-transaction":
+        tx.rename(root / "saved")
+    if damage == "ownership":
+        (old / storage.MARKER).write_text("{}")
+    before = desktop.inventory_tree(root, state_snapshot=True)
+    with pytest.raises(policy.Refusal, match="Restore the interrupted"):
+        run("4"*64, "d"*64, first)
+    assert desktop.inventory_tree(root, state_snapshot=True) == before
+
+
+def test_interrupted_replacement_needs_a_signed_edge_even_if_trial_is_retired(installed):
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    failed = run("2"*64, "b"*64, first, status=1)
+    retained = (root / "editor-trial.json").read_bytes()
+    retired = decision(2, approved={COMMIT: REF, "d"*64: REF}, retired={"b"*64: REF})
+    with pytest.raises(policy.Refusal):
+        run("4"*64, "d"*64, failed, policy_value=retired)
+    assert (root / "editor-trial.json").read_bytes() == retained
+    run("4"*64, "d"*64, first, policy_value=retired)
+    assert desktop._read_generations(root)["previous"] == "prefix"
+
+
+@pytest.mark.parametrize("damage", ["transaction.json", "editor-trial.json", storage.MARKER])
+def test_lost_recovery_evidence_before_commit_never_promotes(installed, monkeypatch, damage):
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    before = (root / "state.json").read_bytes()
+
+    def damage_trial(prefix):
+        path = (prefix if damage == storage.MARKER else root) / damage
+        path.write_text("{}")
+
+    monkeypatch.setattr(desktop, "_flush_tree", damage_trial)
+    with pytest.raises((storage.StorageError, desktop.DesktopError)):
+        run("2"*64, "b"*64, first)
+    assert (root / "state.json").read_bytes() == before
+
+
+def test_rollback_verifies_active_deployment_even_when_only_reading_documents(installed):
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    second = run("2"*64, "b"*64, first)
+    run("3"*64, "c"*64, first, second, reuse="b"*64)
+    record = desktop._read_generations(root)
+    record["generations"][-1]["deployment"]["historyDigest"] = "0"*64
+    desktop._write_state_record(root / "state.json", record)
+    with pytest.raises(desktop.DesktopError):
+        run("1"*64, COMMIT, rollback=True)
+
+
+def test_return_to_same_construction_still_requires_a_new_trial(installed):
+    root, run = installed
+    a = run("1"*64, COMMIT)
+    b = run("2"*64, "b"*64, a)
+    original = desktop._read_generations(root)
+    c = run("3"*64, "c"*64, a, b, reuse="b"*64)
+    rebuilt = run("4"*64, COMMIT, c, reuse="b"*64)
+    run("5"*64, "b"*64, rebuilt)
+    active = desktop._read_generations(root)
+    assert active["previous"] == original["active"]
+    assert active["generations"][-1]["appCommit"] == "5"*64
+    run("5"*64, "b"*64, rebuilt)
+
+
+def test_stale_committed_receipt_after_next_update_is_not_a_recovery_source(installed):
+    root, run = installed
+    a = run("1"*64, COMMIT)
+    b = run("2"*64, "b"*64, a)
+    path = root / "editor-trial.json"
+    old = path.read_bytes()
+    run("3"*64, "c"*64, a, b)
+    path.write_bytes(old)
+    with pytest.raises(policy.Refusal, match="Restore"):
+        run("3"*64, "c"*64, a, b)
+    assert path.read_bytes() == old
+
+
+@pytest.mark.parametrize("installed", [["drive_c/users/*/Documents"]], indirect=True)
+def test_interrupted_replacements_share_workspace_and_import_conflict_once(installed, monkeypatch):
+    root, run = installed
+    folder = root.parent / "doc/grant/work"
+    folder.mkdir(parents=True)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(root.parent))
+    monkeypatch.setattr(launch.workspace, "select_directory", lambda: folder)
+    monkeypatch.setattr(subprocess, "call", lambda *a, **kw: 0)
+    first = run("1"*64, COMMIT)
+    original = folder / "draft.bin"
+    original.write_bytes(b"original")
+    inode = original.stat().st_ino
+    run("2"*64, "b"*64, first, status=1)
+    trial = root / storage.read_json(root / "editor-trial.json")["candidate"]
+    local = trial / launch.workspace.DOCUMENTS
+    assert local.readlink() == folder
+    local.unlink()
+    local.mkdir()
+    (local / original.name).write_bytes(b"other\0draft")
+    (trial / "private.ini").write_bytes(b"old settings")
+    value = decision(2, revoked=["b"*64], approved={COMMIT: REF, "d"*64: REF})
+    for result in (1, 0):
+        run("4"*64, "d"*64, first, policy_value=value, status=result)
+        new = root / storage.read_json(root / "editor-trial.json")["candidate"]
+        assert (new / launch.workspace.DOCUMENTS).readlink() == folder
+        assert not (new / "private.ini").exists()
+        assert storage.read_json(new / storage.MARKER)["recovered"]["prefix"] == str(trial.relative_to(root))
+        assert original.stat().st_ino == inode and original.read_bytes() == b"original"
+        assert sorted(p.read_bytes() for p in folder.glob("*.bin")) == [b"original", b"other\0draft"]
+        assert (local / original.name).read_bytes() == b"other\0draft"
+        trial = new
+
+
+def test_trial_transaction_changes_while_staging(installed, monkeypatch):
+    from contextlib import contextmanager
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    run("2"*64, "b"*64, first, status=1)
+    path = root / "transaction.json"
+    receipt = (root / "editor-trial.json").read_bytes()
+    prepare = first_launch.prepared_seed
+
+    @contextmanager
+    def interrupt(*args, **kwargs):
+        with prepare(*args, **kwargs) as seed:
+            path.unlink()
+            yield seed
+
+    monkeypatch.setattr(first_launch, "prepared_seed", interrupt)
+    with pytest.raises((desktop.DesktopError, storage.StorageError)):
+        run("4"*64, "d"*64, first)
+    assert not path.exists() and (root / "editor-trial.json").read_bytes() == receipt
+
+
+@pytest.mark.parametrize("status", ["retired-builder", "revoked-builder", "retired-destination"])
+def test_rollback_to_reused_prefix_rechecks_builder_and_destination(installed, status):
+    root, run = installed
+    b = "b"*64
+    first = run("1"*64, COMMIT)
+    second = run("2"*64, b, first, reuse=COMMIT)
+    run("3"*64, b, second, version="2")
+    before = desktop._read_generations(root)
+    value = decision(2, approved={b: REF}, retired={COMMIT: REF})
+    if status == "retired-builder":
+        run("2"*64, b, first, reuse=COMMIT, rollback=True, policy_value=value)
+        assert desktop._read_generations(root)["previous"] == before["active"]
+    else:
+        if status == "revoked-builder":
+            value = decision(2, approved={b: REF}, revoked=[COMMIT])
+        else:
+            value = decision(2, retired={b: REF})
+        with pytest.raises(policy.Refusal):
+            run("2"*64, b, first, reuse=COMMIT, rollback=True, policy_value=value)
+        assert desktop._read_generations(root) == before

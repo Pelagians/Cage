@@ -271,11 +271,11 @@ def test_desktop_retry_only_reclaims_matching_private_work(tmp_path, damage):
 
     with patch.object(pilot, "SCRATCH", scratch):
         if damage == "retry":
-            pilot.recover_construction(tmp_path, {}, confirm)
+            pilot.recover_construction(tmp_path, {}, confirm, app_commit=COMMIT)
             assert not scratch.exists() and not (tmp_path / "work.json").exists()
         else:
             with pytest.raises(DesktopError):
-                pilot.recover_construction(tmp_path, {}, confirm)
+                pilot.recover_construction(tmp_path, {}, confirm, app_commit=COMMIT)
             assert keep.read_text() == "never execute"
 
 
@@ -297,7 +297,8 @@ def test_desktop_crash_after_promotion_checks_exact_unlaunched_seed(tmp_path, cr
     with patch.object(pilot, "SCRATCH", tmp_path / "work"), patch.object(
             pilot, "prepared_seed", return_value=nullcontext((seed, inv))):
         with patch.object(pilot.desktop, "_write_state_record", side_effect=fail), pytest.raises(InterruptedError):
-            pilot.construct(None, None, None, None, tmp_path, dict(launch), 1, durable=True)
+            pilot.construct(None, None, None, None, tmp_path, launch, 1,
+                            check=lambda operation: operation(), app_commit=COMMIT)
         prefix = tmp_path / "prefix"
         inode = prefix.stat().st_ino
         if crash == "changed":
@@ -306,10 +307,10 @@ def test_desktop_crash_after_promotion_checks_exact_unlaunched_seed(tmp_path, cr
             launch["constructionDigest"] = "b" * 64
         if crash in {"changed", "wrong-release"}:
             with pytest.raises(DesktopError):
-                pilot.recover_construction(tmp_path, launch, None)
+                pilot.recover_construction(tmp_path, launch, None, app_commit=COMMIT)
             assert not (tmp_path / "origin.json").exists()
         else:
-            pilot.recover_construction(tmp_path, launch, None)
+            pilot.recover_construction(tmp_path, launch, None, app_commit=COMMIT)
             receipt = json.loads((tmp_path / "origin.json").read_bytes())
             assert receipt["identity"] == json.loads((tmp_path / "state.json").read_bytes())
             assert not (tmp_path / "origin.pending").exists()
@@ -392,7 +393,7 @@ def test_resume_discard_only_for_owned_scratch(tmp_path, point):
                     pilot._discard_work(work)
         assert work.exists() == (point != "done")
         for _ in range(2):
-            pilot.recover_construction(tmp_path, {}, lambda: pytest.fail("already retired"))
+            pilot.recover_construction(tmp_path, {}, lambda: pytest.fail("already retired"), app_commit=COMMIT)
         assert not scratch.exists() and not retired.exists() and not work.exists()
         assert (other / "keep").read_bytes() == b"unrelated"
 
@@ -414,32 +415,52 @@ def test_unknown_retired_scratch_is_never_pruned(tmp_path, damage):
         retired.rename(tmp_path / "external")
         retired.symlink_to(tmp_path / "external")
     with patch.object(pilot, "SCRATCH", scratch), pytest.raises(DesktopError):
-        pilot.recover_construction(tmp_path, {}, lambda: pytest.fail("foreign work"))
+        pilot.recover_construction(tmp_path, {}, lambda: pytest.fail("foreign work"), app_commit=COMMIT)
     assert (retired / "keep").read_text() == "foreign" and work.exists()
 
 
+def publish_trial(root, prefix, pending, inventory, folder=None):
+    from runtime.shared_flatpak import launch as editor
+
+    parent = dict(active=pending["previous"], generations=pending["generations"][:-1])
+    prior = editor.retirement.interrupted_trial(root, parent)
+    editor.editor_trial(root, parent, prefix, pending, inventory, folder, prior=prior,
+                        check=lambda operation=None: operation and operation())
+
+
 @pytest.mark.parametrize("fault", ["cancel", "identity", "edge", "traversal", "source-link",
-                                   "dest-link", "hardlink", "copy", "flush", "success"])
-def test_interrupted_editor_documents(tmp_path, fault):
+                                   "dest-link", "hardlink", "program", "copy", "flush", "success"])
+def test_interrupted_editor_documents(tmp_path, monkeypatch, fault):
+    from artifact.storage import StorageError
     from runtime.shared_flatpak import launch as editor
 
     docs = "drive_c/users/Public/Documents"
-    launch = dict(state={"managerVersion": 1}, target={"version": "11.22"}, seedDigest="a" * 64,
+    launch = dict(state={"managerVersion": 1}, target={"version": "11.22"}, seedDigest=pilot.desktop.digest_json([]),
                   desktop={"updates": {"documents": ["drive_c/users/*/Documents"]}})
     old, new = ("generations/" + c * 32 for c in "bc")
-    source, dest = (tmp_path / name / docs for name in (old, new))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    source = tmp_path / old / docs
+    dest = tmp_path / "doc/grant/Work"
+    dest.mkdir(parents=True)
+    monkeypatch.setattr(editor.workspace, "select_directory", lambda: dest)
+    editor.workspace.bind(tmp_path, "prefix")
+    alias = tmp_path / new / docs
+    alias.parent.mkdir(parents=True)
+    alias.symlink_to(dest)
     identity = pilot.desktop.plan_identity(launch)
-    edge = {"from": {"seedDigest": "previous"}, "toRuntimeDigest": identity["runtimeDigest"]}
+    edge = {"from": {"runtimeDigest": "previous"}, "toRuntimeDigest": identity["runtimeDigest"]}
 
     def trial(name):
+        pilot.desktop._write_state_record(tmp_path / "transaction.json", dict(
+            status="preparing", action="update", previous="prefix", candidate=name, runtimeMigration=edge))
         return dict(active=name, previous="prefix",
-                    generations=[dict(prefix="prefix"), dict(prefix=name, identity=identity, runtimeMigration=edge)])
+                    generations=[dict(prefix="prefix", identity=edge["from"]), dict(prefix=name, identity=identity, runtimeMigration=edge)])
 
     for name, path in ((old, source), (new, dest)):
-        path.mkdir(parents=True)
+        path.mkdir(parents=True, exist_ok=True)
         pilot.desktop._write_state_record(tmp_path / name / ".cage-state.json", identity)
         (path / "same.txt").write_text("untouched")
-    editor.editor_trial(tmp_path, launch, tmp_path / old, trial(old))
+    publish_trial(tmp_path, tmp_path / old, trial(old), [])
     receipt = tmp_path / "editor-trial.json"
     first = json.loads(receipt.read_bytes())
     (source / "story.txt").write_text("edits")
@@ -447,7 +468,8 @@ def test_interrupted_editor_documents(tmp_path, fault):
     (dest / "story (recovered 1).txt").write_text("keep")
     (source / "nested").mkdir()
     (source / "nested/new.txt").write_text("saved")
-    (source / "program.exe").write_bytes(b"MZ")
+    if fault == "program":
+        (source / "program.exe").write_bytes(b"MZ")
     if fault == "identity":
         (tmp_path / old / ".cage-state.json").write_text('{"seedDigest":"wrong"}')
     elif fault == "edge":
@@ -461,9 +483,10 @@ def test_interrupted_editor_documents(tmp_path, fault):
     elif fault == "hardlink":
         (source / "link.txt").hardlink_to(source / "story.txt")
     pilot.desktop._write_state_record(receipt, first)
+    next_trial = trial(new)
     with patch.object(editor.subprocess, "call", return_value=int(fault == "cancel")) as ask:
         if fault == "success":
-            editor.editor_trial(tmp_path, launch, tmp_path / new, trial(new))
+            publish_trial(tmp_path, tmp_path / new, next_trial, [], dest)
             assert (dest / "story (recovered 2).txt").read_text() == "edits"
             assert (dest / "nested/new.txt").read_text() == "saved"
             assert len(list(dest.glob("same*"))) == 1 and not (dest / "program.exe").exists()
@@ -472,20 +495,20 @@ def test_interrupted_editor_documents(tmp_path, fault):
         else:
             target, method = ((editor.workspace.shutil, "copyfileobj") if fault == "copy" else (editor.os, "fsync"))
             with patch.object(target, method, side_effect=OSError("cut")), pytest.raises(
-                    OSError if fault in {"copy", "flush"} else DesktopError):
-                editor.editor_trial(tmp_path, launch, tmp_path / new, trial(new))
+                    OSError if fault in {"copy", "flush"} else (DesktopError, StorageError)):
+                publish_trial(tmp_path, tmp_path / new, next_trial, [], dest)
             assert json.loads(receipt.read_bytes()) == first
             assert ask.call_count == int(fault in {"cancel", "copy", "flush"})
             if fault in {"cancel", "copy", "flush"}:
                 # Never reuse the half-restored prefix on another retry.
                 third = "generations/" + "d" * 32
                 replacement = tmp_path / third / docs
-                replacement.mkdir(parents=True)
-                (replacement / "story.txt").write_text("original")
+                replacement.parent.mkdir(parents=True)
+                replacement.symlink_to(dest)
                 ask.return_value = 0
-                editor.editor_trial(tmp_path, launch, tmp_path / third, trial(third))
+                publish_trial(tmp_path, tmp_path / third, trial(third), [], dest)
                 assert (replacement / "nested/new.txt").read_text() == "saved"
-                assert (replacement / "story (recovered 1).txt").read_text() == "edits"
+                assert (replacement / "story (recovered 2).txt").read_text() == "edits"
                 assert json.loads(receipt.read_bytes())["candidate"] == third
     assert (dest / "story.txt").read_text() == "original"
     assert (dest / "story (recovered 1).txt").read_text() == "keep"
@@ -521,14 +544,14 @@ def test_partial_requires_matching_intent_and_inode(tmp_path):
     write = pilot.desktop._write_state_record
     with patch.object(pilot, "SCRATCH", tmp_path / "scratch"):
         with pytest.raises(DesktopError, match="Unknown partial"):
-            pilot.recover_construction(tmp_path, launch, None)
-        write(tmp_path / "origin.pending", dict(constructionDigest=launch["constructionDigest"], identity=identity))
+            pilot.recover_construction(tmp_path, launch, None, app_commit=COMMIT)
+        write(tmp_path / "origin.pending", dict(constructionDigest=launch["constructionDigest"], identity=identity, appCommit=COMMIT))
         write(tmp_path / "partial.json", dict(inode=0, identity=identity))
         with pytest.raises(DesktopError, match="Unknown partial"):
-            pilot.recover_construction(tmp_path, launch, None)
+            pilot.recover_construction(tmp_path, launch, None, app_commit=COMMIT)
         assert saved.read_bytes() == b"unknown"
         write(tmp_path / "partial.json", dict(inode=partial.stat().st_ino, identity=identity))
-        pilot.recover_construction(tmp_path, launch, None)
+        pilot.recover_construction(tmp_path, launch, None, app_commit=COMMIT)
         assert not partial.exists() and not (tmp_path / "partial.json").exists()
 
 
@@ -572,7 +595,9 @@ def test_retire_only_verified_recovered_runner_files(tmp_path, scenario):
             record = dict(schemaVersion="cage.desktop-generations/v1", active=name, previous="prefix",
                           generations=[dict(prefix="prefix", identity=first),
                                        dict(prefix=name, identity=identity, action="update", runtimeMigration=edge)])
-            editor.editor_trial(root, launch, prefix, record, inventory)
+            cage._write_state_record(root / "transaction.json", storage.transaction(
+                record["generations"][-1], "prefix", "preparing"))
+            publish_trial(root, prefix, record, inventory)
             if scenario == "legacy" and prefix == old:
                 # Older trials bind the whole list, so their marker must stay byte-identical.
                 claim = storage.read_json(old / storage.MARKER)
