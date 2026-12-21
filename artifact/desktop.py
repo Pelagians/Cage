@@ -130,15 +130,40 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
     return target
 
 
+def stored_desktop_target(manifest, sealed, *, mono=False, locked_dependencies=False):
+    """Admit an exact beta seal for export without rebinding it to today's pins."""
+    current = validate_desktop_recipe(manifest, mono=mono, locked_dependencies=locked_dependencies, stored=True)
+    if sealed == current:
+        return current
+    if current["provider"] == "wine-arm64ec":
+        from runtime.arm64ec import existing_runtime_target
+        previous = existing_runtime_target(sealed)
+        # The exporter materializes the current RPM payload. Older FEX variants
+        # remain readable by their own retained launchers, never repackaged.
+        if previous["payloadDigest"] == current["payloadDigest"] and previous["graphics"] == current["graphics"]:
+            return previous
+    else:
+        previous = json.loads((Path(__file__).resolve().parents[1] / "runtime/legacy/desktop-wine-11.0.json").read_text())
+        if current["graphics"] == "wayland":
+            previous = {**previous, "id": previous["id"] + "-wayland", "graphics": "wayland"}
+        if sealed == previous:
+            return previous
+    raise DesktopError("unknown desktop runtime target or display backend; retained the original bundle")
+
+
 def normalize_seed(prefix):
     """Remove only generated build-host mappings from a fresh build prefix."""
     prefix = Path(prefix)
-    for path in (prefix / "dosdevices").iterdir():
+    from runtime.desktop_launch import _real_path
+    users = _real_path(prefix, "drive_c/users")
+    if users.exists() and any(p.is_symlink() for p in users.iterdir()):
+        raise DesktopError("linked Wine user; seed retained")
+    for path in _real_path(prefix, "dosdevices").iterdir():
         if path.name != "c:":
             if not path.is_symlink():
                 raise DesktopError(f"unexpected Wine drive object: {path}")
             path.unlink()
-    for path in (prefix / "drive_c/users").glob("*/*"):
+    for path in users.glob("*/*"):
         if path.is_symlink() and os.path.isabs(os.readlink(path)):
             if path.name not in {"Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos", "Templates"}:
                 raise DesktopError(f"unexpected generated user link: {path}")
@@ -218,8 +243,8 @@ def create_desktop_export_plan(bundle, *, format=None):
         from artifact.appimage import tools_lock
         if foundation["construction"]["appimageToolsSha256"] != digest_json(tools_lock()):
             raise DesktopError("AppImage tools changed since native Mono construction")
-    target = validate_desktop_recipe(manifest, mono=foundation is not None, locked_dependencies=locked is not None,
-                                     stored=True)
+    target = stored_desktop_target(manifest, receipt.get("target"), mono=foundation is not None,
+                                   locked_dependencies=locked is not None)
     target_path = bundle / "metadata/execution-target.json"
     if target_path.is_symlink() or not target_path.is_file() or json.loads(target_path.read_text()) != target:
         raise DesktopError("desktop execution target receipt is missing or inconsistent")

@@ -33,13 +33,13 @@ def target_commits(target):
 
 def approved_observation(target):
     # Measured on the pinned signed Wine base independently of construction.
-    wine = "d7db4e6a03a514bbcc4b56162349579a6ddc28207c170174d5df45d6a0a88d8b"
+    wine = "03a9ccd93ef56543171e4dff5edf223fbc3a96e12f2358db0ee082d453400d9d"
     return [
         f"wine-version {target['wineVersionOutput']}",
         *(f"{name} {wine}  /app/bin/wine" for name in ("wine", "wineboot", "winepath", "wineconsole")),
-        "wineserver d22c9dd9e17d4a5685ae6347f02681859ce5475786c74023405de76da834fabe  /app/bin/wineserver",
+        "wineserver 70703c273bf026ea354dc1a2fa79ed6fcfc7d0fba4e40b576e8277f6f4762282  /app/bin/wineserver",
         "410947667c4f96368d5d13444b170df2984ca4ea8604ea57a0322668f71b6832  /app/lib/wine/i386-windows/ntdll.dll",
-        "612861435ec6b8efc7c06fb77305a179f03e832c1ed7cb5669fa00bb09819b56  /app/lib/wine/x86_64-unix/ntdll.so",
+        "b7f750470159bd77b45dea40a4f5db464017d9b12f7bad657d203fc0ed382283  /app/lib/wine/x86_64-unix/ntdll.so",
         "52bcb6397ff25d91dbc5d1330e78487ede1be08cdd1eaa50d41322257f0758ed  /app/lib/wine/x86_64-windows/ntdll.dll",
     ]
 
@@ -81,6 +81,18 @@ def native_construction(target, format):
 
 
 def verify_construction(record, target, format):
+    # dcdf1e4 sealed the original loader and producer sources in the definition.
+    # These four digests admit existing receipts only. Producers and caches
+    # always require the current definition from native_construction().
+    definition = {key: value for key, value in record.items() if key != "constructionSha256"}
+    if (record.get("constructionSha256") in (
+            "d66ef8e5a303acec4686d3864aee3af19320ce8dba2a77cda2188aca60b003e8",
+            "4136a9b6239af99a7c27fb4e1cea7925b8e9d7250a592ca07ff9d9d4e5eece7e",
+            "39249bd9d96ffdd03d64a4266dfb580bb15871a81d1e1553b2a4bfbf12aa3793",
+            "902737bd233bcbd3b975246e79e2275866d10562700fd155d4c8562afb408b00")
+            and digest_json(definition) == record["constructionSha256"]
+            and definition["target"] == target and definition["format"] == format):
+        return definition
     expected = native_construction(target, format)
     if record == {**expected, "constructionSha256": digest_json(expected)}:
         return expected

@@ -2,6 +2,7 @@ import hashlib
 import json
 import subprocess
 from copy import deepcopy
+from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
@@ -11,7 +12,7 @@ from artifact.inspection import _native_mono_receipt
 from builder.desktop_mono import native_plan, render, stage_feed
 from cage.cli import main
 from core.manifest import Manifest
-from foundations.desktop_mono import native_construction, verify_construction
+from foundations.desktop_mono import native_construction, target_commits, verify_construction
 from runtime.desktop_launch import DesktopError, digest_json, plan_identity
 from tests.test_capability_contract import recipe
 
@@ -65,6 +66,39 @@ def test_foundation_identity_distinguishes_export_formats():
     assert digest_json(flatpak) != digest_json(appimage)
     with pytest.raises(DesktopError, match="pinned x86_64"):
         native_construction({**target, "sdkCommit": "x"}, "flatpak")
+
+
+@pytest.mark.parametrize("format", ["flatpak", "appimage"])
+@pytest.mark.parametrize("wayland", [False, True])
+def test_beta_mono_receipts_are_verifiable_but_never_used_for_new_builds(format, wayland):
+    target = json.loads((Path(__file__).parents[1] / "runtime/legacy/desktop-wine-11.0.json").read_text())
+    if wayland:
+        target.update(graphics="wayland", id=target["id"] + "-wayland")
+    with pytest.raises(DesktopError, match="pinned x86_64"):
+        native_construction(target, format)
+    # Reconstruct dcdf1e4's sealed definition, including the original loader observations.
+    definition = native_construction(desktop_target(), format)
+    definition.update(target=target, targetCommits=target_commits(target))
+    definition["componentLocks"].update(
+        nativeProducerSha256="3f2aac9e78d70f0d5979a3408660cd48dbff5b9a45b5f316903baf80ec68e454",
+        nativeBuilderSha256="1dd50aaf99f10ca95d1f21369cb9b9a2ca22492554abe1066ba3fe6dec9afbd6",
+    )
+    original = {
+        "/app/bin/wine": "d7db4e6a03a514bbcc4b56162349579a6ddc28207c170174d5df45d6a0a88d8b",
+        "/app/bin/wineserver": "d22c9dd9e17d4a5685ae6347f02681859ce5475786c74023405de76da834fabe",
+        "/app/lib/wine/x86_64-unix/ntdll.so": "612861435ec6b8efc7c06fb77305a179f03e832c1ed7cb5669fa00bb09819b56",
+    }
+    for i, line in enumerate(definition["loaderInventory"]):
+        path = line.split()[-1]
+        if path in original:
+            definition["loaderInventory"][i] = line.replace(line.split()[-2], original[path])
+    record = dict(definition, constructionSha256=digest_json(definition))
+    assert verify_construction(record, target, format) == definition
+    with pytest.raises(DesktopError):
+        verify_construction(record, desktop_target(), format)
+    definition["loaderInventory"].pop()
+    with pytest.raises(DesktopError):
+        verify_construction(dict(definition, constructionSha256=digest_json(definition)), target, format)
 
 
 @pytest.mark.parametrize("declarative", [False, True])

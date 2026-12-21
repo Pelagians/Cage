@@ -19,11 +19,12 @@ import pytest
 
 from artifact.bundle import create_bundle
 from artifact.inspection import verify_bundle
-from artifact.desktop import create_desktop_export_plan, desktop_target, seal_desktop_bundle, validate_desktop_recipe
+from artifact.desktop import (create_desktop_export_plan, desktop_target, seal_desktop_bundle,
+                              stored_desktop_target, validate_desktop_recipe)
 from artifact.flatpak import create_flatpak_export_plan, prepare_flatpak_context
 from artifact.oci import create_oci_export_plan, OCIExportError
 from artifact.kube import create_kube_export_plan, KubeExportError
-from builder.flatpak import ensure_target, snapshot_sources
+from builder.flatpak import ensure_flatpak_refs, ensure_target, snapshot_sources
 from core.manifest import Manifest, ManifestError, load_manifest
 from core.media import stage_media
 from runtime import desktop_launch
@@ -32,6 +33,7 @@ from runtime.launcher import build_run_plan, RunError
 from tests.bundle_fixtures import materialize_runnable_prefix
 
 ROOT = Path(__file__).resolve().parents[1]
+FLATHUB = "flathub\thttps://dl.flathub.org/repo/"
 
 
 @pytest.mark.parametrize(("error", "expected_fallback"), [
@@ -44,7 +46,11 @@ def test_arm_sdk_delta_fallback_preserves_commit_verification(error, expected_fa
 
     def flatpak(arguments, *, store):
         operation, ref = arguments[0], arguments[-1]
+        if operation == "remotes":
+            return FLATHUB
         if operation == "info":
+            if "--show-origin" in arguments:
+                return target["remote"]
             if "org.freedesktop.Platform/" in ref:
                 return target["platformCommit"]
             if not installs:
@@ -67,6 +73,105 @@ def test_arm_sdk_delta_fallback_preserves_commit_verification(error, expected_fa
     assert ("--no-static-deltas" in installs[-1]) is expected_fallback
 
 
+@pytest.mark.parametrize("row", ["", "flathub\thttps://example.org/repo/", FLATHUB + "\tno-gpg-verify"])
+def test_reused_store_requires_verified_flathub_before_install(row):
+    with patch("builder.flatpak.run_flatpak", return_value=row) as command, pytest.raises(DesktopError):
+        ensure_flatpak_refs(desktop_target(), ".unused")
+    assert [call.args[0][0] for call in command.call_args_list] == ["remote-add", "remotes"]
+
+
+def test_offline_store_uses_exact_user_deployments_without_remote_changes():
+    target = desktop_target()
+    pins = {
+        "runtime/org.freedesktop.Platform/x86_64/26.08": target["platformCommit"],
+        "runtime/org.freedesktop.Sdk/x86_64/26.08": target["sdkCommit"],
+        "app/org.winehq.Wine/x86_64/stable": target["baseCommit"],
+    }
+    checked = set()
+
+    def flatpak(arguments, *, store):
+        assert "--user" in arguments
+        if arguments[0] == "remotes":
+            return "another\tfile:///local/\tno-gpg-verify\n" + FLATHUB
+        assert arguments[0] == "info"
+        ref = arguments[-1]
+        if "--show-origin" in arguments:
+            checked.add(ref)
+            return "flathub"
+        if "--show-runtime" in arguments:
+            assert ref == "app/org.winehq.Wine/x86_64/stable"
+            return "org.freedesktop.Platform/x86_64/26.08"
+        assert "--show-commit" in arguments
+        return pins[ref]
+
+    with patch("builder.flatpak.platform.machine", return_value="x86_64"), \
+            patch("builder.flatpak.platform.system", return_value="Linux"), \
+            patch("builder.flatpak.run_flatpak", side_effect=flatpak):
+        assert ensure_target(target, ".unused", offline=True) == pins
+    assert checked == set(pins)
+
+
+@pytest.mark.parametrize("fault", ["wrong-origin", "wrong-before-update", "changed-origin", "missing-pin", "offline-mismatch"])
+def test_flatpak_refused_before_using_unapproved_deployment(fault):
+    target = desktop_target()
+    ref = "runtime/org.freedesktop.Platform/x86_64/26.08"
+    pin = target["platformCommit"]
+    updates = []
+
+    def flatpak(arguments, *, store):
+        if arguments[0] == "remotes":
+            return "flathub\thttps://flathub.org/repo/"
+        if arguments[0] == "remote-add":
+            assert fault != "offline-mismatch"
+            return
+        assert arguments[-1] == ref
+        if "--show-origin" in arguments:
+            return "other" if fault in ("wrong-origin", "wrong-before-update") or updates else "flathub"
+        if "--show-commit" in arguments:
+            return pin if fault == "wrong-origin" or updates else "0" * 64
+        assert arguments[0] == "update" and f"--commit={pin}" in arguments
+        updates.append(arguments)
+        if fault == "missing-pin":
+            raise DesktopError("Server returned status 404")
+
+    with patch("builder.flatpak.run_flatpak", side_effect=flatpak), pytest.raises(DesktopError) as failure:
+        ensure_flatpak_refs(target, ".unused", offline=fault == "offline-mismatch")
+    assert f"flathub:{ref}@{pin}" in str(failure.value)
+    if fault == "missing-pin":
+        assert "404" in str(failure.value)
+    assert len(updates) == int(fault in ("missing-pin", "changed-origin"))
+
+
+def test_beta_bundle_keeps_its_exact_pins_on_reexport(tmp_path):
+    from artifact.appimage import create_appimage_export_plan
+    previous = json.loads((ROOT / "runtime/legacy/desktop-wine-11.0.json").read_text())
+    assert previous != desktop_target()
+    bundle = bundle_at(tmp_path, target=previous)
+    assert verify_bundle(bundle)["valid"]
+    assert create_flatpak_export_plan(bundle)["target"] == previous
+    assert create_appimage_export_plan(bundle, allow_host_access=True)["sourceTarget"] == previous
+    with pytest.raises(DesktopError, match="unknown desktop runtime"):
+        stored_desktop_target(Manifest.from_dict(app()), {**previous, "sdkCommit": desktop_target()["sdkCommit"]})
+
+
+@pytest.mark.parametrize("graphics", ["x11", "wayland"])
+def test_beta_arm_runtime_requires_the_exact_graphics_and_payload(graphics):
+    from runtime.arm64ec import existing_runtime_target
+    previous = json.loads((ROOT / "runtime/legacy/wine-arm64ec-11.20-fex-2610-exit1.json").read_text())
+    manifest = load_manifest(ROOT / "recipes/notepadplusplus-portable-arm64.cage.yaml").to_dict()
+    if graphics == "wayland":
+        manifest["runtime"]["wineGraphics"] = graphics
+        previous = dict(previous, graphics=graphics, id=previous["id"] + "-wayland")
+    recipe = Manifest.from_dict(manifest)
+    assert existing_runtime_target(previous) == stored_desktop_target(recipe, previous) == previous
+    assert previous != validate_desktop_recipe(recipe)
+    for suffix in ("", "-cage1"):
+        old = json.loads((ROOT / f"runtime/legacy/wine-arm64ec-11.20-fex-2610{suffix}.json").read_text())
+        assert existing_runtime_target(old) == old
+        with pytest.raises(DesktopError):
+            stored_desktop_target(recipe, old)
+
+
 def app():
     value = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml").to_dict()
     value["name"] = "desktop-fixture"
@@ -75,7 +180,7 @@ def app():
     return value
 
 
-def bundle_at(directory, machine=b"\x64\x86"):
+def bundle_at(directory, machine=b"\x64\x86", *, target=None):
     manifest = Manifest.from_dict(app())
     bundle = create_bundle(manifest, Path(directory), dry_run=True)
     materialize_runnable_prefix(bundle, entrypoint=manifest.launch.entrypoint)
@@ -86,8 +191,9 @@ def bundle_at(directory, machine=b"\x64\x86"):
     pe = bytearray(128)
     pe[:2], pe[60:64], pe[64:70] = b"MZ", (64).to_bytes(4, "little"), b"PE\0\0" + machine
     executable.write_bytes(pe)
-    seal_desktop_bundle(bundle, desktop_target(), {"wineVersion": "wine-11.0"})
-    (bundle / "metadata/execution-target.json").write_text(json.dumps(desktop_target()))
+    target = target or desktop_target()
+    seal_desktop_bundle(bundle, target, {"wineVersion": "wine-11.0"})
+    (bundle / "metadata/execution-target.json").write_text(json.dumps(target))
     return bundle
 
 
@@ -319,6 +425,7 @@ class DesktopStateTests(unittest.TestCase):
             (state / "prefix.partial/truncated").touch()
             prefix = initialize_state(seed, inventory, state, {"seed": "one"})
             self.assertFalse((prefix / "truncated").exists())
+            self.assertTrue((state / "prefix.partial/truncated").exists())
             (seed / "drive_c/document").write_text("evil")
             with self.assertRaisesRegex(DesktopError, "inventory mismatch"):
                 initialize_state(seed, inventory, Path(td) / "another", {"seed": "one"})
