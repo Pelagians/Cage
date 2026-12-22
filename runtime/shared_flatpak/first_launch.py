@@ -404,7 +404,9 @@ def _build_portable(payload, manifest, plan, script, lock_fd, check):
     env.update(HOME=str(home), PATH=f"{RUNTIME}/bin:/usr/bin", LANG="C.UTF-8",
                CAGE_BUILD_PREFIX=str(SCRATCH / "wine"), PYTHONSAFEPATH="1", WINEDEBUG="-all")
     def start():
-        return subprocess.Popen(["/usr/bin/bash", run], cwd=SCRATCH, env=env, pass_fds=(lock_fd,))
+        # Reserve stdin and stdout for the application, including its first invocation.
+        return subprocess.Popen(["/usr/bin/bash", run], cwd=SCRATCH, env=env,
+                                stdin=subprocess.DEVNULL, stdout=2, pass_fds=(lock_fd,))
 
     with (check(operation=start) if check else start()) as child:
         if child.wait():

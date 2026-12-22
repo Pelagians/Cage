@@ -218,6 +218,7 @@ def test_seed_is_private_until_migration_and_removed_on_interruption(tmp_path):
         _, manifest, plan, script = pilot.compile_plan(raw, REF, COMMIT)
 
         def build(*args, **kwargs):
+            assert kwargs["stdin"] == subprocess.DEVNULL and kwargs["stdout"] == 2
             (scratch / "bundle/prefix/dosdevices").mkdir()
             (scratch / "bundle/prefix/drive_c/file").write_bytes(b"seed")
             from unittest.mock import MagicMock
