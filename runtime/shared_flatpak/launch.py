@@ -30,7 +30,7 @@ def launch_plan(recipe, plan, updates):
 
 
 def select_input(manifest):
-    if manifest.modules[0].type == "chocolatey":
+    if manifest.modules[0].type == "chocolatey" or manifest.sources[0].url:
         return None
     archive = Path(os.environ["XDG_DATA_HOME"]) / "payload.zip"
     if (not archive.is_symlink() and archive.is_file() and archive.stat().st_size <= construction.ZIP_LIMIT

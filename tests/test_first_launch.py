@@ -1054,3 +1054,109 @@ def test_shared_recipe_rejects_ambiguous_grants(change):
         execution["runtimeTargets"] *= 2
     with pytest.raises((ValueError, DesktopError)):
         pilot.compile_plan(raw, REF, COMMIT, multiarch_for=APP)
+
+
+def _download(executable=False):
+    raw, data = recipe()
+    source = raw["sources"][0]
+    mapping = raw["modules"][0]["mappings"][0]
+    if executable:
+        data = b"application"
+        source.update(type="files", path="sources/app.exe", sha256=PIN)
+        mapping.update(source=source["path"], target=EXE, mode="copy")
+    else:
+        mapping.update(source="sources/portable/media", exclude=["updater"])
+    source.update(policy="redistributable", url="https://example.org/" + source["path"])
+    return raw, data
+
+
+@pytest.mark.parametrize("executable", [False, True])
+def test_portable_extra_data(tmp_path, executable):
+    from datetime import date
+    from artifact import shared_flatpak as publisher
+    from runtime.shared_flatpak import launch
+
+    raw, data = _download(executable)
+    src = raw["sources"][0]
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    local = extra / src["path"].split("/")[-1]
+    local.write_bytes(data)
+    with (patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
+          patch.object(publisher, "_signed") as signed, patch.object(subprocess, "run") as finish):
+        publisher.stage_application(tmp_path / "app", raw, REF, COMMIT, portable=local,
+                                    updates=dict(profile="editor/v1", settings=[], documents=[]),
+                                    reviewer=b"test", sign=None, release_date=date.today())
+    args = finish.call_args.args[0]
+    assert f"--extra-data={local.name}:{src['sha256']}:{len(data)}:{len(data)}:{src['url']}" in args
+    assert "--unshare=network" in args and "--allow=multiarch" not in args
+    assert not (tmp_path / "app/files/extra").exists()
+    env = signed.call_args_list[0].args[1]
+    approval = pilot.compile_overlap(env, "c"*64, allow_mount=False, reuse=True)
+    manifest, plan, _, alternate = pilot.verify_delivery(pilot.canonical(env), mounted(), pilot.canonical(approval))
+    assert alternate["target"]["commit"] == "c"*64
+    with patch.object(pilot, "EXTRA", extra), patch("subprocess.run") as chooser:
+        assert launch.select_input(manifest) is None
+        inputs = pilot.stage(None, manifest, plan, tmp_path / "scratch")
+        assert (inputs / ("sources/app.exe" if executable else "sources/portable/media/app.exe")).read_bytes() == b"application"
+        with pytest.raises(DesktopError):
+            pilot.stage(local, manifest, plan, tmp_path / "fallback")
+        local.write_bytes(bytes(len(data)))
+        with pytest.raises(DesktopError):
+            pilot.stage(None, manifest, plan, tmp_path / "changed")
+        local.unlink()
+        with pytest.raises(DesktopError):
+            pilot.stage(None, manifest, plan, tmp_path / "missing")
+        chooser.assert_not_called()
+    env["portableSize"] += 1
+    with pytest.raises(DesktopError):
+        pilot.verify_delivery(pilot.canonical(env), mounted())
+
+
+@pytest.mark.parametrize("change", ["byo", "http", "credentials", "query", "wrong-target", "wrong-pin",
+                                     "unreviewed", "missing", "oversize", "bool", "other-input"])
+def test_portable_download_authorization(change):
+    raw, data = _download(True)
+    source = raw["sources"][0]
+    mapping = raw["modules"][0]["mappings"][0]
+    size = len(data)
+    if change == "byo":
+        source["policy"] = "bring-your-own-files"
+    elif change in ("http", "credentials", "query"):
+        source["url"] = dict(http="http://example.org", credentials="https://u@x.org", query="https://x.org/?x")[change]
+    elif change == "wrong-target":
+        mapping["target"] = "C:/Program Files/Other/app.exe"
+    elif change == "wrong-pin":
+        source["sha256"] = "a"*64
+    elif change == "unreviewed":
+        source["type"] = "installer"
+    elif change == "other-input":
+        source["source"] = "second.exe"
+    else:
+        size = dict(missing=None, oversize=pilot.ZIP_LIMIT + 1, bool=True)[change]
+    with pytest.raises(ValueError):
+        pilot.compile_plan(raw, REF, COMMIT, portable_size=size)
+
+
+@pytest.mark.parametrize("name", ["_stage", "-stage", "payload.zip", "foo/other"])
+def test_download_rejects_invalid_or_colliding_stage(name):
+    raw, data = _download()
+    raw["modules"][0]["mappings"][0]["source"] = f"sources/{name}/media"
+    with pytest.raises(ValueError):
+        pilot.compile_plan(raw, REF, COMMIT, portable_size=len(data))
+
+
+def test_portable_publisher_rejects_substitution_before_signing(tmp_path):
+    from datetime import date
+    from artifact.shared_flatpak import stage_application
+    raw, _ = _download(True)
+    wrong = tmp_path / "other.exe"
+    wrong.write_bytes(b"changed")
+    linked = tmp_path / "linked.exe"
+    linked.symlink_to(wrong)
+    for recipe_data, path in [(raw, wrong), (raw, linked), (raw, None), (recipe()[0], wrong)]:
+        with patch("artifact.shared_flatpak._signed") as signer, pytest.raises(DesktopError):
+            stage_application(tmp_path / "app", recipe_data, REF, COMMIT, updates={}, reviewer=b"",
+                              sign=None, release_date=date.today(), portable=path)
+        signer.assert_not_called()
+    assert not (tmp_path / "app").exists()

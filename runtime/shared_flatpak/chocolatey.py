@@ -6,28 +6,17 @@ import re
 import select
 import subprocess
 import tempfile
-from urllib.parse import urlsplit
 
 from artifact.desktop import validate_desktop_recipe
 from builder import desktop_mono
-from core.chocolatey.assets.runtime_artifact import HOSTNAME_RE
 from core.manifest import Manifest
 from core.sources import sha256_file
 from runtime.capability_guard import flatpak_instance
 from runtime.desktop_launch import DesktopError, _real_path, digest_json, inventory_tree
+from runtime.shared_flatpak.extra_data import EXTRA, check_mount, https, verify_file
 
-EXTRA = Path("/app/extra")
 MONO = Path("/usr/share/cage/mono")
 OVERRIDES = ("ChocolateyUrlOverride", "ChocolateyUrl64bitOverride")
-
-
-def _https(url):
-    if not isinstance(url, str) or re.search(r"[\s\\?#\x00-\x1f\x7f]", url):
-        raise DesktopError("invalid extra-data URL")
-    parsed = urlsplit(url)
-    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
-            or parsed.port == 0 or not HOSTNAME_RE.fullmatch(parsed.hostname)):
-        raise DesktopError("expected a credential-free HTTPS URL")
 
 
 def _installers(module, packages):
@@ -53,7 +42,7 @@ def _installers(module, packages):
                     or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,126}\.(?:exe|msi|zip)", item["name"], re.I | re.ASCII)
                     or item["name"].casefold() in names or not re.fullmatch("[0-9a-f]{64}", item["sha256"])):
                 raise DesktopError("invalid or duplicate installer input")
-            _https(item["url"])
+            https(item["url"])
             names.add(item["name"].casefold())
             yield package, variable, item
 
@@ -68,7 +57,7 @@ def _inputs(manifest, supplied, feed):
     module = _module(manifest)
     verified = desktop_mono.stage_feed(manifest, supplied, feed)
     source = verified["source"].rstrip("/")
-    _https(source)
+    https(source)
     downloads = []
     installed = {}
     packages = verified["packages"]
@@ -88,8 +77,7 @@ def _inputs(manifest, supplied, feed):
         if packages[package]["dependencies"]:
             raise DesktopError("installer overrides require a dependency-free package")
         path = _real_path(supplied, item["name"])
-        if not path.is_file() or not path.stat().st_size or sha256_file(path) != item["sha256"]:
-            raise DesktopError("incorrect installer input")
+        verify_file(path, item["sha256"])
         downloads.append(dict(item, size=path.stat().st_size))
     return downloads, verified
 
@@ -164,9 +152,9 @@ def child(directory, *expected):
     _isolated(info, list(expected), Path("/run/user") / str(os.getuid()))
     _, plan, script, _ = authenticate(info)
     downloads = plan["mono"]["downloads"]
-    if (set(EXTRA.iterdir()) != {EXTRA / d["name"] for d in downloads}
-            or any(sha256_file(_real_path(EXTRA, d["name"])) != d["sha256"] for d in downloads)):
-        raise DesktopError("installer input changed")
+    check_mount(EXTRA, downloads)
+    for item in downloads:
+        verify_file(EXTRA / item["name"], item["sha256"])
     output = Path(directory).resolve(strict=True)
     if not output.is_dir() or any(output.iterdir()):
         raise DesktopError("expected an empty installer output directory")
@@ -208,7 +196,8 @@ def build(manifest, plan, scratch, lock_fd, check):
 
     delivery = plan["mono"]
     downloads, verified = _inputs(manifest, EXTRA, scratch / "feed")
-    if (downloads != delivery["downloads"] or set(EXTRA.iterdir()) != {EXTRA / d["name"] for d in downloads}
+    check_mount(EXTRA, downloads)
+    if (downloads != delivery["downloads"]
             or digest_json(inventory_tree(MONO / "seed")) != delivery["foundation"]["seedDigest"]):
         raise DesktopError("incorrect installed inputs or Mono seed")
     # The portal resolves /var/tmp in the host namespace. Pass the matching app-cache path.

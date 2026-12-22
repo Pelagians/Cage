@@ -1,4 +1,4 @@
-"""Compile and verify a portable BYO archive before constructing a private seed."""
+"""Compile and verify a portable payload before constructing a private seed."""
 from __future__ import annotations
 
 from runtime.capability_guard import flatpak_instance
@@ -18,10 +18,11 @@ from artifact.bundle import create_bundle
 from artifact.desktop import desktop_target, normalize_seed
 from core.capabilities import TARGET_FIELDS
 from runtime.shared_flatpak import REF, WINE_VERSION
+from runtime.shared_flatpak.extra_data import EXTRA, check_mount, https, verify_file
 from builder.desktop_construction import construction_plan, preflight_sources, verify_staging
 from builder.pipeline import generate_build_script
 from core.manifest import Manifest
-from core.media import stage_media
+from core.media import _safe_stage_name, stage_media
 from core.sources import sha256_file
 from core.windows_paths import split_path
 from runtime import desktop_launch as desktop
@@ -64,7 +65,7 @@ def _authorize(manifest, target, multiarch_for):
         raise DesktopError("multiarch needs both a recipe request and matching publisher approval")
 
 
-def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch_for=None):
+def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch_for=None, portable_size=None):
     """Compile on both sides. The shared runner replaces the eager SDK/base target."""
     match = REF.fullmatch(ref)
     if not match or not re.fullmatch("[0-9a-f]{64}", commit):
@@ -82,11 +83,11 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
         raise DesktopError("reserved construction path in recipe")
     if mono is not None:
         from runtime.shared_flatpak.chocolatey import compile_mono
-        if wine_version is not None:
-            raise DesktopError("unexpected Wine substitution for Mono")
+        if wine_version is not None or portable_size is not None:
+            raise DesktopError("unexpected Wine or portable source substitution for Mono")
         plan, script = compile_mono(manifest, mono)
     else:
-        plan, script = _portable(manifest)
+        plan, script = _portable(manifest, portable_size)
     target = {key: plan["target"][key] for key in
               ("provider", "version", "graphics", "wineVersionOutput", "wine", "wineserver")}
     if wine_version is not None:
@@ -106,32 +107,61 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
                     constructionDigest=digest_json(plan), **approval)
     if wine_version is not None:
         envelope["wineVersion"] = wine_version
+    if portable_size is not None:
+        envelope["portableSize"] = portable_size
     if mono is not None:
         envelope["mono"] = mono
     return envelope, manifest, plan, script
 
 
-def _portable(manifest):
+def _portable(manifest, size):
     plan = construction_plan(manifest)
-    if len(manifest.sources) != 1 or [m.type for m in manifest.modules] != ["files", "check"]:
-        raise DesktopError("construction requires a portable offline recipe with one files step and one check")
+    if (len(manifest.sources) != 1 or [m.type for m in manifest.modules] != ["files", "check"]
+            or len(manifest.modules[0].mappings) != 1):
+        raise DesktopError("expected one portable source, mapping and executable check")
     source = manifest.sources[0]
-    files = manifest.modules[0]
-    if (source.policy != "bring-your-own-files" or source.type != "archive" or source.url or source.source
-            or source.path != "sources/payload.zip" or len(files.mappings) != 1
-            or set(files.mappings[0]) != {"source", "target", "mode"}
-            or files.mappings[0]["source"] != "sources/local/media" or files.mappings[0]["mode"] != "merge"):
-        raise DesktopError("construction requires one BYO ZIP and a pinned launch executable")
+    mapping = manifest.modules[0].mappings[0]
+    archive = source.type == "archive"
+    if source.source or "source" not in mapping:
+        raise DesktopError("ambiguous portable input")
+    if size is None:
+        if (source.policy != "bring-your-own-files" or source.url or not archive
+                or source.path != "sources/payload.zip" or mapping["source"] != "sources/local/media"
+                or "exclude" in mapping):
+            raise DesktopError("expected the local BYO ZIP or explicit portable acquisition")
+    else:
+        https(source.url)
+        extension = "zip" if archive else "exe"
+        if (source.policy != "redistributable" or type(size) is not int or not 0 < size <= ZIP_LIMIT
+                or not re.fullmatch(r"sources/[A-Za-z0-9][A-Za-z0-9._-]{0,126}\." + extension, source.path)):
+            raise DesktopError("expected one bounded, redistributable ZIP or executable")
+        plan["downloads"] = [dict(name=Path(source.path).name, size=size, url=source.url, sha256=source.sha256)]
 
-    drive, folder = split_path(files.mappings[0]["target"])
+    drive, folder = split_path(mapping["target"])
     exe_drive, entrypoint = split_path(manifest.launch.entrypoint)
-    if (drive != "C" or len(folder) < 2 or folder[0] != "Program Files" or exe_drive != drive
-            or entrypoint[:len(folder)] != folder or len(entrypoint) == len(folder)):
+    if drive != "C" or exe_drive != drive or len(folder) < 2 or folder[0] != "Program Files" or len(entrypoint) < 3:
         raise DesktopError("portable files must stay in a dedicated Program Files directory")
+    if archive:
+        directory = Path(mapping["source"]).parent
+        if (mapping.get("mode") != "merge" or "sha256" in mapping
+                or mapping["source"] != f"sources/{_safe_stage_name(directory.name)}/media"
+                or directory == Path(source.path)
+                or entrypoint[:len(folder)] != folder or len(entrypoint) == len(folder)):
+            raise DesktopError("expected one staged ZIP merge containing the launch executable")
+    elif (source.type != "files" or mapping["source"] != source.path or mapping.get("mode", "copy") != "copy"
+          or "exclude" in mapping or mapping["target"] != manifest.launch.entrypoint
+          or not mapping["target"].lower().endswith(".exe") or manifest.modules[-1].file["sha256"] != source.sha256):
+        raise DesktopError("expected a direct copy of the pinned executable")
 
     script = generate_build_script(manifest, settle_prefix=True)
     script = script.replace("/opt/cage", str(SCRATCH / "bundle")).replace("/workspace", str(SCRATCH / "inputs"))
     return plan, script
+
+
+def _recompile(value, commit):
+    return compile_plan(value["recipe"], value["runtime"], commit, wine_version=value.get("wineVersion"),
+                        mono=value.get("mono"), portable_size=value.get("portableSize"),
+                        multiarch_for=value.get("multiarchFor"))
 
 
 def _overlap(primary, alternate_commit, *, allow_mount, reuse):
@@ -139,9 +169,7 @@ def _overlap(primary, alternate_commit, *, allow_mount, reuse):
     if (not isinstance(allow_mount, bool) or not isinstance(reuse, bool)
             or alternate_commit == primary["commit"] or not (allow_mount or reuse)):
         raise DesktopError("invalid runtime overlap decision")
-    alternate, _, plan, script = compile_plan(primary["recipe"], primary["runtime"], alternate_commit,
-                                               wine_version=primary.get("wineVersion"), mono=primary.get("mono"),
-                                               multiarch_for=primary.get("multiarchFor"))
+    alternate, _, plan, script = _recompile(primary, alternate_commit)
     value = dict(schemaVersion="cage.flatpak-runtime-overlap/v1",
                  primarySha256=hashlib.sha256(canonical(primary)).hexdigest(),
                  alternateCommit=alternate_commit, alternateDigest=alternate["constructionDigest"],
@@ -156,9 +184,7 @@ def compile_overlap(primary, alternate_commit, *, allow_mount, reuse):
 def verify_delivery(payload, info, approval=None):
     """Only called after checking detached signatures on the exact delivered bytes."""
     value = json.loads(payload)
-    envelope, manifest, plan, script = compile_plan(value["recipe"], value["runtime"], value["commit"],
-                                                   wine_version=value.get("wineVersion"), mono=value.get("mono"),
-                                                   multiarch_for=value.get("multiarchFor"))
+    envelope, manifest, plan, script = _recompile(value, value["commit"])
     if canonical(envelope) != payload:
         raise DesktopError("noncanonical delivery or construction digest mismatch")
     mounted = flatpak_instance(info)
@@ -210,33 +236,39 @@ def authenticate(info):
 
 def stage(payload, manifest, plan, scratch):
     workspace = scratch / "workspace"
-    archive = workspace / manifest.sources[0].path
-    archive.parent.mkdir(parents=True)
+    source = manifest.sources[0]
+    if "downloads" in plan:
+        if payload is not None:
+            raise DesktopError("local substitution for extra-data is forbidden")
+        check_mount(EXTRA, plan["downloads"])
+        payload = EXTRA / plan["downloads"][0]["name"]
+    snapshot = workspace / source.path
+    snapshot.parent.mkdir(parents=True)
     if payload.is_symlink() or not payload.is_file():
-        raise DesktopError(f"provide your own regular file at {payload}")
+        raise DesktopError("expected a regular portable input")
     with os.fdopen(os.open(payload, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
         if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
-            raise DesktopError("expected a regular ZIP")
-        with archive.open("xb") as dst:
+            raise DesktopError("expected a regular file")
+        with snapshot.open("xb") as dst:
             while chunk := src.read(1024 * 1024):
                 if dst.tell() + len(chunk) > ZIP_LIMIT:
-                    raise DesktopError("local ZIP exceeds 64 MiB construction limit")
+                    raise DesktopError("portable source exceeds 64 MiB construction limit")
                 dst.write(chunk)
-    if sha256_file(archive) != manifest.sources[0].sha256:
-        raise DesktopError("local ZIP checksum mismatch")
-    if not zipfile.is_zipfile(archive):
-        raise DesktopError("expected a ZIP archive")
-    with zipfile.ZipFile(archive) as z:
-        if len(z.infolist()) > 4096 or sum(i.file_size for i in z.infolist()) > 256 * 1024**2:
-            raise DesktopError("ZIP exceeds construction extraction limits")
-    media = stage_media(archive, name="local", workspace=workspace)
+    verify_file(snapshot, source.sha256)
+    name, = plan["inputs"]
+    staged = snapshot
+    if source.type == "archive":
+        if not zipfile.is_zipfile(snapshot):
+            raise DesktopError("expected a ZIP archive")
+        with zipfile.ZipFile(snapshot) as z:
+            if len(z.infolist()) > 4096 or sum(i.file_size for i in z.infolist()) > 256 * 1024**2:
+                raise DesktopError("ZIP exceeds construction extraction limits")
+        staged = Path(stage_media(snapshot, name=Path(name).parent.name, workspace=workspace)["stagedPath"])
     preflight_sources(manifest, workspace, plan=plan)
-    # Unlike a caller-provided eager workspace, this private extraction was
-    # just made from the checked snapshot. Move it into the compiler layout.
     inputs = scratch / "inputs"
-    target = inputs / "sources/local/media"
+    target = inputs / name
     target.parent.mkdir(parents=True)
-    Path(media["stagedPath"]).rename(target)
+    staged.rename(target)
     return inputs
 
 

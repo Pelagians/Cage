@@ -12,6 +12,7 @@ from xml.sax.saxutils import quoteattr
 from artifact.flatpak import stage_desktop_files
 from runtime.desktop_launch import DesktopError
 from runtime.shared_flatpak import authorization, first_launch, policy
+from runtime.shared_flatpak.extra_data import verify_file
 from runtime.shared_flatpak.launch import launch_plan
 
 
@@ -93,22 +94,31 @@ def stage_policy(output, parent_ref, decision, sign, *, reviewer):
 
 
 def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, release_date, histories=(),
-                      wine_version=None, mandatory=False, reuse_commit=None, mono=None, multiarch_for=None):
+                      wine_version=None, mandatory=False, reuse_commit=None, mono=None, multiarch_for=None, portable=None):
     """Sign one recipe and reviewed paths. Return the seed-free contract for successor review.
 
+    portable supplies the publisher copy of a recipe-pinned ZIP or executable.
     reviewer is a trusted, independently provisioned binary public keyring.
     multiarch_for names one reviewed app ID. The grant lasts for the entire deployment.
     sign takes bytes and returns a detached OpenPGP signature from the offline reviewer.
     """
     if type(release_date) is not date or mandatory and reuse_commit:
         raise DesktopError("expected a release date and unambiguous migration authorization")
-    extra = []
     if mono is not None:
         from runtime.shared_flatpak.chocolatey import acquisition
         mono = acquisition(recipe, *mono)
-        extra = ["--extra-data={name}:{sha256}:{size}:{size}:{url}".format(**row) for row in mono["downloads"]]
+    size = None
+    if portable is not None:
+        portable = Path(portable)
+        if portable.is_symlink() or not portable.is_file():
+            raise DesktopError("expected a regular publisher input")
+        size = portable.stat().st_size
     envelope, manifest, plan, _ = first_launch.compile_plan(
-        recipe, ref, commit, wine_version=wine_version, mono=mono, multiarch_for=multiarch_for)
+        recipe, ref, commit, wine_version=wine_version, mono=mono, multiarch_for=multiarch_for, portable_size=size)
+    if portable is not None:
+        verify_file(portable, manifest.sources[0].sha256)
+    downloads = plan.get("mono", plan).get("downloads", [])
+    extra = ["--extra-data={name}:{sha256}:{size}:{size}:{url}".format(**row) for row in downloads]
     if "multiarchFor" in plan:
         extra.append("--allow=multiarch")
     if manifest.desktop.get("updates", updates) != updates:

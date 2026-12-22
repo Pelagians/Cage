@@ -13,7 +13,21 @@ Start from an installed, non-editable Cage wheel. The producer needs Flatpak and
 
 For the two-app smoke test, use an isolated x86-64 Linux builder with unprivileged namespaces, bubblewrap, OSTree, GnuPG, appstreamcli and Xvfb. Flatpak builds that query system services also need dbus-daemon for an isolated test bus. Install pip, setuptools 77 or newer and wheel in the test environment alongside Cage. The full packaging and regression suite also uses pytest, cryptography and jsonschema. After populating the pinned Flatpak store as in desktop CI, run `bash scripts/test-shared-flatpak.sh .cage/flatpak`. The test creates disposable remotes. It uses the signed Wine input's command interpreter, so it needs no application downloads.
 
-The narrow consumer supports x86-64 X11/XWayland, an offline BYO ZIP at `sources/payload.zip`, one merge from `sources/local/media` into a dedicated Program Files directory and an exact executable SHA-256 check. Existing mixed-architecture, foundation, ARM and native Wayland workflows have separate qualifications. The publisher cannot make a new Wine build compatible by editing a version string. A distinct upstream build requires review of that exact complete deployment and its native dependencies.
+### Portable acquisition
+
+Use one offline x86-64 X11/XWayland recipe with one source, a single `files` mapping into a dedicated directory under `C:/Program Files`, and a final `check.file` for the launch path and exact executable SHA-256.
+
+| Source | Publisher input | Construction |
+| --- | --- | --- |
+| Local ZIP | `bring-your-own-files`, `sources/payload.zip`, no URL or publisher file | Merge `sources/local/media` from the private file or chooser. |
+| Upstream ZIP | `redistributable` archive, `sources/<name>.zip`, HTTPS URL, `portable=path_to_zip` | Merge `sources/<stage>/media`. Existing top-level exclusions apply. |
+| Upstream executable | `redistributable` files source, `sources/<name>.exe`, HTTPS URL, `portable=path_to_exe` | Copy that exact file to the launch path. The check and source pins must agree. |
+
+Supply the original verified publisher file to `stage_application`. Cage checks the recipe SHA-256 and signs the byte count with the source and construction decision. Flatpak fetches the file as extra-data at install or update. Only acquisition metadata ships in the app ref. URLs must omit credentials, queries and fragments. Review source rights independently. This path never runs an installer or adds a network or multiarch grant.
+
+Before constructing offline, Cage checks the mounted input set, bounds the private copy to 64 MiB, verifies its digest and uses the existing source preflight, safe ZIP extraction and PE checks. Missing or changed inputs stop construction. Automatic acquisition never falls back to the local chooser or Chocolatey. Retain the original input and signed decision for recovery. A fresh installation can still fail if upstream removes the file.
+
+Existing mixed-architecture, foundation, ARM and native Wayland workflows have separate qualifications. The publisher cannot make a new Wine build compatible by editing a version string. A distinct upstream build requires review of that exact complete deployment and its native dependencies.
 
 ### Shared recipe authorization
 
@@ -60,7 +74,7 @@ A running session keeps its open work. No polling or forced exit occurs. An admi
 
 ## State and recovery
 
-The existing per-app launch lock and `state.json` govern prefixes. The portable first launch can use a matching app-private `data/payload.zip` or request a ZIP through the desktop chooser. The verified private snapshot is the only construction input. The Documents profile maps an explicitly granted folder to drive D and Public Documents. A missing or changed grant stops launch. Restore the original grant or arrange manual recovery before using a different portal ID. Retain that folder and the per-app data directory across reinstall. Review conflicts before removing rejected trials.
+The existing per-app launch lock and `state.json` govern prefixes. Only the BYO first launch can use a matching app-private `data/payload.zip` or request a ZIP through the desktop chooser. The verified private snapshot is the only construction input. The Documents profile maps an explicitly granted folder to drive D and Public Documents. A missing or changed grant stops launch. Restore the original grant or arrange manual recovery before using a different portal ID. Retain that folder and the per-app data directory across reinstall. Review conflicts before removing rejected trials.
 
 ### Deployment changes
 
