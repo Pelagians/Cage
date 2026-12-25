@@ -255,18 +255,10 @@ def verify_manifest_sources(manifest: Manifest, *, workspace: Path | str | None 
 def _visit_sources(manifest: Manifest, add_item) -> None:
     """Keep source verification and path-only auditing in the same receipt order."""
     for index, source in enumerate(manifest.sources):
-        # For files-type sources, use path; for others, use url
         ref = source.path or source.url or source.source
-        add_item(
-            location=f"sources[{index}]",
-            usage="declared-source",
-            source=str(ref) if ref is not None else None,
-            expected_sha256=source.sha256,
-            require_local=False,
-            source_id=source.id,
-            source_type=source.type,
-            source_policy=source.policy,
-        )
+        add_item(location=f"sources[{index}]", usage="declared-source",
+                 source=str(ref) if ref is not None else None, expected_sha256=source.sha256,
+                 require_local=False, source_id=source.id, source_type=source.type, source_policy=source.policy)
 
     # File mappings are inputs too, even when they have no top-level declaration.
     for index, module in enumerate(manifest.modules):
@@ -275,14 +267,9 @@ def _visit_sources(manifest: Manifest, add_item) -> None:
                      source=module.payload, expected_sha256=module.payloadSha256)
         if module.type == "files":
             for mapping_index, mapping in enumerate(module.mappings or []):
-                if "source" not in mapping:
-                    continue
-                add_item(
-                    location=f"modules[{index}].mappings[{mapping_index}].source",
-                    usage="module:files",
-                    source=mapping["source"],
-                    expected_sha256=mapping.get("sha256"),
-                )
+                if "source" in mapping:
+                    add_item(location=f"modules[{index}].mappings[{mapping_index}].source",
+                             usage="module:files", source=mapping["source"], expected_sha256=mapping.get("sha256"))
         if module.type in {"registry", "script"} and module.file:
             add_item(location=f"modules[{index}].file", usage=f"module:{module.type}",
                      source=module.file, expected_sha256=module.sha256)
@@ -293,22 +280,14 @@ def _visit_sources(manifest: Manifest, add_item) -> None:
             add_item(location=f"modules[{index}].mountPath", usage="module:iso-host-mount",
                      source=module.mount_path)
 
-    # Check modules for source references
+    # Foundation assets use a detached manifest. In-prefix installs consume earlier steps.
     for index, module in enumerate(manifest.modules):
-        if module.type == "chocolatey":
-            # foundation assets are resolved and checksum-verified through the detached
-            # prepared-runtime manifest, not as recipe-local sources.
+        if module.type == "chocolatey" or not getattr(module, "source", None):
             continue
-        if getattr(module, "source", None):
-            if module.type == "install" and (re.match(r"^[C-Yc-y]:/", module.source) or module.source.startswith("/work/")):
-                continue
-            add_item(
-                location=f"modules[{index}].source",
-                usage=f"module:{module.type}",
-                source=module.source,
-                expected_sha256=getattr(module, 'sha256', None),
-                require_local=True,
-            )
+        if module.type == "install" and (re.match(r"^[C-Yc-y]:/", module.source) or module.source.startswith("/work/")):
+            continue
+        add_item(location=f"modules[{index}].source", usage=f"module:{module.type}",
+                 source=module.source, expected_sha256=getattr(module, "sha256", None))
 
 
 def is_remote_source(source: str) -> bool:

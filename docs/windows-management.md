@@ -59,3 +59,36 @@ whole sandbox. Do not run the bridge in a shared application session.
 The [third-party acknowledgements](../THIRD_PARTY_ACKNOWLEDGEMENTS.md) and
 [distribution review](licensing/foundation-distribution-readiness.md) apply.
 No public redistribution or upstream submission follows from this test.
+
+## Measured scope
+
+[Hosted run at 7243e3d](https://github.com/Pelagians/Cage/actions/runs/51864130037)
+used separate disposable amd64 workers. One sample per cell, rounded.
+Times include Wine startup where cold. The regedit batch ran twice in
+one prefix. Bridge reads and writes used individual RPCs after discovery.
+
+| Probe | Stable | Staging | Soda |
+| --- | ---: | ---: | ---: |
+| Bare wineboot and shutdown, s | 10.91 | 12.70 | 6.39 |
+| Offline locked PowerShell build, s | 26.52 | 25.31 | 11.96 |
+| PowerShell prefix, KiB | 1712612 | 1888460 | 634232 |
+| Cold cmd, ms | 314 | 465 | 565 |
+| Cold / warm regedit, 100 writes, ms | 314 / 64 | 414 / 114 | 515 / 114 |
+| Cold bridge to first list, ms | 376 | 479 | 585 |
+| Warm bridge, 100 reads / 100 writes, ms | 45 / 82 | 35 / 74 | 46 / 85 |
+| Idle / after writes / stopped, processes | 4 / 14 / 4 | 4 / 12 / 4 | 4 / 12 / 4 |
+| Same snapshots, summed RSS, MiB | 119 / 331 / 122 | 119 / 241 / 121 | 120 / 237 / 122 |
+
+RSS includes the probe and counts shared pages repeatedly. The bare and
+locked builds perform different work. No application speedup is inferred.
+The producer can reuse one verified ZIP and two wrappers (104176 KiB
+allocated locally). Each measured prefix includes a 251996 KiB PowerShell
+tree before filesystem deduplication. The bridge adds zero shipped bytes.
+
+Both wrappers and direct PowerShell passed profile, argument and exit
+checks. The bridge read the 100 imported values, exercised typed writes,
+deletion, a DLL override, service and drive queries and a disposable job,
+then stopped. Forced interruption left discovery data that the probe refused.
+These measurements do not qualify native desktop PowerShell, a private
+managed rebuild or ARM execution. Re-run the protected foundation lifecycles
+on authorized inputs before promoting changed construction identities.
