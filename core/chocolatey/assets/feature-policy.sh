@@ -10,12 +10,7 @@ diagnostic_json="$metadata_dir/chocolatey-diagnostic.json"
 feature_list_log="$logs_dir/feature-list.log"
 mkdir -p "$metadata_dir" "$logs_dir"
 
-choco_working_directory="$wine_prefix/drive_c"
-test -d "$choco_working_directory"
-cd "$choco_working_directory"
-# Selkies desktop interposers are native Linux session concerns and include
-# 64-bit-only libraries that must not be inherited by Wine's 32-bit children.
-unset LD_PRELOAD
+{{CHOCOLATEY_WORKDIR}}
 {{CHOCOLATEY_IDENTITY_CHECK}}
 
 set +e
