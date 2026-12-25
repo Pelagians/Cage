@@ -59,6 +59,7 @@ require(digest(stage / 'cli/Microsoft.Web.XmlTransform.dll') == locked['xdtAssem
 require(digest(stage / 'cli/tools/shimgen.exe') == locked['openShimSha256'], "open shim changed")
 for name in ('provision.sh', 'fixture.py'):
     stage_script(name, (mono / name).read_bytes())
+stage_script('synchro.py', (mono.parent / 'synchro.py').read_bytes())
 qualify = (mono / 'qualify.sh').read_text()
 display = 'xset q > /work/proofs/display.log'
 require(qualify.count(display) == 1, "unexpected shared qualification script")

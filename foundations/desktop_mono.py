@@ -5,12 +5,10 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 
 from importlib.resources import files
 from artifact.desktop import desktop_target, normalize_seed
 from builder.flatpak import ensure_target, initialize_flatpak, run_flatpak
-from core.media import extract_archive
 from foundations.identity import digest, definitions
 from foundations.producer import acquire
 from foundations.mono import producer
@@ -164,17 +162,7 @@ def construct(work, store, inputs, *, offline, timeout, target=None, format="fla
     }, indent=2, sort_keys=True) + "\n")
 
     metrics = acquire(stage, components, inputs, offline=offline)
-    for key, destination in (("source", "source"), ("powershell", "powershell"), ("chocolatey", "vendor-chocolatey")):
-        extract_archive(stage / "dependencies" / components["dependencies"][key]["filename"], stage / destination)
-    for directory in (stage / "source", stage / "vendor-chocolatey"):
-        if any(path.name.casefold() in {"shimgen.exe", "shimgen.license.txt"} for path in directory.rglob("*")):
-            raise DesktopError("unapproved ShimGen input in native Mono build")
-    shim = producer.build_open_shim(stage, components, timeout=timeout)
-    cli = producer.build_cli(stage, offline=offline, timeout=timeout, shim=shim, metrics=metrics)
-    producer.verify_open_shim(digest(cli / "tools/shimgen.exe"))
-    shutil.copytree(cli, stage / "cli")
-    for name in ("provision.sh", "fixture.py"):
-        shutil.copyfile(producer.HERE / name, stage / name)
+    producer.prepare_cli(stage, components, timeout, metrics)
     # The pinned SDK has libX11 but does not ship the xset command. Verify
     # actual access to the private display before the unchanged Wine probes.
     qualify = (producer.HERE / "qualify.sh").read_text()

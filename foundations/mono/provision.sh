@@ -55,16 +55,9 @@ for arch in Framework Framework64; do
         fi
     done
 done
-pwsh='C:\Program Files\PowerShell\7\pwsh.exe'
 mkdir -p 'Program Files/PowerShell/7' ProgramData/chocolatey
 measure powershell-zip cp -a /work/powershell/. 'Program Files/PowerShell/7/'
-for arch in 32 64; do
-    system=system32
-    [[ "$arch" != 32 ]] || system=syswow64
-    wrapper="windows/$system/WindowsPowerShell/v1.0"
-    mkdir -p "$wrapper"
-    install -m 0755 "/work/dependencies/powershell$arch.exe" "$wrapper/powershell.exe"
-done
+pwsh=$(python3 /work/synchro.py)
 measure wrapper-registry timeout 30 wine reg add 'HKLM\System\CurrentControlSet\Control\Session Manager\Environment' \
     /v PWSH_PATH /t REG_SZ /d "$pwsh" /f
 cp -a /work/vendor-chocolatey/tools/chocolateyInstall/. ProgramData/chocolatey/

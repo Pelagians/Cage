@@ -13,6 +13,7 @@
   },
   "licenseReview": "GPL-3.0-only for Cage; separate historical artifact terms and distribution holds remain in effect",
   "sharedClassification": {
+    "synchro.py": "original-cage-vendor-interfaces",
     "cache.py": "original-cage",
     "identity.py": "original-cage",
     "producer.py": "original-cage",

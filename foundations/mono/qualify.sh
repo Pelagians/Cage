@@ -30,29 +30,21 @@ if ($output -ne 'NATIVE' -or $LASTEXITCODE -ne 59) { throw 'Native process contr
 exit 37
 PS
 printf '%s\r\n' '$env:CAGE_MONO_TEST_PROFILE = "profile-loaded"' > 'Program Files/PowerShell/7/profile.ps1'
-for system in syswow64 system32; do
-    status=0
-    failed_probe="/work/proofs/$system.log"
-    # Synchro 4.2.0 deliberately removes -NoProfile. Keep that observation
-    # distinct from PowerShell's own profile flag handling.
-    CAGE_MONO_EXPECT_PROFILE=profile-loaded timeout 65 wineconsole "C:\\windows\\$system\\WindowsPowerShell\\v1.0\\powershell.exe" \
-        -NoProfile -File 'C:\CageLab\probe.ps1' > "$failed_probe" 2>&1 || status=$?
+probe_pwsh() {
+    local label=$1 status=0
+    shift
+    failed_probe="/work/proofs/$label.log"
+    timeout 65 wineconsole "$@" -File 'C:\CageLab\probe.ps1' > "$failed_probe" 2>&1 || status=$?
     [[ "$status" == 37 && "$(cat CageLab/pwsh.txt)" == "$CAGE_RUN_ID" ]]
-    mv CageLab/pwsh.txt "/work/proofs/$system.receipt"
+    mv CageLab/pwsh.txt "/work/proofs/$label.receipt"
+}
+# Synchro 4.2.0 deliberately strips -NoProfile. Check direct pwsh separately.
+for system in syswow64 system32; do
+    CAGE_MONO_EXPECT_PROFILE=profile-loaded probe_pwsh "$system" "C:\\windows\\$system\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile
 done
-failed_probe=/work/proofs/profile.log
-status=0
-CAGE_MONO_EXPECT_PROFILE=profile-loaded timeout 65 wineconsole \
-    'C:\Program Files\PowerShell\7\pwsh.exe' -File 'C:\CageLab\probe.ps1' \
-    > /work/proofs/profile.log 2>&1 || status=$?
-[[ "$status" == 37 && "$(cat CageLab/pwsh.txt)" == "$CAGE_RUN_ID" ]]
-mv CageLab/pwsh.txt /work/proofs/profile.receipt
-failed_probe=/work/proofs/no-profile.log
-status=0
-timeout 65 wineconsole 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -File 'C:\CageLab\probe.ps1' \
-    > "$failed_probe" 2>&1 || status=$?
-[[ "$status" == 37 && "$(cat CageLab/pwsh.txt)" == "$CAGE_RUN_ID" ]]
-mv CageLab/pwsh.txt /work/proofs/no-profile.receipt
+pwsh='C:\Program Files\PowerShell\7\pwsh.exe'
+CAGE_MONO_EXPECT_PROFILE=profile-loaded probe_pwsh profile "$pwsh"
+probe_pwsh no-profile "$pwsh" -NoProfile
 unset failed_probe
 rm 'Program Files/PowerShell/7/profile.ps1'
 choco='C:\ProgramData\chocolatey\choco.exe'
