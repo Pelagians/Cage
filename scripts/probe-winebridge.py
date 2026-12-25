@@ -18,6 +18,16 @@ def report(label, start):
     print(label, round((monotonic() - start) * 1000, 2), "ms", flush=True)
 
 
+def sample(label):
+    sizes = []
+    for status in Path("/proc").glob("[0-9]*/status"):
+        try:
+            sizes.extend(int(row.split()[1]) for row in status.read_text().splitlines() if row.startswith("VmRSS:"))
+        except FileNotFoundError:
+            pass
+    print(label, "processes", len(sizes), "sum RSS KiB", sum(sizes))
+
+
 def exercise(rpc):
     key = dict(hive=pb.REGISTRY_HIVE_CURRENT_USER, subkey=r"Software\CageProbe")
     tree = pb.RegistryKeyRequest(**key)
@@ -39,13 +49,23 @@ def exercise(rpc):
         write.name = f"bulk{i}"
         rpc.SetRegistryValue(write, timeout=5)
     report("100 writes", start)
+    sample("after writes")
     rpc.DeleteRegistryValue(request, timeout=5)
     try:
         rpc.GetRegistryValue(request, timeout=5)
     except grpc.RpcError as error:
-        print("deleted value", error.code())
+        assert error.code() == grpc.StatusCode.NOT_FOUND, error
     else:
         raise RuntimeError("deleted value readable")
+    rpc.DeleteRegistryTree(tree, timeout=5)
+    try:
+        rpc.GetRegistryKey(tree, timeout=5)
+    except grpc.RpcError as error:
+        assert error.code() == grpc.StatusCode.NOT_FOUND, error
+    else:
+        raise RuntimeError("deleted key readable")
+    rpc.CreateRegistryKey(tree, timeout=5)
+    rpc.SetRegistryValue(write, timeout=5)
     dll = pb.DllOverrideRequest(dll="cageprobe")
     rpc.SetDllOverride(pb.SetDllOverrideRequest(dll=dll.dll, mode=pb.NATIVE_BUILTIN), timeout=5)
     assert rpc.GetDllOverride(dll, timeout=5).mode == pb.NATIVE_BUILTIN
@@ -66,19 +86,27 @@ def exercise(rpc):
 
 
 def main():
-    if (not Path("/run/.containerenv").exists() or os.getenv("WINEPREFIX") != "/work/prefix"
-            or Path("/work/prefix").exists() or set(os.listdir("/sys/class/net")) != {"lo"}):
+    if (not Path("/run/.containerenv").exists() or os.getenv("WINEPREFIX") != "/work/home/prefix"
+            or Path("/work/home/prefix").exists() or set(os.listdir("/sys/class/net")) != {"lo"}):
         raise RuntimeError("requires a fresh network-isolated producer")
     Path("/work/home").mkdir()
     start = monotonic()
-    run("wineboot", "--init")
+    run("env", "WINEDLLOVERRIDES=mscoree,mshtml=", "wineboot", "--init")
     run("wineserver", "-w")
     report("bare prefix", start)
     start = monotonic()
     run("wine", "cmd", "/c", "exit 0")
     report("ordinary cold cmd", start)
     run("wineserver", "-w")
-    port = Path("/work/prefix/drive_c/bridge.port")
+    sample("idle")
+    start = monotonic()
+    run("wine", "regedit", "/S", "/probe/baseline.reg")
+    report("cold regedit 100 writes", start)
+    start = monotonic()
+    run("wine", "regedit", "/S", "/probe/baseline.reg")
+    report("warm regedit 100 writes", start)
+    run("wineserver", "-w")
+    port = Path("/work/home/prefix/drive_c/bridge.port")
     if port.exists():
         raise RuntimeError("stale endpoint")
     start = monotonic()
@@ -96,10 +124,12 @@ def main():
             rpc = WineBridgeStub(channel)
             rpc.ListProcesses(Empty(), timeout=10, wait_for_ready=True)
             report("cold bridge and first list", start)
+            sample("bridge")
             exercise(rpc)
             rpc.Shutdown(Empty(), timeout=5)
         assert agent.wait(timeout=15) == 0 and not port.exists()
         run("wineserver", "-w")
+        sample("quiescent")
         run("wine", "reg", "query", r"HKCU\Software\CageProbe", "/v", "bulk99")
         run("wineserver", "-w")
     finally:

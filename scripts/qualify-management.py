@@ -11,6 +11,7 @@ from time import monotonic
 from builder.dependency_lock import AUTHORIZATION, compile_lock
 from builder.powershell import prepare
 from core.media import extract_archive
+from core.modules.registry import compile_reg
 from foundations import identity, producer, synchro
 
 RELEASE = "https://github.com/bottlesdevs/bottles-next/releases/download/winebridge-v0.0.0"
@@ -38,6 +39,9 @@ def bridge_inputs(root, version):
                     "--python-version", version, "grpcio==1.78.0", "protobuf==6.33.5", "typing_extensions==4.15.0"],
                    check=True, timeout=180)
     shutil.copyfile(Path(__file__).with_name("probe-winebridge.py"), probe / "probe.py")
+    changes = [dict(action="set", key=r"HKCU\Software\CageProbe", name=f"bulk{i}",
+                    type="expandString", value=r"%TEMP%\probe") for i in range(100)]
+    (probe / "baseline.reg").write_bytes(compile_reg(changes).encode("utf-16"))
     return probe
 
 
@@ -63,10 +67,10 @@ def powershell(root, target, options):
         "--dependency-lock-sha256", pin, "--dependency-authorization", approval, "--output", root / "out"], timeout=550)
     prefix = Path(json.loads(result)["bundle"]) / "prefix"
     print("prefix construction seconds", monotonic() - start, flush=True)
-    subprocess.run(["du", "-sk", prefix / "drive_c/Program Files/PowerShell", prefix], check=True)
+    for directory in (prefix, prefix / "drive_c/Program Files/PowerShell"):
+        subprocess.run(["du", "-sk", directory], check=True)
     # Run the very same profile, exit and native child probes as the Mono producer.
-    script = Path("foundations/mono/qualify.sh").read_text()
-    probes = script[script.index('drive="$WINEPREFIX'):script.index("choco=")]
+    probes = Path("foundations/mono/probe-powershell.sh").read_text()
     print(producer._run_owned(root, (*options, "--volume", f"{prefix}:/work/prefix:Z",
           "--env", "WINEPREFIX=/work/prefix", "--env", "CAGE_RUN_ID=" + pin),
           target["image"], "bash", "-euc", probes + '\necho "PowerShell probes passed"', timeout=300))
@@ -80,7 +84,8 @@ def main():
     plan = next(d for d in identity.definitions() if d["target"]["family"] == args.family)
     target = plan["target"]
     with TemporaryDirectory() as temporary:
-        root = Path(temporary)
+        root = Path(temporary) / "stage"
+        root.mkdir()
         producer.ensure_runner_image(target, offline=False)
         options, _ = producer.runner_preflight(root, plan)
         if args.probe == "powershell":
@@ -91,7 +96,7 @@ def main():
         probe = bridge_inputs(root, version)
         # Replace the producer's writable stage with ephemeral state and read-only inputs.
         options = (*producer.RUNNER_OPTIONS, "--tmpfs", "/work:rw,exec,mode=1777", "--volume", f"{probe}:/probe:ro,Z",
-                   "--env", "WINEPREFIX=/work/prefix", "--env", "WINEDEBUG=-all")
+                   "--env", "WINEPREFIX=/work/home/prefix", "--env", "WINEDEBUG=-all")
         print(producer._run_owned(root, options, target["image"], "python3", "/probe/probe.py", timeout=240))
 
 
