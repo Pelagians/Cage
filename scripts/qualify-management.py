@@ -1,0 +1,99 @@
+"""Disposable amd64 qualification. No listening service or credentials on the host."""
+import argparse
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic
+
+from builder.dependency_lock import AUTHORIZATION, compile_lock
+from builder.powershell import prepare
+from core.media import extract_archive
+from foundations import identity, producer, synchro
+
+RELEASE = "https://github.com/bottlesdevs/bottles-next/releases/download/winebridge-v0.0.0"
+PROTO = "https://raw.githubusercontent.com/bottlesdevs/next-proto/93040d1b298e224dd599e021349c9ca195ae4931/proto"
+BRIDGE = {
+    "bridge": dict(filename="bottles-winebridge.tar.xz", origin=RELEASE + "/bottles-winebridge.tar.xz",
+                   sha256="c31e95ffbc785211f7878a223e8abb150f2173eee184e762a3e9a50963fd130e"),
+    "protocol": dict(filename="winebridge.proto", origin=PROTO + "/winebridge.proto",
+                     sha256="ffd48dd2746eeb0728b699ebd010feb20783f584bed2fad7cc2a4b481b138c62"),
+}
+
+
+def bridge_inputs(root, version):
+    import grpc_tools
+
+    producer.acquire(root, {"dependencies": BRIDGE}, None, offline=False)
+    deps = root / "dependencies"
+    probe = root / "probe"
+    extract_archive(deps / BRIDGE["bridge"]["filename"], probe)
+    assert identity.digest(probe / "bottles-winebridge.exe") == "960f65c1158dfe14e85587e2555def29516d02aae99924b76825905b24607088"
+    subprocess.run([sys.executable, "-m", "grpc_tools.protoc", "-I", deps,
+                    "-I", Path(grpc_tools.__file__).parent / "_proto", f"--python_out={probe}",
+                    f"--grpc_python_out={probe}", deps / "winebridge.proto"], check=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "--only-binary=:all:", "--target", probe,
+                    "--python-version", version, "grpcio==1.78.0", "protobuf==6.33.5", "typing_extensions==4.15.0"],
+                   check=True, timeout=180)
+    shutil.copyfile(Path(__file__).with_name("probe-winebridge.py"), probe / "probe.py")
+    return probe
+
+
+def powershell(root, target, options):
+    workspace = root / "dependencies"
+    catalog = prepare(root)
+    catalog_path = root / "catalog.json"
+    catalog_path.write_bytes(identity.canonical(catalog))
+    recipe = dict(schemaVersion="cage.app/v0", name="pwsh-probe", version="1",
+                  runtime=dict(provider="wine" if target["family"] == "wine" else "staging",
+                               version=target["wineVersion"], image=target["image"]),
+                  build=dict(network="none"), compatibility=dict(arch="win64"),
+                  modules=[dict(type="dependency", ref=next(iter(catalog["dependencies"])))],
+                  launch=dict(entrypoint=synchro.PWSH.replace("\\", "/")))
+    lock = compile_lock(recipe, catalog, identity.digest(catalog_path), target["configId"][7:], workspace)
+    path, approval = root / "lock.json", root / "approval.json"
+    path.write_bytes(identity.canonical(lock))
+    pin = identity.digest(path)
+    approval.write_bytes(identity.canonical(dict(schemaVersion=AUTHORIZATION, lockSha256=pin,
+        operation="install-and-run-on-linux-wine", reviewReference="Cage PR 48 private Synchro qualification")))
+    start = monotonic()
+    result = subprocess.check_output([sys.executable, "-m", "cage", "build", path, "--workspace", workspace,
+        "--dependency-lock-sha256", pin, "--dependency-authorization", approval, "--output", root / "out"], timeout=550)
+    prefix = Path(json.loads(result)["bundle"]) / "prefix"
+    print("prefix construction seconds", monotonic() - start, flush=True)
+    subprocess.run(["du", "-sk", prefix / "drive_c/Program Files/PowerShell", prefix], check=True)
+    # Run the very same profile, exit and native child probes as the Mono producer.
+    script = Path("foundations/mono/qualify.sh").read_text()
+    probes = script[script.index('drive="$WINEPREFIX'):script.index("choco=")]
+    print(producer._run_owned(root, (*options, "--volume", f"{prefix}:/work/prefix:Z",
+          "--env", "WINEPREFIX=/work/prefix", "--env", "CAGE_RUN_ID=" + pin),
+          target["image"], "bash", "-euc", probes + '\necho "PowerShell probes passed"', timeout=300))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("family", choices=["wine", "wine-staging"])
+    parser.add_argument("probe", choices=["bridge", "powershell"])
+    args = parser.parse_args()
+    plan = next(d for d in identity.definitions() if d["target"]["family"] == args.family)
+    target = plan["target"]
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        producer.ensure_runner_image(target, offline=False)
+        options, _ = producer.runner_preflight(root, plan)
+        if args.probe == "powershell":
+            powershell(root, target, options)
+            return
+        version = producer._run_owned(root, options, target["image"], "python3", "-c",
+            'import sys;print("%d.%d"%sys.version_info[:2])', private_display=False).strip()
+        probe = bridge_inputs(root, version)
+        # Replace the producer's writable stage with ephemeral state and read-only inputs.
+        options = (*producer.RUNNER_OPTIONS, "--tmpfs", "/work:rw,exec,mode=1777", "--volume", f"{probe}:/probe:ro,Z",
+                   "--env", "WINEPREFIX=/work/prefix", "--env", "WINEDEBUG=-all")
+        print(producer._run_owned(root, options, target["image"], "python3", "/probe/probe.py", timeout=240))
+
+
+if __name__ == "__main__":
+    main()
