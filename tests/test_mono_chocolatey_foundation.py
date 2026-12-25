@@ -184,3 +184,25 @@ def test_exact_package_receipt_rejects_wrong_version_even_with_matching_hash(tmp
     assert not _write_host_chocolatey_package_evidence(Manifest.from_dict(spec), tmp_path)
     (package / "jq.nuspec").write_text("<package><metadata><id>jq</id><version>1.8.1</version></metadata></package>")
     assert _write_host_chocolatey_package_evidence(Manifest.from_dict(spec), tmp_path)
+
+
+def test_shared_cli_preparation_preserves_offline_and_stages_wrappers(tmp_path, monkeypatch):
+    from foundations.mono import producer
+
+    out = tmp_path / "output"
+    (out / "tools").mkdir(parents=True)
+    (out / "tools/shimgen.exe").write_bytes(b"probe")
+    monkeypatch.setattr(producer, "extract_archive", lambda source, target: target.mkdir())
+    monkeypatch.setattr(producer, "build_open_shim", lambda *a, **kw: "test-shim")
+    monkeypatch.setattr(producer, "verify_open_shim", lambda value: None)
+
+    def compile_cli(stage, *, offline, timeout, shim, metrics):
+        assert offline and timeout == 60 and shim == "test-shim"
+        return out
+
+    monkeypatch.setattr(producer, "build_cli", compile_cli)
+    metrics = {}
+    producer.prepare_cli(tmp_path, plan(definitions()[0]), offline=True, timeout=60, metrics=metrics)
+    assert metrics["compileSeconds"] >= 0
+    assert (tmp_path / "synchro.py").is_file()
+    assert (tmp_path / "cli/tools/shimgen.exe").read_bytes() == b"probe"

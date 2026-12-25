@@ -80,10 +80,15 @@ def native_construction(target, format):
 
 def verify_construction(record, target, format):
     # dcdf1e4 sealed the original loader and producer sources in the definition.
-    # These four digests admit existing receipts only. Producers and caches
+    # These digests admit existing receipts only. Producers and caches
     # always require the current definition from native_construction().
     definition = {key: value for key, value in record.items() if key != "constructionSha256"}
     if (record.get("constructionSha256") in (
+            # Last qualified pre-consolidation builds at 0eaac24.
+            "498d34e1493cb44b3a5958f21aecd65d57580c0dc78a68c86de1f61b9d41da85",
+            "e02f598309dc08053ed4065e8ef1d42260f7f70c2c7d28163c6c25803a99b44f",
+            "e9cb8eb67f37d7d3655f6a61cb166a55ab8494aaf6a3308d212b85811cdf7644",
+            "d217c7adc836fe6930435049a3362407d0aadc1374a8f3186a3349618f6c88f5",
             "d66ef8e5a303acec4686d3864aee3af19320ce8dba2a77cda2188aca60b003e8",
             "4136a9b6239af99a7c27fb4e1cea7925b8e9d7250a592ca07ff9d9d4e5eece7e",
             "39249bd9d96ffdd03d64a4266dfb580bb15871a81d1e1553b2a4bfbf12aa3793",
@@ -162,26 +167,7 @@ def construct(work, store, inputs, *, offline, timeout, target=None, format="fla
     }, indent=2, sort_keys=True) + "\n")
 
     metrics = acquire(stage, components, inputs, offline=offline)
-    producer.prepare_cli(stage, components, timeout, metrics)
-    # The pinned SDK has libX11 but does not ship the xset command. Verify
-    # actual access to the private display before the unchanged Wine probes.
-    qualify = (producer.HERE / "qualify.sh").read_text()
-    display_check = "xset q > /work/proofs/display.log"
-    if qualify.count(display_check) != 1:
-        raise DesktopError("shared Mono qualification display check changed")
-    (stage / "qualify.sh").write_text(qualify.replace(display_check, """\
-python3 - <<'PY' > /work/proofs/display.log
-import ctypes
-x11 = ctypes.CDLL("libX11.so.6")
-x11.XOpenDisplay.argtypes = (ctypes.c_char_p,)
-x11.XOpenDisplay.restype = ctypes.c_void_p
-display = x11.XOpenDisplay(None)
-if not display:
-    raise SystemExit("cannot connect to the private X11 display")
-x11.XCloseDisplay.argtypes = (ctypes.c_void_p,)
-x11.XCloseDisplay(display)
-print("X11 display connected")
-PY"""))
+    producer.prepare_cli(stage, components, timeout=timeout, offline=offline, metrics=metrics)
     mono = components["monoRuntime"]
     run_flatpak([*sandbox, "bash", "/work/provision.sh", components["monoReferences"],
                  mono["method"], mono["version"], mono["path"], mono["sha256"]], store=store, timeout=timeout)

@@ -45,7 +45,10 @@ def install(work):
                 if stream.read(6) != struct.pack("<4sH", b"PE\0\0", machine):
                     raise ValueError(f"wrong PE machine for {system}/{path.name}")
         target = drive / destination(system)
+        if target.parent.resolve() != target.parent.absolute():
+            raise ValueError("linked PowerShell destination")
         target.parent.mkdir(parents=True, exist_ok=True)
+        target.unlink(missing_ok=True)
         shutil.copyfile(source, target)
         target.chmod(0o755)
 

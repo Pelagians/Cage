@@ -263,3 +263,18 @@ def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
     else:
         write_receipt()
     assert _native_mono_receipt(tmp_path) is None
+
+
+@pytest.mark.parametrize("format", ["flatpak", "appimage"])
+@pytest.mark.parametrize("wayland", [False, True])
+def test_previous_candidate_is_receipt_only(format, wayland):
+    target = desktop_target()
+    if wayland:
+        target.update(graphics="wayland", id=target["id"] + "-wayland")
+    old = native_construction(target, format)
+    old["componentLocks"].update(
+        sharedSourceSha256="7962c5594388ca805a8ec3c2ef391a34cad3eccf38381c55650c36798cbb045e",
+        nativeProducerSha256="6dc6af977890cf63b86ec6ccc50d1c9fd833827f4b7df849408bc433fdd8f125",
+    )
+    assert old != native_construction(target, format)
+    assert verify_construction(dict(old, constructionSha256=digest_json(old)), target, format) == old

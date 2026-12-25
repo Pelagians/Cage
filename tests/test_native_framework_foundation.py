@@ -279,7 +279,13 @@ def test_synchro_inputs_and_wow64_placement(tmp_path):
         header = b"MZ".ljust(60, b"\0") + b"@\0\0\0PE\0\0" + machine
         cmd.write_bytes(header)
         (binaries / f"powershell{bits}.exe").write_bytes(header + b"wrapper")
+    alias = drive / "windows/system32/WindowsPowerShell/v1.0/powershell.exe"
+    alias.parent.mkdir(parents=True)
+    sentinel = tmp_path / "sentinel"
+    sentinel.write_bytes(b"keep")
+    alias.symlink_to(sentinel)
     synchro.install(tmp_path)
+    assert sentinel.read_bytes() == b"keep" and not alias.is_symlink()
     for system in ("syswow64", "system32"):
         root = drive / "windows" / system
         assert (root / "WindowsPowerShell/v1.0/powershell.exe").read_bytes() == (root / "cmd.exe").read_bytes() + b"wrapper"

@@ -14,39 +14,7 @@ trap 'wineserver -k || :' EXIT
 # Use a separate prefix so test packages, compiler outputs, receipts, and
 # registry mutations never enter the sealed foundation.
 cp -a --reflink=auto /work/prefix "$WINEPREFIX"
-drive="$WINEPREFIX/drive_c"
-mkdir "$drive/CageLab" /work/proofs
-cd "$drive"
-test -n "$DISPLAY"
-xset q > /work/proofs/display.log
-cat > CageLab/probe.ps1 <<'PS'
-$ErrorActionPreference = 'Stop'
-if ($PSVersionTable.PSVersion.ToString() -ne '7.6.5') { throw 'Unexpected PowerShell runtime' }
-if ([Environment]::ProcessPath -ne 'C:\Program Files\PowerShell\7\pwsh.exe') { throw 'Wrong executable' }
-if ($env:CAGE_MONO_TEST_PROFILE -ne $env:CAGE_MONO_EXPECT_PROFILE) { throw 'Unexpected profile behavior' }
-$output = & "$env:WINDIR\System32\cmd.exe" /d /c 'echo NATIVE&exit /b 59'
-if ($output -ne 'NATIVE' -or $LASTEXITCODE -ne 59) { throw 'Native process contract failed' }
-[IO.File]::WriteAllText('C:\CageLab\pwsh.txt', $env:CAGE_RUN_ID)
-exit 37
-PS
-printf '%s\r\n' '$env:CAGE_MONO_TEST_PROFILE = "profile-loaded"' > 'Program Files/PowerShell/7/profile.ps1'
-probe_pwsh() {
-    local label=$1 status=0
-    shift
-    failed_probe="/work/proofs/$label.log"
-    timeout 65 wineconsole "$@" -File 'C:\CageLab\probe.ps1' > "$failed_probe" 2>&1 || status=$?
-    [[ "$status" == 37 && "$(cat CageLab/pwsh.txt)" == "$CAGE_RUN_ID" ]]
-    mv CageLab/pwsh.txt "/work/proofs/$label.receipt"
-}
-# Synchro 4.2.0 deliberately strips -NoProfile. Check direct pwsh separately.
-for system in syswow64 system32; do
-    CAGE_MONO_EXPECT_PROFILE=profile-loaded probe_pwsh "$system" "C:\\windows\\$system\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile
-done
-pwsh='C:\Program Files\PowerShell\7\pwsh.exe'
-CAGE_MONO_EXPECT_PROFILE=profile-loaded probe_pwsh profile "$pwsh"
-probe_pwsh no-profile "$pwsh" -NoProfile
-unset failed_probe
-rm 'Program Files/PowerShell/7/profile.ps1'
+source /work/probe-powershell.sh
 choco='C:\ProgramData\chocolatey\choco.exe'
 query() { timeout 75 wine "$choco" "$@" --allow-unofficial-build --limit-output; }
 package() { timeout 130 wineconsole "$choco" "$@" -y --allow-unofficial-build --limit-output; }

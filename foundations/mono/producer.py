@@ -143,7 +143,8 @@ def build_cli(stage: Path, *, offline: bool, timeout: int, shim: Path, metrics: 
     return output
 
 
-def prepare_cli(stage, definition, timeout, stages):
+def prepare_cli(stage, definition, *, timeout, offline, metrics):
+    stages = metrics.get("stages", metrics)
     started = time.monotonic()
     for key, destination in (("source", "source"), ("powershell", "powershell"), ("chocolatey", "vendor-chocolatey")):
         extract_archive(stage / "dependencies" / definition["dependencies"][key]["filename"], stage / destination)
@@ -158,7 +159,7 @@ def prepare_cli(stage, definition, timeout, stages):
     verify_open_shim(identity.digest(output / "tools/shimgen.exe"))
     shutil.copytree(output, stage / "cli")
     metrics["compileSeconds"] = round(time.monotonic() - started, 3)
-    for name in ("provision.sh", "fixture.py"):
+    for name in ("provision.sh", "fixture.py", "qualify.sh", "probe-powershell.sh"):
         shutil.copyfile(HERE / name, stage / name)
     shutil.copyfile(identity.ASSETS / "synchro.py", stage / "synchro.py")
 
@@ -171,8 +172,8 @@ def build(stage: Path, definition: dict, *, inputs: Path | None, offline: bool, 
     (stage / "notices").mkdir()
     common, observed = runner_preflight(stage, definition, stages.setdefault("runnerPreflight", {}))
     metrics = acquire(stage, definition, inputs, offline=offline)
-    prepare_cli(stage, definition, timeout, stages)
-    shutil.copyfile(HERE / "qualify.sh", stage / "qualify.sh")
+    metrics["stages"] = stages
+    prepare_cli(stage, definition, offline=offline, timeout=timeout, metrics=metrics)
     started = time.monotonic()
     mono = definition["monoRuntime"]
     references = definition["monoReferences"]
@@ -192,5 +193,5 @@ def build(stage: Path, definition: dict, *, inputs: Path | None, offline: bool, 
     shutil.copyfile(stage / "notices/shim-build.log", stage / "proofs/shim-build.log")
     shutil.copyfile(stage / "notices/source-xdt-build.json", stage / "proofs/source-xdt-build.json")
     return observed, {**json.loads((stage / "proofs.json").read_bytes()), "wineIdentity": True}, {
-        **metrics, "stages": stages, "workloadSeconds": round(time.monotonic() - started, 3),
+        **metrics, "workloadSeconds": round(time.monotonic() - started, 3),
     }
