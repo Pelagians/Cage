@@ -83,7 +83,8 @@ def powershell(setup: Path, version: str, nonce: str) -> None:
                     for name, (system, _, _) in synchro.WRAPPERS.items()}
     for name, executable in {"pwsh": POWERSHELL, **destinations}.items():
         run("wineconsole", executable, "-NoLogo", "-NoProfile", "-NonInteractive",
-            "-ExecutionPolicy", "Bypass", "-File", f"{SETUP}\\probe.ps1", f"{SETUP}\\{name}.txt", status=37)
+            "-ExecutionPolicy", "Bypass", "-Command",
+            rf"& '{SETUP}\probe.ps1' '{SETUP}\{name}.txt'; exit $LASTEXITCODE", status=37)
         receipt(setup / f"{name}.txt", f"{nonce}:{version}")
 
 

@@ -1,5 +1,6 @@
 """Guest-only WineBridge checks. Never attach to an existing prefix or endpoint."""
 import os
+import sys
 from pathlib import Path
 import subprocess
 from time import monotonic, sleep
@@ -31,6 +32,7 @@ def sample(label):
 def exercise(rpc):
     key = dict(hive=pb.REGISTRY_HIVE_CURRENT_USER, subkey=r"Software\CageProbe")
     tree = pb.RegistryKeyRequest(**key)
+    rpc.DeleteRegistryTree(tree, timeout=5)
     rpc.CreateRegistryKey(tree, timeout=5)
     values = [dict(string="日本語"), dict(dword=0xffffffff), dict(qword=2**60),
               dict(binary=b"\x00\xff"), dict(expand_string=r"%TEMP%\probe")]
@@ -85,8 +87,9 @@ def exercise(rpc):
     print("registry, DLL and process checks passed")
 
 
-def main():
-    if (not Path("/run/.containerenv").exists() or os.getenv("WINEPREFIX") != "/work/home/prefix"
+def benchmark():
+    if (Path("/proc/self/ns/net").stat().st_ino == int(sys.argv[1]) or Path("/work/other-prefix").exists()
+            or not Path("/run/.containerenv").exists() or os.getenv("WINEPREFIX") != "/work/home/prefix"
             or Path("/work/home/prefix").exists() or set(os.listdir("/sys/class/net")) != {"lo"}):
         raise RuntimeError("requires a fresh network-isolated producer")
     Path("/work/home").mkdir()
@@ -107,8 +110,26 @@ def main():
     report("warm regedit 100 writes", start)
     run("wineserver", "-w")
     port = Path("/work/home/prefix/drive_c/bridge.port")
-    if port.exists():
-        raise RuntimeError("stale endpoint")
+    session(port)
+    run("wineserver", "-w")
+    sample("quiescent")
+    run("wine", "reg", "query", r"HKCU\Software\CageProbe", "/v", "bulk99")
+    run("wineserver", "-w")
+    session(port, interrupt=True)
+    run("wineserver", "-w")
+    if not port.is_file():
+        raise RuntimeError("expected stale discovery after forced interruption")
+    try:
+        session(port)
+    except FileExistsError:
+        print("stale discovery refused after crash")
+    else:
+        raise RuntimeError("reused stale endpoint")
+
+
+def session(port, interrupt=False):
+    if os.path.lexists(port):
+        raise FileExistsError(port)
     start = monotonic()
     agent = subprocess.Popen(["wine", "/probe/bottles-winebridge.exe"],
         env=dict(os.environ, WINEBRIDGE_PORT_FILE=r"C:\bridge.port", RUST_LOG="warn"))
@@ -123,15 +144,13 @@ def main():
         with grpc.insecure_channel(f"127.0.0.1:{number}", options=[("grpc.enable_http_proxy", 0)]) as channel:
             rpc = WineBridgeStub(channel)
             rpc.ListProcesses(Empty(), timeout=10, wait_for_ready=True)
+            if interrupt:
+                return
             report("cold bridge and first list", start)
             sample("bridge")
             exercise(rpc)
             rpc.Shutdown(Empty(), timeout=5)
         assert agent.wait(timeout=15) == 0 and not port.exists()
-        run("wineserver", "-w")
-        sample("quiescent")
-        run("wine", "reg", "query", r"HKCU\Software\CageProbe", "/v", "bulk99")
-        run("wineserver", "-w")
     finally:
         if agent.poll() is None:
             agent.kill()
@@ -139,4 +158,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    benchmark()

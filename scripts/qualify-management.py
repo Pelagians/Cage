@@ -71,6 +71,17 @@ def powershell(root, target, options):
         subprocess.run(["du", "-sk", directory], check=True)
     # Run the very same profile, exit and native child probes as the Mono producer.
     probes = Path("foundations/mono/probe-powershell.sh").read_text()
+    shutil.copyfile(synchro.__file__, root / "synchro.py")
+    probes += """
+wineserver -w
+python3 /work/synchro.py
+export CAGE_EXPECT_ARGUMENT='no arguments'
+wineserver -w
+for system in syswow64 system32; do
+    wrapper="C:/windows/$system/WindowsPowerShell/v1.0/powershell.exe"
+    probe_pwsh "reinstalled-$system" "$wrapper" -File 'C:/CageLab/probe.ps1'
+done
+"""
     print(producer._run_owned(root, (*options, "--volume", f"{prefix}:/work/prefix:Z",
           "--env", "WINEPREFIX=/work/prefix", "--env", "CAGE_RUN_ID=" + pin),
           target["image"], "bash", "-euc", probes + '\necho "PowerShell probes passed"', timeout=300))
@@ -97,7 +108,9 @@ def main():
         # Replace the producer's writable stage with ephemeral state and read-only inputs.
         options = (*producer.RUNNER_OPTIONS, "--tmpfs", "/work:rw,exec,mode=1777", "--volume", f"{probe}:/probe:ro,Z",
                    "--env", "WINEPREFIX=/work/home/prefix", "--env", "WINEDEBUG=-all")
-        print(producer._run_owned(root, options, target["image"], "python3", "/probe/probe.py", timeout=240))
+        (root / "other-prefix").mkdir()
+        host_net = str(Path("/proc/self/ns/net").stat().st_ino)
+        print(producer._run_owned(root, options, target["image"], "python3", "/probe/probe.py", host_net, timeout=240))
 
 
 if __name__ == "__main__":
