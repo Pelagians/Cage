@@ -12,12 +12,6 @@
       "origin": "https://github.com/wine-mono/wine-mono/releases/download/wine-mono-10.4.1/wine-mono-10.4.1-x86.msi",
       "sha256": "071f4b2887e1c97a11d791ff3d65be9429eed6dec4c2708888bfd546ba358e23"
     },
-    "powershell": {
-      "filename": "PowerShell-7.6.5-win-x64.zip",
-      "license": "MIT; bundled runtime and third-party terms",
-      "origin": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.5/PowerShell-7.6.5-win-x64.zip",
-      "sha256": "32eb8f6cdce08f86e987d625a2733e54ac3e289ae7e1621b14c0b5bcec2434ea"
-    },
     "scoop": {
       "acquisition": "supplied",
       "filename": "scoop-shim-12e61a7.tar.gz",

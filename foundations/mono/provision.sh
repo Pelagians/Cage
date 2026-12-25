@@ -57,9 +57,7 @@ for arch in Framework Framework64; do
 done
 mkdir -p 'Program Files/PowerShell/7' ProgramData/chocolatey
 measure powershell-zip cp -a /work/powershell/. 'Program Files/PowerShell/7/'
-pwsh=$(python3 /work/synchro.py)
-measure wrapper-registry timeout 30 wine reg add 'HKLM\System\CurrentControlSet\Control\Session Manager\Environment' \
-    /v PWSH_PATH /t REG_SZ /d "$pwsh" /f
+measure wrapper-registry python3 /work/synchro.py
 cp -a /work/vendor-chocolatey/tools/chocolateyInstall/. ProgramData/chocolatey/
 cp -a /work/cli/. ProgramData/chocolatey/
 mkdir -p ProgramData/chocolatey/notices

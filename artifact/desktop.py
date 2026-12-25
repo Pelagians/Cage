@@ -103,7 +103,9 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
         if module.type == "chocolatey" and mono and target["architecture"] == "x86_64":
             continue
         if (locked_dependencies and not mono and target["architecture"] == "x86_64"
-                and module.type in {"windows-service", "install", "dll"}):
+                and (module.type in {"windows-service", "install", "dll"}
+                     or (module.type == "extract" and module.sha256 and module.archive_format() == "zip"
+                         and module.target[:2].lower() == "c:"))):
             continue
         if module.type not in {"files", "registry", "check"} or (module.type == "check" and module.command):
             raise DesktopError(f"desktop builds do not support module {module.type}; foundation and Linux-state workflows remain container-only")

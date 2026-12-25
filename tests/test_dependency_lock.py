@@ -196,3 +196,51 @@ def test_missing_or_wrong_local_runner_cannot_start_locked_build(tmp_path, monke
         with pytest.raises(ManifestError, match=message):
             execute_inside_container(manifest, tmp_path, engine='podman', image_ref=IMAGE,
                                      locked_image_config=CONFIG)
+
+
+def test_standalone_powershell_uses_verified_win64_lock(tmp_path, monkeypatch):
+    from zipfile import ZipFile
+
+    from builder.powershell import prepare
+    from foundations import synchro
+
+    def pe(machine):
+        return b"MZ".ljust(60, b"\0") + struct.pack("<I4sH", 64, b"PE\0\0", machine) + bytes(18)
+
+    def pin(file):
+        return hashlib.sha256(file.read_bytes()).hexdigest()
+
+    inputs = tmp_path / "originals"
+    inputs.mkdir()
+    for key, (system, machine, _) in synchro.WRAPPERS.items():
+        file = inputs / synchro.dependencies()[key]["filename"]
+        file.write_bytes(pe(machine))
+        monkeypatch.setitem(synchro.WRAPPERS, key, (system, machine, pin(file)))
+    archive = inputs / synchro.POWERSHELL["filename"]
+    with ZipFile(archive, "w") as package:
+        package.writestr("pwsh.exe", pe(0x8664))
+    monkeypatch.setitem(synchro.POWERSHELL, "sha256", pin(archive))
+    monkeypatch.setattr(synchro, "PWSH_SHA256", hashlib.sha256(pe(0x8664)).hexdigest())
+    data = prepare(tmp_path, inputs, offline=True)
+    ref, = data["dependencies"]
+    workspace = tmp_path / "dependencies"
+    lock = compile_lock(recipe(ref), data, CATALOG_HASH, CONFIG, workspace)
+    assert len(lock["inputs"]) == 3
+    assert [m["type"] for m in lock["manifest"]["modules"]] == ["extract", "files", "registry"] + ["check"] * 3
+    with pytest.raises(ManifestError, match="win32"):
+        compile_lock(recipe(ref, arch="win32"), data, CATALOG_HASH, CONFIG, workspace)
+    desktop = recipe(ref)
+    desktop.update(runtime=dict(provider="wine", version="11.0", network="none", wineGraphics="xwayland"),
+                   desktop=dict(id="org.example.Probe", name="Probe", summary="Test PowerShell",
+                                license="MIT", homepage="https://example.org/", documentsDirectory="Probe"),
+                   launch=dict(entrypoint="C:/Program Files/PowerShell/7/pwsh.exe"))
+    with pytest.raises(ManifestError, match="cleared"):
+        compile_lock(desktop, data, CATALOG_HASH, None, workspace, target="flatpak")
+    for source in data["dependencies"][ref]["sources"]:
+        source["policy"] = "synthetic-fixture"
+    for target in ("flatpak", "appimage"):
+        lock = compile_lock(desktop, data, CATALOG_HASH, None, workspace, target=target)
+        assert lock["desktopConstruction"]["format"] == target
+    (workspace / "powershell32.exe").write_bytes(pe(0x8664))
+    with pytest.raises(ManifestError, match="verification failed"):
+        compile_lock(recipe(ref), data, CATALOG_HASH, CONFIG, workspace)

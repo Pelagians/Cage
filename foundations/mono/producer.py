@@ -36,7 +36,8 @@ def plan(definition: dict, *, references: str = "none") -> dict:
     inputs = record("inputs.json")
     from foundations.mono import source_xdt
 
-    dependencies = {**inputs["inputs"], **synchro.dependencies(), **source_xdt.dependencies()}
+    dependencies = {**inputs["inputs"], "powershell": synchro.POWERSHELL,
+                    **synchro.dependencies(), **source_xdt.dependencies()}
     sources = {p.name: identity.digest(p) for p in sorted(HERE.iterdir()) if p.is_file()}
     for name in ("identity.py", "cache.py", "producer.py", "synchro.py"):
         sources["shared/" + name] = identity.digest(identity.ASSETS / name)
