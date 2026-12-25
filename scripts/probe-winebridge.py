@@ -29,9 +29,20 @@ def sample(label):
     print(label, "processes", len(sizes), "sum RSS KiB", sum(sizes))
 
 
+def missing(read, request):
+    try:
+        read(request, timeout=5)
+    except grpc.RpcError as error:
+        if error.code() != grpc.StatusCode.NOT_FOUND:
+            raise
+    else:
+        raise RuntimeError("deleted item readable")
+
+
 def exercise(rpc):
     key = dict(hive=pb.REGISTRY_HIVE_CURRENT_USER, subkey=r"Software\CageProbe")
     tree = pb.RegistryKeyRequest(**key)
+    assert len(rpc.GetRegistryKey(tree, timeout=5).values) == 100
     rpc.DeleteRegistryTree(tree, timeout=5)
     rpc.CreateRegistryKey(tree, timeout=5)
     values = [dict(string="日本語"), dict(dword=0xffffffff), dict(qword=2**60),
@@ -53,19 +64,9 @@ def exercise(rpc):
     report("100 writes", start)
     sample("after writes")
     rpc.DeleteRegistryValue(request, timeout=5)
-    try:
-        rpc.GetRegistryValue(request, timeout=5)
-    except grpc.RpcError as error:
-        assert error.code() == grpc.StatusCode.NOT_FOUND, error
-    else:
-        raise RuntimeError("deleted value readable")
+    missing(rpc.GetRegistryValue, request)
     rpc.DeleteRegistryTree(tree, timeout=5)
-    try:
-        rpc.GetRegistryKey(tree, timeout=5)
-    except grpc.RpcError as error:
-        assert error.code() == grpc.StatusCode.NOT_FOUND, error
-    else:
-        raise RuntimeError("deleted key readable")
+    missing(rpc.GetRegistryKey, tree)
     rpc.CreateRegistryKey(tree, timeout=5)
     rpc.SetRegistryValue(write, timeout=5)
     dll = pb.DllOverrideRequest(dll="cageprobe")

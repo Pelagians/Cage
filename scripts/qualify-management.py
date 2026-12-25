@@ -13,6 +13,7 @@ from builder.powershell import prepare
 from core.media import extract_archive
 from core.modules.registry import compile_reg
 from foundations import identity, producer, synchro
+from foundations.runner_contracts import promoted_definitions
 
 RELEASE = "https://github.com/bottlesdevs/bottles-next/releases/download/winebridge-v0.0.0"
 PROTO = "https://raw.githubusercontent.com/bottlesdevs/next-proto/93040d1b298e224dd599e021349c9ca195ae4931/proto"
@@ -31,7 +32,8 @@ def bridge_inputs(root, version):
     deps = root / "dependencies"
     probe = root / "probe"
     extract_archive(deps / BRIDGE["bridge"]["filename"], probe)
-    assert identity.digest(probe / "bottles-winebridge.exe") == "960f65c1158dfe14e85587e2555def29516d02aae99924b76825905b24607088"
+    if identity.digest(probe / "bottles-winebridge.exe") != "960f65c1158dfe14e85587e2555def29516d02aae99924b76825905b24607088":
+        raise ValueError("unexpected WineBridge executable")
     subprocess.run([sys.executable, "-m", "grpc_tools.protoc", "-I", deps,
                     "-I", Path(grpc_tools.__file__).parent / "_proto", f"--python_out={probe}",
                     f"--grpc_python_out={probe}", deps / "winebridge.proto"], check=True)
@@ -51,11 +53,13 @@ def powershell(root, target, options):
     catalog_path = root / "catalog.json"
     catalog_path.write_bytes(identity.canonical(catalog))
     recipe = dict(schemaVersion="cage.app/v0", name="pwsh-probe", version="1",
-                  runtime=dict(provider="wine" if target["family"] == "wine" else "staging",
-                               version=target["wineVersion"], image=target["image"]),
+                  runtime=dict(provider="staging" if target["family"] == "wine-staging" else "wine",
+                               version=target["version"], image=target["image"]),
                   build=dict(network="none"), compatibility=dict(arch="win64"),
                   modules=[dict(type="dependency", ref=next(iter(catalog["dependencies"])))],
                   launch=dict(entrypoint=synchro.PWSH.replace("\\", "/")))
+    if target["family"] == "soda":
+        recipe["runtime"]["channel"] = "soda"
     lock = compile_lock(recipe, catalog, identity.digest(catalog_path), target["configId"][7:], workspace)
     path, approval = root / "lock.json", root / "approval.json"
     path.write_bytes(identity.canonical(lock))
@@ -89,10 +93,14 @@ done
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("family", choices=["wine", "wine-staging"])
+    parser.add_argument("family", choices=["wine", "wine-staging", "soda"])
     parser.add_argument("probe", choices=["bridge", "powershell"])
     args = parser.parse_args()
-    plan = next(d for d in identity.definitions() if d["target"]["family"] == args.family)
+    plans = identity.definitions()
+    if args.family == "soda":
+        plans = [d for d in promoted_definitions() if d["target"]["image"].endswith(
+            "@sha256:443ac5192d4911ff675d3fbcd3cde67b24fedc61d22cc1ace698b8fbc0072570")]
+    plan, = (d for d in plans if d["target"]["family"] == args.family)
     target = plan["target"]
     with TemporaryDirectory() as temporary:
         root = Path(temporary) / "stage"

@@ -1,8 +1,8 @@
 """Prepare one reviewed offline dependency catalog, without a managed seed."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
-import hashlib
 from zipfile import ZipFile
 
 from builder.dependency_lock import CATALOG

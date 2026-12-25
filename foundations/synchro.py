@@ -2,6 +2,7 @@
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 
 VERSION = "4.2.0"
 PWSH = r"C:\Program Files\PowerShell\7\pwsh.exe"
@@ -55,6 +56,5 @@ def install(work):
 
 if __name__ == "__main__":
     install(Path("/work"))
-    import subprocess
     subprocess.run(["wine", "reg", "add", ENVIRONMENT, "/v", "PWSH_PATH", "/t", "REG_SZ", "/d", PWSH, "/f"],
                    check=True, timeout=30)

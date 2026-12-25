@@ -85,7 +85,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        family: [wine, wine-staging]
+        family: [wine, wine-staging, soda]
         probe: [bridge, powershell]
     steps:
       - uses: actions/checkout@v4

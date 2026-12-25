@@ -269,3 +269,37 @@ completed without any. Cage's static analyzer remains independent of this
 optional path. The adapter has not yet been qualified on the complete
 Experimental carrier; the provider observations above use its upstream runner
 payload on the separately pinned Stable substrate.
+
+## Standalone PowerShell
+
+Use `{"type":"dependency","ref":"powershell@7.6.5/amd64"}` before the
+first consumer in an offline win64 recipe. Select a reviewed Wine image by
+digest. No Chocolatey, Mono, Framework, SDK or execution-time download is
+required. The AMD64 engine includes its own runtime. Both Synchro entry
+points require a WoW64-capable runner. No sandbox permission is inferred.
+
+```sh
+python -m builder.powershell work --inputs /path/to/verified-originals --offline
+cage dependency lock app.json --catalog work/catalog.json --catalog-sha256 "$catalog_sha" \
+  --runner-config-sha256 "$image_config_sha" --workspace work/dependencies >lock.json
+cage build lock.json --dependency-lock-sha256 "$lock_sha" --workspace work/dependencies \
+  --dependency-authorization approval.json
+```
+
+Use a fresh staging directory. Omitting both input options allows the producer
+to fetch the [pinned originals](../foundations/synchro.py) via the existing
+sibling vendor cache. Review the printed catalog hash and the resulting
+lock independently before authorizing the exact lock. The default restricted
+source policy requires the existing local use approval. Native locks require
+separate clearance of **every** input before explicitly selecting
+`--policy redistributable`. No distribution approval is implied here.
+
+The lock expands into an empty-directory ZIP extraction, two checked file
+copies, machine environment registration of `PWSH_PATH`, and three executable
+hash checks. Point scripts needing profile suppression at
+`C:/Program Files/PowerShell/7/pwsh.exe` directly. Synchro strips
+`-NoProfile` and joins trailing `-File` arguments. Pass script arguments directly to pwsh. The prepared Mono and native Framework paths share wrapper
+placement while retaining their own ZIP and MSI policies respectively.
+The shared Flatpak portable consumer does not accept arbitrary dependency
+locks. [Management qualification](windows-management.md) describes the
+separate isolated Windows API experiment.
