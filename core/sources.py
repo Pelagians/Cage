@@ -230,6 +230,30 @@ def verify_manifest_sources(manifest: Manifest, *, workspace: Path | str | None 
             warnings.append(warning)
         items.append(item)
 
+    _visit_sources(manifest, add_item)
+
+    summary = {
+        "checked": len(items),
+        "local": sum(1 for item in items if item.get("resolvedPath")),
+        "remote": sum(1 for item in items if item.get("status") == "remote"),
+        "missing": sum(1 for item in items if item.get("status") == "missing"),
+        "verified": sum(1 for item in items if item.get("status") == "verified"),
+        "warnings": len(warnings),
+        "errors": len(errors),
+    }
+    return {
+        "schemaVersion": SOURCE_INTEGRITY_SCHEMA_VERSION,
+        "workspace": str(workspace_path),
+        "valid": not errors,
+        "summary": summary,
+        "items": items,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def _visit_sources(manifest: Manifest, add_item) -> None:
+    """Keep source verification and path-only auditing in the same receipt order."""
     for index, source in enumerate(manifest.sources):
         # For files-type sources, use path; for others, use url
         ref = source.path or source.url or source.source
@@ -259,12 +283,9 @@ def verify_manifest_sources(manifest: Manifest, *, workspace: Path | str | None 
                     source=mapping["source"],
                     expected_sha256=mapping.get("sha256"),
                 )
-        if module.type == "registry" and module.file:
-            add_item(location=f"modules[{index}].file", usage="module:registry",
+        if module.type in {"registry", "script"} and module.file:
+            add_item(location=f"modules[{index}].file", usage=f"module:{module.type}",
                      source=module.file, expected_sha256=module.sha256)
-        if module.type == "script" and module.file:
-            add_item(location=f"modules[{index}].file", usage="module:script", source=module.file,
-                     expected_sha256=module.sha256)
         if module.type == "dll" and module.install:
             add_item(location=f"modules[{index}].install.source", usage="module:dll",
                      source=module.install["source"], expected_sha256=module.install["sha256"])
@@ -278,7 +299,7 @@ def verify_manifest_sources(manifest: Manifest, *, workspace: Path | str | None 
             # foundation assets are resolved and checksum-verified through the detached
             # prepared-runtime manifest, not as recipe-local sources.
             continue
-        if hasattr(module, 'source') and module.source:
+        if getattr(module, "source", None):
             if module.type == "install" and (re.match(r"^[C-Yc-y]:/", module.source) or module.source.startswith("/work/")):
                 continue
             add_item(
@@ -288,25 +309,6 @@ def verify_manifest_sources(manifest: Manifest, *, workspace: Path | str | None 
                 expected_sha256=getattr(module, 'sha256', None),
                 require_local=True,
             )
-
-    summary = {
-        "checked": len(items),
-        "local": sum(1 for item in items if item.get("resolvedPath")),
-        "remote": sum(1 for item in items if item.get("status") == "remote"),
-        "missing": sum(1 for item in items if item.get("status") == "missing"),
-        "verified": sum(1 for item in items if item.get("status") == "verified"),
-        "warnings": len(warnings),
-        "errors": len(errors),
-    }
-    return {
-        "schemaVersion": SOURCE_INTEGRITY_SCHEMA_VERSION,
-        "workspace": str(workspace_path),
-        "valid": not errors,
-        "summary": summary,
-        "items": items,
-        "errors": errors,
-        "warnings": warnings,
-    }
 
 
 def is_remote_source(source: str) -> bool:
@@ -371,7 +373,9 @@ def audit_manifest_sources(manifest: Manifest, *, workspace: Path | str | None =
     warnings: list[str] = []
     seen: set[Path] = set()
 
-    def add_item(*, location: str, usage: str, source: str | None, source_id: str | None = None, source_type: str | None = None, source_policy: str | None = None) -> None:
+    def add_item(*, location: str, usage: str, source: str | None, source_id: str | None = None,
+                 source_type: str | None = None, source_policy: str | None = None,
+                 expected_sha256: str | None = None, require_local: bool = True) -> None:
         item: dict[str, Any] = {
             "location": location,
             "usage": usage,
@@ -434,51 +438,7 @@ def audit_manifest_sources(manifest: Manifest, *, workspace: Path | str | None =
             errors.append(f"{location}: {error}")
         items.append(item)
 
-    for index, source in enumerate(manifest.sources):
-        # For files-type sources, use path; for others, use url
-        ref = source.path or source.url or source.source
-        add_item(
-            location=f"sources[{index}]",
-            usage="declared-source",
-            source=str(ref) if ref is not None else None,
-            source_id=source.id,
-            source_type=source.type,
-            source_policy=source.policy,
-        )
-
-    for index, module in enumerate(manifest.modules):
-        if module.type == "files":
-            for mapping_index, mapping in enumerate(module.mappings or []):
-                if "source" not in mapping:
-                    continue
-                add_item(
-                    location=f"modules[{index}].mappings[{mapping_index}].source",
-                    usage="module:files",
-                    source=mapping["source"],
-                )
-        if module.type == "registry" and module.file:
-            add_item(location=f"modules[{index}].file", usage="module:registry", source=module.file)
-        if module.type == "script" and module.file:
-            add_item(location=f"modules[{index}].file", usage="module:script", source=module.file)
-        if module.type == "dll" and module.install:
-            add_item(location=f"modules[{index}].install.source", usage="module:dll", source=module.install["source"])
-        if module.type == "iso" and module.action == "mount":
-            add_item(location=f"modules[{index}].mountPath", usage="module:iso-host-mount", source=module.mount_path)
-
-    # Check modules for source references
-    for index, module in enumerate(manifest.modules):
-        if module.type == "chocolatey":
-            # foundation assets are resolved and checksum-verified through the detached
-            # prepared-runtime manifest, not as recipe-local sources.
-            continue
-        if hasattr(module, 'source') and module.source:
-            if module.type == "install" and (re.match(r"^[C-Yc-y]:/", module.source) or module.source.startswith("/work/")):
-                continue
-            add_item(
-                location=f"modules[{index}].source",
-                usage=f"module:{module.type}",
-                source=module.source,
-            )
+    _visit_sources(manifest, add_item)
 
     blocked = sum(1 for finding in findings if finding.get("severity") == "blocked")
     summary = {

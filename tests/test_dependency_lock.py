@@ -244,3 +244,18 @@ def test_standalone_powershell_uses_verified_win64_lock(tmp_path, monkeypatch):
     (workspace / "powershell32.exe").write_bytes(pe(0x8664))
     with pytest.raises(ManifestError, match="verification failed"):
         compile_lock(recipe(ref), data, CATALOG_HASH, CONFIG, workspace)
+
+
+def test_servicing_sources_match_integrity_and_path_audit(tmp_path):
+    from core.sources import audit_manifest_sources, verify_manifest_sources
+
+    pin = hashlib.sha256(b"fixture").hexdigest()
+    for name in ("helper.exe", "setup.exe"):
+        (tmp_path / name).write_bytes(b"fixture")
+    service = dict(type="windows-service", architecture="x86", source="helper.exe", sha256=pin, payloadSha256=pin)
+    for action, payload, expected in (("exe", "setup.exe", ["setup.exe", "helper.exe"]),
+                                      ("com-register", "C:/installed.dll", ["helper.exe"])):
+        manifest = Manifest.from_dict(recipe(dict(service, action=action, payload=payload)))
+        for inspect in (verify_manifest_sources, audit_manifest_sources):
+            result = inspect(manifest, workspace=tmp_path)
+            assert result["valid"] and [item["source"] for item in result["items"]] == expected
