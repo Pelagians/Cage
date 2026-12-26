@@ -34,6 +34,9 @@ def _relative(name):
 
 def construction_plan(manifest):
     """Describe a deferred Flatpak build without opening the workspace or embedding commands."""
+    from core.modules import direct3d
+    if direct3d.requested(manifest):
+        raise DesktopError("Direct3D modules require an eager desktop build")
     target = validate_desktop_recipe(manifest)
     if target["architecture"] != "x86_64" or target["provider"] != "wine":
         raise DesktopError("deferred Flatpak construction requires the x86_64 Wine target")

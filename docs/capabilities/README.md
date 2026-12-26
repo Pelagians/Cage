@@ -119,23 +119,49 @@ closure. Native Wayland and proprietary NVIDIA remain unqualified.
 
 ### Vulkan, DXVK and VKD3D-Proton
 
-A GPU grant enables device access. The app recipe chooses its Direct3D
-implementation. Cage leaves Wine's defaults in place unless configured.
-For a 64-bit Windows app, use the existing hash-pinned `files` mappings to
-place the required x64 DLLs beside the executable. Select only the DLLs
-you ship under `compatibility.dllPolicy`.
+Add either module or both to the existing `modules` list, after installing
+the application. Quote the versions, including `"3.2"`. Cage keeps Wine's
+defaults when neither module is present. GPU permissions and renderer
+selection remain separate.
 
-| API | App-local files | Native overrides |
-| --- | --- | --- |
-| Direct3D 11 | DXVK `dxgi.dll`, `d3d11.dll` | `dxgi`, `d3d11` |
-| Direct3D 12 | DXVK `dxgi.dll` plus VKD3D-Proton `d3d12.dll`, `d3d12core.dll` | `dxgi`, `d3d12`, `d3d12core` |
+```yaml
+modules:
+  - type: dxvk
+    version: "3.2.1"
+  - type: vkd3d-proton
+    version: "3.2"
+```
 
-Use a single copy of DXGI for both APIs. The [probe recipe](../../tests/probes/direct3d_recipe.py)
-uses `native` for each override so a missing DLL cannot silently switch
-backends. It checks the [DXVK](https://github.com/doitsujin/dxvk/releases/tag/v3.2.1)
-and [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton/releases/tag/v3.2)
-archives, then pins the individual files. No third-party DLLs are included
-in Cage. Check redistribution terms separately before shipping an app.
+| Module | What Cage installs in the prefix |
+| --- | --- |
+| [DXVK](https://github.com/doitsujin/dxvk/releases/tag/v3.2.1) | Direct3D 8–11 via `d3d8`, `d3d9`, `d3d10core`, `d3d11` and `dxgi` |
+| [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton/releases/tag/v3.2) | Direct3D 12 via `d3d12` and `d3d12core`, plus DXVK's `dxgi` even when used alone |
+
+These are the supported pins. The first module installs DXGI once per
+architecture. A win64 prefix gets x64 DLLs in `system32` and x86 DLLs in
+`syswow64`. A win32 prefix on an accepting Wine runtime gets only x86 DLLs
+in `system32`. Desktop and ARM64EC targets require win64. Cage generates
+native Wine overrides at launch. Remove competing `dll` operations, app-local
+copies and raw `WINEDLLOVERRIDES`. Unrelated `compatibility.dllPolicy`
+entries are preserved.
+
+During a real build the host fetches the pinned upstream archives over HTTPS
+on cache misses, even when the build sandbox has no network. VKD3D-Proton
+requires `zstd` on the build host. Cage checks archive sizes and SHA-256,
+then verifies the selected DLLs' hashes and PE architecture. Only those DLLs
+are staged. The final prefix is checked before sealing. No upstream installer
+runs and no launch-time download is needed. The build plan records the pins.
+Use `--module-cache-dir DIR` to reuse `DIR/direct3d/<archive-sha256>` across
+builds. The default is `$XDG_CACHE_HOME/cage/direct3d` or
+`~/.cache/cage/direct3d`. A corrupt entry fails the build. Remove that
+entry to fetch it again.
+
+Use ordinary Wine OCI builds or eager `--target flatpak` and
+`--target appimage` builds. Deferred desktop construction, dependency locks
+and Chocolatey foundations do not support these modules. Rebuild the app
+to change translators. No third-party DLLs ship in Cage itself. Review the
+licenses before distributing a built app. See the
+[probe recipe](../../tests/probes/direct3d_recipe.py) for a complete example.
 
 New Wine OCI builds request the Vulkan loader and Mesa drivers. Existing
 images retain their original contents. Rebuild the runtime and app bundle
@@ -150,14 +176,14 @@ are met. A missing or incompatible driver can still fail at device creation.
 The GLX diagnostic covers OpenGL only.
 
 Use `bash tests/smoke-direct3d.sh [runtime-image]` from an X11 session
-with rootless Podman, x64 MinGW GCC, curl, GNU tar and zstd. The test builds
+with rootless Podman, x64 MinGW GCC and zstd. The test builds
 a private bundle and runs without a GPU grant. Use its printed work directory
 to repeat with `cage run dist/vulkanproof-1.0 --engine podman --graphics desktop
 --network none --allow-gpu --renderer hardware` or build the same `proof.json`
 for desktop export. [The Windows probe](../../tests/probes/direct3d.c) checks
 loaded DLL paths, reports the DXGI adapter, reads back a red D3D11 pixel
 and a green D3D12 pixel and presents both frames. Require a successful exit,
-the expected adapter and both pixel checks. Lavapipe reports `llvmpipe` here.
+the expected adapter, both translator versions and both pixel checks. Lavapipe reports `llvmpipe` here.
 This covers device creation, clears, readback and presentation on the tested
 drivers. It does not establish application compatibility or shader performance.
 

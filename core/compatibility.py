@@ -34,6 +34,9 @@ class CompatibilityPolicyError(ValueError):
 def normalize_compatibility_policy(compatibility: dict[str, Any]) -> dict[str, Any]:
     """Normalize the current recipe's compatibility policy."""
     merged = _object(compatibility, "compatibility")
+    # A serialized module-generated DLL policy must round-trip through the recipe parser.
+    if merged.get("schemaVersion") == SCHEMA_VERSION:
+        merged = {k: v for k, v in merged.items() if k != "schemaVersion"}
     _reject_unknown(merged, ALLOWED_FIELDS, "compatibility")
 
     if not merged:

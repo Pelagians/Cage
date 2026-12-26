@@ -361,6 +361,7 @@ def cmd_build(args):
     verified_inputs = getattr(args, "verified_chocolatey_inputs", False)
     if getattr(args, "target", "container") in {"flatpak", "appimage"}:
         from builder.flatpak import build_flatpak_bundle, eager_target
+        from core.modules import direct3d
         runtime = manifest.runtime
         chocolatey = [module for module in manifest.modules if module.type == "chocolatey"]
         native_default = (
@@ -374,10 +375,12 @@ def cmd_build(args):
             manifest = replace(manifest, runtime=replace(runtime, foundation="mono-chocolatey"))
         mono = args.mono_foundation or manifest.runtime.foundation == "mono-chocolatey"
         if any(getattr(args, name, None) for name in (
-            "engine", "runtime_image", "image_tag", "module_cache_dir",
+            "engine", "runtime_image", "image_tag",
             "local_foundation", "foundation_authorization",
         )):
             raise DesktopError("container runtime/cache options do not apply to desktop build targets")
+        if getattr(args, "module_cache_dir", None) and not direct3d.requested(manifest):
+            raise DesktopError("desktop --module-cache-dir requires dxvk or vkd3d-proton")
         if mono:
             if not verified_inputs or not args.foundation_offline:
                 raise DesktopError("native Mono requires --verified-chocolatey-inputs and --foundation-offline")
@@ -400,6 +403,8 @@ def cmd_build(args):
                 }
         else:
             lock_options = {'dependency_lock': desktop_lock} if desktop_lock is not None else {}
+            if getattr(args, "module_cache_dir", None):
+                lock_options["module_cache_dir"] = args.module_cache_dir
             result = build_flatpak_bundle(manifest, Path(args.output),
                         workspace=Path(args.workspace or Path.cwd()), store=args.flatpak_store,
                         timeout=min(args.build_timeout, 900), mono_inputs=args.foundation_inputs,

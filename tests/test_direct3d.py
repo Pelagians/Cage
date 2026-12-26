@@ -1,0 +1,198 @@
+"""Recipe, acquisition and sealing checks for the optional native translators."""
+from dataclasses import replace
+import hashlib
+import io
+import json
+import struct
+import tarfile
+
+import pytest
+
+from artifact.desktop import validate_desktop_recipe
+from builder import direct3d
+from builder.desktop_construction import construction_plan
+from builder.pipeline import build_plan
+from cage.cli import main
+from core.capabilities import compile_capabilities
+from core.compatibility import compatibility_environment
+from core.manifest import Manifest, ManifestError
+from core.modules.direct3d import RELEASES
+from runtime.desktop_launch import DesktopError
+from tests.test_desktop_export import app
+from tests.test_graphics import graphical
+
+
+DXVK = dict(type="dxvk", version="3.2.1")
+VKD3D = dict(type="vkd3d-proton", version="3.2")
+
+
+def recipe(*modules, **policy):
+    return Manifest.from_dict({**app(), "modules": list(modules), "compatibility": policy})
+
+
+@pytest.mark.parametrize("modules,names", [
+    ([DXVK], "d3d8 d3d9 d3d10core d3d11 dxgi"),
+    ([VKD3D], "d3d12 d3d12core dxgi"),
+    ([DXVK, VKD3D], "d3d8 d3d9 d3d10core d3d11 d3d12 d3d12core dxgi"),
+    ([VKD3D, DXVK], "d3d8 d3d9 d3d10core d3d11 d3d12 d3d12core dxgi"),
+])
+@pytest.mark.parametrize("arch", ["win64", "win32"])
+def test_ordered_plan(monkeypatch, modules, names, arch):
+    monkeypatch.setattr(direct3d, "open_publisher_download", lambda *_a, **_kw: pytest.fail("network in plan"))
+    manifest = recipe(*modules, arch=arch, dllPolicy={"mshtml": "disabled", "DxGi.DLL": "native"})
+    assert manifest.to_dict()["modules"] == modules
+    assert manifest.build.network == "none"
+    assert set(compatibility_environment(manifest.compatibility)["WINEDLLOVERRIDES"].split(";")) == {
+        "mshtml=", *(f"{name}=n" for name in names.split())}
+    steps = [step for step in build_plan(manifest) if "moduleType" in step]
+    assert [step["moduleType"] for step in steps] == [m["type"] for m in modules]
+    files = [file for step in steps for file in step["metadata"]["files"]]
+    expected = [(target, name + ".dll") for name in names.split()
+                for target in (["system32", "syswow64"] if arch == "win64" else ["system32"])]
+    assert sorted((f["target"], f["member"].split("/")[1]) for f in files) == sorted(expected)
+    assert steps[0]["metadata"]["archives"]["dxvk"]["sha256"] == RELEASES["dxvk"].sha256
+    for f in files:
+        assert f["member"].startswith("x64/") == (arch == "win64" and f["target"] == "system32")
+        assert f["sha256"] == RELEASES[f["project"]].files[f["member"]]
+    raw = manifest.to_dict()
+    assert Manifest.from_dict(raw).to_dict() == raw
+    assert build_plan(Manifest.from_dict(raw, stored=True)) == build_plan(manifest)
+
+
+@pytest.mark.parametrize("modules", [
+    [dict(type="dxvk")], [dict(DXVK, version="latest")], [dict(VKD3D, version=3.2)],
+    [dict(DXVK, url="https://example.org")], [dict(VKD3D, sha256="0" * 64)],
+    [DXVK, DXVK], [VKD3D, VKD3D], [DXVK, dict(type="dll", overrides={"D3D11.DLL": "builtin"})],
+    [VKD3D, dict(type="dll", install=dict(source="foo/DXGI.dll", target="system32", sha256="0" * 64))],
+])
+def test_reject_unsupported_and_competing_modules(modules):
+    with pytest.raises(ManifestError):
+        recipe(*modules)
+
+
+@pytest.mark.parametrize("policy", [dict(dllPolicy={"DxGi.dll": "builtin"}),
+                                     dict(env={"WINEDLLOVERRIDES": "d3d12=b"}),
+                                     dict(env={"WINEARCH": "win32"})])
+def test_conflicting_policy(policy):
+    with pytest.raises(ManifestError, match="Direct3D|WINEDLLOVERRIDES"):
+        recipe(VKD3D, **policy)
+
+
+def test_no_permission_or_offline_workflow_changes():
+    raw = graphical()
+    before = compile_capabilities(Manifest.from_dict(raw).to_dict(), "flatpak")
+    manifest = Manifest.from_dict({**raw, "modules": [DXVK, VKD3D]})
+    assert compile_capabilities(manifest.to_dict(), "flatpak")["contractDigest"] == before["contractDigest"]
+    normal = recipe(DXVK, VKD3D)
+    assert validate_desktop_recipe(normal)["architecture"] == "x86_64"
+    with pytest.raises(DesktopError, match="eager"):
+        construction_plan(normal)
+    with pytest.raises(DesktopError, match="module"):
+        validate_desktop_recipe(normal, locked_dependencies=True)
+    with pytest.raises(DesktopError, match="win64"):
+        validate_desktop_recipe(recipe(DXVK, arch="win32"))
+
+
+@pytest.mark.parametrize("target", ["flatpak", "appimage"])
+def test_desktop_dry_run_does_not_acquire(target, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(direct3d, "open_publisher_download", lambda *_a, **_kw: pytest.fail("network in dry run"))
+    source = tmp_path / "recipe.json"
+    source.write_text(json.dumps({**app(), "modules": [DXVK, VKD3D]}))
+    cache = tmp_path / "cache"
+    assert main(["build", str(source), "--target", target, "--dry-run", "--module-cache-dir", str(cache)]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert [s["moduleType"] for s in plan["phases"] if "moduleType" in s] == ["dxvk", "vkd3d-proton"]
+    assert not cache.exists()
+
+
+def test_no_raw_launch_overrides_or_unknown_policy_schema():
+    raw = app()
+    raw["launch"]["env"] = {"WINEDLLOVERRIDES": "dxgi=b"}
+    with pytest.raises(ManifestError, match="WINEDLLOVERRIDES"):
+        Manifest.from_dict({**raw, "modules": [DXVK]})
+    with pytest.raises(ManifestError, match="schemaVersion"):
+        recipe(DXVK, schemaVersion="unknown")
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def fixture(monkeypatch, fault=None):
+    """A tiny deterministic PE fixture. The real upstream files stay out of the repo."""
+    pe = bytearray(88)
+    struct.pack_into("<2s58xI4sH16xH", pe, 0, b"MZ", 64, b"PE\0\0",
+                     0x14C if fault == "machine" else 0x8664, 0 if fault == "exe" else 0x2000)
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        archive.addfile(tarfile.TarInfo("../outside"))
+        member = tarfile.TarInfo("dxvk-3.2.1/x64/dxgi.dll")
+        member.size = len(pe)
+        if fault == "link":
+            member.type, member.linkname, member.size = tarfile.SYMTYPE, "../outside", 0
+        if fault != "missing":
+            archive.addfile(member, io.BytesIO(pe))
+    data = stream.getvalue()
+    release = replace(RELEASES["dxvk"], size=len(data), sha256=digest(data),
+                      files={"x64/dxgi.dll": digest(pe) if fault != "member" else "0" * 64})
+    monkeypatch.setitem(RELEASES, "dxvk", release)
+    requests = []
+
+    def download(request, *, timeout):
+        requests.append(request.full_url)
+        payload = {"length": data + b"x", "archive": b"x" + data[1:]}.get(fault, data)
+        response = io.BytesIO(payload)
+        response.geturl = lambda: "http://insecure.example/" if fault == "redirect" else release.url
+        return response
+
+    monkeypatch.setattr(direct3d, "open_publisher_download", download)
+    return release, pe, requests
+
+
+def test_cache_reuse_and_sealed_prefix(tmp_path, monkeypatch):
+    release, pe, requests = fixture(monkeypatch)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    manifest = recipe(DXVK)
+    for folder in ("one", "two"):
+        direct3d.stage(manifest, tmp_path / folder)
+        assert (tmp_path / folder / "x64/dxgi.dll").read_bytes() == pe
+    assert requests == [release.url]
+    assert not (tmp_path / "outside").exists()
+    cache = tmp_path / "cage/direct3d" / release.sha256
+    cache.write_bytes(b"x" * release.size)
+    with pytest.raises(ValueError, match="SHA-256"):
+        direct3d.stage(manifest, tmp_path / "three")
+    assert requests == [release.url]
+    system = tmp_path / "drive_c/Windows/System32"
+    system.mkdir(parents=True)
+    dll = system / "DxGi.dll"
+    dll.write_bytes(pe)
+    direct3d.verify_install(manifest, tmp_path)
+    dll.write_bytes(b"wrong")
+    with pytest.raises(ValueError, match="changed"):
+        direct3d.verify_install(manifest, tmp_path)
+    dll.write_bytes(pe)
+    local = tmp_path / "drive_c" / manifest.launch.entrypoint.replace("\\", "/")[3:]
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.with_name("dxgi.dll").write_bytes(b"shadow")
+    with pytest.raises(ValueError, match="app-local"):
+        direct3d.verify_install(manifest, tmp_path)
+
+
+@pytest.mark.parametrize("fault", ["length", "archive", "redirect", "missing", "member", "link", "machine", "exe"])
+def test_acquisition_fails_closed(tmp_path, monkeypatch, fault):
+    release, _, _ = fixture(monkeypatch, fault)
+    with pytest.raises(ValueError):
+        direct3d.stage(recipe(DXVK), tmp_path / "stage", tmp_path)
+    assert not (tmp_path / "stage/x64/dxgi.dll").exists()
+    if fault in {"archive", "length", "redirect"}:
+        assert not (tmp_path / "direct3d" / release.sha256).exists()
+
+
+def test_cache_link_rejected(tmp_path, monkeypatch):
+    release, _, requests = fixture(monkeypatch)
+    (tmp_path / "direct3d").mkdir()
+    (tmp_path / "direct3d" / release.sha256).symlink_to(tmp_path / "missing")
+    with pytest.raises(ValueError, match="unsafe"):
+        direct3d.stage(recipe(DXVK), tmp_path / "stage", tmp_path)
+    assert requests == []

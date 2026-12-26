@@ -447,7 +447,6 @@ class Manifest:
                 raise ManifestError("runtime.foundation: mono-chocolatey requires a Chocolatey module")
             if any((module.install or {}).get("runtimeArtifact") is not None for module in chocolatey):
                 raise ManifestError("runtime.foundation cannot replace an explicit runtimeArtifact")
-        _validate_foundation_boundary(runtime, modules, launch, compatibility)
         
         # Parse provenance
         provenance = data.get("provenance", {}) or {}
@@ -481,6 +480,13 @@ class Manifest:
                 raise ManifestError(f"entrypoints[{index}].id is duplicated: {entrypoint['id']}")
             ids.add(entrypoint["id"])
         
+        from ..modules.direct3d import configure
+        try:
+            configure(modules, compatibility, runtime.provider, launch, entrypoints)
+        except CompatibilityPolicyError as exc:
+            raise ManifestError(str(exc)) from exc
+        _validate_foundation_boundary(runtime, modules, launch, compatibility)
+
         # Parse file associations
         file_associations = data.get("fileAssociations", []) or []
         if not isinstance(file_associations, list) or not all(isinstance(x, dict) for x in file_associations):

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * MinGW: x86_64-w64-mingw32-gcc direct3d.c -o direct3d.exe -ld3d11 -ld3d12 -ldxgi
- * Exercise the same adapter through both APIs. Require app-local translators.
+ * Exercise the same adapter through both APIs. Require prefix translators.
  */
 #define COBJMACROS
 #define WIDL_C_INLINE_WRAPPERS
@@ -14,13 +14,13 @@
     fprintf(stderr, "%s failed (0x%08lx)\n", #call, hr); return 1; \
 } } while (0)
 
-static int local_dll(const char *name) {
+static int prefix_dll(const char *name) {
     char path[MAX_PATH], expected[MAX_PATH];
     HMODULE dll = GetModuleHandleA(name);
     DWORD n = dll ? GetModuleFileNameA(dll, path, MAX_PATH) : 0;
-    DWORD m = GetFullPathNameA(name, MAX_PATH, expected, NULL);
-    if (!n || n >= MAX_PATH || !m || m >= MAX_PATH || _stricmp(path, expected)) {
-        fprintf(stderr, "Expected app-local %s\n", name);
+    int m = snprintf(expected, MAX_PATH, "C:\\windows\\system32\\%s", name);
+    if (!n || n >= MAX_PATH || m < 0 || m >= MAX_PATH || _stricmp(path, expected)) {
+        fprintf(stderr, "Expected prefix %s\n", name);
         return 1;
     }
     puts(path);
@@ -57,7 +57,7 @@ static int test11(IDXGIAdapter *adapter, DXGI_SWAP_CHAIN_DESC desc) {
     IDXGISwapChain_Release(swap);
     ID3D11DeviceContext_Release(ctx);
     ID3D11Device_Release(device);
-    if (mismatch || local_dll("d3d11.dll")) return 1;
+    if (mismatch || prefix_dll("d3d11.dll")) return 1;
     puts("D3D11 red pixel + present OK");
     return 0;
 }
@@ -73,7 +73,7 @@ static int test12(IDXGIFactory *factory, IDXGIAdapter *adapter, DXGI_SWAP_CHAIN_
     ID3D12Device *device;
     CHECK(D3D12CreateDevice((IUnknown *)adapter, D3D_FEATURE_LEVEL_11_0,
                             &IID_ID3D12Device, (void **)&device));
-    if (local_dll("d3d12.dll") || local_dll("d3d12core.dll")) return 1;
+    if (prefix_dll("d3d12.dll") || prefix_dll("d3d12core.dll")) return 1;
     ID3D12CommandQueue *queue;
     D3D12_COMMAND_QUEUE_DESC q = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
     CHECK(ID3D12Device_CreateCommandQueue(device, &q, &IID_ID3D12CommandQueue, (void **)&queue));
@@ -144,7 +144,7 @@ int main(void) {
     IDXGIAdapter *adapter;
     DXGI_ADAPTER_DESC info;
     CHECK(CreateDXGIFactory(&IID_IDXGIFactory, (void **)&factory));
-    if (local_dll("dxgi.dll")) return 1;
+    if (prefix_dll("dxgi.dll")) return 1;
     CHECK(IDXGIFactory_EnumAdapters(factory, 0, &adapter));
     CHECK(IDXGIAdapter_GetDesc(adapter, &info));
     printf("DXGI adapter: %ls\n", info.Description);

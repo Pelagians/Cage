@@ -99,7 +99,10 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
         if not association.get('mime') or any(not re.fullmatch(r'[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*', mime)
                                                for mime in association['mime']):
             raise DesktopError("desktop associations require explicit valid MIME types")
+    from core.modules.direct3d import Direct3DModule
     for module in manifest.modules:
+        if isinstance(module, Direct3DModule) and not (mono or locked_dependencies):
+            continue
         if module.type == "chocolatey" and mono and target["architecture"] == "x86_64":
             continue
         if (locked_dependencies and not mono and target["architecture"] == "x86_64"

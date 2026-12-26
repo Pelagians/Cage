@@ -71,7 +71,7 @@ the selected construction or historical binding and proves a package
 lifecycle. `packageSource` selects an HTTPS feed; the old ambiguous `source`
 and `bootstrap` fields are rejected.
 
-Root-level `dependencies`, `install`, `filesystem`, and `registry` are not recipe fields. Use ordered module types `install`, `iso`, `extract`, `registry`, `dll`, `check`, `winetricks`, `files`, `script`, or `chocolatey` as appropriate. `script` is the explicit shell escape hatch and requires declared Linux outputs. The `files` module supports `copy` (replace the target) and `merge` (copy directory contents into the target); file mappings can declare SHA-256 hashes. See [ordered module schemas](ordered-modules.md).
+Root-level `dependencies`, `install`, `filesystem`, and `registry` are not recipe fields. Use ordered module types `install`, `iso`, `extract`, `registry`, `dll`, `dxvk`, `vkd3d-proton`, `check`, `winetricks`, `files`, `script`, or `chocolatey` as appropriate. `script` is the explicit shell escape hatch and requires declared Linux outputs. The `files` module supports `copy` (replace the target) and `merge` (copy directory contents into the target); file mappings can declare SHA-256 hashes. See [ordered module schemas](ordered-modules.md).
 
 `launch.entrypoint` is required and remains the default app entrypoint. `launch.args`, `launch.env`, and `launch.workingDirectory` are optional. For a Chocolatey foundation, `launch.env` cannot override foundation-owned environment keys; the complete launch contract is bound across manifest, graph, and bundle verification.
 

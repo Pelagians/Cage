@@ -1,6 +1,7 @@
 """Flatpak target adapter for the existing ordered Cage build pipeline."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -158,11 +159,11 @@ def eager_target(manifest, format, *, mono=False, locked_dependencies=False):
 
 
 def build_flatpak_bundle(manifest, output, *, workspace, store, timeout=900, mono_inputs=None,
-                         mono_feed=None, format="flatpak", foundation_cache=None, dependency_lock=None):
+                         mono_feed=None, format="flatpak", foundation_cache=None, dependency_lock=None, module_cache_dir=None):
     target = eager_target(manifest, format, mono=mono_inputs is not None, locked_dependencies=dependency_lock is not None)
     options = dict(target=target, workspace=workspace, store=store, timeout=timeout, mono_inputs=mono_inputs,
                    mono_feed=mono_feed, format=format, foundation_cache=foundation_cache,
-                   dependency_lock=dependency_lock)
+                   dependency_lock=dependency_lock, module_cache_dir=module_cache_dir)
     if mono_inputs is None:
         return _build_flatpak_bundle(manifest, output, **options)
     output = Path(output).resolve()
@@ -184,7 +185,7 @@ def build_deferred_flatpak_bundle(manifest, output, *, workspace, store, plan_sh
 
 
 def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_inputs, mono_feed,
-                          format, foundation_cache, target, private=None, dependency_lock=None, deferred=None):
+                          format, foundation_cache, target, private=None, dependency_lock=None, deferred=None, module_cache_dir=None):
     mono = mono_inputs is not None
     integrity, policy = preflight_sources(manifest, workspace, mono=mono, plan=deferred)
     offline = mono or bool(dependency_lock) or deferred is not None
@@ -275,7 +276,17 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         if deferred is not None:
             verify_staging(bundle, deferred, inputs, input_inventory)
         wrapper = "trap 'wineserver -k || true' EXIT; bash /opt/cage/build/run.sh"
-        log = run_flatpak([*args, "bash", "-c", wrapper], store=store, timeout=timeout)
+        from core.modules import direct3d
+        translators = direct3d.requested(manifest)
+        with ExitStack() as stack:
+            if translators:
+                from builder.direct3d import stage, verify_install
+                stage_dir = stack.enter_context(tempfile.TemporaryDirectory(prefix="cage-direct3d-"))
+                stage(manifest, Path(stage_dir), module_cache_dir)
+                args.insert(-1, f"--bind-mount={direct3d.MOUNT}={stage_dir}")
+            log = run_flatpak([*args, "bash", "-c", wrapper], store=store, timeout=timeout)
+        if translators:
+            verify_install(manifest, bundle / "prefix")
         if mono:
             from builder.executor import _write_host_chocolatey_package_evidence
             if not _write_host_chocolatey_package_evidence(manifest, bundle, verified):

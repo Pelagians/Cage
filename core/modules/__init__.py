@@ -18,6 +18,7 @@ from .registry import RegistryModule
 from .extract import ExtractModule
 from .check import CheckModule
 from .dll import DllModule
+from .direct3d import Direct3DModule
 from .iso import IsoModule
 from .winetricks import WinetricksModule
 from .files import FilesModule
@@ -50,6 +51,7 @@ __all__ = [
     "ExtractModule",
     "CheckModule",
     "DllModule",
+    "Direct3DModule",
     "IsoModule",
     "WinetricksModule",
     "FilesModule",
