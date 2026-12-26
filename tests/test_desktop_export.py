@@ -24,7 +24,7 @@ from artifact.desktop import (create_desktop_export_plan, desktop_target, seal_d
 from artifact.flatpak import create_flatpak_export_plan, prepare_flatpak_context
 from artifact.oci import create_oci_export_plan, OCIExportError
 from artifact.kube import create_kube_export_plan, KubeExportError
-from builder.flatpak import ensure_flatpak_refs, ensure_target, snapshot_sources
+from builder.flatpak import build_flatpak_bundle, ensure_flatpak_refs, ensure_target, snapshot_sources
 from core.manifest import Manifest, ManifestError, load_manifest
 from core.media import stage_media
 from runtime import desktop_launch
@@ -142,6 +142,13 @@ def test_flatpak_refused_before_using_unapproved_deployment(fault):
     assert len(updates) == int(fault in ("missing-pin", "changed-origin"))
 
 
+def test_offline_missing_runtime_does_not_install():
+    with patch("builder.flatpak.run_flatpak", side_effect=[FLATHUB, DesktopError("missing")]) as command, \
+            pytest.raises(DesktopError, match="offline desktop runtime is missing"):
+        ensure_flatpak_refs(desktop_target(), ".unused", offline=True)
+    assert [call.args[0][0] for call in command.call_args_list] == ["remotes", "info"]
+
+
 def test_beta_bundle_keeps_its_exact_pins_on_reexport(tmp_path):
     from artifact.appimage import create_appimage_export_plan
     previous = json.loads((ROOT / "runtime/legacy/desktop-wine-11.0.json").read_text())
@@ -178,6 +185,45 @@ def app():
     value.pop("sources")
     value.pop("modules")
     return value
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_desktop_build_checks_snapshot_and_runtime_before_sealing(tmp_path, drift):
+    raw = app()
+    exe = raw["launch"]["entrypoint"]
+    source = tmp_path / "app.exe"
+    source.write_bytes(b"private")
+    (tmp_path / "unrelated").touch()
+    raw["sources"] = [dict(id="program", path=source.name, type="files",
+                           policy="bring-your-own-files", sha256=hashlib.sha256(source.read_bytes()).hexdigest())]
+    raw["modules"] = [dict(type="files", mappings=[dict(source=source.name, target=exe)])]
+
+    def run(args, **kwargs):
+        if args[-1] == "--version":
+            return "wine-11.0"
+        assert "--unshare=network" in args
+        bundle = next((tmp_path / "out").iterdir())
+        inputs = bundle / "build/inputs"
+        assert list(inputs.iterdir()) == [inputs / source.name]
+        assert (inputs / source.name).read_bytes() == source.read_bytes()
+        materialize_runnable_prefix(bundle, entrypoint=exe)
+        (bundle / "prefix/dosdevices").mkdir()
+        (bundle / "prefix/dosdevices/c:").symlink_to("../drive_c")
+        return "built"
+
+    commits = [{}, {"runtime": "changed"} if drift else {}]
+    with patch("builder.flatpak.ensure_target", side_effect=commits) as ensure, \
+            patch("builder.flatpak.initialize_flatpak"), patch("builder.flatpak.run_flatpak", run):
+        args = dict(workspace=tmp_path, store=tmp_path / "store")
+        if drift:
+            with pytest.raises(DesktopError, match="runtime changed"):
+                build_flatpak_bundle(Manifest.from_dict(raw), tmp_path / "out", **args)
+        else:
+            build_flatpak_bundle(Manifest.from_dict(raw), tmp_path / "out", **args)
+    assert ensure.call_args.kwargs["offline"]
+    bundle = next((tmp_path / "out").iterdir())
+    assert (bundle / "metadata/desktop-build.json").exists() == (not drift)
+    assert verify_bundle(bundle)["runnable"] == (not drift)
 
 
 def bundle_at(directory, machine=b"\x64\x86", *, target=None):

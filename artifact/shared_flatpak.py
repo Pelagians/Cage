@@ -140,7 +140,7 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     _signed(data / "plan.json", envelope, sign, keyring)
     _signed(data / "migration.json", migration, sign, keyring)
     if reuse_commit:
-        overlap = first_launch.compile_overlap(envelope, reuse_commit, allow_mount=False, reuse=True)
+        overlap, _ = first_launch.compile_overlap(envelope, plan, reuse_commit, allow_mount=False, reuse=True)
         _signed(data / "overlap.json", overlap, sign, keyring)
     app = manifest.desktop["id"]
     (output / "metadata").write_text(f"[Application]\nname={app}\nruntime={ref}\nsdk={ref}\n")

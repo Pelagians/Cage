@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import re
-import select
 import subprocess
 import tempfile
 
@@ -12,6 +11,7 @@ from builder import desktop_mono
 from core.manifest import Manifest
 from core.sources import sha256_file
 from runtime.capability_guard import flatpak_instance
+from runtime.container_init import _read_display
 from runtime.desktop_launch import DesktopError, _real_path, digest_json, inventory_tree
 from runtime.shared_flatpak.extra_data import EXTRA, check_mount, https, verify_file
 
@@ -176,12 +176,9 @@ def child(directory, *expected):
                                "-noreset", "-screen", "0", "1024x768x24"],
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=dict(env, LD_LIBRARY_PATH=str(display)))
     try:
-        if not select.select([server.stdout], [], [], 15)[0]:
-            raise DesktopError("private display startup timed out")
-        number = server.stdout.readline(16).strip()
-        if not number.isdigit() or server.poll() is not None:
+        env["DISPLAY"] = _read_display(server.stdout.fileno(), timeout=15)
+        if server.poll() is not None:
             raise DesktopError("private display unavailable")
-        env["DISPLAY"] = ":" + number.decode()
         subprocess.run(["/usr/bin/bash", "-ec", script], stdin=subprocess.DEVNULL,
                        cwd=output, env=env, check=True)
     finally:

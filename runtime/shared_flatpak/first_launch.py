@@ -15,12 +15,13 @@ import tempfile
 import zipfile
 
 from artifact.bundle import create_bundle
-from artifact.desktop import desktop_target, normalize_seed
+from artifact.desktop import desktop_target, normalize_seed, validate_desktop_recipe
 from core.capabilities import TARGET_FIELDS
 from runtime.shared_flatpak import REF, WINE_VERSION
 from runtime.shared_flatpak.extra_data import EXTRA, check_mount, https, verify_file
-from builder.desktop_construction import construction_plan, preflight_sources, verify_staging
-from builder.pipeline import generate_build_script
+from builder.desktop_construction import preflight_sources, verify_staging
+from builder.pipeline import compile_build_script
+from core import media, windows_paths, wine_prefix
 from core.manifest import Manifest
 from core.media import _safe_stage_name, stage_media
 from core.sources import sha256_file
@@ -35,6 +36,7 @@ DELIVERY = Path("/app/share/cage/plan.json")
 SCRATCH = Path("/var/tmp/cage-first-launch")
 ZIP_LIMIT = 64 * 1024**2
 SCHEMA = "cage.flatpak-first-launch/v1"
+SHA256 = re.compile("[0-9a-f]{64}")
 
 
 def canonical(value):
@@ -68,7 +70,7 @@ def _authorize(manifest, target, multiarch_for):
 def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch_for=None, portable_size=None):
     """Compile on both sides. The shared runner replaces the eager SDK/base target."""
     match = REF.fullmatch(ref)
-    if not match or not re.fullmatch("[0-9a-f]{64}", commit):
+    if not match or not SHA256.fullmatch(commit):
         raise DesktopError("expected an exact shared runtime ref and commit")
     manifest = Manifest.from_dict(recipe)
     if (manifest.compatibility or not manifest.launch
@@ -77,7 +79,7 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
         raise DesktopError("construction requires an offline recipe and a pinned executable")
     check = manifest.modules[-1].file
     if (not check or check.get("path") != manifest.launch.entrypoint or not check.get("exists", True)
-            or not re.fullmatch("[0-9a-f]{64}", check.get("sha256") or "")):
+            or not SHA256.fullmatch(check.get("sha256") or "")):
         raise DesktopError("construction requires a pinned launch executable")
     if any(token in json.dumps(manifest.to_dict()) for token in ("/opt/cage", "/workspace")):
         raise DesktopError("reserved construction path in recipe")
@@ -115,15 +117,19 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
 
 
 def _portable(manifest, size):
-    plan = construction_plan(manifest)
+    target = validate_desktop_recipe(manifest)
+    if target["architecture"] != "x86_64" or target["provider"] != "wine":
+        raise DesktopError("deferred Flatpak construction requires the x86_64 Wine target")
     if (len(manifest.sources) != 1 or [m.type for m in manifest.modules] != ["files", "check"]
             or len(manifest.modules[0].mappings) != 1):
         raise DesktopError("expected one portable source, mapping and executable check")
     source = manifest.sources[0]
     mapping = manifest.modules[0].mappings[0]
     archive = source.type == "archive"
-    if source.source or "source" not in mapping:
-        raise DesktopError("ambiguous portable input")
+    if (source.source or not source.path or "source" not in mapping or not SHA256.fullmatch(source.sha256 or "")
+            or mapping.get("sha256") not in (None, source.sha256)):
+        raise DesktopError("expected a single checksum-pinned portable input")
+    plan = dict(target=target, inputs={mapping["source"]: source.id}, manifestDigest=digest_json(manifest.to_dict()))
     if size is None:
         if (source.policy != "bring-your-own-files" or source.url or not archive
                 or source.path != "sources/payload.zip" or mapping["source"] != "sources/local/media"
@@ -153,38 +159,34 @@ def _portable(manifest, size):
           or not mapping["target"].lower().endswith(".exe") or manifest.modules[-1].file["sha256"] != source.sha256):
         raise DesktopError("expected a direct copy of the pinned executable")
 
-    script = generate_build_script(manifest, settle_prefix=True)
+    operations, script = compile_build_script(manifest, settle_prefix=True)
+    plan["operationsDigest"] = digest_json(operations)
+    plan["helpers"] = {Path(m.__file__).name: sha256_file(Path(m.__file__))
+                       for m in (media, windows_paths, wine_prefix)}
     script = script.replace("/opt/cage", str(SCRATCH / "bundle")).replace("/workspace", str(SCRATCH / "inputs"))
     return plan, script
 
 
-def _recompile(value, commit):
-    return compile_plan(value["recipe"], value["runtime"], commit, wine_version=value.get("wineVersion"),
-                        mono=value.get("mono"), portable_size=value.get("portableSize"),
-                        multiarch_for=value.get("multiarchFor"))
-
-
-def _overlap(primary, alternate_commit, *, allow_mount, reuse):
-    """Review exactly one other build of this same recipe on this same branch."""
-    if (not isinstance(allow_mount, bool) or not isinstance(reuse, bool)
-            or alternate_commit == primary["commit"] or not (allow_mount or reuse)):
+def compile_overlap(primary, plan, alternate_commit, *, allow_mount, reuse):
+    """Bind one alternate deployment to this already compiled recipe and runtime ref."""
+    if (not isinstance(allow_mount, bool) or not isinstance(reuse, bool) or not (allow_mount or reuse)
+            or not isinstance(alternate_commit, str) or not SHA256.fullmatch(alternate_commit)
+            or alternate_commit == primary["commit"] or digest_json(plan) != primary["constructionDigest"]):
         raise DesktopError("invalid runtime overlap decision")
-    alternate, _, plan, script = _recompile(primary, alternate_commit)
-    value = dict(schemaVersion="cage.flatpak-runtime-overlap/v1",
-                 primarySha256=hashlib.sha256(canonical(primary)).hexdigest(),
-                 alternateCommit=alternate_commit, alternateDigest=alternate["constructionDigest"],
-                 allowAlternateMount=allow_mount, reusePrefixes=reuse)
-    return value, plan, script
-
-
-def compile_overlap(primary, alternate_commit, *, allow_mount, reuse):
-    return _overlap(primary, alternate_commit, allow_mount=allow_mount, reuse=reuse)[0]
+    alternate = dict(plan, target=dict(plan["target"], commit=alternate_commit))
+    decision = dict(schemaVersion="cage.flatpak-runtime-overlap/v1",
+                    primarySha256=hashlib.sha256(canonical(primary)).hexdigest(),
+                    alternateCommit=alternate_commit, alternateDigest=digest_json(alternate),
+                    allowAlternateMount=allow_mount, reusePrefixes=reuse)
+    return decision, alternate
 
 
 def verify_delivery(payload, info, approval=None):
     """Only called after checking detached signatures on the exact delivered bytes."""
     value = json.loads(payload)
-    envelope, manifest, plan, script = _recompile(value, value["commit"])
+    envelope, manifest, plan, script = compile_plan(
+        value["recipe"], value["runtime"], value["commit"], wine_version=value.get("wineVersion"),
+        mono=value.get("mono"), portable_size=value.get("portableSize"), multiarch_for=value.get("multiarchFor"))
     if canonical(envelope) != payload:
         raise DesktopError("noncanonical delivery or construction digest mismatch")
     mounted = flatpak_instance(info)
@@ -200,12 +202,12 @@ def verify_delivery(payload, info, approval=None):
     if approval is not None:
         decision = json.loads(approval)
         other = decision["alternateCommit"]
-        expected, alternate, other_script = _overlap(
-            envelope, other, allow_mount=decision["allowAlternateMount"], reuse=decision["reusePrefixes"])
+        expected, alternate = compile_overlap(
+            envelope, plan, other, allow_mount=decision["allowAlternateMount"], reuse=decision["reusePrefixes"])
         if canonical(expected) != approval:
             raise DesktopError("runtime approval does not match the reviewed plan")
         if commit == other and expected["allowAlternateMount"]:
-            plan, alternate, script = alternate, plan, other_script
+            plan, alternate = alternate, plan
         if expected["reusePrefixes"]:
             compatible = alternate
     if (app["name"] != manifest.desktop["id"] or app["runtime"] != "runtime/" + envelope["runtime"]
