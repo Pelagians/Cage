@@ -8,6 +8,7 @@ import zipfile
 
 import pytest
 
+from builder import pipeline
 from runtime.shared_flatpak import first_launch as pilot
 from runtime.desktop_launch import DesktopError
 
@@ -45,6 +46,8 @@ def test_recompile_and_verify_local_copy(tmp_path):
     envelope, manifest, plan, script = pilot.compile_plan(raw, REF, COMMIT)
     assert pilot.verify_delivery(pilot.canonical(envelope), mounted())[1:] == (plan, script, None)
     assert "commands" not in json.dumps(envelope) and "baseCommit" not in plan["target"]
+    assert plan["inputs"] == {"sources/local/media": "local"}
+    assert plan["operationsDigest"] == pilot.digest_json(pipeline.build_plan(manifest))
     assert hashlib.sha256(script.encode()).hexdigest() == plan["buildScriptSha256"]
     assert "/opt/cage" not in script and "/workspace/" not in script
     local = tmp_path / "payload.zip"
@@ -54,7 +57,7 @@ def test_recompile_and_verify_local_copy(tmp_path):
     assert (inputs / "sources/local/media/app.exe").read_bytes() == b"application"
 
 
-@pytest.mark.parametrize("change", ["app", "ref", "commit", "policy", "args", "unknown", "duplicate", "pin"])
+@pytest.mark.parametrize("change", ["app", "ref", "commit", "policy", "args", "unknown", "duplicate", "pin", "digest", "order"])
 def test_delivery_mismatch(change):
     envelope = pilot.compile_plan(recipe()[0], REF, COMMIT)[0]
     info = mounted()
@@ -66,6 +69,10 @@ def test_delivery_mismatch(change):
         envelope["recipe"]["launch"]["args"] = ["-ro"]
     elif change == "pin":
         envelope["recipe"]["sources"][0]["sha256"] = "c" * 64
+    elif change == "order":
+        envelope["recipe"]["modules"].reverse()
+    elif change == "digest":
+        envelope["constructionDigest"] = "c" * 64
     elif change == "unknown":
         envelope["commands"] = ["true"]
     body = pilot.canonical(envelope)
@@ -111,10 +118,25 @@ def test_linked_and_wrong_archive_rejected_before_extraction(tmp_path):
     link = tmp_path / "link"
     link.symlink_to(local)
     with patch.object(pilot, "stage_media") as extract:
-        for path in (local, link):
+        for path in (local, link, tmp_path / "missing"):
             with pytest.raises(DesktopError):
                 pilot.stage(path, manifest, plan, tmp_path / (path.name + ".work"))
         extract.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["../payload", "/outside", "https://example.org/file", "sources//payload.zip"])
+def test_rejects_noncanonical_portable_input(path):
+    raw, _ = recipe()
+    raw["sources"][0]["path"] = path
+    with pytest.raises(ValueError):
+        pilot.compile_plan(raw, REF, COMMIT)
+
+
+def test_rejects_second_archive():
+    raw, _ = recipe()
+    raw["sources"].append(dict(raw["sources"][0], id="other", path="other.zip", sha256="f"*64))
+    with pytest.raises(DesktopError, match="one portable source"):
+        pilot.compile_plan(raw, REF, COMMIT)
 
 
 def test_copy_budget_precedes_extraction(tmp_path):
@@ -132,8 +154,20 @@ OTHER = "b" * 64
 
 
 def reviewed_pair(*, allow_mount=True, reuse=True):
-    primary = pilot.compile_plan(recipe()[0], REF, COMMIT)[0]
-    return primary, pilot.compile_overlap(primary, OTHER, allow_mount=allow_mount, reuse=reuse)
+    primary, _, plan, _ = pilot.compile_plan(recipe()[0], REF, COMMIT)
+    decision, _ = pilot.compile_overlap(primary, plan, OTHER, allow_mount=allow_mount, reuse=reuse)
+    return primary, decision
+
+
+def test_overlap_verifies_with_one_operation_plan():
+    primary, approval = reviewed_pair()
+    with patch.object(pipeline, "build_plan", wraps=pipeline.build_plan) as build:
+        _, plan, script, alternate = pilot.verify_delivery(
+            pilot.canonical(primary), mounted(), pilot.canonical(approval))
+    build.assert_called_once()
+    _, _, expected, expected_script = pilot.compile_plan(primary["recipe"], REF, OTHER)
+    assert alternate == expected and script == expected_script
+    assert plan["target"]["commit"] == COMMIT
 
 
 @pytest.mark.parametrize("current,origin", [(COMMIT, OTHER), (OTHER, COMMIT)])
@@ -189,9 +223,9 @@ def test_overlap_is_bound_to_one_exact_pair(change):
     (OTHER, True, "false"), (OTHER, False, False),
 ])
 def test_no_implicit_runtime_approval(other, mount, reuse):
-    primary, _ = reviewed_pair()
+    primary, _, plan, _ = pilot.compile_plan(recipe()[0], REF, COMMIT)
     with pytest.raises(DesktopError):
-        pilot.compile_overlap(primary, other, allow_mount=mount, reuse=reuse)
+        pilot.compile_overlap(primary, plan, other, allow_mount=mount, reuse=reuse)
 
 
 def test_invalid_optional_signature_cannot_fall_back_to_primary(tmp_path):
@@ -240,6 +274,40 @@ def test_seed_is_private_until_migration_and_removed_on_interruption(tmp_path):
         with pytest.raises(DesktopError, match="existing construction"), pilot.prepared_seed(local, manifest, plan, script, 1, owner=tmp_path):
             pytest.fail("existing scratch directory was reused")
         assert (scratch / "keep").read_text() == "untouched"
+
+
+@pytest.mark.parametrize("after", [False, True])
+@pytest.mark.parametrize("file", ["run.sh", "build-plan.json", "windows_paths.py", "wine_prefix.py",
+                                  "media.py", "manifest.cage.json", "input"])
+def test_first_launch_rejects_staging_drift(tmp_path, monkeypatch, file, after):
+    from builder.desktop_construction import verify_staging
+
+    raw, data = recipe()
+    local = tmp_path / "payload.zip"
+    local.write_bytes(data)
+    scratch = tmp_path / "scratch"
+    monkeypatch.setattr(pilot, "SCRATCH", scratch)
+    _, manifest, plan, script = pilot.compile_plan(raw, REF, COMMIT)
+
+    def inspect(bundle, plan, inputs, inventory):
+        if child.called == after:
+            path = bundle / "build" / file
+            if file == "input":
+                path = inputs / "sources/local/media/app.exe"
+            elif file == "manifest.cage.json":
+                path = bundle / file
+            path.write_text('{"phases":[]}')
+        verify_staging(bundle, plan, inputs, inventory)
+
+    with patch.object(pilot, "admit_construction"), patch.object(pilot.subprocess, "Popen") as child, \
+            patch("compat.static_analysis.pe_file_machine", return_value=0x8664), \
+            patch.object(pilot, "verify_staging", inspect):
+        child.return_value.__enter__.return_value.wait.return_value = 0
+        with pytest.raises(DesktopError, match="changed|inventory mismatch"), \
+                pilot.prepared_seed(local, manifest, plan, script, 1, owner=tmp_path):
+            pytest.fail("changed staging was accepted")
+        assert child.call_count == int(after)
+    assert not scratch.exists() and local.read_bytes() == data
 
 
 def test_build_uses_signed_disk_paths():
@@ -735,9 +803,9 @@ def test_signed_offline_inputs_and_overlap(tmp_path):
         data = (tmp_path / item["name"]).read_bytes()
         assert item["size"] == len(data) and item["sha256"] == hashlib.sha256(data).hexdigest()
         assert item["url"].startswith("https://community.chocolatey.org/api/v2/package/")
-    approval = pilot.compile_overlap(env, "c" * 64, allow_mount=False, reuse=True)
+    approval, expected = pilot.compile_overlap(env, plan, "c" * 64, allow_mount=False, reuse=True)
     _, verified, _, other = pilot.verify_delivery(pilot.canonical(env), mounted(), pilot.canonical(approval))
-    assert verified == plan and other["target"]["commit"] == "c" * 64
+    assert verified == plan and other == expected == pilot.compile_plan(raw, REF, "c"*64, mono=delivery)[2]
     assert launch_plan(raw, plan, {})["payloadSha256"] == launch_plan(raw, other, {})["payloadSha256"]
     downloads.reverse()
     with pytest.raises(DesktopError):
@@ -974,7 +1042,7 @@ def test_explicit_execution_targets_and_portable_grant():
     envelope, _, plan, _ = pilot.compile_plan(raw, REF, COMMIT, multiarch_for=APP)
     assert plan["multiarchFor"] == APP
     assert plan["target"]["architecture"] == plan["target"]["windowsArchitecture"] == "x86_64"
-    pilot.compile_overlap(envelope, "b"*64, allow_mount=True, reuse=True)
+    pilot.compile_overlap(envelope, plan, "b"*64, allow_mount=True, reuse=True)
     targets = raw["execution"]["runtimeTargets"]
     with pytest.raises(DesktopError):
         pilot.compile_plan(raw, REF.replace("x86_64", "aarch64"), COMMIT, multiarch_for=APP)
@@ -1093,7 +1161,8 @@ def test_portable_extra_data(tmp_path, executable):
     assert "--unshare=network" in args and "--allow=multiarch" not in args
     assert not (tmp_path / "app/files/extra").exists()
     env = signed.call_args_list[0].args[1]
-    approval = pilot.compile_overlap(env, "c"*64, allow_mount=False, reuse=True)
+    _, _, original, _ = pilot.compile_plan(raw, REF, COMMIT, portable_size=len(data))
+    approval, _ = pilot.compile_overlap(env, original, "c"*64, allow_mount=False, reuse=True)
     manifest, plan, _, alternate = pilot.verify_delivery(pilot.canonical(env), mounted(), pilot.canonical(approval))
     assert alternate["target"]["commit"] == "c"*64
     with patch.object(pilot, "EXTRA", extra), patch("subprocess.run") as chooser:
@@ -1114,7 +1183,15 @@ def test_portable_extra_data(tmp_path, executable):
         pilot.verify_delivery(pilot.canonical(env), mounted())
 
 
-@pytest.mark.parametrize("change", ["byo", "http", "credentials", "query", "wrong-target", "wrong-pin",
+def test_standalone_optional_mapping_pin_preserves_signed_contract():
+    raw, data = _download(True)
+    raw["modules"][0]["mappings"][0]["sha256"] = None
+    env, _, _, _ = pilot.compile_plan(raw, REF, COMMIT, portable_size=len(data))
+    # Signed at 4e5171b. The source and executable pins are still mandatory.
+    assert env["constructionDigest"] == "cf58db8ab5748cd49691ba3b9fdca8e461136287901abcffaa67d80a63c37638"
+
+
+@pytest.mark.parametrize("change", ["byo", "http", "credentials", "query", "wrong-target", "wrong-pin", "module-pin", "missing-path",
                                      "unreviewed", "missing", "oversize", "bool", "other-input"])
 def test_portable_download_authorization(change):
     raw, data = _download(True)
@@ -1127,6 +1204,10 @@ def test_portable_download_authorization(change):
         source["url"] = dict(http="http://example.org", credentials="https://u@x.org", query="https://x.org/?x")[change]
     elif change == "wrong-target":
         mapping["target"] = "C:/Program Files/Other/app.exe"
+    elif change == "missing-path":
+        del source["path"]
+    elif change == "module-pin":
+        mapping["sha256"] = "a"*64
     elif change == "wrong-pin":
         source["sha256"] = "a"*64
     elif change == "unreviewed":

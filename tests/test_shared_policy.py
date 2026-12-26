@@ -355,7 +355,7 @@ def installed(tmp_path, monkeypatch, request):
                   "runtime-policy.json": policy_value or decision(approved={k * 64: REF for k in "abcd"})}
         overlap = tmp_path / "overlap.json"
         if reuse:
-            signed[overlap.name] = first_launch.compile_overlap(envelope, reuse, allow_mount=False, reuse=True)
+            signed[overlap.name], _ = first_launch.compile_overlap(envelope, plan, reuse, allow_mount=False, reuse=True)
             overlap.touch()
         else:
             overlap.unlink(missing_ok=True)

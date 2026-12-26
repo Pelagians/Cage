@@ -17,8 +17,8 @@ from artifact.bundle import create_bundle, update_bundle_execution_metadata
 from artifact.desktop import seal_desktop_bundle, validate_desktop_recipe
 from artifact.inspection import verify_bundle
 from builder.pipeline import generate_build_script
-from builder.desktop_construction import construction_plan, preflight_sources, snapshot_sources, verify_staging
-from runtime.desktop_launch import DesktopError, copy_file, digest_json, inventory_tree
+from builder.desktop_construction import preflight_sources, snapshot_sources
+from runtime.desktop_launch import DesktopError, copy_file
 
 
 def run_flatpak(arguments, *, store, timeout=1200):
@@ -173,30 +173,18 @@ def build_flatpak_bundle(manifest, output, *, workspace, store, timeout=900, mon
         return _build_flatpak_bundle(manifest, output, private=Path(scratch), **options)
 
 
-def build_deferred_flatpak_bundle(manifest, output, *, workspace, store, plan_sha256, timeout=900):
-    """Replay trusted construction intent locally. Never accept serialized shell commands."""
-    plan = construction_plan(manifest)
-    if digest_json(plan) != plan_sha256:
-        raise DesktopError("deferred construction plan digest mismatch")
-    with tempfile.TemporaryDirectory(prefix="cage-deferred-") as scratch:
-        return _build_flatpak_bundle(manifest, output, workspace=workspace, store=store,
-                                     timeout=timeout, mono_inputs=None, mono_feed=None, format="flatpak",
-                                     foundation_cache=None, target=plan["target"], deferred=plan, private=Path(scratch))
-
-
 def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_inputs, mono_feed,
-                          format, foundation_cache, target, private=None, dependency_lock=None, deferred=None, module_cache_dir=None):
+                          format, foundation_cache, target, private=None, dependency_lock=None, module_cache_dir=None):
     mono = mono_inputs is not None
-    integrity, policy = preflight_sources(manifest, workspace, mono=mono, plan=deferred)
-    offline = mono or bool(dependency_lock) or deferred is not None
-    commits = ensure_target(target, store, offline=True) if offline else ensure_target(target, store)
+    integrity, policy = preflight_sources(manifest, workspace, mono=mono)
+    commits = ensure_target(target, store, offline=mono or bool(dependency_lock))
     bundle = create_bundle(manifest, Path(output), dry_run=False)
     # A build marker is written before execution so container paths fail closed,
     # including after failed/partial desktop builds.
     (bundle / "metadata/execution-target.json").write_text(json.dumps(target, indent=2) + "\n")
     build_dir = private / "application" if private is not None else bundle / "build/flatpak"
     try:
-        inputs = private / "inputs" if deferred is not None else bundle / "build/inputs"
+        inputs = bundle / "build/inputs"
         if dependency_lock:
             from builder.dependency_lock import staged_inputs
             with staged_inputs(workspace, dependency_lock["inputs"]) as staged:
@@ -206,9 +194,7 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
                 "target": target, "commits": commits,
             }, indent=2) + "\n")
         else:
-            snapshot_sources(manifest, workspace, inputs, plan=deferred)
-        if deferred is not None:
-            input_inventory = inventory_tree(inputs)
+            snapshot_sources(manifest, workspace, inputs)
         initialize_flatpak(build_dir, manifest.desktop["id"], target, store)
         if target.get("payload") == "rpm":
             # The extracted RPM lacks the alternatives links set up by RPM
@@ -229,7 +215,7 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
             "--env=WINEPREFIX=/tmp/cage-build-prefix",
             "--env=WINEDEBUG=-all", f"--bind-mount=/opt/cage={bundle}",
             f"--bind-mount=/workspace={inputs}"]
-    if dependency_lock or deferred is not None:
+    if dependency_lock:
         # Installers may write the disposable prefix and logs, but not the
         # copy of the admitted runtime under /app.
         args.append("--readonly")
@@ -273,8 +259,6 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
             version = "\n".join(line for line in version.splitlines() if not line.startswith("F: "))
         if version != target["wineVersionOutput"]:
             raise DesktopError(f"Wine version mismatch: {version}")
-        if deferred is not None:
-            verify_staging(bundle, deferred, inputs, input_inventory)
         wrapper = "trap 'wineserver -k || true' EXIT; bash /opt/cage/build/run.sh"
         from core.modules import direct3d
         translators = direct3d.requested(manifest)
@@ -308,10 +292,6 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
                 "format": format, "lockSha256": dependency_lock["lockSha256"],
                 "constructionSha256": hashlib.sha256(dependency_receipt.read_bytes()).hexdigest(),
             }
-        if deferred is not None:
-            verify_staging(bundle, deferred, inputs, input_inventory)
-            evidence["constructionDigest"] = digest_json(deferred)
-            evidence["inputInventoryDigest"] = digest_json(input_inventory)
         seal_desktop_bundle(bundle, target, {**evidence, "wineVersion": version})
         update_bundle_execution_metadata(bundle, state="runnable", runnable=True, materialized_prefix=True,
                                          has_default_launch=True, exit_code=0, log_excerpt=log[-4000:])
@@ -322,7 +302,7 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
                           notes=["Built by the existing ordered pipeline under the pinned desktop target; OCI binding describes recipe intent only."])
         (bundle / "metadata/provenance.json").write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
         verification = verify_bundle(bundle)
-        if not verification["valid"] or ((mono or deferred is not None) and not verification["runnable"]):
+        if not verification["valid"] or (mono and not verification["runnable"]):
             raise DesktopError("desktop build failed existing bundle verification")
     except (DesktopError, OSError, ValueError) as exc:
         (bundle / "logs/build.log").write_text(str(exc) + "\n")
@@ -332,6 +312,4 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
     result = {"schemaVersion": "cage.desktop-build-result/v0", "success": True, "bundle": str(bundle), "target": target}
     if mono:
         result["foundation"] = cache_metrics
-    if deferred is not None:
-        result["constructionDigest"] = digest_json(deferred)
     return result

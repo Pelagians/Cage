@@ -66,7 +66,7 @@ def create_bundle(manifest: Manifest, output_dir: Path, *,
     _write_json(bundle_path / "build/build-plan.json",
                 {"phases": plan})
     _write_json(bundle_path / "metadata/graph.json",
-                build_execution_graph(manifest))
+                build_execution_graph(manifest, phase_plan=plan))
 
     initial_status = "planned" if dry_run else "build-running"
     _write_status(

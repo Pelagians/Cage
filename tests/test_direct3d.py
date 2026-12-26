@@ -10,7 +10,6 @@ import pytest
 
 from artifact.desktop import validate_desktop_recipe
 from builder import direct3d
-from builder.desktop_construction import construction_plan
 from builder.pipeline import build_plan
 from cage.cli import main
 from core.capabilities import compile_capabilities
@@ -19,6 +18,8 @@ from core.manifest import Manifest, ManifestError
 from core.modules.direct3d import RELEASES
 from runtime.desktop_launch import DesktopError
 from tests.test_desktop_export import app
+from runtime.shared_flatpak.first_launch import compile_plan
+from tests.test_first_launch import COMMIT, REF, recipe as portable
 from tests.test_graphics import graphical
 
 
@@ -122,8 +123,10 @@ def test_no_permission_or_offline_workflow_changes():
     assert compile_capabilities(manifest.to_dict(), "flatpak")["contractDigest"] == before["contractDigest"]
     normal = recipe(DXVK, VKD3D)
     assert validate_desktop_recipe(normal)["architecture"] == "x86_64"
-    with pytest.raises(DesktopError, match="eager"):
-        construction_plan(normal)
+    shared, _ = portable()
+    shared["modules"][1:1] = [DXVK, VKD3D]
+    with pytest.raises(DesktopError, match="offline recipe"):
+        compile_plan(shared, REF, COMMIT)
     with pytest.raises(DesktopError, match="module"):
         validate_desktop_recipe(normal, locked_dependencies=True)
     with pytest.raises(DesktopError, match="win64"):

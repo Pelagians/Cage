@@ -270,20 +270,25 @@ def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
 
 @pytest.mark.parametrize("format", ["flatpak", "appimage"])
 @pytest.mark.parametrize("wayland", [False, True])
-@pytest.mark.parametrize("source,producer", [
+@pytest.mark.parametrize("source,producer,builder", [
+    ("14d5a6c050ee11df78ba79625407c12e4ae7dc9844b5e63aa4d7fa9780f3deda",
+     "b9dc826401431d83ba6e70bd49e946920ce02b7a807c9e2f6d1e33ced1daef4c",
+     "ca1c9d11373a4f0619a24540815c35d090c2d802f600230626970b84a2e26c09"),
     ("7962c5594388ca805a8ec3c2ef391a34cad3eccf38381c55650c36798cbb045e",
-     "6dc6af977890cf63b86ec6ccc50d1c9fd833827f4b7df849408bc433fdd8f125"),
+     "6dc6af977890cf63b86ec6ccc50d1c9fd833827f4b7df849408bc433fdd8f125",
+     "a15feee8b840da6eb376c0edf96d3d0cdbb0df9cf6280329af4d1fa3600d6515"),
     ("199a7fca11e28316cc450997846c5035f011c119e34e9fe9e2cdcabd734c0fef",
-     "7de971a8e7310d2c90e018c73c8ea4e22b05e9b4f90e0d0563be46d582123ca9"),
+     "7de971a8e7310d2c90e018c73c8ea4e22b05e9b4f90e0d0563be46d582123ca9",
+     "a15feee8b840da6eb376c0edf96d3d0cdbb0df9cf6280329af4d1fa3600d6515"),
 ])
-def test_previous_candidate_is_receipt_only(format, wayland, source, producer):
+def test_previous_candidate_is_receipt_only(format, wayland, source, producer, builder):
     target = desktop_target()
     if wayland:
         target.update(graphics="wayland", id=target["id"] + "-wayland")
     old = native_construction(target, format)
     old["componentLocks"].update(
         sharedSourceSha256=source, nativeProducerSha256=producer,
-        nativeBuilderSha256="a15feee8b840da6eb376c0edf96d3d0cdbb0df9cf6280329af4d1fa3600d6515",
+        nativeBuilderSha256=builder,
     )
     assert old != native_construction(target, format)
     assert verify_construction(dict(old, constructionSha256=digest_json(old)), target, format) == old

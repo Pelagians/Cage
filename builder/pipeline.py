@@ -308,13 +308,19 @@ def generate_build_script(
     """Render the same compiled operations recorded in the bundle plan."""
     if bundle_mount != "/opt/cage" or workspace_mount != "/workspace":
         raise ValueError("custom build mounts are unsupported by the compiled v0 plan")
+    return compile_build_script(manifest, settle_prefix=settle_prefix)[1]
+
+
+def compile_build_script(manifest: Manifest, *, settle_prefix: bool = False) -> tuple[list[dict[str, object]], str]:
+    """Compile once so the recorded operations and rendered script share one source."""
+    operations = build_plan(manifest)
     root_build = any(module.type == "script" or (module.type == "extract" and module.linux_target)
                      for module in manifest.modules)
     lines = ["#!/bin/bash", "set -euo pipefail", "",
              'CAGE_OPERATION_ID=prepare-build',
              'trap \'rc=$?; rm -rf "${CAGE_PREFIX_PARTIAL:-/opt/cage/prefix.partial}" "${CAGE_PREFIX_METADATA_PARTIAL:-/opt/cage/metadata/prefix-materialization.partial.json}"; if [ "$rc" -ne 0 ]; then printf "%s %s\\n" "$CAGE_OPERATION_ID" "$rc" > /opt/cage/logs/failed-operation; fi\' EXIT',
              'echo "[cage] Starting build"']
-    for operation in build_plan(manifest):
+    for operation in operations:
         if settle_prefix and operation["phase"] == "export" and manifest.runtime.provider not in WINE_PREFIX_PROVIDERS:
             lines.extend(['wineserver -k', 'timeout 60s wineserver -w'])
         lines.extend([
@@ -349,7 +355,7 @@ def generate_build_script(
         else:
             lines.extend(body)
     lines.append('echo "[cage] Build complete"')
-    return "\n".join(lines) + "\n"
+    return operations, "\n".join(lines) + "\n"
 
 
-__all__ = ["PREFIX_SEED_KIND", "generate_build_script", "build_plan"]
+__all__ = ["PREFIX_SEED_KIND", "generate_build_script", "compile_build_script", "build_plan"]
