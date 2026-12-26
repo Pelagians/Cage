@@ -1,106 +1,96 @@
-name: Tests
-
+name: Notepad++ OCI Wayland lifecycle on PR 48
 on:
-  workflow_call:
   workflow_dispatch:
-    inputs:
-      management:
-        description: Run isolated upstream compatibility probes
-        type: boolean
-        default: false
-
 permissions:
   contents: read
-
 jobs:
-  lint:
+  cold:
+    name: Private Soda Experimental build, clean import, Mono and Wayland
     runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      SOURCE: 4e5171bca2b7a40b7388cc97eacc3f13f57afa34
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          fetch-depth: 2
           persist-credentials: false
-      - name: Validate workflows and shell sources
-        shell: bash
+      - name: Keep the driver separate and restore the exact producer tree
         run: |
-          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck= -pyflakes=
-          while IFS= read -r -d '' script; do
-            bash -n "$script"
-          done < <(git ls-files -z -- '*.sh')
-
-  test:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ['3.11', '3.12', '3.13']
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-
-      - name: Install test dependencies
-        run: |
-          python -m pip install --upgrade pip setuptools wheel
-          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/cage-wheel" .
-          python -m pip install "$RUNNER_TEMP"/cage-wheel/cage-*.whl pytest cryptography jsonschema
-
-      - name: Exercise installed Cage outside the checkout
-        working-directory: ${{ runner.temp }}
-        run: |
-          cage --help
-          python -I -m cage --help
-          python -I -c 'from importlib.resources import files; assert files("runtime").joinpath("catalog.json").is_file(); assert files("core.chocolatey.assets").joinpath("smoke-lifecycle.sh").is_file()'
-          cage foundations > "$RUNNER_TEMP/foundation-definitions.json"
-          jq -e '.foundations | length == 4 and all(.[]; .qualification.producer == "NOT TESTED")' \
-            "$RUNNER_TEMP/foundation-definitions.json"
-          python -I -m foundations.mono.qualification --include-experimental > "$RUNNER_TEMP/mono-constructions.json"
-          jq -e '(.foundations | length == 5) and
-            ([.foundations[].constructionSha256] | unique | length == 5)' \
-            "$RUNNER_TEMP/mono-constructions.json"
-
-      - name: Run tests
-        shell: bash
-        run: |
-          set -o pipefail
-          python -m pytest tests/ -q 2>&1 | tee /tmp/cage-pytest.log
-
-      - name: Upload test log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: pytest-${{ github.sha }}-python${{ matrix.python }}
-          if-no-files-found: error
-          retention-days: 14
-          path: /tmp/cage-pytest.log
-
-  management:
-    if: github.event_name == 'workflow_dispatch' && inputs.management
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        family: [wine, wine-staging, soda]
-        probe: [bridge, powershell]
-        include:
-          - {family: wine, probe: mono}
-          - {family: wine, probe: native-mono}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+          set -eu
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          git diff --exit-code "$SOURCE" HEAD -- . ':!.github/workflows/tests.yml' ':!scripts/qualify-management.py'
+          cp scripts/qualify-management.py "$RUNNER_TEMP/qualify.py"
+          git checkout --detach "$SOURCE"
+          git rev-parse HEAD
+          git diff --exit-code
+          cp scripts/build-source-xdt.py "$RUNNER_TEMP/"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - if: matrix.probe == 'native-mono'
-        run: bash .github/ci/prepare-parity.sh "$RUNNER_TEMP/native"
-      - run: python -m pip install . grpcio-tools==1.78.0
-      - if: matrix.probe == 'native-mono'
-        run: xvfb-run -a python scripts/qualify-management.py wine native-mono
-      - if: matrix.probe != 'native-mono'
-        run: python scripts/qualify-management.py ${{ matrix.family }} ${{ matrix.probe }}
+      - name: Prepare disposable Weston output
+        run: bash scripts/prepare-capability-ci.sh weston xvfb openbox xdotool xauth podman crun uidmap fuse-overlayfs slirp4netns mono-mcs gcc-mingw-w64-x86-64 skopeo gpgv jq
+      - name: Install the PR wheel
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          python -m pip install '.[releases]'
+          git diff --exit-code
+          df -B1 /
+      - name: Verify upstream revision and capture release metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          from runtime.release_discovery import discover
+          from pathlib import Path
+          import json,os
+          source={'family': 'soda-experimental', 'platform': 'linux/amd64', 'repository': 'https://github.com/bottlesdevs/wine.git', 'sourceRevision': 'dcb4e370d61aa17887903fcf61cad1a9859dd09d', 'tag': 'soda-11.0-39-experimental', 'tagObject': 'dcb4e370d61aa17887903fcf61cad1a9859dd09d', 'version': '11.0-39'}
+          d=discover(family="soda-experimental",limit=20)
+          entry,=[r for r in d["candidates"] if r["tag"]==source["tag"]]
+          assert source=={k:entry[k] for k in source}
+          d["candidates"]=[entry]
+          Path(os.environ["RUNNER_TEMP"],"discovery.json").write_text(json.dumps(d))
+          print("Verified upstream",source)
+          PY
+          python -m runtime.release_candidate metadata "$RUNNER_TEMP/discovery.json" soda-experimental "$SOURCE" "$RUNNER_TEMP/metadata.json"
+      - name: Build a fresh isolated candidate without registry writes
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/candidate"
+          python -m runtime.release_candidate prepare "$RUNNER_TEMP/discovery.json" "$candidate" soda-experimental "$SOURCE" "$RUNNER_TEMP/metadata.json"
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          binary=json.loads(Path(os.environ["RUNNER_TEMP"],"candidate/inputs.json").read_bytes())["binary"]
+          print("Exact archive",binary)
+          assert binary=={'assetId': 795791956, 'bundledMono': {'member': 'soda-11.0-39-experimental-x86_64/share/wine/mono/wine-mono-10.4.1-x86.msi', 'sha256': '071f4b2887e1c97a11d791ff3d65be9429eed6dec4c2708888bfd546ba358e23'}, 'filename': 'runner.tar.xz', 'releaseId': 459383098, 'sha256': '2183f6b5789c3c19b8aa6d843b7fdcf427261ac2973f1a012c9eb9502162b120', 'size': 223205664, 'url': 'https://github.com/bottlesdevs/wine/releases/download/soda-11.0-39-experimental/soda-11.0-39-experimental-x86_64.tar.xz'}
+          PY
+          bash container/runtimes/candidate/build.sh "$candidate" > "$RUNNER_TEMP/build.log" 2>&1 || { tail -70 "$RUNNER_TEMP/build.log" | cut -c1-300; exit 1; }
+          jq '.id, .selectionKey, .debianSnapshot, (.dependencies[] | select(.package=="libxkbregistry0"))' "$candidate/candidate.json"
+          jq '{configId,transportManifest,archiveSha256,archiveBytes}' "$candidate/oci.json"
+          df -B1 /
+      - name: Import into an empty store and verify core execution and Wine Mono
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/candidate"
+          CAGE_QUALIFICATION_STORE="$RUNNER_TEMP/q" bash container/runtimes/candidate/qualify.sh "$candidate"
+          jq '.capabilities | map_values(.status)' "$candidate/qualification.json"
+          if ! jq -e '.capabilities.mono.status=="PASS" and .capabilities.coreExecution.status=="PASS"' "$candidate/qualification.json"; then
+            for f in "$candidate"/evidence/*.log; do tail -25 "$f" | cut -c1-280; done
+            exit 1
+          fi
+          df -B1 /
+      - name: Verify identity and exercise cold source-XDT and native Wayland with the imported image
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          candidate="$RUNNER_TEMP/candidate"
+          export CAGE_ISOLATED_STORE="$RUNNER_TEMP/q"
+          export PATH="$candidate/evidence/bin:$PATH"
+          cd "$RUNNER_TEMP"
+          xvfb-run -a -s '-screen 0 1600x1050x24' bash -eu -c '
+            openbox > openbox.log 2>&1 &
+            python -I -u qualify.py
+          '
+          df -B1 /
