@@ -18,9 +18,11 @@ from runtime.desktop_launch import DesktopError
 ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect x="8" y="8" width="112" height="112" rx="20" fill="#245b78"/><path d="M38 30h40l16 16v52H38z" fill="#fff"/><path d="M48 58h34M48 70h34M48 82h24" stroke="#245b78" stroke-width="5"/></svg>\n'
 
 
-def create_flatpak_export_plan(bundle):
+def create_flatpak_export_plan(bundle, *, allow_gpu=False):
     plan = create_desktop_export_plan(bundle, format="flatpak")
     if plan.get('recipe', {}).get('schemaVersion') == 'cage.app/v1':
+        if allow_gpu:
+            raise DesktopError('v1 requires GPU permission in the recipe')
         from core.capabilities import compile_capabilities, flatpak_permissions
         capabilities = compile_capabilities(plan['recipe'], 'flatpak')
         plan['capabilities'] = capabilities
@@ -30,6 +32,12 @@ def create_flatpak_export_plan(bundle):
         permissions = ["--unshare=network", "--unshare=ipc" if wayland else "--share=ipc",
                        "--socket=wayland" if wayland else "--socket=x11",
                        "--filesystem=xdg-documents/" + plan["desktop"]["documentsDirectory"] + ":create"]
+        if allow_gpu:
+            if wayland:
+                raise DesktopError('GPU verification requires X11/XWayland')
+            from core.capabilities import check_graphics_environment
+            check_graphics_environment(plan["environment"])
+            permissions.append("--device=dri")
     return {**plan, "format": "flatpak", "branch": "stable",
             "state": {**plan["state"], "packagerSha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()},
             "layout": {"runtime": "/app"},
@@ -100,8 +108,8 @@ def stage_desktop_files(files, plan, command):
     return metadata
 
 
-def export_flatpak(bundle, *, output, store, context_dir=None, timeout=900):
-    plan = create_flatpak_export_plan(bundle)
+def export_flatpak(bundle, *, output, store, context_dir=None, timeout=900, allow_gpu=False):
+    plan = create_flatpak_export_plan(bundle, allow_gpu=allow_gpu)
     output = Path(output).resolve()
     if output.is_relative_to(Path(bundle).resolve()):
         raise DesktopError("export output must be outside the source bundle")

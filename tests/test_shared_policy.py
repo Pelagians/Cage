@@ -759,3 +759,10 @@ def test_rollback_to_reused_prefix_rechecks_builder_and_destination(installed, s
         with pytest.raises(policy.Refusal):
             run("2"*64, b, first, reuse=COMMIT, rollback=True, policy_value=value)
         assert desktop._read_generations(root) == before
+
+
+def test_native_gl_extensions_require_exact_policy(approve):
+    gl = "org.freedesktop.Platform.GL.default=" + "d" * 64 + ";"
+    approve(decision(), instance().replace("runtime-extensions=", "runtime-extensions=" + gl + gl))
+    with pytest.raises(policy.Refusal):
+        approve(decision(), instance().replace("runtime-extensions=", "runtime-extensions=" + gl.replace("d"*64,"local")))

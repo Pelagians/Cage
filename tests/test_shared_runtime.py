@@ -57,7 +57,12 @@ def test_complete_runtime_preserves_platform_without_shadowing_tools(tmp_path):
     assert dict(config["Runtime"]) == dict(name=REF.split("/")[0], runtime=REF, sdk=REF)
     assert dict(config["Extension io.github.Pelagians.Cage.Policy"]) == {
         "directory": "share/cage/policy", "version": "1", "no-autodownload": "false", "autodelete": "false"}
-    assert len(config.sections()) == 2
+    assert len(config.sections()) == 3
+    gl = config["Extension org.freedesktop.Platform.GL"]
+    assert gl["versions"] == "26.08;26.08-extra;1.4"
+    assert gl["enable-if"] == gl["download-if"] == "active-gl-driver"
+    assert gl["directory"] == "lib/x86_64-linux-gnu/GL"
+    assert "lib/dri" in gl["merge-dirs"].split(";")
     assert (output / "export").is_dir()
     files = output / "files"
     share = files / "share/cage"

@@ -9,7 +9,7 @@ capabilities must be granted for export and launch. See the
 
 - Strict v1 parsing and semantic normalization, preserving v0 parsing and launch
   paths. The supported subset is local desktop, filesystem folders, shared
-  networking, X11 and All Devices. Known advanced capabilities report
+  networking, X11, startup GPU access and All Devices. Known advanced capabilities report
   unsupported; malformed/unknown/removed fields reject. Required unsupported or
   denied capabilities block export/launch.
 - `cage permissions plan RECIPE --format FORMAT`, `inspect APP --format FORMAT`,
@@ -64,6 +64,56 @@ preserves modified/untracked desktop files and keeps the first installed format
 as the desktop default when other formats are added. Other formats remain
 available through `cage release run --format …`. Trust/desktop stores and host
 Cage's installed code are protected from recipe filesystem grants.
+
+## Mesa OpenGL on X11 and XWayland
+
+For new local desktop v1 recipes, add `renderer: auto` under `execution` and
+include this optional request alongside a required X11 display under
+`permissions.requests`.
+
+```yaml
+- id: render
+  kind: device-class
+  class: gpu
+  hotplug: startup-only
+  required: false
+  reason: Accelerate OpenGL drawing
+```
+
+Without an explicit renderer, legacy GPU requests stay unsupported. Changing
+the contract requires fresh review. A mode alone never grants access. Avoid
+combining GPU and All Devices. A required missing grant blocks launch.
+
+- In v0 use `cage run BUNDLE --engine podman --graphics desktop --allow-gpu`.
+  Add `--renderer hardware` to require acceleration or `--renderer software`
+  to force LLVMpipe. Without the grant, explicit auto uses software. Legacy
+  launches without either option keep their original behavior.
+- For a new standalone v0 Flatpak, add `--allow-gpu` to `cage export flatpak`.
+  For desktop packages set `CAGE_RENDERER=auto|hardware|software` for one
+  launch. The override takes precedence over an opted-in recipe, subject to
+  the effective grants. Standalone AppImages require existing explicit host
+  access and opt into verification via this variable.
+- Rootless local Podman maps readable and writable DRM render nodes only.
+  Managed bubblewrap binds those nodes individually. Both omit the nodes
+  in software mode. Host ACLs, supplementary groups and security policy
+  still apply. Flatpak uses native DRI, which may expose more devices.
+  Software selection leaves that permission intact. Test native denial with
+  `flatpak run --nodevice=dri APP_ID`. Cage never edits native overrides.
+- Auto tries native selection first when allowed. On failed initialization
+  or software selection it verifies LLVMpipe before starting Wine. Hardware
+  requires a direct accelerated Mesa GLX context. Each attempt has a five
+  second timeout. A failed application is never retried. Check DISPLAY,
+  render-node permissions and matching Mesa drivers. Inspect the CLI result
+  or set `CAGE_GRAPHICS_DIAGNOSTICS=1` for packaged launches. The observation
+  covers GLX initialization. For application evidence also check WGL, e.g.
+  with [the MinGW pixel test](../../tests/probes/graphics.c).
+
+Physical evidence is limited to Asahi M1 and ARM64EC Wine with XWayland.
+Managed desktop gates still apply. AppImages depend on compatible userspace
+visible to their private loader. Managed AppImages lack a qualified driver
+closure. Native Wayland, proprietary NVIDIA, Vulkan, DXVK and VKD3D-Proton
+remain outside this verification path. Renderer choice leaves DLL and
+translation policy unchanged.
 
 ## Tests and evidence
 

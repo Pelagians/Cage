@@ -114,12 +114,24 @@ def _match(value):
     return r
 
 
+def check_graphics_environment(env):
+    for key in env:
+        if key.startswith(('LD_', 'DYLD_', '__GL', '__EGL_', 'LIBGL_', 'MESA_', 'GALLIUM_', 'EGL_', 'GBM_',
+                           'VK_', 'CAGE_', 'PYTHON')) or key in {
+                'PATH', 'BASH_ENV', 'ENV', 'DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'DRI_PRIME', 'DRI_DRIVER'}:
+            raise CapabilityError('renderer selection conflicts with environment key: ' + key)
+
+
 def normalize(app_id, execution, permissions, desktop_id=None):
     app_id = _string(app_id, 'id', r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){2,}', 180)
     if desktop_id is not None and desktop_id != app_id:
         raise CapabilityError('id must equal desktop.id')
-    execution = _object(execution, {'environment', 'targets', 'fallbacks', 'runtimeTargets'}, 'execution', ['environment', 'targets'])
+    execution = _object(execution, {'environment', 'targets', 'fallbacks', 'runtimeTargets', 'renderer'}, 'execution', ['environment', 'targets'])
     _enum(execution['environment'], {'local-desktop', 'headless', 'remote-session'}, 'execution.environment')
+    if 'renderer' in execution:
+        _enum(execution['renderer'], {'auto', 'software', 'hardware'}, 'execution.renderer')
+        if execution['environment'] != 'local-desktop':
+            raise CapabilityError('renderer requires local-desktop')
     execution['targets'] = _set(execution['targets'], 'execution.targets', TARGETS)
     if 'runtimeTargets' in execution:
         rows = execution['runtimeTargets']
@@ -226,6 +238,16 @@ def normalize(app_id, execution, permissions, desktop_id=None):
         fallbacks.append(f)
     if any(r['kind'] == 'usb' for r in requests) and any(r['kind'] == 'device-class' and r['class'] in {'all', 'usb'} for r in requests):
         raise CapabilityError('broad device grant conflicts with selected USB; use explicit substitution')
+    gpu = [r for r in requests if r.get('class') == 'gpu']
+    # Before renderer policy existed, GPU requests were always unsupported.
+    # Keep those contracts (including signed plans and consent digests) inert.
+    if 'renderer' in execution and not any(r.get('backend') == 'x11' for r in requests):
+        raise CapabilityError('renderer verification requires an X11 display request')
+    if 'renderer' in execution and gpu and (len(gpu) > 1 or any(r.get('class') == 'all' for r in requests)
+                or any(f['grant']['class'] == 'all' for f in fallbacks)):
+        raise CapabilityError('GPU must be a single request without an overlapping All Devices grant')
+    if execution.get('renderer') == 'hardware' and not gpu:
+        raise CapabilityError('hardware renderer requires an explicit GPU request')
     execution['fallbacks'] = sorted(fallbacks, key=lambda f: (f['target'], f['request']))
     return {'id': app_id, 'execution': execution, 'permissions': {'requests': sorted(requests, key=lambda r: r['id'])}}
 
@@ -245,6 +267,9 @@ def compile_capabilities(manifest, target, *, decisions=None, bindings=None):
         raise CapabilityError('unresolved local decision/binding')
     network = any(r['kind'] == 'network' and decisions.get(r['id']) != 'deny' for r in contract['permissions']['requests'])
     runtime = manifest.get('runtime', {})
+    if 'renderer' in contract['execution']:
+        check_graphics_environment(manifest.get('launch', {}).get('env', {}))
+        check_graphics_environment(manifest.get('compatibility', {}).get('env', {}))
     records = []
     for original in contract['permissions']['requests']:
         request = copy.deepcopy(original)
@@ -268,6 +293,8 @@ def compile_capabilities(manifest, target, *, decisions=None, bindings=None):
             if any(c in loc.get('path', '') for c in ':;,\\'):
                 supported = False  # Native Flatpak filesystem suffixes cannot represent this safely.
         supported |= kind == 'device-class' and request['class'] == 'all' and (request['hotplug'] == 'startup-only' or network)
+        supported |= ('renderer' in contract['execution'] and kind == 'device-class'
+                      and request['class'] == 'gpu' and request['hotplug'] == 'startup-only')
         grant, fallback = copy.deepcopy(request), None
         if not supported and decisions.get(rid) != 'deny':
             fallback = next((f for f in contract['execution']['fallbacks'] if f['target'] == target and f['request'] == rid), None)
@@ -318,6 +345,11 @@ def flatpak_permissions(plan):
             base = loc['base']
             path = path if base == 'absolute' else ('~' if base == 'home' else base) + ('/' + path if path else '')
             flags.append('--filesystem=' + path + (':ro' if r['access'] == 'read-only' else ':create' if r['create'] else ':rw'))
-        elif kind == 'device-class' or item['fallback']:
+        elif kind == 'device-class' and r['class'] == 'gpu':
+            flags.append('--device=dri')
+        elif (kind == 'device-class' and r['class'] == 'all') or (
+                kind == 'usb' and r.get('enforcementGrant') == {'kind': 'device-class', 'class': 'all'}):
             flags.append('--device=all')
+        elif kind == 'device-class':
+            raise CapabilityError('unsupported Flatpak device grant')
     return flags

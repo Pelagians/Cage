@@ -153,6 +153,15 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
     # Write the descriptor last. Only a fully verified context is exportable.
     (output / "metadata").write_text(
         f"[Runtime]\nname={ref.split('/')[0]}\nruntime={ref}\nsdk={ref}\n\n"
+        # Mirror the pinned Freedesktop platform's native GL extension point.
+        # Both PE widths use the same 64-bit Unix loader.
+        "[Extension org.freedesktop.Platform.GL]\n"
+        f"versions={target['branch']};{target['branch']}-extra;1.4\nversion=1.4\n"
+        "directory=lib/x86_64-linux-gnu/GL\nsubdirectories=true\nno-autodownload=true\n"
+        "autodelete=false\nadd-ld-path=lib\ndownload-if=active-gl-driver\n"
+        "enable-if=active-gl-driver\nautoprune-unless=active-gl-driver\n"
+        "merge-dirs=vulkan/icd.d;glvnd/egl_vendor.d;egl/egl_external_platform.d;OpenCL/vendors;"
+        "lib/dri;lib/d3d;lib/gbm;vulkan/explicit_layer.d;vulkan/implicit_layer.d;vdpau\n\n"
         f"[Extension {EXTENSION}]\ndirectory=share/cage/policy\nversion=1\n"
         "no-autodownload=false\nautodelete=false\n")
     return output

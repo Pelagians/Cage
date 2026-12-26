@@ -84,7 +84,13 @@ def grants(plan, kind):
 
 
 def all_devices(plan):
-    return any(item['grant'] and (item['grant'].get('class') == 'all' or item['fallback']) for item in plan['requests'])
+    return any(grant.get('class') == 'all' or (grant['kind'] == 'usb' and
+               grant.get('enforcementGrant') == {'kind': 'device-class', 'class': 'all'})
+               for item in plan['requests'] if (grant := item['grant']))
+
+
+def gpu_grant(plan):
+    return next((item for item in grants(plan, 'device-class') if item['grant']['class'] == 'gpu'), None)
 
 
 def x11():
@@ -129,12 +135,18 @@ def native_policy(release, capabilities, paths, root=None):
     for key,value in snapshot['policy'].get('Environment',{}).items():
         if key in ('XDG_DATA_DIRS','XDG_CONFIG_DIRS') and key in defaults and value == defaults[key]:
             continue  # Resource lookup from the pinned runtime, not a state override.
+        if key.startswith(('LIBGL_DRIVERS_', '__GLX_', '__EGL_', 'GBM_', 'MESA_LOADER_', 'GALLIUM_PIPE_')) and defaults.get(key) != value:
+            raise r.ReleaseError('native graphics loader override: ' + key)
         if key.startswith(('LD_', 'WINE', 'XDG_')) or key in ('PYTHONPATH','PYTHONHOME','HOME','DISPLAY','XAUTHORITY','WAYLAND_DISPLAY','WAYLAND_SOCKET'):
             raise r.ReleaseError('native environment changes reserved runtime/state paths: '+key+'; reconcile through native controls')
     shared = set(context.get('shared', '').split(';'))
     devices = set(context.get('devices', '').split(';')) - {''}
     sockets = set(context.get('sockets', '').split(';')) - {''}
-    if 'ipc' in shared or 'shm' in devices or not devices <= ({'all'} if all_devices(capabilities) else set()):
+    gpu = gpu_grant(capabilities)
+    allowed_devices = {'all'} if all_devices(capabilities) else {'dri'} if gpu else set()
+    if gpu and gpu['required'] and 'dri' not in devices:
+        raise r.ReleaseError('required native DRI permission is absent')
+    if 'ipc' in shared or 'shm' in devices or not devices <= allowed_devices:
         raise r.ReleaseError('native device/shared-memory policy violates the requested v1 boundary')
     if ('network' in shared) != bool(grants(capabilities, 'network')):
         raise r.ReleaseError('effective native network permission differs; change it through Flatseal/native CLI')

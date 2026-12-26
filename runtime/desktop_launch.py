@@ -190,6 +190,126 @@ class DesktopError(ValueError):
     pass
 
 
+# Run outside the launcher's process. Loader faults, X errors and hangs must
+# never reach Wine or cause a second application launch.
+_GLX_PROBE = r"""
+import ctypes as c, json
+P, I, U = c.c_void_p, c.c_int, c.c_uint
+gl = c.CDLL("libGL.so.1")
+x = c.CDLL("libX11.so.6")
+def call(lib, name, result, *args):
+    return c.CFUNCTYPE(result, *(type(a) for a in args))((name, lib))(*args)
+
+display = P(call(x, "XOpenDisplay", P, P()))
+if not display:
+    raise SystemExit(1)
+screen = I(call(x, "XDefaultScreen", I, display))
+# GLX_DRAWABLE_TYPE=PBUFFER_BIT, GLX_RENDER_TYPE=RGBA_BIT
+attrs = (I*5)(0x8010, 4, 0x8011, 1, 0)
+count = I()
+configs = call(gl, "glXChooseFBConfig", c.POINTER(P), display, screen, c.cast(attrs, P), c.pointer(count))
+if not configs or not count.value:
+    raise SystemExit(1)
+config = P(configs[0])
+size = (I*5)(0x8041, 1, 0x8040, 1, 0)
+surface = c.c_ulong(call(gl, "glXCreatePbuffer", c.c_ulong, display, config, c.cast(size, P)))
+ctx = P(call(gl, "glXCreateNewContext", P, display, config, I(0x8014), P(), I(1)))
+if not ctx or not surface or not call(gl, "glXMakeCurrent", I, display, surface, ctx):
+    raise SystemExit(1)
+extensions = call(gl, "glXQueryExtensionsString", c.c_char_p, display, screen) or b""
+if b"GLX_MESA_query_renderer" not in extensions.split() or not call(gl, "glXIsDirect", I, display, ctx):
+    raise SystemExit(1)
+address = call(gl, "glXGetProcAddressARB", P, c.c_char_p(b"glXQueryCurrentRendererIntegerMESA"))
+accelerated = U()
+if not address or not c.CFUNCTYPE(I, I, P)(address)(0x8186, c.byref(accelerated)):
+    raise SystemExit(1)
+renderer, version = (call(gl, "glGetString", c.c_char_p, U(k)).decode() for k in (0x1f01, 0x1f02))
+print(json.dumps(dict(renderer=renderer, version=version, accelerated=bool(accelerated.value))))
+"""
+
+
+def _probe_glx(environment):
+    try:
+        proc = subprocess.run([sys.executable, "-I", "-S", "-c", _GLX_PROBE], env=environment,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+        if not proc.returncode:
+            return json.loads(proc.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+class GraphicsError(DesktopError):
+    """Safe, actionable preflight errors, including for the shared launcher."""
+
+
+def renderer_mode(mode):
+    if mode not in ("auto", "hardware", "software"):
+        raise GraphicsError("renderer must be auto, hardware or software")
+    return mode
+
+
+def select_renderer(environment, mode, permitted):
+    """Verify Mesa GLX in the actual namespace, before touching application state."""
+    renderer_mode(mode)
+    for key in list(environment):
+        if key.startswith(("LIBGL_DRIVERS_", "__GLX_", "__EGL_VENDOR_", "GBM_", "MESA_LOADER_", "GALLIUM_PIPE_")):
+            environment.pop(key)
+    if mode == "hardware" and not permitted:
+        raise GraphicsError("hardware rendering requires GPU permission")
+    if not environment.get("DISPLAY"):
+        raise GraphicsError("OpenGL verification requires an X11/XWayland display")
+    reason = None
+    if permitted and mode != "software":
+        observed = _probe_glx(environment)
+        if observed and observed["accelerated"]:
+            return observed, None
+        reason = "native GLX initialization failed" if not observed else "native GLX selected software"
+        if mode == "hardware":
+            raise GraphicsError("hardware rendering unavailable: " + reason + "; check DRI access and Mesa drivers")
+    elif mode == "auto":
+        reason = "GPU access unavailable"
+    environment.update(LIBGL_ALWAYS_SOFTWARE="true", GALLIUM_DRIVER="llvmpipe")
+    observed = _probe_glx(environment)
+    if not observed or observed["accelerated"] or not observed["renderer"].lower().startswith("llvmpipe"):
+        raise GraphicsError("cannot verify LLVMpipe; check the display and Mesa software driver")
+    return observed, reason
+
+
+def configure_renderer(environment, mode, permitted):
+    observed, reason = select_renderer(environment, mode, permitted)
+    if environment.get("CAGE_GRAPHICS_DIAGNOSTICS") == "1":
+        print("Cage graphics " + json.dumps(dict(requested=mode, permitted=permitted,
+              verified="GLX", fallback=reason, **observed)), file=sys.stderr, flush=True)
+
+
+def desktop_renderer(plan, environment):
+    """A mode can restrict a grant. Only the host/Flatpak may confer it."""
+    if plan.get("state", {}).get("managerVersion") == 2:
+        capabilities = plan["capabilities"]
+        requested = capabilities["contract"]["execution"].get("renderer")
+        mode = environment.pop("CAGE_RENDERER", requested)
+        allowed = environment.pop("CAGE_GPU_ALLOWED", None) == "1" and any(
+            (item["grant"] or {}).get("class") == "gpu" for item in capabilities["requests"])
+        if requested is None:
+            return
+    elif plan.get("format") == "flatpak":
+        allowed = "--device=dri" in plan.get("permissions", [])
+        mode = os.environ.get("CAGE_RENDERER", plan.get("renderer", "auto" if allowed else None))
+        if allowed:
+            import configparser
+            info = configparser.ConfigParser(interpolation=None)
+            info.read("/.flatpak-info")
+            allowed = "dri" in info.get("Context", "devices", fallback="").split(";")
+    elif plan.get("format") == "appimage":
+        allowed = plan.get("permissions", {}).get("explicitHostAccessAccepted") is True
+        mode = os.environ.get("CAGE_RENDERER")
+    else:
+        return
+    if mode is not None:
+        configure_renderer(environment, mode, allowed)
+
+
 def digest_json(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -1121,6 +1241,7 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
         environment.pop('WAYLAND_SOCKET', None)
         if not environment.get('WAYLAND_DISPLAY') or not environment.get('XDG_RUNTIME_DIR'):
             raise DesktopError('native Wayland requires its granted compositor socket')
+    desktop_renderer(plan, environment)
     assert_quiescent(state_root, server, environment, authorize=authorize)
     folder = workspace(_real_path(state_root, _read_generations(state_root)["active"])) if workspace else None
 

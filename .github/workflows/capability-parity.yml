@@ -30,7 +30,7 @@ jobs:
           python-version: '3.12'
       - name: Install test prerequisites
         run: |
-          bash scripts/prepare-capability-ci.sh bubblewrap libseccomp2 squashfs-tools patchelf flatpak gcc gcc-mingw-w64-x86-64 apparmor-utils
+          bash scripts/prepare-capability-ci.sh bubblewrap libseccomp2 squashfs-tools patchelf flatpak gcc gcc-mingw-w64-x86-64 apparmor-utils xvfb xauth libgl1-mesa-dri libglx-mesa0 libgl1 wine64
           python -m pip install setuptools wheel -e '.[dev,releases]' jsonschema
       - name: Keep AppArmor enabled and grant a scoped test executable user namespaces
         run: |
@@ -50,6 +50,21 @@ jobs:
         run: |
           python scripts/check-capability-contract.py
           x86_64-w64-mingw32-gcc -Wall -Wextra -Werror -municode tests/probes/capability_probe.c -o dist/capability-evidence/windows-probe.exe -lws2_32 -lsetupapi -lhid
+      - name: Verify software OpenGL and read back Wine pixels
+        env:
+          WINEPREFIX: ${{ runner.temp }}/graphics-prefix
+          WINEDLLOVERRIDES: winemenubuilder.exe=d;mscoree,mshtml=
+          WINEDEBUG: -all
+        run: |
+          x86_64-w64-mingw32-gcc -Wall -Wextra -Werror tests/probes/graphics.c -o "$RUNNER_TEMP/graphics.exe" -lopengl32 -lgdi32
+          xvfb-run -a python - <<'PY'
+          import os, subprocess
+          from runtime.desktop_launch import select_renderer
+          env = os.environ.copy()
+          print(select_renderer(env, "auto", False))
+          subprocess.run(["/usr/lib/wine/wine64", os.environ["RUNNER_TEMP"] + "/graphics.exe", "llvmpipe"],
+                         env=env, timeout=90, check=True)
+          PY
       - name: Observe actual native namespace component boundary
         env:
           CAGE_NATIVE_COMPONENT_TESTS: '1'

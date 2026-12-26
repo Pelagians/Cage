@@ -278,8 +278,7 @@ def seccomp_fd():
 
 
 def environment(release, effective):
-    app=release['manifest']['application']['id']
-    return {'CAGE_MANAGED_V1':'1','CAGE_POLICY_DIGEST':effective['digest'],
+    return {**effective.get('graphics', {}), 'CAGE_MANAGED_V1':'1','CAGE_POLICY_DIGEST':effective['digest'],
             'CAGE_WINE_DRIVES':json.dumps({x['wineDrive']:x['host'] for x in effective['paths'] if x['granted'] and x['wineDrive']},sort_keys=True),
             'CAGE_EXPECTED_FILES':json.dumps([{'path':x['host'],'device':x['device'],'inode':x['inode']} for x in effective['paths'] if x['granted'] and 'inode' in x]
                                            +(effective.get('native') or {}).get('mountIdentities',[]),sort_keys=True),
@@ -305,7 +304,12 @@ def bubblewrap_args(release, appdir, prepared, root, effective, filter_fd, files
         for source in ('/sys','/run/udev'):
             if not Path(source).is_dir():raise r.ReleaseError('required live device enumeration metadata unavailable: '+source)
             args+=['--ro-bind',source,source]
-    else:args+=['--dev','/dev']
+    else:
+        args+=['--dev','/dev']
+        for node in effective.get('renderNodes', []):
+            if not re.fullmatch(r'/dev/dri/renderD[0-9]+', node):
+                raise r.ReleaseError('invalid render node')
+            args+=['--dev-bind',node,node]
     for source in ('/etc/resolv.conf','/etc/hosts','/etc/nsswitch.conf','/etc/ssl/certs','/etc/localtime'):
         if Path(source).exists():args+=['--ro-bind',source,source]
     # No host passwd/group/NSS modules, bus sockets, home, Cage ledger or caches.
@@ -349,6 +353,9 @@ def container_args(record, release, effective, files=(), action=None, *, seccomp
         args+=['--mount=type=bind,source=/dev,destination=/dev','--tmpfs=/dev/shm:rw,nosuid,nodev,notmpcopyup']
         if not Path('/run/udev').is_dir():raise r.ReleaseError('required host udev enumeration metadata unavailable')
         args+=['--mount=type=bind,source=/run/udev,destination=/run/udev,ro=true']
+    else:
+        from runtime.launcher import device_args
+        args += device_args(effective.get('renderNodes', []))
     for entry in effective['paths']:
         if entry['granted']:
             if any(c in entry['host'] for c in (',',':')):raise r.ReleaseError('container mount path cannot safely represent delimiters')
@@ -376,11 +383,40 @@ def container_args(record, release, effective, files=(), action=None, *, seccomp
     return args+['--',*map(str,files)]
 
 
+def prepare_graphics(effective, kind):
+    from runtime.desktop_launch import renderer_mode
+    from runtime.launcher import render_nodes
+    plan = effective['capabilities']
+    gpu = policy.gpu_grant(plan)
+    requested = plan['contract']['execution'].get('renderer')
+    if requested is None:
+        if 'CAGE_RENDERER' in os.environ:
+            raise r.ReleaseError('renderer override requires an opted-in recipe')
+        return
+    mode = renderer_mode(os.environ.get('CAGE_RENDERER', requested))
+    allowed = bool(gpu)
+    if kind == 'flatpak':
+        devices = effective['native']['policy'].get('Context', {}).get('devices', '')
+        allowed = allowed and 'dri' in devices.split(';')
+    elif allowed and mode != 'software':
+        effective['renderNodes'] = render_nodes()
+        allowed = bool(effective['renderNodes'])
+    if gpu and gpu['required'] and not allowed:
+        raise r.ReleaseError('required GPU grant unavailable')
+    if not allowed and mode == 'hardware':
+        raise r.ReleaseError('hardware rendering requires a granted and accessible GPU')
+    effective['graphics'] = {'CAGE_RENDERER': mode, 'CAGE_GPU_ALLOWED': '1' if allowed else '0'}
+    if os.environ.get('CAGE_GRAPHICS_DIAGNOSTICS') == '1':
+        effective['graphics']['CAGE_GRAPHICS_DIAGNOSTICS'] = '1'
+
+
 def launch(record, release, folder, root, *, files=(), action=None, accepted=None, appimage_mode='extract'):
     if appimage_mode != 'extract' and (appimage_mode != 'fuse' or release['entry']['format'] != 'appimage'):
         raise r.ReleaseError('managed FUSE selection requires an AppImage')
     effective=policy.prepare(release,root,accepted=accepted,create=True)
     kind=release['entry']['format'];app=release['manifest']['application']['id']
+    if action != 'state-info':
+        prepare_graphics(effective, kind)
     for name in files:
         path=Path(name).resolve()
         if not any(x['granted'] and (path==Path(x['host']) or Path(x['host']) in path.parents) for x in effective['paths']):

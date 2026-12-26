@@ -45,10 +45,13 @@ def _authorize(manifest, target, multiarch_for):
     execution = manifest.execution
     requests = manifest.permissions.get("requests", [])
     if execution:
-        if (execution["targets"] != ["flatpak"] or execution["environment"] != "local-desktop"
+        required = [r for r in requests if r.get("class") != "gpu"]
+        if (len(required) != len(requests) and "renderer" not in execution
+                or execution["targets"] != ["flatpak"] or execution["environment"] != "local-desktop"
                 or execution["fallbacks"] or manifest.runtime.wine_graphics != "xwayland"
-                or {r["kind"] for r in requests} - {"multiarch"} != {"display"}
-                or any(not r["required"] or r.get("backend", "x11") != "x11" for r in requests)):
+                or {r["kind"] for r in required} - {"multiarch"} != {"display"}
+                or any(not r["required"] or r.get("backend", "x11") != "x11" for r in required)
+                or any(r.get("class") == "gpu" and r["hotplug"] != "startup-only" for r in requests)):
             raise DesktopError("shared construction requires local Flatpak X11 and only required capabilities")
         rows = execution.get("runtimeTargets", [])
         for row in rows:
@@ -100,6 +103,9 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
         target.update({k: plan["target"][k] for k in TARGET_FIELDS - target.keys()})
     _authorize(manifest, target, multiarch_for)
     approval = {"multiarchFor": multiarch_for} if multiarch_for is not None else {}
+    gpu = next((r for r in manifest.permissions.get("requests", []) if r.get("class") == "gpu"), None)
+    if gpu:
+        plan["gpu"] = gpu
     plan.update(approval)
     plan.update(schemaVersion=SCHEMA, target=dict(target, runtime=ref, commit=commit),
                 buildScriptSha256=hashlib.sha256(script.encode()).hexdigest())
@@ -193,6 +199,10 @@ def verify_delivery(payload, info, approval=None):
     expected = {"multiarch"} if "multiarchFor" in plan else set()
     if granted != expected or "network" in mounted.get("Context", "shared", fallback="").split(";"):
         raise DesktopError("mounted multiarch or network permissions differ from signed plan")
+    devices = {d for d in mounted.get("Context", "devices", fallback="").split(";") if d and not d.startswith("!")}
+    gpu = None if mounted.getboolean("Instance", "sandbox", fallback=False) else plan.get("gpu")
+    if devices - ({"dri"} if gpu else set()) or (gpu and gpu["required"] and not devices):
+        raise DesktopError("mounted device permissions differ from signed plan")
     app = mounted["Application"]
     instance = mounted["Instance"]
     commit = instance["runtime-commit"]
