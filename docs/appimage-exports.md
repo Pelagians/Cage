@@ -145,6 +145,12 @@ use relative runtime paths and may move between launches.
 
 ## State and updates
 
+The exporter stages seed directories as `0755` and preserves regular file modes.
+On ARM, the pinned runtime's extraction fallback recreated directories as `0700`
+under a **consumer** umask of `077`. This fails the sealed inventory check.
+Use a mounted AppImage where available. A **producer** umask of `077` passed
+with regular `022` extraction. Leave existing prefixes and receipts intact.
+
 The shared launcher copies the inventory-verified seed atomically on first use,
 locks initialization and application launch, and scopes Wine service cleanup to
 that prefix. Files passed on the command line become Windows Z: paths; the

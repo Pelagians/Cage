@@ -13,7 +13,7 @@ from artifact.graph import DESKTOP_SCHEMA_VERSION
 from artifact.linux_state import declared_outputs
 from core.compatibility import compatibility_environment, compile_wine_dll_overrides
 from core.manifest import Manifest
-from runtime.desktop_launch import DesktopError, digest_json, inventory_tree, verify_inventory, windows_path
+from runtime.desktop_launch import DesktopError, copy_file, digest_json, inventory_tree, verify_inventory, windows_path
 
 
 def stage_notices(source, destination):
@@ -202,6 +202,44 @@ def seal_desktop_bundle(bundle, target, runtime_evidence):
     return receipt
 
 
+def serialized_seed_inventory(inventory, format):
+    """Flatpak normalizes files and directories. AppImage extraction recreates directories."""
+    result = []
+    for row in inventory:
+        if row["type"] == "directory":
+            row = dict(row, mode=0o755)
+        elif format == "flatpak" and row["type"] == "file":
+            row = dict(row, mode=0o755 if row["mode"] & 0o111 else 0o644)
+        result.append(row)
+    return result
+
+
+def stage_desktop_seed(bundle, destination, plan):
+    """Verify the producer seal before applying packaging modes to a private copy."""
+    bundle = Path(bundle)
+    inventory = json.loads((bundle / "metadata/desktop-build.json").read_text())["inventory"]
+    if digest_json(inventory) != plan.get("sourceBundleSeedDigest", plan["seedDigest"]):
+        raise DesktopError("source inventory changed after export planning")
+    seed = destination / "seed"
+    shutil.copytree(bundle / "prefix", seed, symlinks=True, copy_function=copy_file)
+    verify_inventory(seed, inventory)
+    if "sourceBundleSeedDigest" in plan:
+        deployed = serialized_seed_inventory(inventory, plan["format"])
+        if digest_json(deployed) != plan["seedDigest"]:
+            raise DesktopError("export seed does not match its serialized plan")
+        for source, target in zip(inventory, deployed):
+            if source["mode"] != target["mode"]:
+                (seed / source["path"]).chmod(target["mode"])
+        verify_inventory(seed, deployed)
+        inventory = deployed
+    manifest = json.loads((bundle / "manifest.cage.json").read_text())
+    if digest_json(manifest) != plan["sourceManifestDigest"]:
+        raise DesktopError("source manifest changed after export planning")
+    for name, data in (("desktop.json", plan), ("seed-inventory.json", inventory), ("manifest.cage.json", manifest)):
+        (destination / name).write_text(json.dumps(data, sort_keys=True) + "\n")
+    return manifest
+
+
 def create_desktop_export_plan(bundle, *, format=None):
     bundle = Path(bundle).resolve()
     verification = verify_bundle(bundle)
@@ -294,6 +332,11 @@ def create_desktop_export_plan(bundle, *, format=None):
             "qualification": receipt["qualification"]}
     if foundation:
         plan["foundation"] = foundation
+    if format in ("flatpak", "appimage"):
+        deployed = serialized_seed_inventory(inventory, format)
+        if deployed != inventory or (format == "flatpak" and foundation):
+            plan["sourceBundleSeedDigest"] = plan["seedDigest"]
+            plan["seedDigest"] = digest_json(deployed)
     if locked:
         plan["dependencyLock"] = locked
     if manifest.schema_version == 'cage.app/v1':

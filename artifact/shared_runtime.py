@@ -171,7 +171,7 @@ def mono_definition(platform, wine, display):
 
 
 def _stage_mono(files, source, expected_receipt, platform, wine):
-    from artifact.flatpak import _serialized_seed_inventory
+    from artifact.desktop import serialized_seed_inventory
     from builder.desktop_mono import stage_seed
     from foundations.desktop_mono import verify_seed_receipt
 
@@ -205,5 +205,5 @@ def _stage_mono(files, source, expected_receipt, platform, wine):
     # contract excludes only the platform, which the reviewer approves as a pair.
     contract = digest_json([definition["componentLocks"], wine, definition["displaySha256"]])
     return dict(publication="local-only", contractSha256=contract,
-                seedDigest=digest_json(_serialized_seed_inventory(receipt["inventory"])),
+                seedDigest=digest_json(serialized_seed_inventory(receipt["inventory"], "flatpak")),
                 chocolateyFiles=binaries), receipt["constructionSha256"]

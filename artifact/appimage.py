@@ -14,12 +14,12 @@ import subprocess
 import tarfile
 import tempfile
 
-from artifact.desktop import create_desktop_export_plan, stage_desktop_fonts, stage_notices
+from artifact.desktop import create_desktop_export_plan, stage_desktop_fonts, stage_desktop_seed, stage_notices
 from artifact.flatpak import ICON
 from builder.flatpak import ensure_target, initialize_flatpak, run_flatpak
 from core.sources import open_publisher_download
 from runtime import desktop_launch
-from runtime.desktop_launch import DesktopError, digest_json, inventory_tree, verify_inventory
+from runtime.desktop_launch import DesktopError, digest_json, inventory_tree
 from runtime.appimage_runtime import INTERPRETER_PLACEHOLDER, interpreter_slot
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -333,22 +333,12 @@ def prepare_appdir(bundle, plan, context, *, store, cache):
     context, bundle = Path(context).resolve(), Path(bundle).resolve()
     if context.is_relative_to(bundle) or context.exists():
         raise DesktopError('AppImage staging must be a new directory outside the source bundle')
-    context.mkdir(parents=True)
+    context.mkdir(mode=0o700, parents=True)
     appdir = context / 'AppDir'
     app_id = plan['desktop']['id']
     destination = appdir / 'usr/share/cage' / app_id
     destination.mkdir(parents=True)
-    receipt = json.loads((bundle / 'metadata/desktop-build.json').read_text())
-    if digest_json(receipt['inventory']) != plan['seedDigest']:
-        raise DesktopError('source inventory changed after planning')
-    shutil.copytree(bundle / 'prefix', destination / 'seed', symlinks=True, copy_function=copy_file)
-    verify_inventory(destination / 'seed', receipt['inventory'])
-    manifest = json.loads((bundle / 'manifest.cage.json').read_text())
-    if digest_json(manifest) != plan['sourceManifestDigest']:
-        raise DesktopError('source manifest changed after planning')
-    for name, value in [('desktop.json', plan), ('seed-inventory.json', receipt['inventory']),
-                         ('manifest.cage.json', manifest)]:
-        (destination / name).write_text(json.dumps(value, indent=2, sort_keys=True) + '\n')
+    manifest = stage_desktop_seed(bundle, destination, plan)
     # Reuse the identical Wine producer and package bytes, not its root filesystem.
     ensure_target(plan['sourceTarget'], store)
     wine_stage = context / 'wine-target'

@@ -81,6 +81,12 @@ State records bind the seed digest and runtime identity. An incompatible package
 
 Both installed files and metadata are covered by Flatpak's content-addressed package commit. The seed additionally has a SHA-256 inventory covering file bytes, types, modes and safe link targets. This inventory detects accidental changes before export and first use; it is not a publisher signature. Local bundles are unsigned and are not published by the export command.
 
+The exporter verifies the original inventory before changing its private staging copy.
+Flatpak serializes directories and executable files as `0755` and other regular files as
+`0644`. If the deployed inventory differs, the plan records the source digest separately.
+The launcher still checks every deployed entry. A restrictive build umask cannot make
+a file private inside a distributed Flatpak.
+
 ## Existing workflows
 
 `cage build` continues to use its existing container target unless `--target flatpak` is specified. A desktop build records its actual execution target alongside the recipe's original OCI runtime intent. Container run and OCI export reject a desktop-built prefix; users must rebuild with the corresponding target. Existing container-built artifacts are not silently rebound to desktop Wine.

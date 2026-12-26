@@ -197,23 +197,22 @@ def bundle_at(directory, machine=b"\x64\x86", *, target=None):
     return bundle
 
 
-def test_native_mono_flatpak_stages_its_own_seed_inventory(tmp_path):
+@pytest.mark.parametrize("mono", [False, True])
+def test_flatpak_stages_its_own_seed_inventory(tmp_path, mono):
     bundle = bundle_at(tmp_path)
-    source_plan = create_desktop_export_plan(bundle, format="flatpak")
     prefix = bundle / "prefix"
     (prefix / "drive_c").chmod(0o700)
-    (prefix / "drive_c/data").write_text("data")
-    (prefix / "drive_c/data").chmod(0o600)
-    (prefix / "drive_c/tool").touch(mode=0o744)
-    seal_desktop_bundle(bundle, desktop_target(), {"wineVersion": "wine-11.0"})
-    original = inventory_tree(prefix)
-    source_plan["seedDigest"] = digest_json(original)
-    source_plan["foundation"] = {"construction": {"format": "flatpak"}}
+    (prefix / "user.reg").chmod(0o600)
+    (prefix / "system.reg").chmod(0o744)
+    evidence = {"wineVersion": "wine-11.0"}
+    if mono:
+        evidence["foundation"] = {"construction": {"format": "flatpak"}}
+    original = seal_desktop_bundle(bundle, desktop_target(), evidence)["inventory"]
 
     def initialize(path, *args):
         (path / "files/bin").mkdir(parents=True)
 
-    with patch("artifact.flatpak.create_desktop_export_plan", return_value=source_plan.copy()):
+    with patch("builder.desktop_mono.validate_requests"):
         plan = create_flatpak_export_plan(bundle)
     with patch("artifact.flatpak.initialize_flatpak", side_effect=initialize), \
             patch("artifact.flatpak.run_flatpak", return_value=str(tmp_path / "platform")), \
@@ -226,11 +225,39 @@ def test_native_mono_flatpak_stages_its_own_seed_inventory(tmp_path):
     assert plan["sourceBundleSeedDigest"] == digest_json(original)
     assert plan["seedDigest"] == digest_json(inventory) != plan["sourceBundleSeedDigest"]
     assert json.loads((metadata / "desktop.json").read_text()) == plan
-    assert modes["drive_c"] == modes["drive_c/tool"] == 0o755
-    assert modes["drive_c/data"] == 0o644
+    assert modes["drive_c"] == modes["system.reg"] == 0o755
+    assert modes["user.reg"] == 0o644
     assert (metadata / "seed/dosdevices/c:").readlink() == Path("../drive_c")
     verify_inventory(metadata / "seed", inventory)
     verify_inventory(prefix, original)
+
+
+def test_appimage_seals_extracted_directories_without_changing_private_files(tmp_path):
+    from artifact.appimage import create_appimage_export_plan
+    from artifact.desktop import stage_desktop_seed
+
+    bundle = bundle_at(tmp_path)
+    prefix = bundle / "prefix"
+    (prefix / "drive_c").chmod(0o700)
+    (prefix / "user.reg").chmod(0o600)
+    original = seal_desktop_bundle(bundle, desktop_target(), {})["inventory"]
+    plan = create_appimage_export_plan(bundle, allow_host_access=True)
+    assert plan["sourceBundleSeedDigest"] == digest_json(original)
+    metadata = tmp_path / "metadata"
+    metadata.mkdir()
+    stage_desktop_seed(bundle, metadata, plan)
+    inventory = json.loads((metadata / "seed-inventory.json").read_text())
+    assert digest_json(inventory) == plan["seedDigest"]
+    modes = {row["path"]: row["mode"] for row in inventory}
+    assert modes["drive_c"] == 0o755
+    assert modes["user.reg"] == 0o600
+    verify_inventory(metadata / "seed", inventory)
+    verify_inventory(prefix, original)
+
+    # Do not let packaging permissions conceal a changed source after planning.
+    (prefix / "drive_c").chmod(0o755)
+    with pytest.raises(DesktopError, match="inventory mismatch"):
+        stage_desktop_seed(bundle, tmp_path / "retry", plan)
 
 
 @pytest.mark.parametrize(("locks", "environment", "overrides"), [
