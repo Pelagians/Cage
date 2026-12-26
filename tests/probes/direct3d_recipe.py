@@ -49,6 +49,10 @@ def main():
         desktop=dict(id="local.cage.Direct3D", name="Local Vulkan Proof", summary="Private graphics check",
                      license="GPL-3.0-only", homepage="https://github.com/Pelagians/Cage",
                      categories=["Graphics"], documentsDirectory="CageDirect3D"))
+    if not arm:
+        # v0 x86 Wine advertises local desktop mode only for an update profile.
+        # This disposable probe has no user documents or settings to carry over.
+        recipe["desktop"]["updates"] = dict(profile="direct3d/v1", settings=[], documents=[])
     print(json.dumps(recipe, indent=2))
 
 

@@ -84,7 +84,10 @@ Without an explicit renderer, legacy GPU requests stay unsupported. Changing
 the contract requires fresh review. A mode alone never grants access. Avoid
 combining GPU and All Devices. A required missing grant blocks launch.
 
-- In v0 use `cage run BUNDLE --engine podman --graphics desktop --allow-gpu`.
+- For a v0 bundle with local desktop mode, use
+  `cage run BUNDLE --engine podman --graphics desktop --allow-gpu`.
+  On x86-64 this requires Wine with XWayland and a
+  [desktop update profile](../export-updates.md). ARM64EC already declares desktop mode.
   Add `--renderer hardware` to require acceleration or `--renderer software`
   to force LLVMpipe. Without the grant, explicit auto uses software. Legacy
   launches without either option keep their original behavior.
