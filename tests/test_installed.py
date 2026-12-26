@@ -1,4 +1,5 @@
 """Passive native deployment and state inspection without a producer checkout."""
+import configparser
 import fcntl
 import json
 from pathlib import Path
@@ -67,6 +68,28 @@ def installed(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(command, 0, stdout=text)
     monkeypatch.setattr(subprocess, "run", native)
     return deployment, apps, runtimes, calls
+
+
+def test_metadata_parsed_once_per_discovery(installed, tmp_path, monkeypatch, capsys):
+    deploy, *_ = installed
+    deploy()
+    deploy("org.Other.Second/x86_64/beta", scope="system")
+    for scope in ("user", "system"):
+        overrides = tmp_path / scope / "overrides"
+        overrides.mkdir()
+        (overrides / "global").write_text("[Environment]\nSECRET=hidden\n")
+    parsed = []
+    read = configparser.ConfigParser.read_string
+
+    def count(parser, data):
+        parsed.append(data)
+        return read(parser, data)
+
+    monkeypatch.setattr(configparser.ConfigParser, "read_string", count)
+    assert "hidden" not in json.dumps(cli(capsys, "apps", "list"))
+    assert len(parsed) == 4
+    (tmp_path / "user/overrides/global").write_text("[Context]\nsockets=wayland;\n")
+    assert "wayland" in json.dumps(cli(capsys, "apps", "list"))
 
 
 def cli(capsys, *args, status=0):

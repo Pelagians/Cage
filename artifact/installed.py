@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 from artifact import authority, storage
 from core.manifest.desktop import APP_ID
-from runtime.capability_guard import policy_snapshot
+from runtime.capability_guard import parse_policy, policy_sections
 from runtime.desktop_launch import DesktopError, _generation
 from runtime.shared_flatpak import authorization, policy
 from runtime.shared_flatpak.first_launch import SCHEMA
@@ -55,30 +55,29 @@ def _deployment(kind, row):
     return dict(row, ref=ref, commit=commit), storage.real_path(location)
 
 
-def _permissions(text):
-    values = policy_snapshot(text)
+def _permissions(parser):
+    values = policy_sections(parser)
     values.pop("Environment", None)  # Overrides can include secrets.
     return values
 
 
-def _overrides(app, user, system):
+def _overrides(app, user, system, cache):
     result = {}
     for scope, base in (("system", system), ("user", user)):
         for name in ("global", app):
             path = storage.real_path(base / "overrides" / name)
-            if path.exists():
-                result[scope + "/" + name] = _permissions(storage.read_text(path))
+            if path not in cache:
+                cache[path] = _permissions(parse_policy(storage.read_text(path))) if path.exists() else None
+            if cache[path] is not None:
+                result[scope + "/" + name] = cache[path]
     return result
 
 
-def _application(row, user):
+def _application(row, user, overrides):
     native, location = _deployment("app", row)
     app, arch, branch = row["ref"].split("/")
     data = storage.real_path(location / "files/share/cage")
-    metadata = storage.read_text(location / "metadata")
-    parser = configparser.ConfigParser(interpolation=None)
-    parser.optionxform = str
-    parser.read_string(metadata)
+    parser = parse_policy(storage.read_text(location / "metadata"))
     shared = storage.real_path(data / "plan.json")
     eager = storage.real_path(data / app / "desktop.json")
     if parser.get("Application", "command", fallback=None) != "cage-desktop-launch":
@@ -117,8 +116,8 @@ def _application(row, user):
                 constructionProfile="shared" if is_shared else "eager",
                 runtime=dict(requested=recipe["runtime"], targets=recipe.get("execution", {}).get("runtimeTargets"),
                              ref="runtime/" + runtime, constructionCommit=plan.get("commit"), deployments=[]),
-                permissions=dict(declared=recipe.get("permissions"), package=_permissions(metadata),
-                                 overrides=_overrides(app, user, system), effective=None))
+                permissions=dict(declared=recipe.get("permissions"), package=_permissions(parser),
+                                 overrides=_overrides(app, user, system, overrides), effective=None))
 
 
 def _state(path, shared, states):
@@ -207,7 +206,7 @@ def discover(app_id=None, *, installation=None, arch=None, branch=None, states=N
     except ERRORS as exc:
         issues.append(f"Flatpak discovery unavailable: {exc}")
         return result
-    ids, refs = set(), {}
+    ids, refs, overrides = set(), {}, {}
     for row in rows:
         app = row["ref"].split("/")[0]
         if not APP_ID.fullmatch(app) or app_id and app != app_id:
@@ -218,7 +217,7 @@ def discover(app_id=None, *, installation=None, arch=None, branch=None, states=N
             if (installation and installation != row["installation"]
                     or arch and arch != architecture or branch and branch != channel):
                 continue
-            item = _application(row, user)
+            item = _application(row, user, overrides)
             if item:
                 apps.append(item)
                 refs.setdefault(item["runtime"]["ref"], []).append(item)
