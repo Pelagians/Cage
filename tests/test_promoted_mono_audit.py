@@ -10,6 +10,7 @@ import pytest
 from cage.cli import main
 from core.manifest import Manifest, ManifestError
 from foundations.service import select
+from foundations.mono.producer import plan as mono_plan
 from foundations.mono.qualification import construction_index
 from foundations.runner_contracts import promoted_definitions
 
@@ -52,6 +53,23 @@ def test_same_family_with_different_exact_carrier_cannot_match(field):
     assert matched["constructionSha256"] == plan["constructionSha256"]
     actual[fields.index(field)] = target[field] + "-changed"
     assert classify(plans, target["family"], *actual) == {"status": "no-exact-construction-definition"}
+
+
+@pytest.mark.parametrize(("family", "manifest"), [
+    ("wine-development", "sha256:1e9608f6ce0cc9e2f543427f17e504578e5d3b756d7e4fffd3f4ce6ab87fd4f6"),
+    ("soda", "sha256:ddd1077e6a8d39923deac915eaaba007c651acfc537631b46c4820c050e0beda"),
+])
+def test_rebuilt_channel_has_its_own_exact_mono_definition(family, manifest, capsys):
+    from runtime.catalog import published_repository
+
+    image = f"{published_repository(family)}@{manifest}"
+    assert main(["foundations", "--mono-foundation", "--exact-image", image]) == 0
+    current, = json.loads(capsys.readouterr().out)["foundations"]
+    assert current["target"]["image"] == image
+    assert current["target"]["candidateId"] and current["target"]["sourceRevision"]
+    previous = [mono_plan(row) for row in promoted_definitions()
+                if row["target"]["family"] == family and row["target"]["image"] != image]
+    assert previous and all(old["constructionSha256"] != current["constructionSha256"] for old in previous)
 
 
 def test_promoted_experimental_requires_explicit_cli_opt_in(capsys):
