@@ -61,6 +61,24 @@ PROMOTED = (
         "sourceRevision": "75ceacbc281484a46704131ed3c338fbd08d3d3c",
         "runnerFilesSha256": "ccf99a5193754ac36dff0349fe7af18e8e84acf33fa826ce6417381aed1772a4",
     },
+    {
+        "family": "wine-development",
+        "version": "11.23",
+        "manifest": "sha256:1e9608f6ce0cc9e2f543427f17e504578e5d3b756d7e4fffd3f4ce6ab87fd4f6",
+        "configId": "sha256:5624935bee072a50b10789ef4783ba212f5ed72bdc1d753128e412c9aaec87ea",
+        "candidateId": "ea909fc1fcb68ac58e4607c09dde4289cd79687d36843d62692061bb8efff16a",
+        "sourceRevision": "6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987",
+        "runnerFilesSha256": "b4ebc761d200c325e828ccc5decd0ebfd4f44374d9b2760560cb4b8b1433197a",
+    },
+    {
+        "family": "soda",
+        "version": "11.0-10",
+        "manifest": "sha256:ddd1077e6a8d39923deac915eaaba007c651acfc537631b46c4820c050e0beda",
+        "configId": "sha256:d36f89762907c1c89ff23554414de9e309121f05d9105a99f67f0d6568c7f952",
+        "candidateId": "84442eb3e211c4dd61172b88af8e05fb396bbd4fbcc038da0bc58f8fe12801c3",
+        "sourceRevision": "75ceacbc281484a46704131ed3c338fbd08d3d3c",
+        "runnerFilesSha256": "ccf99a5193754ac36dff0349fe7af18e8e84acf33fa826ce6417381aed1772a4",
+    },
 )
 
 

@@ -70,6 +70,11 @@ separate opt-in Experimental runner. Candidate definitions are not
 qualification claims. `cage plan RECIPE --mono-foundation` exposes the
 exact runner and complete input lock without contacting a registry.
 
+For a reviewed channel rebuild, pass the full repository and manifest
+digest to `cage foundations --mono-foundation --exact-image "$IMAGE"`.
+A new manifest gets its own construction key even when the Wine version
+and loader inventory match. Moving tags cannot select a replacement.
+
 [`inputs.json`](../foundations/mono/inputs.json) binds the Mono-specific inputs.
 [PowerShell and Synchro](../foundations/synchro.py) supply the shared pins.
 For a prefix without Chocolatey see [standalone PowerShell](ordered-compatibility.md#standalone-powershell).
