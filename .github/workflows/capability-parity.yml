@@ -30,7 +30,7 @@ jobs:
           python-version: '3.12'
       - name: Install test prerequisites
         run: |
-          bash scripts/prepare-capability-ci.sh bubblewrap libseccomp2 squashfs-tools patchelf flatpak gcc gcc-mingw-w64-x86-64 apparmor-utils xvfb xauth libgl1-mesa-dri libglx-mesa0 libgl1 wine64
+          bash scripts/prepare-capability-ci.sh bubblewrap libseccomp2 squashfs-tools patchelf flatpak gcc gcc-mingw-w64-x86-64 apparmor-utils xvfb xauth libgl1-mesa-dri libglx-mesa0 libgl1 mesa-utils wine64
           python -m pip install setuptools wheel -e '.[dev,releases]' jsonschema
       - name: Keep AppArmor enabled and grant a scoped test executable user namespaces
         run: |
@@ -57,11 +57,12 @@ jobs:
           WINEDEBUG: -all
         run: |
           x86_64-w64-mingw32-gcc -Wall -Wextra -Werror tests/probes/graphics.c -o "$RUNNER_TEMP/graphics.exe" -lopengl32 -lgdi32
-          xvfb-run -a python - <<'PY'
+          xvfb-run -a -s '-screen 0 1280x900x24 -noreset' python - <<'PY'
           import os, subprocess
           from runtime.desktop_launch import select_renderer
+          subprocess.run(["glxinfo", "-B"], check=True, timeout=30)
           env = os.environ.copy()
-          print(select_renderer(env, "auto", False))
+          print(select_renderer(env, "auto", False), flush=True)
           subprocess.run(["/usr/lib/wine/wine64", os.environ["RUNNER_TEMP"] + "/graphics.exe", "llvmpipe"],
                          env=env, timeout=90, check=True)
           PY
