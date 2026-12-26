@@ -22,8 +22,8 @@ from tests.test_desktop_export import app
 from tests.test_graphics import graphical
 
 
-DXVK = dict(type="dxvk", version="3.2.1")
-VKD3D = dict(type="vkd3d-proton", version="3.2")
+DXVK = dict(type="dxvk", version=RELEASES["dxvk"].version)
+VKD3D = dict(type="vkd3d-proton", version=RELEASES["vkd3d-proton"].version)
 
 
 def recipe(*modules, **policy):
@@ -77,11 +77,13 @@ def test_only_source_recipes_follow_the_qualified_default(monkeypatch):
     with pytest.raises(ManifestError, match="version"):
         Manifest.from_dict(raw, stored=True)
     original = Manifest.from_dict(raw).to_dict()
-    monkeypatch.setitem(RELEASES, "dxvk", replace(RELEASES["dxvk"], version="3.2.2"))
-    assert Manifest.from_dict(raw).modules[0].version == "3.2.2"
+    monkeypatch.setitem(RELEASES, "dxvk", replace(RELEASES["dxvk"], version="99.88.77"))
+    assert Manifest.from_dict(raw).modules[0].version == "99.88.77"
     assert original["modules"] == [DXVK]
-    with pytest.raises(ManifestError, match="unsupported dxvk version"):
-        Manifest.from_dict(original, stored=True)
+    assert Manifest.from_dict(original, stored=True).to_dict() == original
+    for modules in ([DXVK, VKD3D], [VKD3D, DXVK]):
+        first = recipe(*modules).modules[0]
+        assert first.build()[0].metadata["archives"]["dxvk"]["version"] == DXVK["version"]
 
 
 @pytest.mark.parametrize("modules", [
@@ -165,7 +167,7 @@ def fixture(monkeypatch, fault=None):
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w:gz") as archive:
         archive.addfile(tarfile.TarInfo("../outside"))
-        member = tarfile.TarInfo("dxvk-3.2.1/x64/dxgi.dll")
+        member = tarfile.TarInfo(f"dxvk-{DXVK['version']}/x64/dxgi.dll")
         member.size = len(pe)
         if fault == "link":
             member.type, member.linkname, member.size = tarfile.SYMTYPE, "../outside", 0

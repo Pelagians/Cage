@@ -132,14 +132,17 @@ modules:
 Resolution is offline. Cage records exact versions and checksums in the
 build plan. Upgrading Cage can change the defaults for the next build.
 Existing builds keep their installed DLLs. To pin either module, add a
-quoted `version` to its entry. The currently supported pins are
-`"3.2.1"` for DXVK and `"3.2"` for VKD3D-Proton. An unsupported pin fails
-validation.
+quoted `version` to its entry. The [release catalog](../../core/modules/direct3d.json)
+lists accepted pins for each module in order of qualification. Cage selects the
+last entry by default. The [daily update workflow](../runtime-qualification.md#direct3d-releases)
+proposes new defaults for review. An unsupported version fails validation.
+If you specify only VKD3D-Proton, its DXGI comes from the default DXVK.
+To lock both, include both modules with exact versions.
 
 | Module | What Cage installs in the prefix |
 | --- | --- |
-| [DXVK](https://github.com/doitsujin/dxvk/releases/tag/v3.2.1) | Direct3D 8–11 via `d3d8`, `d3d9`, `d3d10core`, `d3d11` and `dxgi` |
-| [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton/releases/tag/v3.2) | Direct3D 12 via `d3d12` and `d3d12core`, plus DXVK's `dxgi` even when used alone |
+| [DXVK](https://github.com/doitsujin/dxvk/releases) | Direct3D 8–11 via `d3d8`, `d3d9`, `d3d10core`, `d3d11` and `dxgi` |
+| [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton/releases) | Direct3D 12 via `d3d12` and `d3d12core`, plus DXVK's `dxgi` even when used alone |
 
 The first module installs DXGI once per
 architecture. A win64 prefix gets x64 DLLs in `system32` and x86 DLLs in

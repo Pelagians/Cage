@@ -21,7 +21,7 @@ def main():
         compatibility=dict(arch="win64", windowsVersion="win11"),
         launch=dict(entrypoint="C:/Demo/direct3d.exe", workingDirectory="C:/Demo",
                     env=dict(DXVK_LOG_LEVEL="info", VKD3D_DEBUG="info")),
-        desktop=dict(id="local.cage.Direct3DModules", name="Direct3D Modules", summary="Private graphics check",
+        desktop=dict(id="local.cage.Direct3DQualification", name="Direct3D Modules", summary="Private graphics check",
                      license="GPL-3.0-only", homepage="https://github.com/Pelagians/Cage",
                      categories=["Graphics"], documentsDirectory="CageDirect3DModules"))
     if not arm:

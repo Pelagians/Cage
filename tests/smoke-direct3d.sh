@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Private test inputs only. Run inside an X11 session with rootless Podman.
+# Private test inputs only. Run inside an X11 session.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 workspace="${RUNNER_TEMP:-$root/.cage}"
@@ -11,22 +11,41 @@ export PYTHONPATH="$root"
 x86_64-w64-mingw32-gcc -Wall -Wextra -Werror "$root/tests/probes/direct3d.c" \
     -o direct3d.exe -ld3d11 -ld3d12 -ldxgi
 python3 "$root/tests/probes/direct3d_recipe.py" > proof.json
-args=()
-if [[ $# == 1 ]]; then args=(--runtime-image "$1"); fi
-python3 -m cage build proof.json --engine podman --workspace "$work" "${args[@]}" --output dist >build.json
-python3 -m cage run dist/vulkanproof-1.0 --graphics desktop --engine podman --network none \
-    --renderer software --timeout 120 > run.json || { cat run.json; exit 1; }
-python3 - <<'PY'
-import json
-from pathlib import Path
-
-run = json.loads(Path("run.json").read_text())
-print(run["stdout"])
-for marker in ("DXVK: 3.2.1", "vkd3d-proton - applicationVersion: 3.2.0."):
-    if marker not in run["stderr"]:
-        raise SystemExit(f"Missing {marker}\n{run['stderr']}")
-    print(marker)
-for marker in ("DXGI adapter: llvmpipe", "D3D11 red pixel + present OK", "D3D12 green pixel + present OK"):
-    if marker not in run["stdout"]:
-        raise SystemExit(f"Missing {marker}\n{run['stderr']}")
-PY
+target=oci
+if [[ ${1:-} == --target ]]; then target=$2; shift 2; fi
+bundle=dist/vulkanproof-1.0
+if [[ $target == oci ]]; then
+    args=()
+    if [[ $# == 1 ]]; then args=(--runtime-image "$1"); fi
+    python3 -m cage build proof.json --engine podman --workspace "$work" "${args[@]}" --output dist >build.json
+    python3 -m cage run "$bundle" --graphics desktop --engine podman --network none \
+        --renderer software --timeout 120 >run.json || { cat run.json; exit 1; }
+    python3 -c 'import json; r=json.load(open("run.json")); print(r["stdout"], r["stderr"], sep="\n")' >run.log
+else
+    store="${CAGE_TEST_STORE:-$work/store}"
+    python3 -m cage build proof.json --target "$target" --workspace "$work" \
+        --flatpak-store "$store" --output dist >build.json
+    export CAGE_RENDERER=software CAGE_GRAPHICS_DIAGNOSTICS=1
+    case $target in
+        flatpak)
+            python3 -m cage export flatpak "$bundle" --flatpak-store "$store" --timeout 1800 \
+                --output probe.flatpak >export.json
+            export FLATPAK_USER_DIR="$store"
+            branch=$(python3 -c 'import json; print(json.load(open("export.json"))["plan"]["target"]["branch"])')
+            flatpak install --user --noninteractive -y --no-related --or-update flathub \
+                "org.freedesktop.Platform.GL.default//$branch"
+            flatpak install --user --noninteractive -y --no-deps --no-related "$work/probe.flatpak"
+            cmd=(flatpak run --user --nodevice=dri local.cage.Direct3DQualification)
+            ;;
+        appimage)
+            python3 -m cage export appimage "$bundle" --flatpak-store "$store" --allow-host-access \
+                --tool-cache "${CAGE_TEST_TOOLS:-$work/tools}" --output probe.AppImage >export.json
+            mkdir data cache extract
+            export TMPDIR="$work/extract" APPIMAGE_EXTRACT_AND_RUN=1 XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache"
+            cmd=(./probe.AppImage)
+            ;;
+        *) exit 2 ;;
+    esac
+    timeout -k 10 180 "${cmd[@]}" >run.log 2>&1 || { cat run.log; exit 1; }
+fi
+python3 "$root/tests/probes/direct3d_check.py" run.log
