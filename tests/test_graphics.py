@@ -173,12 +173,12 @@ def test_failure_before_wine_and_verified_retry(monkeypatch):
 
 
 def test_missing_loader_and_timeout(monkeypatch):
-    for error in (OSError(), subprocess.TimeoutExpired("probe", 5)):
+    for error in (OSError(), subprocess.TimeoutExpired("probe", 10)):
         run = Mock(side_effect=error)
         monkeypatch.setattr(subprocess, "run",run)
         with pytest.raises(desktop.GraphicsError, match="LLVMpipe"):
             desktop.select_renderer({"DISPLAY":":2"},"auto",False)
-        assert run.call_count == 1 and run.call_args.kwargs["timeout"] == 5
+        assert run.call_count == 1 and run.call_args.kwargs["timeout"] == 10
 
 
 def test_standalone_appimage_and_legacy_launch(monkeypatch):

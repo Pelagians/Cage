@@ -231,7 +231,7 @@ print(json.dumps(dict(renderer=renderer, version=version, accelerated=bool(accel
 def _probe_glx(environment):
     try:
         proc = subprocess.run([sys.executable, "-I", "-S", "-c", _GLX_PROBE], env=environment,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
         if not proc.returncode:
             return json.loads(proc.stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):

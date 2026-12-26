@@ -101,8 +101,8 @@ combining GPU and All Devices. A required missing grant blocks launch.
   `flatpak run --nodevice=dri APP_ID`. Cage never edits native overrides.
 - Auto tries native selection first when allowed. On failed initialization
   or software selection it verifies LLVMpipe before starting Wine. Hardware
-  requires a direct accelerated Mesa GLX context. Each attempt has a five
-  second timeout. A failed application is never retried. Check DISPLAY,
+  requires a direct accelerated Mesa GLX context. Each attempt has a
+  10-second timeout. A failed application is never retried. Check DISPLAY,
   render-node permissions and matching Mesa drivers. Inspect the CLI result
   or set `CAGE_GRAPHICS_DIAGNOSTICS=1` for packaged launches. The observation
   covers GLX initialization. For application evidence also check WGL, e.g.
