@@ -1270,6 +1270,8 @@ def test_portable_publisher_rejects_substitution_before_signing(tmp_path):
 @pytest.mark.parametrize("case,target,reason", [
     ("targets", "flatpak", "shared Flatpak"),
     ("mixed", "flatpak", "shared Flatpak"),
+    ("targets", "container", "shared Flatpak"),
+    ("mixed", "container", "shared Flatpak"),
     ("eager", "appimage", "not selected"),
 ])
 @pytest.mark.parametrize("dry", [False, True])
@@ -1281,7 +1283,8 @@ def test_eager_preflight_before_sources(tmp_path, capsys, case, target, reason, 
         del raw["execution"]["runtimeTargets"]
     path = tmp_path / "app.json"
     path.write_text(json.dumps(raw))
-    with patch("builder.flatpak.preflight_sources", side_effect=AssertionError("reached sources")):
+    with (patch("builder.flatpak.preflight_sources", side_effect=AssertionError("reached sources")),
+          patch("cage.cli.create_bundle", side_effect=AssertionError("reached bundle creation"))):
         assert main(["build", str(path), "--target", target, "--output", str(tmp_path / "out"),
                      *(["--dry-run"] if dry else [])]) == 2
     assert reason in capsys.readouterr().err

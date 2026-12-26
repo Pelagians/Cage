@@ -102,7 +102,7 @@ def cmd_inspect(args):
 
 def cmd_plan(args):
     manifest = load_manifest(Path(args.manifest))
-    manifest.require_standard_installers()
+    manifest.require_container_build()
     from foundations.service import select
 
     construction = select(manifest, force=getattr(args, "local_foundation", False),
@@ -410,7 +410,7 @@ def cmd_build(args):
         return 0
     if args.chocolatey_feed_dir:
         raise ManifestError("--chocolatey-feed-dir requires a native desktop target")
-    manifest.require_standard_installers()
+    manifest.require_container_build()
     construction = select(manifest, force=getattr(args, "local_foundation", False),
                           mono=getattr(args, "mono_foundation", False),
                           runtime_image=getattr(args, "runtime_image", None),

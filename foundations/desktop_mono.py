@@ -84,6 +84,11 @@ def verify_construction(record, target, format):
     # always require the current definition from native_construction().
     definition = {key: value for key, value in record.items() if key != "constructionSha256"}
     if (record.get("constructionSha256") in (
+            # 2f90717, before container preflight and root-build consolidation.
+            "ccbfda1f2818f8400b9974f322c42b4312a86ab04d58139e53f8b5094e229f02",
+            "1e20aec16cf2ba58283af3aaf86a1a3c69db5c76ef7d69a2f27e7ac00e8a16a9",
+            "6a92121a827f8e5776cf1b53001282e40f84420d650709b70827713d7da55919",
+            "99a60a82dc2b32a402dfeb2e5cbf9f806c3b661537d884da76d7e098406ee6a6",
             # 89f9915, before installer preflight and ledger validation changes.
             "f7e3a719e32d250f7bb75b81621bf22a3a0fd01ca796ebf1fd347020e7735cee",
             "61434ab1c13e48e9ee32d6d9a1679777b6bf40df96aaf94abfcab59a036f7b2c",

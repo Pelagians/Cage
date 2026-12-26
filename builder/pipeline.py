@@ -100,6 +100,11 @@ def _export_lines(manifest: Manifest, *, bundle_mount: str) -> list[str]:
     return lines
 
 
+def requires_root_build(manifest: Manifest) -> bool:
+    return any(module.type == "script" or (module.type == "extract" and module.linux_target)
+               for module in manifest.modules)
+
+
 def build_plan(manifest: Manifest) -> list[dict[str, object]]:
     """Compile the ordered operations executed by the build script.
 
@@ -109,8 +114,7 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
     """
     manifest.require_standard_installers()
     steps: list[dict[str, object]] = []
-    root_build = any(module.type == "script" or (module.type == "extract" and module.linux_target)
-                     for module in manifest.modules)
+    root_build = requires_root_build(manifest)
 
     def append(op_id: str, phase: str, step: BuildStep, *, module_index: int | None = None,
                module_type: str | None = None, step_index: int | None = None,
@@ -315,8 +319,7 @@ def generate_build_script(
 def compile_build_script(manifest: Manifest, *, settle_prefix: bool = False) -> tuple[list[dict[str, object]], str]:
     """Compile once so the recorded operations and rendered script share one source."""
     operations = build_plan(manifest)
-    root_build = any(module.type == "script" or (module.type == "extract" and module.linux_target)
-                     for module in manifest.modules)
+    root_build = operations[0]["executionUser"] == "root"
     lines = ["#!/bin/bash", "set -euo pipefail", "",
              'CAGE_OPERATION_ID=prepare-build',
              'trap \'rc=$?; rm -rf "${CAGE_PREFIX_PARTIAL:-/opt/cage/prefix.partial}" "${CAGE_PREFIX_METADATA_PARTIAL:-/opt/cage/metadata/prefix-materialization.partial.json}"; if [ "$rc" -ne 0 ]; then printf "%s %s\\n" "$CAGE_OPERATION_ID" "$rc" > /opt/cage/logs/failed-operation; fi\' EXIT',

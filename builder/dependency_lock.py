@@ -299,6 +299,7 @@ def _manifest(raw, *, target='container'):
 
 def _desktop_contract(manifest, target):
     if target == 'container':
+        manifest.require_container_build()
         return None
     if target not in {'flatpak', 'appimage'}:
         raise ManifestError('unsupported native dependency target')
