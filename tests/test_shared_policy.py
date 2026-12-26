@@ -347,11 +347,11 @@ def installed(tmp_path, monkeypatch, request):
     def run(tip, runtime, *history, reuse=None, version="1", policy_value=None, rollback=False, status=0):
         envelope, manifest, plan, _ = first_launch.compile_plan(dict(raw, version=version), REF, runtime)
         contract = launch.launch_plan(manifest.to_dict(), plan, updates)
-        routes = [auth.recovery_approval(contract, [], [])]
+        histories = [([], [])]
         if history:
             contracts, commits = zip(*history)
-            routes.append(auth.recovery_approval(contract, list(contracts), list(commits)))
-        signed = {"plan.json": envelope, "migration.json": auth.desktop_routes(contract, routes),
+            histories.append((list(contracts), list(commits)))
+        signed = {"plan.json": envelope, "migration.json": auth.compile_routes(contract, histories),
                   "runtime-policy.json": policy_value or decision(approved={k * 64: REF for k in "abcd"})}
         overlap = tmp_path / "overlap.json"
         if reuse:
@@ -370,6 +370,49 @@ def installed(tmp_path, monkeypatch, request):
         return contract, tip
 
     return root, run
+
+
+@pytest.mark.parametrize("cut", ["intent", "partial", "promoted", "state", "receipt"])
+def test_replacement_after_interrupted_first_construction(installed, cut):
+    root, run = installed
+    write = desktop._write_state_record
+    # Simulate a power loss without letting initialize_state clean up the partial.
+    def interrupt(path, value):
+        if cut == "promoted" and path.name == "state.json":
+            raise InterruptedError
+        write(path, value)
+        if path.name == dict(intent="origin.pending", partial="partial.json",
+                             state="state.json", receipt="origin.json").get(cut):
+            raise InterruptedError
+
+    with (patch.object(desktop, "_write_state_record", interrupt),
+          patch.object(desktop.shutil, "rmtree"),
+          pytest.raises(InterruptedError)):
+        run("1"*64, COMMIT)
+    pending = root / "origin.pending"
+    original = pending.read_bytes()
+    raw, _ = recipe()
+    _, manifest, plan, _ = first_launch.compile_plan(raw, REF, COMMIT)
+    updates = dict(profile="portable/v1", settings=[], documents=[])
+    old = launch.launch_plan(manifest.to_dict(), plan, updates)
+    _, _, middle, _ = first_launch.compile_plan(raw, REF, "c"*64)
+    intermediate = launch.launch_plan(manifest.to_dict(), middle, updates)
+    replacement = "d"*64
+    approved = decision(2, revoked=[COMMIT], approved={replacement: REF})
+    for history in ((), ((old, "3"*64),), ((old, "1"*64), (intermediate, "2"*64))):
+        with pytest.raises(desktop.DesktopError):
+            run("4"*64, replacement, *history, policy_value=approved)
+        assert pending.read_bytes() == original
+    with pytest.raises(policy.Refusal):
+        run("1"*64, COMMIT, policy_value=approved)
+    run("4"*64, replacement, (old, "1"*64), policy_value=approved)
+    assert not pending.exists() and not (root / "prefix.partial").exists()
+    entries = desktop._read_generations(root)["generations"]
+    if cut in ("intent", "partial"):
+        assert len(entries) == 1 and storage.read_json(root / "origin.json")["appCommit"] == "4"*64
+    else:
+        assert len(entries) == 2 and entries[-1]["appCommit"] == "4"*64
+        assert (root / "origin.json").read_bytes() == original
 
 
 @pytest.mark.parametrize("start", ["fresh", "update", "reuse", "retire"])

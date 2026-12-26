@@ -184,16 +184,25 @@ ROUTES = "cage.flatpak-desktop-routes/v1"
 
 
 def desktop_routes(destination, routes, *, mandatory=False):
-    if not isinstance(routes, list) or not routes:
+    if not isinstance(routes, list):
         raise cage.DesktopError("expected desktop migration routes")
-    histories = set()
+    histories = [(r["ancestors"], r["appCommits"]) for r in routes]
+    result = compile_routes(destination, histories, mandatory=mandatory)
+    if routes != result["routes"]:
+        raise cage.DesktopError("unexpected desktop migration route")
+    return result
+
+
+def compile_routes(destination, histories, *, mandatory=False):
+    routes = [recovery_approval(destination, ancestors, commits) for ancestors, commits in histories]
+    if not routes:
+        raise cage.DesktopError("expected desktop migration routes")
+    seen = set()
     for route in routes:
-        if route != recovery_approval(destination, route["ancestors"], route["appCommits"]):
-            raise cage.DesktopError("unexpected desktop migration route")
         history = (tuple(cage.digest_json(c) for c in route["ancestors"]), tuple(route["appCommits"]))
-        if history in histories:
+        if history in seen:
             raise cage.DesktopError("duplicate desktop migration route")
-        histories.add(history)
+        seen.add(history)
     result = dict(schemaVersion=ROUTES, routes=routes, constructionDigest=destination["constructionDigest"],
                   updates=destination["desktop"]["updates"])
     if mandatory:

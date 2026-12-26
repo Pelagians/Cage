@@ -185,13 +185,17 @@ def inside(files, *, rollback=False):
             check(existing=True)
             return activation.forward(root / "activation.sock", release, args, check=check)
 
-        check(existing=(root / "state.json").is_file())
+        pending = (root / "origin.pending").exists()
+        if rollback and pending:
+            raise cage.DesktopError("finish initial construction before rollback")
+        existing = not pending and (root / "state.json").is_file()
+        check(existing=existing)
 
         def confirm_retry():
             retry()
-            check(existing=(root / "state.json").is_file())
+            check(existing=existing)
 
-        construction.recover_construction(root, launch, confirm_retry, app_commit=tip)
+        construction.recover_construction(root, launch, confirm_retry, app_commit=tip, routes=routes)
         record = cage._read_generations(root)
         receipt = cage._real_path(root, "origin.json")
         origin = storage.read_json(receipt) if record else None

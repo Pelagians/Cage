@@ -490,8 +490,8 @@ def _discard_work(work, *, confirm=None):
     _sync_directory(work.parent)
 
 
-def recover_construction(root, launch, confirm, *, app_commit):
-    """Under the lifecycle lock, resume only an exact unlaunched construction."""
+def recover_construction(root, launch, confirm, *, app_commit, routes=()):
+    """Under the lifecycle lock, reconcile an unlaunched seed without running its builder."""
     _discard_work(desktop._real_path(root, "work.json"), confirm=confirm)
     pending = desktop._real_path(root, "origin.pending")
     prefix = desktop._real_path(root, "prefix")
@@ -506,10 +506,20 @@ def recover_construction(root, launch, confirm, *, app_commit):
     if not pending.exists():
         return
     intent = json.loads(pending.read_bytes())
-    identity = desktop.plan_identity(dict(launch, seedDigest=intent["identity"]["seedDigest"]))
-    expected = dict(constructionDigest=launch["constructionDigest"], identity=identity, appCommit=app_commit)
-    if intent != expected:
+    # A replacement must explicitly accept this exact origin. A longer path
+    # cannot authorize skipping its mandatory intermediate.
+    origins = [(launch, app_commit)]
+    origins.extend((r["ancestors"][0], r["appCommits"][0]) for r in routes
+                   if len(r["ancestors"]) == 1 and app_commit not in r["appCommits"])
+    for contract, commit in origins:
+        identity = desktop.plan_identity(dict(contract, seedDigest=intent["identity"]["seedDigest"]))
+        if intent == dict(constructionDigest=contract["constructionDigest"], identity=identity, appCommit=commit):
+            break
+    else:
         raise DesktopError("interrupted construction belongs to a different release")
+    if (any(os.path.lexists(root / name) for name in ("generations", "transaction.json", "editor-trial.json"))
+            or prefix.exists() and partial.exists()):
+        raise DesktopError("Ambiguous partial construction retained")
     if prefix.exists():
         # The prefix may have been promoted before either external record was durable.
         marker = desktop._real_path(prefix, ".cage-state.json")
@@ -520,10 +530,12 @@ def recover_construction(root, launch, confirm, *, app_commit):
         desktop.initialize_state(prefix, inventory, root, identity)
         desktop._flush_tree(prefix)
         desktop._write_state_record(receipt, intent)
-    if partial.exists():
-        if prefix.exists():
-            raise DesktopError("Ambiguous partial construction retained")
-        shutil.rmtree(partial)
+    else:
+        if (receipt.exists() or os.path.lexists(root / "state.json")
+                or commit != app_commit and not any(not r["ancestors"] for r in routes)):
+            raise DesktopError("incomplete application state retained")
+        if partial.exists():
+            shutil.rmtree(partial)
         _sync_directory(root)
     (root / "partial.json").unlink(missing_ok=True)
     pending.unlink()
