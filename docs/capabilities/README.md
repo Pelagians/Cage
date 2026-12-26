@@ -143,7 +143,8 @@ architecture. A win64 prefix gets x64 DLLs in `system32` and x86 DLLs in
 in `system32`. Desktop and ARM64EC targets require win64. Cage generates
 native Wine overrides at launch. Remove competing `dll` operations, app-local
 copies and raw `WINEDLLOVERRIDES`. Unrelated `compatibility.dllPolicy`
-entries are preserved.
+entries are preserved. Cage disables Wine’s Mono and Gecko setup prompts
+and menu builder unless the recipe sets those DLL policies explicitly.
 
 During a real build the host fetches the pinned upstream archives over HTTPS
 on cache misses, even when the build sandbox has no network. VKD3D-Proton

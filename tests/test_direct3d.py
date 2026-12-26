@@ -43,7 +43,7 @@ def test_ordered_plan(monkeypatch, modules, names, arch):
     assert manifest.to_dict()["modules"] == modules
     assert manifest.build.network == "none"
     assert set(compatibility_environment(manifest.compatibility)["WINEDLLOVERRIDES"].split(";")) == {
-        "mshtml=", *(f"{name}=n" for name in names.split())}
+        "mshtml=", "mscoree=", "winemenubuilder.exe=", *(f"{name}=n" for name in names.split())}
     steps = [step for step in build_plan(manifest) if "moduleType" in step]
     assert [step["moduleType"] for step in steps] == [m["type"] for m in modules]
     files = [file for step in steps for file in step["metadata"]["files"]]
@@ -76,6 +76,15 @@ def test_reject_unsupported_and_competing_modules(modules):
 def test_conflicting_policy(policy):
     with pytest.raises(ManifestError, match="Direct3D|WINEDLLOVERRIDES"):
         recipe(VKD3D, **policy)
+
+
+def test_generated_overrides_preserve_unattended_desktop_startup():
+    assert "WINEDLLOVERRIDES" not in compatibility_environment(recipe().compatibility)
+    for policy in ({}, {"mscoree": "builtin"}):
+        manifest = recipe(VKD3D, dllPolicy=policy)
+        overrides = compatibility_environment(manifest.compatibility)["WINEDLLOVERRIDES"].split(";")
+        assert {"mscoree=b" if policy else "mscoree=", "mshtml=", "winemenubuilder.exe=",
+                "dxgi=n", "d3d12=n", "d3d12core=n"} == set(overrides)
 
 
 def test_no_permission_or_offline_workflow_changes():

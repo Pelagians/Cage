@@ -121,6 +121,10 @@ def configure(modules, policy, provider, launch, entrypoints):
                 raise CompatibilityPolicyError("dll module conflicts with Direct3D module")
     policy.setdefault("schemaVersion", SCHEMA_VERSION)
     overrides = policy.setdefault("dllPolicy", {})
+    # WINEDLLOVERRIDES replaces the entire Wine startup policy. Keep Cage's
+    # unattended defaults so first use cannot open a Mono or Gecko installer.
+    for name in ("mscoree", "mshtml", "winemenubuilder.exe"):
+        overrides.setdefault(name, "disabled")
     for name in sorted(names):
         if overrides.setdefault(name, "native") != "native":
             raise CompatibilityPolicyError(f"Direct3D module requires native {name}")
