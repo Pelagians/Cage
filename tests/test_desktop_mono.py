@@ -270,14 +270,20 @@ def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
 
 @pytest.mark.parametrize("format", ["flatpak", "appimage"])
 @pytest.mark.parametrize("wayland", [False, True])
-def test_previous_candidate_is_receipt_only(format, wayland):
+@pytest.mark.parametrize("source,producer", [
+    ("7962c5594388ca805a8ec3c2ef391a34cad3eccf38381c55650c36798cbb045e",
+     "6dc6af977890cf63b86ec6ccc50d1c9fd833827f4b7df849408bc433fdd8f125"),
+    ("199a7fca11e28316cc450997846c5035f011c119e34e9fe9e2cdcabd734c0fef",
+     "7de971a8e7310d2c90e018c73c8ea4e22b05e9b4f90e0d0563be46d582123ca9"),
+])
+def test_previous_candidate_is_receipt_only(format, wayland, source, producer):
     target = desktop_target()
     if wayland:
         target.update(graphics="wayland", id=target["id"] + "-wayland")
     old = native_construction(target, format)
     old["componentLocks"].update(
-        sharedSourceSha256="7962c5594388ca805a8ec3c2ef391a34cad3eccf38381c55650c36798cbb045e",
-        nativeProducerSha256="6dc6af977890cf63b86ec6ccc50d1c9fd833827f4b7df849408bc433fdd8f125",
+        sharedSourceSha256=source, nativeProducerSha256=producer,
+        nativeBuilderSha256="a15feee8b840da6eb376c0edf96d3d0cdbb0df9cf6280329af4d1fa3600d6515",
     )
     assert old != native_construction(target, format)
     assert verify_construction(dict(old, constructionSha256=digest_json(old)), target, format) == old

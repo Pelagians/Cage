@@ -302,8 +302,8 @@ def _desktop_contract(manifest, target):
         return None
     if target not in {'flatpak', 'appimage'}:
         raise ManifestError('unsupported native dependency target')
-    from artifact.desktop import validate_desktop_recipe
-    runtime = validate_desktop_recipe(manifest, locked_dependencies=True)
+    from builder.flatpak import eager_target
+    runtime = eager_target(manifest, target, locked_dependencies=True)
     return {'format': target, 'target': runtime}
 
 

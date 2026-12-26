@@ -48,11 +48,21 @@ from runtime.desktop_launch import DesktopError
 from artifact.storage import StorageError, storage_status, prune_storage, doctor
 
 
+def cmd_apps(args):
+    from artifact.installed import discover
+    result = discover(getattr(args, 'app_id', None), installation=getattr(args, 'installation', None),
+                      arch=getattr(args, 'arch', None), branch=getattr(args, 'branch', None))
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 15 if result['issues'] else 0
+
+
 def cmd_storage(args):
     options = dict(output_dir=args.output_dir, index_path=args.artifact_index,
                    build_dirs=args.build_dir, state_dirs=args.state_dir,
                    package_dirs=args.package_dir, tool_cache=args.tool_cache)
     try:
+        if getattr(args, 'installed', False):
+            options['installed'] = True
         if args.command == 'doctor':
             result = doctor(**options, required_free_mib=args.required_free_mib, bundle=args.bundle)
         elif args.storage_command == 'prune':
@@ -350,8 +360,7 @@ def cmd_build(args):
 
     verified_inputs = getattr(args, "verified_chocolatey_inputs", False)
     if getattr(args, "target", "container") in {"flatpak", "appimage"}:
-        from artifact.desktop import validate_desktop_recipe
-        from builder.flatpak import build_flatpak_bundle
+        from builder.flatpak import build_flatpak_bundle, eager_target
         runtime = manifest.runtime
         chocolatey = [module for module in manifest.modules if module.type == "chocolatey"]
         native_default = (
@@ -377,7 +386,7 @@ def cmd_build(args):
         elif verified_inputs or args.foundation_offline or args.foundation_inputs or args.chocolatey_feed_dir or args.foundation_cache_dir:
             raise DesktopError("desktop foundation inputs require --mono-foundation")
         if args.dry_run:
-            target = validate_desktop_recipe(manifest, mono=mono, locked_dependencies=desktop_lock is not None)
+            target = eager_target(manifest, args.target, mono=mono, locked_dependencies=desktop_lock is not None)
             from builder.desktop_mono import native_plan
             result = {"schemaVersion": "cage.desktop-build-plan/v0", "target": target,
                       "phases": native_plan(manifest) if mono else build_plan(manifest), "dryRun": True}
@@ -945,15 +954,15 @@ def cmd_artifacts_resolve(args):
 
 
 def cmd_providers(args):
-    providers = list_providers()
-    for name in providers:
+    rows = []
+    for name in list_providers():
         rs = RuntimeSpec(
             provider=name,
             version=args.version or "latest",
         )
         try:
             binding = resolve_runtime(rs)
-            print(json.dumps({
+            rows.append({
                 "provider": binding.provider,
                 "version": binding.version,
                 "requestedVersion": binding.requested_version,
@@ -965,11 +974,16 @@ def cmd_providers(args):
                 "launcher": binding.launcher,
                 "launcherVersion": binding.launcher_version,
                 "notes": binding.notes,
-            }, indent=2))
+            })
         except Exception as exc:
-            print(json.dumps({
+            rows.append({
                 "provider": name, "error": str(exc),
-            }, indent=2))
+            })
+    if args.json:
+        print(json.dumps({"schemaVersion": "cage.providers/v1", "providers": rows}, indent=2))
+    else:
+        for row in rows:
+            print(json.dumps(row, indent=2))
     return 0
 
 
@@ -983,6 +997,16 @@ def build_parser():
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    apps = sub.add_parser('apps', help='Inspect native Cage Flatpaks and retained data without launching')
+    commands = apps.add_subparsers(required=True)
+    commands.add_parser('list', help='List installed Cage applications and retained state').set_defaults(func=cmd_apps)
+    inspect = commands.add_parser('inspect', help='Select one installed application or retained state by ID')
+    inspect.add_argument('app_id', metavar='APP_ID')
+    inspect.add_argument('--installation', help='Select user, system or a named system installation')
+    inspect.add_argument('--arch')
+    inspect.add_argument('--branch')
+    inspect.set_defaults(func=cmd_apps)
+
     storage = sub.add_parser('storage', help='Inspect protected state and preview cleanup of completed export staging')
     storage_sub = storage.add_subparsers(dest='storage_command', required=True)
     status = storage_sub.add_parser('status', help='Read-only bundle, generation, disk and staging report')
@@ -992,6 +1016,8 @@ def build_parser():
     diagnostic = sub.add_parser('doctor', help='Read-only storage and selected bundle diagnostics')
     diagnostic.add_argument('--bundle', help='Bundle path or indexed app reference to verify')
     diagnostic.add_argument('--required-free-mib', type=float, default=1024, help='Requested free-space reserve (not a build-size estimate)')
+    for command in (status, diagnostic):
+        command.add_argument('--installed', action='store_true', help='Also inspect installed Cage Flatpaks and retained state')
     for command in (status, prune, diagnostic):
         command.add_argument('--output-dir', default='dist', help='Artifact directory; discover direct *.build staging children')
         command.add_argument('--artifact-index', help='Existing Cage artifact index')
@@ -1445,6 +1471,7 @@ def build_parser():
     p = sub.add_parser("providers", help="List available runtime providers")
     p.add_argument("--version", default="latest",
                    help="Version to resolve against")
+    p.add_argument("--json", action="store_true", help="Return the providers in one JSON document")
     p.set_defaults(func=cmd_providers)
 
     return parser

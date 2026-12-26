@@ -20,6 +20,47 @@ Commands print JSON. `doctor` exits with status 15 when it finds a problem;
 invalid storage requests also exit 15. Busy applications are reported as busy,
 not treated as corrupt. A normal preview can contain protected/ineligible items.
 
+## Installed applications
+
+```sh
+cage apps list
+cage apps inspect org.example.Editor
+cage apps inspect org.example.Editor --installation user --arch x86_64 --branch stable
+cage storage status --installed
+cage doctor --installed --required-free-mib 0
+cage providers --json
+```
+
+The artifact index describes producer bundles. Trusted release ledgers record
+managed installs and pending recovery. Neither is required for `apps`, which
+reads native Flatpak refs and deployed Cage plans for eager exports and shared
+first-launch applications. It accepts custom IDs and remotes. Use `--installed`
+to include the same observations in storage diagnostics. Pruning has no such
+option. Doctor checks ledger structure and reports pending recovery. Use
+`cage release info` with the trusted key for signature verification.
+
+Both apps commands return one `cage.apps/v1` JSON document. `applications`
+contains each matching installation, architecture and branch. Duplicate IDs
+require a selector for inspect. `retained` contains recognizable user state
+without an installed ref. State belongs to the user and app ID across scopes.
+An absent state directory looks the same as a never-initialized application.
+A busy lock can indicate launch or recovery. An interrupted transaction can
+coexist with a committed generation. `constructionIdentity` describes the
+physical prefix and `deploymentIdentity` its last recorded logical deployment
+after compatible reuse. Neither necessarily matches today's installed ref.
+Discovery issues, including an unavailable Flatpak CLI or ambiguous selection,
+return exit 15 with details in `issues`. Otherwise apps returns zero.
+`providers --json` returns one `cage.providers/v1` collection. Plain
+`providers` keeps its original output.
+
+`runtimeUsers` groups selected IDs by declared Flatpak dependency. Each
+application shows the recipe request, package dependency, matching local
+runtime deployments and any recorded policy observation. Empty deployments
+mean no match was observed. No running sandbox is queried. Declared permissions,
+package settings and readable global and app overrides are separate. Environment
+values are omitted and effective permissions remain unknown. These observations
+establish neither publisher trust nor current authorization or application health.
+
 ## Finding applications and storage
 
 By default Cage reads `dist/.cage/artifacts.json`, adjacent Flatpak/AppImage

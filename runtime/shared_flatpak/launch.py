@@ -4,11 +4,11 @@ import configparser
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 
 from artifact import storage
+from core.manifest.desktop import APP_ID
 from runtime import desktop_launch as cage
 from runtime.shared_flatpak import activation, authorization as auth, first_launch as construction
 from runtime.shared_flatpak import policy, retirement, workspace
@@ -75,13 +75,8 @@ def editor_trial(root, parent, prefix, pending, inventory, folder, *, check, pri
 
 
 def state_root(app_id):
-    # On ostree desktops Flatpak creates /home -> var/home. Normalize only
-    # this namespace alias, never resolve links inside the application tree.
-    data = Path(os.environ["XDG_DATA_HOME"])
-    home = Path("/home")
-    if data.is_relative_to(home) and home.is_symlink() and home.readlink() in (Path("var/home"), Path("/var/home")):
-        data = Path("/var/home") / data.relative_to(home)
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){2,}", app_id):
+    data = storage.home_path(os.environ["XDG_DATA_HOME"])
+    if not APP_ID.fullmatch(app_id):
         raise cage.DesktopError("invalid application identity")
     return storage.real_path(data / app_id)
 

@@ -33,17 +33,66 @@ Existing mixed-architecture, foundation, ARM and native Wayland workflows have s
 
 Existing v0 recipes keep their original construction identities and default syscall filter. For `cage.app/v1`, match `id` to `desktop.id`, omit `runtime.network` and require an X11 display. This profile uses the existing X11 and IPC grants and offline sandbox. It has no managed host adapter or permission fallbacks.
 
+This complete example uses the synthetic ZIP in `tests/test_first_launch.py`. The mixed request demonstrates explicit consent.
+
 ```yaml
+schemaVersion: cage.app/v1
+id: org.example.Cage.Portable
+name: portable
+version: "1"
+runtime:
+  provider: wine
+  version: "11.0"
+desktop:
+  id: org.example.Cage.Portable
+  name: Portable
+  summary: Local proof
+  license: MIT
+  homepage: https://example.org/
+  documentsDirectory: Cage
+launch:
+  entrypoint: C:/Program Files/Portable/app.exe
+sources:
+  - id: local
+    type: archive
+    policy: bring-your-own-files
+    path: sources/payload.zip
+    sha256: 01bdb54db6f7fd61063f1c8cc91101a94184c4b73f5e62256b060fc7abe02be8
+modules:
+  - type: files
+    mappings:
+      - source: sources/local/media
+        target: C:/Program Files/Portable
+        mode: merge
+  - type: check
+    file:
+      path: C:/Program Files/Portable/app.exe
+      sha256: 1fe289205936c3fdb61158223892c7a8bee6ff4dfa085ea1c094ce0294e32114
 execution:
   environment: local-desktop
   targets: [flatpak]
   runtimeTargets:
-    - {architecture: x86_64, windowsArchitecture: x86_64, prefixArchitecture: win64, provider: wine, version: "11.0"}
-    - {architecture: aarch64, windowsArchitecture: x86_64, prefixArchitecture: win64, provider: wine-arm64ec, version: "11.20"}
+    - architecture: x86_64
+      windowsArchitecture: x86_64
+      prefixArchitecture: win64
+      provider: wine
+      version: "11.0"
+    - architecture: aarch64
+      windowsArchitecture: x86_64
+      prefixArchitecture: win64
+      provider: wine-arm64ec
+      version: "11.20"
 permissions:
   requests:
-    - {id: display, kind: display, backend: x11, required: true, reason: Show application windows}
-    - {id: mixed, kind: multiarch, required: true, reason: Run the reviewed PE32 installer}
+    - id: display
+      kind: display
+      backend: x11
+      required: true
+      reason: Show application windows
+    - id: mixed
+      kind: multiarch
+      required: true
+      reason: Run the reviewed PE32 installer
 ```
 
 `architecture` names the Linux host. The Windows machine and prefix are separate constraints. The second row describes the existing ARM64EC/FEX lock. Shared ARM deployments remain disabled. Omitting the list selects only the pinned desktop target. For portable recipes the publisher can select a listed Wine 11.x version with `wine_version`. Mono stays pinned. Each selection needs its own signed construction decision, exact runtime ref and commit, authorization policy and applicable migration history. Listing a row never licenses another deployment or permits cross-provider prefix reuse.

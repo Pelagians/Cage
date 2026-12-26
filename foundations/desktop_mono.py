@@ -84,6 +84,11 @@ def verify_construction(record, target, format):
     # always require the current definition from native_construction().
     definition = {key: value for key, value in record.items() if key != "constructionSha256"}
     if (record.get("constructionSha256") in (
+            # e443f11, before diagnostic and preflight changes to hashed modules.
+            "f1bf37930a2c6d2d3cfe243beb15508608bec2e20c56f3a222524b4c80c96fd8",
+            "2c6e38e5d37f5352548d8ebd1c75efeb1117755ead40b69a22fa0c07238a198a",
+            "38ea798705ffee6663258872ffd1717de970dcef852b046d0884efe72c26ad80",
+            "ec13d3858244891833fbe6b417ac8764c78984512f128722d99baf8a94f5de72",
             # Last qualified pre-consolidation builds at 0eaac24.
             "498d34e1493cb44b3a5958f21aecd65d57580c0dc78a68c86de1f61b9d41da85",
             "e02f598309dc08053ed4065e8ef1d42260f7f70c2c7d28163c6c25803a99b44f",

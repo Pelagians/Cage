@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess as sp
 import tempfile
@@ -17,6 +18,7 @@ import time
 import zipfile
 
 from artifact.desktop import desktop_target
+from artifact.installed import discover
 from artifact.shared_flatpak import stage_application, stage_policy
 from artifact.shared_runtime import stage_runtime
 from runtime import desktop_launch as cage
@@ -123,6 +125,25 @@ def data(app):
     return home / ".var/app" / app / "data"
 
 
+def inspect_app(app, expected, *, retained=False):
+    state = data(app) / app
+
+    def receipts():
+        return [(p.name, p.stat().st_ino, p.stat().st_mtime_ns, sha(p)) for p in sorted(state.glob("*.json"))]
+
+    before = state.exists(), receipts()
+    report = json.loads(run("python3", "-m", "cage", "apps", "inspect", app))
+    assert not report["issues"] and before == (state.exists(), receipts())
+    item, = report["retained" if retained else "applications"]
+    assert item["state"]["status"] == expected, item
+    if not retained:
+        assert item["commit"] == fp("info", "--show-commit", app)
+        runtime, = item["runtime"]["deployments"]
+        assert runtime["commit"] == fp("info", "--show-commit", runtime["ref"])
+    print("inspected", app, expected, "retained" if retained else "installed")
+    return item["state"]
+
+
 def check_launch(app, deny=False):
     # Observe opens on BOTH actual executables across the sandbox bind mount.
     # Positive controls before and after denial exercise the same monitor.
@@ -136,7 +157,23 @@ def check_launch(app, deny=False):
             assert libc.inotify_add_watch(fd, bytes(base / binary), 32) > 0
         state = data(app) / app
         before = snapshot(state)
-        output = fp("run", app, failure=deny)
+        if not state.exists() and not deny:
+            inspect_app(app, "uninitialized")
+            assert not select.select([fd], [], [], 0)[0], "inspection opened Wine"
+            # The first Wine probe runs under the lifecycle lock, before wineboot.
+            with sp.Popen(["flatpak", "run", "--user", app], stdout=sp.PIPE, stderr=sp.STDOUT,
+                          text=True, errors="replace") as process:
+                try:
+                    assert select.select([fd], [], [], 120)[0]
+                    assert discover(app)["applications"][0]["state"]["status"] == "busy"
+                    output, _ = process.communicate(timeout=240)
+                except BaseException:
+                    process.kill()
+                    raise
+                assert process.returncode == 0, output[-2000:]
+                print("inspected", app, "busy during construction")
+        else:
+            output = fp("run", app, failure=deny)
         try:
             events = os.read(fd, 65536)
         except BlockingIOError:
@@ -147,12 +184,16 @@ def check_launch(app, deny=False):
             assert "compatibility runtime" in output or "Software Updates" in output
         else:
             assert events
+            observed = inspect_app(app, "initialized")
+            assert not select.select([fd], [], [], 0)[0], "inspection opened Wine"
             active = json.loads((state / "state.json").read_text())["active"]
+            assert observed["activeGeneration"] == active
             drive = state / active / "drive_c"
             if archive:
                 assert (drive / "result.7z").read_bytes().startswith(b"7z")
             else:
                 assert (drive / "result.txt").read_bytes().strip() == b"tested"
+            return observed
     finally:
         os.close(fd)
 
@@ -250,7 +291,9 @@ for sequence in (2, 3):
         contracts[app_id] = publish_app(app_id, ordinary, stable, [([contract], [previous])], reuse=builder)
     fp("update", "-y", EXTENSION, ordinary, *apps[:2])
     for app_id in apps[:2]:
-        check_launch(app_id)
+        observed = check_launch(app_id)
+        assert observed["constructionIdentity"] != observed["deploymentIdentity"]
+        assert observed["appCommit"] == contracts[app_id][1]
     assert original == (prefix.stat().st_ino, document.stat().st_ino, sha(document), sha(state / "origin.json"),
                         sha(prefix / ".cage-state.json"))
     ledger = (state / "state.json").read_bytes()
@@ -277,6 +320,7 @@ assert json.loads((data(victim) / victim / "runtime-policy.json").read_bytes())[
 fp("update", "-y", "--commit=" + first, EXTENSION)
 check_launch(victim, deny=True)
 fp("uninstall", "-y", victim)
+inspect_app(victim, "initialized", retained=True)
 fp("uninstall", "-y", EXTENSION)
 fp("install", "-y", "--no-related", "applications", victim)
 assert EXTENSION not in fp("list", "--runtime")

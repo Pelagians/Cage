@@ -142,9 +142,18 @@ def initialize_flatpak(build_dir, app_id, target, store):
             shutil.rmtree(path)
 
 
+def eager_target(manifest, format, *, mono=False, locked_dependencies=False):
+    """Check managed intent before touching inputs. Shared builds have a separate compiler."""
+    if manifest.schema_version == "cage.app/v1":
+        from core.capabilities import compile_capabilities, require_supported
+        require_supported(compile_capabilities(manifest, format))
+    return validate_desktop_recipe(manifest, mono=mono, locked_dependencies=locked_dependencies)
+
+
 def build_flatpak_bundle(manifest, output, *, workspace, store, timeout=900, mono_inputs=None,
                          mono_feed=None, format="flatpak", foundation_cache=None, dependency_lock=None):
-    options = dict(workspace=workspace, store=store, timeout=timeout, mono_inputs=mono_inputs,
+    target = eager_target(manifest, format, mono=mono_inputs is not None, locked_dependencies=dependency_lock is not None)
+    options = dict(target=target, workspace=workspace, store=store, timeout=timeout, mono_inputs=mono_inputs,
                    mono_feed=mono_feed, format=format, foundation_cache=foundation_cache,
                    dependency_lock=dependency_lock)
     if mono_inputs is None:
@@ -164,14 +173,12 @@ def build_deferred_flatpak_bundle(manifest, output, *, workspace, store, plan_sh
     with tempfile.TemporaryDirectory(prefix="cage-deferred-") as scratch:
         return _build_flatpak_bundle(manifest, output, workspace=workspace, store=store,
                                      timeout=timeout, mono_inputs=None, mono_feed=None, format="flatpak",
-                                     foundation_cache=None, deferred=plan, private=Path(scratch))
+                                     foundation_cache=None, target=plan["target"], deferred=plan, private=Path(scratch))
 
 
 def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_inputs, mono_feed,
-                          format, foundation_cache, private=None, dependency_lock=None, deferred=None):
+                          format, foundation_cache, target, private=None, dependency_lock=None, deferred=None):
     mono = mono_inputs is not None
-    target = (deferred["target"] if deferred is not None else
-              validate_desktop_recipe(manifest, mono=mono, locked_dependencies=dependency_lock is not None))
     integrity, policy = preflight_sources(manifest, workspace, mono=mono, plan=deferred)
     offline = mono or bool(dependency_lock) or deferred is not None
     commits = ensure_target(target, store, offline=True) if offline else ensure_target(target, store)

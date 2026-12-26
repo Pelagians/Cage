@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from .errors import ManifestError
 
+APP_ID = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){2,}")
+
 
 def normalize_desktop(value):
     if value is None:
@@ -16,7 +18,7 @@ def normalize_desktop(value):
         item = result.get(key)
         if not isinstance(item, str) or not item or any(ord(c) < 32 for c in item):
             raise ManifestError(f"desktop.{key} must be a nonempty single-line string")
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){2,}", result["id"]):
+    if not APP_ID.fullmatch(result["id"]):
         raise ManifestError("desktop.id must be a reverse-DNS application ID")
     if not re.fullmatch(r"[A-Za-z0-9 _-]+", result["documentsDirectory"]):
         raise ManifestError("desktop.documentsDirectory must be one safe Documents subdirectory")

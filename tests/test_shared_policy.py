@@ -483,6 +483,10 @@ def test_series_of_directly_approved_rebuilds_and_real_migrations(installed):
     size = (root / "state.json").stat().st_size
     third = run("3"*64, "c"*64, second, reuse=COMMIT)
     run("3"*64, "c"*64, second, reuse=COMMIT)
+    from artifact.installed import _state
+    observation = _state(root, True, None)
+    assert observation["appCommit"] == "3"*64 and observation["activeGeneration"] == "prefix"
+    assert observation["constructionIdentity"] != observation["deploymentIdentity"]
     assert (root / "state.json").stat().st_size == size
     assert provenance == (prefix.stat().st_ino, marker.read_bytes(), (root / "origin.json").read_bytes())
     assert not (root / "generations").exists()

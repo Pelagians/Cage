@@ -1161,3 +1161,53 @@ def test_portable_publisher_rejects_substitution_before_signing(tmp_path):
                               sign=None, release_date=date.today(), portable=path)
         signer.assert_not_called()
     assert not (tmp_path / "app").exists()
+
+
+@pytest.mark.parametrize("case,target,reason", [
+    ("targets", "flatpak", "shared Flatpak"),
+    ("mixed", "flatpak", "shared Flatpak"),
+    ("eager", "appimage", "not selected"),
+])
+@pytest.mark.parametrize("dry", [False, True])
+def test_eager_preflight_before_sources(tmp_path, capsys, case, target, reason, dry):
+    from cage.cli import main
+
+    raw = _shared(recipe()[0], case == "mixed")
+    if case != "targets":
+        del raw["execution"]["runtimeTargets"]
+    path = tmp_path / "app.json"
+    path.write_text(json.dumps(raw))
+    with patch("builder.flatpak.preflight_sources", side_effect=AssertionError("reached sources")):
+        assert main(["build", str(path), "--target", target, "--output", str(tmp_path / "out"),
+                     *(["--dry-run"] if dry else [])]) == 2
+    assert reason in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_documented_shared_yaml(tmp_path):
+    from pathlib import Path
+    from core.manifest import load_manifest
+
+    text = (Path(__file__).parents[1] / "docs/shared-flatpak.md").read_text()
+    block = text.split("### Shared recipe authorization")[1].split("```yaml\n")[1].split("```")[0]
+    path = tmp_path / "recipe.yaml"
+    path.write_text(block)
+    loaded = load_manifest(path)
+    envelope, _, plan, _ = pilot.compile_plan(loaded.to_dict(), REF, COMMIT, multiarch_for=APP)
+    assert envelope["multiarchFor"] == plan["multiarchFor"] == APP
+
+
+def test_locked_eager_target_before_closure(tmp_path):
+    from builder import dependency_lock
+    from core.capabilities import CapabilityError
+    raw = _shared(recipe()[0], False)
+    del raw["execution"]["runtimeTargets"]
+    raw["compatibility"] = {"arch": "win64"}
+    raw["build"] = {"network": "none"}
+    lock = dict(schemaVersion=dependency_lock.LOCK, manifest=raw)
+    from artifact.desktop import desktop_target
+    lock["desktopConstruction"] = dict(format="appimage", target=desktop_target())
+    with patch.object(dependency_lock, "read_document", return_value=(lock, "a"*64)), \
+            patch.object(dependency_lock, "_closure", side_effect=AssertionError("read source")), \
+            pytest.raises(CapabilityError, match="not selected"):
+        dependency_lock.read_lock(tmp_path / "lock", "a"*64, tmp_path, None, target="appimage")
