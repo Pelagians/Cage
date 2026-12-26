@@ -21,7 +21,6 @@ from typing import Any
 
 from artifact.bundle import update_bundle_execution_metadata
 from artifact.inspection import _has_symlink_ancestor, verify_bundle, verify_prefix_materialization
-from container.manager import normalize_engine
 from core.chocolatey.assets import load_asset, load_asset_bytes
 from builder.pipeline import generate_build_script
 from core.manifest import Manifest, ManifestError
@@ -140,6 +139,8 @@ def _find_engine(prefer: str | None = None) -> str:
 
     If *prefer* is given, checks that specific engine first.
     """
+    from container.manager import normalize_engine
+
     candidates = [prefer] if prefer else []
     candidates.extend(e for e in ("docker", "podman") if e != prefer)
     for cmd in candidates:
@@ -613,6 +614,7 @@ def execute_inside_container(
     Returns:
         BuildResult with success/failure and metadata.
     """
+    manifest.require_standard_installers()
     runtime = resolve_manifest_runtime(manifest)
 
     # Resolve image reference. A foundation binds the build to the

@@ -26,9 +26,6 @@ def _stage_launcher(files, *, mono=False):
             continue
         asset = (mono and member.parts[:3] == ("core", "chocolatey", "assets")
                  and (member.suffix == ".sh" or member.name == "cage-chocolatey-smoke.0.1.0.nupkg"))
-        # builder.executor's independent evidence check imports the engine name helper.
-        if mono and str(member) in {"container/__init__.py", "container/manager.py"}:
-            asset = True
         if asset or member.parts[0] in packages and member.suffix in {".py", ".json"}:
             dest = root / member
         elif member.parts[1:2] == ("licenses",) and member.parts[0].endswith(".dist-info"):
@@ -124,10 +121,8 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     if manifest.desktop.get("updates", updates) != updates:
         raise DesktopError("conflicting update policies")
     launch = launch_plan(manifest.to_dict(), plan, updates)
-    routes = [authorization.recovery_approval(launch, [], [])]
-    routes.extend(authorization.recovery_approval(launch, previous, commits) for previous, commits in histories)
-    migration = authorization.desktop_routes(launch, routes, mandatory=mandatory)
-    if reuse_commit and len(routes) == 1:
+    migration = authorization.compile_routes(launch, [([], []), *histories], mandatory=mandatory)
+    if reuse_commit and len(migration["routes"]) == 1:
         raise DesktopError("prefix reuse requires a signed predecessor history and app commit")
     output = Path(output)
     output.mkdir()

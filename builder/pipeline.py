@@ -107,6 +107,7 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
     Chocolatey package actions appear in the recipe. All application steps
     retain their recipe position.
     """
+    manifest.require_standard_installers()
     steps: list[dict[str, object]] = []
     root_build = any(module.type == "script" or (module.type == "extract" and module.linux_target)
                      for module in manifest.modules)

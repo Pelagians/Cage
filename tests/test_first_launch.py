@@ -1152,10 +1152,12 @@ def test_portable_extra_data(tmp_path, executable):
     local = extra / src["path"].split("/")[-1]
     local.write_bytes(data)
     with (patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
+          patch.object(publisher.authorization, "recovery_approval", wraps=publisher.authorization.recovery_approval) as approve,
           patch.object(publisher, "_signed") as signed, patch.object(subprocess, "run") as finish):
         publisher.stage_application(tmp_path / "app", raw, REF, COMMIT, portable=local,
                                     updates=dict(profile="editor/v1", settings=[], documents=[]),
                                     reviewer=b"test", sign=None, release_date=date.today())
+    approve.assert_called_once()
     args = finish.call_args.args[0]
     assert f"--extra-data={local.name}:{src['sha256']}:{len(data)}:{len(data)}:{src['url']}" in args
     assert "--unshare=network" in args and "--allow=multiarch" not in args
@@ -1263,6 +1265,29 @@ def test_eager_preflight_before_sources(tmp_path, capsys, case, target, reason, 
                      *(["--dry-run"] if dry else [])]) == 2
     assert reason in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("target", ["flatpak", "appimage", "container"])
+def test_installer_overrides_require_shared_construction(tmp_path, capsys, target):
+    from pathlib import Path
+    from builder.pipeline import generate_build_script
+    from cage.cli import main
+    from core.manifest import ManifestError
+
+    raw, _ = _mono(tmp_path, [("jq", "1.8.1")])
+    if target == "flatpak":
+        _shared(raw)
+        del raw["execution"]["runtimeTargets"]
+    overrides = Path(__file__).parent / "fixtures/chocolatey-feed/jq-overrides.json"
+    raw["modules"][0]["install"]["installerOverrides"] = json.loads(overrides.read_bytes())
+    path = tmp_path / "app.json"
+    path.write_text(json.dumps(raw))
+    args = ["build", str(path), "--target", target, "--mono-foundation",
+            "--foundation-offline", "--verified-chocolatey-inputs"]
+    assert main([*args, "--dry-run"]) == 2
+    assert "installerOverrides" in capsys.readouterr().err
+    with pytest.raises(ManifestError, match="installerOverrides"):
+        generate_build_script(pilot.Manifest.from_dict(raw))
 
 
 def test_documented_shared_yaml(tmp_path):

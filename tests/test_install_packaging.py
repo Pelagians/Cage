@@ -145,6 +145,12 @@ runpy.run_module("cage", run_name="__main__")
         self.assertTrue((staged / "bin/cage-desktop-launch").stat().st_mode & 0o111)
         self.assertEqual((staged / "share/licenses/cage/COPYING").read_bytes(), (ROOT / "COPYING").read_bytes())
         # Match the sandbox entrypoint. No site packages or checkout imports.
+        self.assertFalse((self.work / "mono/libexec/cage/container").exists())
+        subprocess.run(
+            [sys.executable, "-I", "-S", "-c", "import sys; sys.path.insert(0, 'libexec/cage'); "
+             "from builder.executor import _write_host_chocolatey_package_evidence"],
+            cwd=self.work / "mono", check=True, timeout=30,
+        )
         subprocess.run(
             [sys.executable, "-I", "-S", "-c", "import sys; sys.path.insert(0, 'libexec/cage'); "
              "from runtime.shared_flatpak.launch import main; assert callable(main)"],

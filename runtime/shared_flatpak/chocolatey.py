@@ -1,4 +1,5 @@
 """Local-only shared runtime consumer of the existing native Mono plan."""
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -99,8 +100,6 @@ def compile_mono(manifest, delivery):
             or not re.fullmatch("[a-f0-9]{64}", foundation["seedDigest"])
             or not re.fullmatch("[a-f0-9]{64}", foundation["contractSha256"])):
         raise DesktopError("expected a local Mono foundation")
-    ops = desktop_mono.native_plan(manifest, files=foundation["chocolateyFiles"],
-                                   seed=MONO / "seed", feed=EXTRA)
     requests = module.package_requests()
     versions = {name: version for name, version, _ in requests}
     installers = []
@@ -108,6 +107,13 @@ def compile_mono(manifest, delivery):
     for name, variable, item in _installers(module, versions):
         installers.append((name, variable, item["name"], item["sha256"]))
         bindings.setdefault(name, []).append(fr"{variable}='Z:\app\extra\{item['name']}'")
+    # Consume the shared-only field here. Keep the original request in the signed digest.
+    native = manifest
+    if "installerOverrides" in (module.install or {}):
+        install = dict(module.install)
+        del install["installerOverrides"]
+        native = replace(manifest, modules=[replace(module, install=install), manifest.modules[1]])
+    ops = desktop_mono.native_plan(native, files=foundation["chocolateyFiles"], seed=MONO / "seed", feed=EXTRA)
     if bindings:
         # The native consumer executes each exact request in a separate subshell.
         install, = (op for op in ops if op.get("moduleType") == "chocolatey" and op["phase"] != "foundation-check")

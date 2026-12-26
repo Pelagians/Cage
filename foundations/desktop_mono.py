@@ -84,6 +84,11 @@ def verify_construction(record, target, format):
     # always require the current definition from native_construction().
     definition = {key: value for key, value in record.items() if key != "constructionSha256"}
     if (record.get("constructionSha256") in (
+            # 89f9915, before installer preflight and ledger validation changes.
+            "f7e3a719e32d250f7bb75b81621bf22a3a0fd01ca796ebf1fd347020e7735cee",
+            "61434ab1c13e48e9ee32d6d9a1679777b6bf40df96aaf94abfcab59a036f7b2c",
+            "7d7cdefd63004434951e47a0afb565a87548fad6d28577172bc3c4a059bb96b4",
+            "73e5b862dd0f02a4480203aa3230e939c84c10285a49d2eb0e4e2948ff2778b8",
             # 4e5171b, before removing the separate replay builder.
             "9fe196c064b3e07252494d3500d83685867f4f9cd9c7f0f9f56ffdb1f5b40479",
             "65879f7634cb3571a630d63538e9b3cfccd7d9ab9d08462150ea56d2d4fdd5c5",

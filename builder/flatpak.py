@@ -144,6 +144,7 @@ def initialize_flatpak(build_dir, app_id, target, store):
 
 def eager_target(manifest, format, *, mono=False, locked_dependencies=False):
     """Check managed intent before touching inputs. Shared builds have a separate compiler."""
+    manifest.require_standard_installers()
     if manifest.schema_version == "cage.app/v1":
         from core.capabilities import compile_capabilities, require_supported
         require_supported(compile_capabilities(manifest, format))
