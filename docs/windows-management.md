@@ -26,7 +26,7 @@ with `powershell`. Repeat for `wine-staging` and `soda`. No protected worker
 or user prefix is needed. Only run the outer script.
 
 The optional matrix runs `python scripts/qualify-management.py wine mono`
-for OCI and `dbus-run-session -- xvfb-run -a python scripts/qualify-management.py wine native-mono`
+for OCI and `xvfb-run -a python scripts/qualify-management.py wine native-mono`
 for the pinned Flatpak SDK. Each builds the source-XDT package and the
 Stable Mono producer from public originals in an empty directory. Acquisition ends before the offline
 producer runs. Its own probes cover PE32 and AMD64, Chocolatey install,

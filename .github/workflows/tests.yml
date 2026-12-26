@@ -101,6 +101,6 @@ jobs:
         run: bash .github/ci/prepare-parity.sh "$RUNNER_TEMP/native"
       - run: python -m pip install . grpcio-tools==1.78.0
       - if: matrix.probe == 'native-mono'
-        run: dbus-run-session -- xvfb-run -a python scripts/qualify-management.py wine native-mono
+        run: xvfb-run -a python scripts/qualify-management.py wine native-mono
       - if: matrix.probe != 'native-mono'
         run: python scripts/qualify-management.py ${{ matrix.family }} ${{ matrix.probe }}
