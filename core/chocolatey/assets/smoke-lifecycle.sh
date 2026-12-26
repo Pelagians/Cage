@@ -37,7 +37,12 @@ PY
 smoke_feed="$(winepath -w "$smoke_feed_host")"
 
 # Remove any state from an interrupted prior proof before measuring this run.
-{{CHOCOLATEY_WORKDIR}}
+choco_working_directory="$wine_prefix/drive_c"
+test -d "$choco_working_directory"
+cd "$choco_working_directory"
+# Selkies desktop interposers are native Linux session concerns and include
+# 64-bit-only libraries that must not be inherited by Wine's 32-bit children.
+unset LD_PRELOAD
 {{CHOCOLATEY_IDENTITY_CHECK}}
 
 set +e

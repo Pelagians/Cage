@@ -37,7 +37,12 @@ if [ "$policy_status" != "passed" ]; then
   exit 70
 fi
 echo "[cage] Installing Chocolatey packages: {{PACKAGE_ARGS}}"
-{{CHOCOLATEY_WORKDIR}}
+choco_working_directory="$wine_prefix/drive_c"
+test -d "$choco_working_directory"
+cd "$choco_working_directory"
+# Selkies desktop interposers are native Linux session concerns and include
+# 64-bit-only libraries that must not be inherited by Wine's 32-bit children.
+unset LD_PRELOAD
 {{CHOCOLATEY_IDENTITY_CHECK}}
 
 set +e

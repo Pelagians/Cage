@@ -33,6 +33,9 @@ def test_native_mono_opt_in_compiles_no_oci_seed_operation():
         validate_desktop_recipe(manifest)
     assert validate_desktop_recipe(manifest, mono=True) == desktop_target()
     plan = native_plan(manifest, files={"choco.exe": "0" * 64})
+    # 0eaac24 bound the complete operations, including individual template hashes.
+    # Identical rendered shell alone is insufficient for generation reuse.
+    assert digest_json(plan) == "a11cfadaf36596cd5a5e64c48a12fc83df42ef953ee64ac2acb8a071e738b897"
     assert not any(op["phase"] == "prefix-seed" for op in plan)
     script = render(plan)
     assert "Adopt verified native Mono prefix once" in script

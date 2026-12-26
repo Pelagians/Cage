@@ -22,13 +22,6 @@ _PACKAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+\-]*$")
 FOUNDATION_PROVIDER = "cage.framework-foundation"
 DEFAULT_CHOCOLATEY_PACKAGE_SOURCE = "https://community.chocolatey.org/api/v2/"
 
-_WORKDIR = '''choco_working_directory="$wine_prefix/drive_c"
-test -d "$choco_working_directory"
-cd "$choco_working_directory"
-# Selkies desktop interposers are native Linux session concerns and include
-# 64-bit-only libraries that must not be inherited by Wine's 32-bit children.
-unset LD_PRELOAD'''
-
 _READINESS_STEPS = (
     ("verify-chocolatey.sh", "Diagnose Chocolatey readiness", 600, "diagnostic", "metadata/chocolatey-diagnostic.json"),
     ("feature-policy.sh", "Verify Chocolatey external-host policy", 360, "featurePolicyEvidence", "metadata/chocolatey-feature-policy.json"),
@@ -143,7 +136,6 @@ class ChocolateyModule(ModuleBase):
         self.validate()
         runtime = self._runtime_artifact()
         values = {
-            "CHOCOLATEY_WORKDIR": _WORKDIR,
             "CHOCOLATEY_IDENTITY_CHECK": _identity_check(runtime),
             "SMOKE_NUPKG_BASE64": base64.b64encode(
                 load_asset_bytes("cage-chocolatey-smoke.0.1.0.nupkg")
@@ -242,7 +234,6 @@ class ChocolateyModule(ModuleBase):
         source = self.package_source or DEFAULT_CHOCOLATEY_PACKAGE_SOURCE
         exact = any(version is not None for _, version, _ in requests)
         values = {
-            "CHOCOLATEY_WORKDIR": _WORKDIR,
             "CHOCOLATEY_IDENTITY_CHECK": _identity_check(runtime),
             "PACKAGE_ARGS": " ".join(shlex.quote(package) for package in packages),
             "PACKAGE_SOURCE": source,
