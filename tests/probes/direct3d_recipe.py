@@ -15,8 +15,8 @@ def main():
         sources=[dict(id="probe", path="direct3d.exe", sha256=digest, type="files", policy="bring-your-own-files")],
         modules=[
             dict(type="files", mappings=[dict(source="direct3d.exe", target="C:/Demo/direct3d.exe", sha256=digest)]),
-            dict(type="dxvk", version="3.2.1"),
-            dict(type="vkd3d-proton", version="3.2"),
+            dict(type="dxvk"),
+            dict(type="vkd3d-proton"),
         ],
         compatibility=dict(arch="win64", windowsVersion="win11"),
         launch=dict(entrypoint="C:/Demo/direct3d.exe", workingDirectory="C:/Demo",

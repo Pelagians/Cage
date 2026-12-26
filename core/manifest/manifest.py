@@ -407,7 +407,7 @@ class Manifest:
         if not isinstance(modules_data, list):
             raise ManifestError("modules must be a list")
         try:
-            modules = [parse_module(m, i) for i, m in enumerate(modules_data)]
+            modules = [parse_module(m, i, stored=stored) for i, m in enumerate(modules_data)]
         except ModuleError as exc:
             raise ManifestError(str(exc)) from exc
         _validate_module_combinations(modules)

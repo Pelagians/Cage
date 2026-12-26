@@ -57,7 +57,8 @@ class Direct3DModule(ModuleBase):
 
     def __post_init__(self):
         if self.version != RELEASES[self.type].version:
-            raise ModuleError(f"{self.type} requires pinned version {RELEASES[self.type].version!r}")
+            raise ModuleError(f"unsupported {self.type} version {self.version!r}, "
+                              f"omit version or pin {RELEASES[self.type].version!r}")
 
     def to_dict(self):
         return {"type": self.type, "version": self.version}

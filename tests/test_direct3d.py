@@ -60,7 +60,33 @@ def test_ordered_plan(monkeypatch, modules, names, arch):
 
 
 @pytest.mark.parametrize("modules", [
-    [dict(type="dxvk")], [dict(DXVK, version="latest")], [dict(VKD3D, version=3.2)],
+    [dict(type="dxvk")], [dict(type="vkd3d-proton")],
+    [dict(type="dxvk"), dict(type="vkd3d-proton")],
+    [VKD3D, dict(type="dxvk")], [DXVK, dict(type="vkd3d-proton")],
+])
+def test_omitted_versions_resolve_to_the_same_pinned_build(modules):
+    resolved = recipe(*modules)
+    pinned = recipe(*[dict(m, version=RELEASES[m["type"]].version) for m in modules])
+    assert resolved.to_dict() == pinned.to_dict()
+    assert build_plan(resolved) == build_plan(pinned)
+    assert Manifest.from_dict(resolved.to_dict(), stored=True) == resolved
+
+
+def test_only_source_recipes_follow_the_qualified_default(monkeypatch):
+    raw = {**app(), "modules": [{"type": "dxvk"}]}
+    with pytest.raises(ManifestError, match="version"):
+        Manifest.from_dict(raw, stored=True)
+    original = Manifest.from_dict(raw).to_dict()
+    monkeypatch.setitem(RELEASES, "dxvk", replace(RELEASES["dxvk"], version="3.2.2"))
+    assert Manifest.from_dict(raw).modules[0].version == "3.2.2"
+    assert original["modules"] == [DXVK]
+    with pytest.raises(ManifestError, match="unsupported dxvk version"):
+        Manifest.from_dict(original, stored=True)
+
+
+@pytest.mark.parametrize("modules", [
+    [dict(DXVK, version=None)], [dict(VKD3D, version="")], [dict(DXVK, version="3.0")],
+    [dict(DXVK, version="latest")], [dict(VKD3D, version=3.2)],
     [dict(DXVK, url="https://example.org")], [dict(VKD3D, sha256="0" * 64)],
     [DXVK, DXVK], [VKD3D, VKD3D], [DXVK, dict(type="dll", overrides={"D3D11.DLL": "builtin"})],
     [VKD3D, dict(type="dll", install=dict(source="foo/DXGI.dll", target="system32", sha256="0" * 64))],
@@ -106,11 +132,15 @@ def test_no_permission_or_offline_workflow_changes():
 def test_desktop_dry_run_does_not_acquire(target, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(direct3d, "open_publisher_download", lambda *_a, **_kw: pytest.fail("network in dry run"))
     source = tmp_path / "recipe.json"
-    source.write_text(json.dumps({**app(), "modules": [DXVK, VKD3D]}))
+    source.write_text(json.dumps({**app(), "modules": [dict(type="dxvk"), dict(type="vkd3d-proton")]}))
     cache = tmp_path / "cache"
     assert main(["build", str(source), "--target", target, "--dry-run", "--module-cache-dir", str(cache)]) == 0
     plan = json.loads(capsys.readouterr().out)
     assert [s["moduleType"] for s in plan["phases"] if "moduleType" in s] == ["dxvk", "vkd3d-proton"]
+    for step in plan["phases"]:
+        if "moduleType" in step:
+            name = step["moduleType"]
+            assert step["metadata"]["archives"][name]["version"] == RELEASES[name].version
     assert not cache.exists()
 
 

@@ -369,7 +369,7 @@ def _validate_common_module_data(module_type: str, data: dict[str, Any], index: 
 
 
 
-def parse_module(data: dict[str, Any], index: int = 0) -> ModuleBase:
+def parse_module(data: dict[str, Any], index: int = 0, *, stored: bool = False) -> ModuleBase:
     """Parse a module definition from a dict.
     
     This function takes a dictionary representing a module definition
@@ -378,6 +378,7 @@ def parse_module(data: dict[str, Any], index: int = 0) -> ModuleBase:
     Args:
         data: Module definition dict with 'type' field
         index: Module index for error messages
+        stored: Require resolved versions when reading an existing build.
     
     Returns:
         Appropriate ModuleBase subclass instance
@@ -416,7 +417,11 @@ def parse_module(data: dict[str, Any], index: int = 0) -> ModuleBase:
     _validate_common_module_data(module_type, merged_data, index)
     
     if module_type in RELEASES:
-        return Direct3DModule(type=module_type, version=_required_str(data, "version", f"modules[{index}]"))
+        # Resolve once from Cage's qualified releases, including in offline plans.
+        version = RELEASES[module_type].version
+        if stored or "version" in data:
+            version = _required_str(data, "version", f"modules[{index}]")
+        return Direct3DModule(type=module_type, version=version)
 
     # Parse based on module type
     if module_type == "chocolatey":

@@ -47,8 +47,9 @@ destinations, and pinned CAB member extraction to `C:`.
 `registry` accepts exactly one of `file` (optional `sha256`) or `changes`. Structured `set`, `deleteValue`, and `deleteKey` compile into a `.reg` import. Set supports `string`, `expandString`, `dword`, `qword`, and hex `binary`; omitted `name` selects the unnamed default value. Keys must start with `HKCU` or `HKLM`. The operation records the active prefix and application Wine user. Explicit 32/64 view selection and alternate users are rejected until Wine-specific behavior is qualified; use the default view. File imports are declared verified inputs.
 
 Use [`dxvk` and `vkd3d-proton`](capabilities/README.md#vulkan-dxvk-and-vkd3d-proton)
-for automatic installation of pinned Direct3D translators. Each takes a
-required string `version`. They share DXGI and set native launch overrides.
+for automatic installation of Direct3D translators. Each defaults to the
+latest release qualified by the installed Cage version. Set `version` to a
+quoted supported version to pin it. They share DXGI and set native launch overrides.
 The host prepares verified archives only for real builds. Declaring either
 module leaves the application's GPU and network permissions unchanged.
 

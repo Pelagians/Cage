@@ -119,25 +119,29 @@ closure. Native Wayland and proprietary NVIDIA remain unqualified.
 
 ### Vulkan, DXVK and VKD3D-Proton
 
-Add either module or both to the existing `modules` list, after installing
-the application. Quote the versions, including `"3.2"`. Cage keeps Wine's
-defaults when neither module is present. GPU permissions and renderer
-selection remain separate.
+Add either module or both after installing the application. Omit `version`
+to use the latest release qualified by your installed version of Cage.
+GPU permissions and renderer selection remain separate.
 
 ```yaml
 modules:
   - type: dxvk
-    version: "3.2.1"
   - type: vkd3d-proton
-    version: "3.2"
 ```
+
+Resolution is offline. Cage records exact versions and checksums in the
+build plan. Upgrading Cage can change the defaults for the next build.
+Existing builds keep their installed DLLs. To pin either module, add a
+quoted `version` to its entry. The currently supported pins are
+`"3.2.1"` for DXVK and `"3.2"` for VKD3D-Proton. An unsupported pin fails
+validation.
 
 | Module | What Cage installs in the prefix |
 | --- | --- |
 | [DXVK](https://github.com/doitsujin/dxvk/releases/tag/v3.2.1) | Direct3D 8–11 via `d3d8`, `d3d9`, `d3d10core`, `d3d11` and `dxgi` |
 | [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton/releases/tag/v3.2) | Direct3D 12 via `d3d12` and `d3d12core`, plus DXVK's `dxgi` even when used alone |
 
-These are the supported pins. The first module installs DXGI once per
+The first module installs DXGI once per
 architecture. A win64 prefix gets x64 DLLs in `system32` and x86 DLLs in
 `syswow64`. A win32 prefix on an accepting Wine runtime gets only x86 DLLs
 in `system32`. Desktop and ARM64EC targets require win64. Cage generates
