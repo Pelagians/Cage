@@ -163,6 +163,11 @@ def test_application_cannot_become_a_retirable_runner_file():
         first_launch.compile_plan(raw, REF, COMMIT)
 
 
+def revoke(approve):
+    with pytest.raises(policy.Refusal):
+        approve(decision(2, approved={}, revoked=[COMMIT]))
+
+
 def test_denial_during_staging_precedes_construction_wine(tmp_path, approve):
     check = approve(decision())
     raw, payload = recipe()
@@ -173,8 +178,7 @@ def test_denial_during_staging_precedes_construction_wine(tmp_path, approve):
 
     def withdraw(*args):
         original(*args)
-        with pytest.raises(policy.Refusal):
-            approve(decision(2, approved={}, revoked=[COMMIT]))
+        revoke(approve)
 
     with (patch.object(first_launch, "SCRATCH", tmp_path / "scratch"),
           patch.object(first_launch, "admit_construction"),
@@ -197,8 +201,7 @@ def test_denial_while_flushing_trial_retains_active_pointer(tmp_path, approve):
     pending = dict(active="candidate", generations=[dict(prefix="candidate", identity={})])
 
     def deny(prefix):
-        with pytest.raises(policy.Refusal):
-            approve(decision(2, approved={}, revoked=[COMMIT]))
+        revoke(approve)
 
     with patch.object(desktop, "_flush_tree", side_effect=deny), pytest.raises(desktop.DesktopError):
         desktop.commit_generation(tmp_path, pending, before_commit=lambda _, publish: check(operation=publish))
@@ -237,7 +240,7 @@ def test_reuse_cannot_override_a_mandatory_step(tmp_path):
     contracts = []
     for digit in "def":
         _, manifest, plan, script = first_launch.compile_plan(raw, REF, digit * 64)
-        contracts.append(launch.launch_plan(manifest.to_dict(), plan, updates))
+        contracts.append(first_launch.launch_plan(manifest.to_dict(), plan, updates))
     a, b, c = contracts
     middle = authorization.recovery_approval(c, [b], ["2" * 64])
     chain = authorization.recovery_approval(c, [a, b], ["1" * 64, "2" * 64])
@@ -256,8 +259,7 @@ def test_denial_during_first_flush_stops_prefix_promotion(tmp_path, approve):
     (seed / "drive_c").mkdir(parents=True)
 
     def withdraw(partial):
-        with pytest.raises(policy.Refusal):
-            approve(decision(2, approved={}, revoked=[COMMIT]))
+        revoke(approve)
 
     with patch.object(desktop, "_flush_tree", side_effect=withdraw), pytest.raises(desktop.DesktopError):
         desktop.initialize_state(seed, desktop.inventory_tree(seed), tmp_path, {}, durable=True, authorize=check)
@@ -270,7 +272,7 @@ def test_c_drive_cannot_redirect_the_verified_executable(tmp_path):
     devices.mkdir(parents=True)
     (devices / "c:").symlink_to("../other")
     with pytest.raises(desktop.DesktopError, match="drive"):
-        launch.check_executable(tmp_path, {"prefix": "prefix"}, None)
+        first_launch.check_executable(tmp_path, "prefix", None)
 
 
 def test_revocation_between_quiescence_probes_stops_next_server(tmp_path, approve):
@@ -280,8 +282,7 @@ def test_revocation_between_quiescence_probes_stops_next_server(tmp_path, approv
 
     def authorize(operation):
         check(existing=True, operation=operation)
-        with pytest.raises(policy.Refusal):
-            approve(decision(2, approved={}, revoked=[COMMIT]))
+        revoke(approve)
 
     with patch.object(subprocess, "run") as run, pytest.raises(desktop.DesktopError):
         desktop.assert_quiescent(tmp_path, "server", {}, authorize=authorize)
@@ -296,8 +297,7 @@ def test_denied_initial_dispatch_never_starts_cleanup(tmp_path, approve):
     (drives / "z:").symlink_to("/")
 
     def withdraw(prefix, operation):
-        with pytest.raises(policy.Refusal):
-            approve(decision(2, approved={}, revoked=[COMMIT]))
+        revoke(approve)
         return check(existing=True, operation=operation)
 
     session = launch.activation.session(tmp_path, b"a" * 64, ["editor"], None, withdraw)
@@ -346,7 +346,7 @@ def installed(tmp_path, monkeypatch, request):
 
     def run(tip, runtime, *history, reuse=None, version="1", policy_value=None, rollback=False, status=0):
         envelope, manifest, plan, _ = first_launch.compile_plan(dict(raw, version=version), REF, runtime)
-        contract = launch.launch_plan(manifest.to_dict(), plan, updates)
+        contract = first_launch.launch_plan(manifest.to_dict(), plan, updates)
         histories = [([], [])]
         if history:
             contracts, commits = zip(*history)
@@ -355,7 +355,7 @@ def installed(tmp_path, monkeypatch, request):
                   "runtime-policy.json": policy_value or decision(approved={k * 64: REF for k in "abcd"})}
         overlap = tmp_path / "overlap.json"
         if reuse:
-            signed[overlap.name], _ = first_launch.compile_overlap(envelope, plan, reuse, allow_mount=False, reuse=True)
+            signed[overlap.name], _ = first_launch.compile_overlap(envelope, plan, reuse)
             overlap.touch()
         else:
             overlap.unlink(missing_ok=True)
@@ -394,9 +394,9 @@ def test_replacement_after_interrupted_first_construction(installed, cut):
     raw, _ = recipe()
     _, manifest, plan, _ = first_launch.compile_plan(raw, REF, COMMIT)
     updates = dict(profile="portable/v1", settings=[], documents=[])
-    old = launch.launch_plan(manifest.to_dict(), plan, updates)
+    old = first_launch.launch_plan(manifest.to_dict(), plan, updates)
     _, _, middle, _ = first_launch.compile_plan(raw, REF, "c"*64)
-    intermediate = launch.launch_plan(manifest.to_dict(), middle, updates)
+    intermediate = first_launch.launch_plan(manifest.to_dict(), middle, updates)
     replacement = "d"*64
     approved = decision(2, revoked=[COMMIT], approved={replacement: REF})
     for history in ((), ((old, "3"*64),), ((old, "1"*64), (intermediate, "2"*64))):
@@ -438,11 +438,21 @@ def test_compatible_deployment_precedes_next_release(installed, start):
         assert len(desktop._read_generations(root)["generations"]) == 2 + (start == "update")
 
 
-@pytest.mark.parametrize("destination", ["b", "d"])
-def test_interrupted_trial_replaced_from_committed_parent(installed, destination):
+@pytest.fixture
+def failed_trial(installed):
     root, run = installed
     first = run("1" * 64, COMMIT)
-    run("2" * 64, "b" * 64, first, status=1)
+    failed = run("2" * 64, "b" * 64, first, status=1)
+    receipt = storage.read_json(root / "editor-trial.json")
+    assert storage.read_json(root / "transaction.json") == dict(
+        status="trial", action="update", previous="prefix", candidate=receipt["candidate"],
+        runtimeMigration=receipt["runtimeMigration"])
+    return root, run, first, failed
+
+
+@pytest.mark.parametrize("destination", ["b", "d"])
+def test_interrupted_trial_replaced_from_committed_parent(failed_trial, destination):
+    root, run, first, _ = failed_trial
     trial = root / storage.read_json(root / "editor-trial.json")["candidate"]
     saved = trial / "local.bin"
     saved.write_bytes(b"saved\0work")
@@ -472,10 +482,8 @@ def test_failed_rollback_preserves_both_generations_and_allows_retry(installed):
 
 
 @pytest.mark.parametrize("fault", ["receipt", "transaction", "parent"])
-def test_trial_evidence_change_during_replacement_stops_dispatch(installed, monkeypatch, fault):
-    root, run = installed
-    first = run("1"*64, COMMIT)
-    run("2"*64, "b"*64, first, status=1)
+def test_trial_evidence_change_during_replacement_stops_dispatch(failed_trial, monkeypatch, fault):
+    root, run, first, _ = failed_trial
     trial = root / "editor-trial.json"
     old = trial.read_bytes()
     saved = root / storage.read_json(trial)["candidate"] / "private"
@@ -499,10 +507,8 @@ def test_trial_evidence_change_during_replacement_stops_dispatch(installed, monk
     assert desktop._read_generations(root)["active"] == "prefix" and saved.read_bytes() == b"draft"
 
 
-def test_overlap_cannot_strand_a_recoverable_trial(installed):
-    root, run = installed
-    first = run("1"*64, COMMIT)
-    run("2"*64, "b"*64, first, status=1)
+def test_overlap_cannot_strand_a_recoverable_trial(failed_trial):
+    root, run, first, _ = failed_trial
     run("4"*64, "d"*64, first, reuse=COMMIT, policy_value=decision(
         2, approved={COMMIT: REF, "d"*64: REF}, revoked=["b"*64]))
     assert desktop._read_generations(root)["previous"] == "prefix"
@@ -625,7 +631,7 @@ def test_repeated_interrupted_replacements_retire_only_verified_runner_files(ins
     run("5"*64, "d"*64, first)
     active = desktop._read_generations(root)
     # Power loss after publishing state but before updating advisory transaction status.
-    desktop._write_state_record(root / "transaction.json", launch.retirement.transaction(
+    desktop._write_state_record(root / "transaction.json", desktop.generation_transaction(
         active["generations"][-1], active["previous"], "trial"))
     run("5"*64, "d"*64, first)
     for trial in prior:
@@ -637,10 +643,8 @@ def test_repeated_interrupted_replacements_retire_only_verified_runner_files(ins
 
 
 @pytest.mark.parametrize("damage", ["missing", "corrupt", "marker", "transaction", "lost-transaction", "ownership"])
-def test_replacement_never_overwrites_ambiguous_recovery_evidence(installed, damage):
-    root, run = installed
-    first = run("1"*64, COMMIT)
-    run("2"*64, "b"*64, first, status=1)
+def test_replacement_never_overwrites_ambiguous_recovery_evidence(failed_trial, damage):
+    root, run, first, _ = failed_trial
     receipt = root / "editor-trial.json"
     old = root / storage.read_json(receipt)["candidate"]
     tx = root / "transaction.json"
@@ -662,10 +666,8 @@ def test_replacement_never_overwrites_ambiguous_recovery_evidence(installed, dam
     assert desktop.inventory_tree(root, state_snapshot=True) == before
 
 
-def test_interrupted_replacement_needs_a_signed_edge_even_if_trial_is_retired(installed):
-    root, run = installed
-    first = run("1"*64, COMMIT)
-    failed = run("2"*64, "b"*64, first, status=1)
+def test_interrupted_replacement_needs_a_signed_edge_even_if_trial_is_retired(failed_trial):
+    root, run, first, failed = failed_trial
     retained = (root / "editor-trial.json").read_bytes()
     retired = decision(2, approved={COMMIT: REF, "d"*64: REF}, retired={"b"*64: REF})
     with pytest.raises(policy.Refusal):
@@ -763,11 +765,9 @@ def test_interrupted_replacements_share_workspace_and_import_conflict_once(insta
         trial = new
 
 
-def test_trial_transaction_changes_while_staging(installed, monkeypatch):
+def test_trial_transaction_changes_while_staging(failed_trial, monkeypatch):
     from contextlib import contextmanager
-    root, run = installed
-    first = run("1"*64, COMMIT)
-    run("2"*64, "b"*64, first, status=1)
+    root, run, first, _ = failed_trial
     path = root / "transaction.json"
     receipt = (root / "editor-trial.json").read_bytes()
     prepare = first_launch.prepared_seed

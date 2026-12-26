@@ -168,17 +168,46 @@ def _portable(manifest, size):
     return plan, script
 
 
-def compile_overlap(primary, plan, alternate_commit, *, allow_mount, reuse):
+def launch_plan(recipe, plan, updates):
+    target = plan["target"].copy()
+    # Preserve the construction digest of pre-v1 deployments.
+    if "architecture" not in target:
+        lock = desktop_target(target["provider"])
+        target.update({k: lock[k] for k in TARGET_FIELDS - target.keys()})
+    target["flatpakRef"] = target.pop("runtime")
+    environment = {"WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=b;mshtml="} if "mono" in plan else {}
+    return dict(format="flatpak", layout={"runtime": "/usr/cage"}, environment=environment,
+                payloadSha256=plan.get("payloadSha256") or recipe["sources"][0]["sha256"],
+                target=target, launch=recipe["launch"], constructionDigest=digest_json(plan),
+                state={"managerVersion": 1}, desktop=dict(id=recipe["desktop"]["id"], updates=updates),
+                application=dict(name=recipe["name"], version=recipe["version"]))
+
+
+def check_executable(root, relative, manifest):
+    prefix = desktop._real_path(root, relative)
+    if (desktop._real_path(prefix, "dosdevices") / "c:").readlink() != Path("../drive_c"):
+        raise desktop.DesktopError("changed application drive")
+    exe = desktop.windows_path(prefix, manifest.launch.entrypoint)
+    desktop._real_path(prefix, exe.relative_to(prefix))
+    if not exe.is_file() or sha256_file(exe) != manifest.modules[-1].file["sha256"]:
+        raise desktop.DesktopError("changed executable retained")
+    if manifest.execution:
+        from compat.static_analysis import pe_file_machine
+        if pe_file_machine(exe) != 0x8664:
+            raise desktop.DesktopError("unqualified Windows executable architecture")
+    return prefix
+
+
+def compile_overlap(primary, plan, alternate_commit):
     """Bind one alternate deployment to this already compiled recipe and runtime ref."""
-    if (not isinstance(allow_mount, bool) or not isinstance(reuse, bool) or not (allow_mount or reuse)
-            or not isinstance(alternate_commit, str) or not SHA256.fullmatch(alternate_commit)
+    if (not isinstance(alternate_commit, str) or not SHA256.fullmatch(alternate_commit)
             or alternate_commit == primary["commit"] or digest_json(plan) != primary["constructionDigest"]):
         raise DesktopError("invalid runtime overlap decision")
     alternate = dict(plan, target=dict(plan["target"], commit=alternate_commit))
     decision = dict(schemaVersion="cage.flatpak-runtime-overlap/v1",
                     primarySha256=hashlib.sha256(canonical(primary)).hexdigest(),
                     alternateCommit=alternate_commit, alternateDigest=digest_json(alternate),
-                    allowAlternateMount=allow_mount, reusePrefixes=reuse)
+                    allowAlternateMount=False, reusePrefixes=True)
     return decision, alternate
 
 
@@ -201,16 +230,9 @@ def verify_delivery(payload, info, approval=None):
     commit = instance["runtime-commit"]
     compatible = None
     if approval is not None:
-        decision = json.loads(approval)
-        other = decision["alternateCommit"]
-        expected, alternate = compile_overlap(
-            envelope, plan, other, allow_mount=decision["allowAlternateMount"], reuse=decision["reusePrefixes"])
+        expected, compatible = compile_overlap(envelope, plan, json.loads(approval)["alternateCommit"])
         if canonical(expected) != approval:
             raise DesktopError("runtime approval does not match the reviewed plan")
-        if commit == other and expected["allowAlternateMount"]:
-            plan, alternate = alternate, plan
-        if expected["reusePrefixes"]:
-            compatible = alternate
     if (app["name"] != manifest.desktop["id"] or app["runtime"] != "runtime/" + envelope["runtime"]
             or commit != plan["target"]["commit"]):
         raise DesktopError("mounted application or runtime mismatch")

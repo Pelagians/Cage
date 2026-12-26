@@ -1,5 +1,6 @@
 """Signed deployment paths and local receipts for shared Wine runtimes."""
 from copy import deepcopy
+import json
 
 import pytest
 
@@ -204,6 +205,8 @@ def test_default_rollback_stays_on_previous_and_explicit_source_requires_exact_m
             cage.prepare_generation(*args, rollback_source="../other")
         assert not (tmp_path / "transaction.json").exists()
         trial, pending = cage.prepare_generation(*args, rollback_source="prefix")
+        assert json.loads((tmp_path / "transaction.json").read_bytes()) == dict(
+            status="preparing", action="rollback", previous=record["active"], candidate=pending["active"])
         assert (trial / "drive_c/portable.exe").read_text() == "prefix"
         # documents=[] keeps each local version with its generation.
         assert (trial / document).read_text() == "prefix"

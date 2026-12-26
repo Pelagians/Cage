@@ -115,6 +115,10 @@ class SafeUpdateTests(unittest.TestCase):
         self.assertEqual(launch(self.old, []), 0)
         candidates = list((self.state / 'generations').iterdir())
         self.assertEqual(len(candidates), 1)
+        self.assertEqual(json.loads((self.state / "transaction.json").read_bytes()), {
+            "status": "preparing", "action": "update", "previous": "prefix",
+            "candidate": candidates[0].relative_to(self.state).as_posix(),
+        })
         self.assertEqual(self.read(candidates[0], 'Documents/story.txt'), 'document v1')
         self.assertEqual(json.loads((self.state / 'state.json').read_text()), self.initial)
 

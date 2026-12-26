@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from core.manifest import load_manifest
+from runtime import desktop_launch
 from runtime.container_state import run
 from runtime.desktop_launch import DesktopError, _read_generations, plan_identity
 from tests import test_safe_updates as fixtures
@@ -89,9 +90,14 @@ class ContainerRuntimeMigrationTests(unittest.TestCase):
         with patch.dict(os.environ,{'CAGE_BUNDLE':str(candidate.parent),'CAGE_STATE':str(self.data),
                                    'PROOF_LOG':str(self.root/'container-proof.json'),
                                    'PATH':str(self.runtime)+os.pathsep+os.environ['PATH']}):
-            self.assertEqual(run(plan,script,['--cage-rollback-repair']),0)
+            with patch.object(desktop_launch, '_write_state_record', wraps=desktop_launch._write_state_record) as write:
+                self.assertEqual(run(plan,script,['--cage-rollback-repair']),0)
         record=_read_generations(self.state)
         active=next(g for g in record['generations'] if g['prefix']==record['active'])
+        preparing, = [value for (path, value), _ in write.call_args_list
+                      if path.name == 'transaction.json' and value['status'] == 'preparing']
+        self.assertEqual(preparing, dict(status='preparing', action='rollback-repair', candidate=record['active'],
+                                         previous=record['previous'], rollbackRepair=active['rollbackRepair']))
         self.assertEqual(active['rollbackRepair']['from'],plan_identity(json.loads(self.old.read_text())))
         self.assertEqual((self.active()/'drive_c/runtime.dll').read_text(),'new runtime system bytes')
         self.assertEqual(self.read(self.previous,'AppData/Roaming/Proof/settings'),'my settings')

@@ -84,6 +84,11 @@ def verify_construction(record, target, format):
     # always require the current definition from native_construction().
     definition = {key: value for key, value in record.items() if key != "constructionSha256"}
     if (record.get("constructionSha256") in (
+            # 1191f21, before native Chocolatey rendering was consolidated.
+            "4da32dbfe4520130eb3e38745efc4ea51bbc4941b33656654717f559b116c49f",
+            "1d9098ad2782c3fd046e23f3cff944230210f383e96e5728df7266289dce97d6",
+            "a3cf9ec7763c5ecdc082a37257679e097a4019eec0f49b6b3773ee15ff2b7ac9",
+            "0d28016c536fac48395dbc1bc02318e29e85678a55af9f86871167fdf539a4e6",
             # 2f90717, before container preflight and root-build consolidation.
             "ccbfda1f2818f8400b9974f322c42b4312a86ab04d58139e53f8b5094e229f02",
             "1e20aec16cf2ba58283af3aaf86a1a3c69db5c76ef7d69a2f27e7ac00e8a16a9",

@@ -14,21 +14,6 @@ from runtime.shared_flatpak import activation, authorization as auth, first_laun
 from runtime.shared_flatpak import policy, retirement, workspace
 
 
-def launch_plan(recipe, plan, updates):
-    target = plan["target"].copy()
-    # Preserve the construction digest of pre-v1 deployments.
-    if "architecture" not in target:
-        lock = construction.desktop_target(target["provider"])
-        target.update({k: lock[k] for k in construction.TARGET_FIELDS - target.keys()})
-    target["flatpakRef"] = target.pop("runtime")
-    environment = {"WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=b;mshtml="} if "mono" in plan else {}
-    return dict(format="flatpak", layout={"runtime": "/usr/cage"}, environment=environment,
-                payloadSha256=plan.get("payloadSha256") or recipe["sources"][0]["sha256"],
-                target=target, launch=recipe["launch"], constructionDigest=cage.digest_json(plan),
-                state={"managerVersion": 1}, desktop=dict(id=recipe["desktop"]["id"], updates=updates),
-                application=dict(name=recipe["name"], version=recipe["version"]))
-
-
 def select_input(manifest):
     if manifest.modules[0].type == "chocolatey" or manifest.sources[0].url:
         return None
@@ -79,21 +64,6 @@ def state_root(app_id):
     if not APP_ID.fullmatch(app_id):
         raise cage.DesktopError("invalid application identity")
     return storage.real_path(data / app_id)
-
-
-def check_executable(root, source, manifest):
-    prefix = cage._real_path(root, source["prefix"])
-    if (cage._real_path(prefix, "dosdevices") / "c:").readlink() != Path("../drive_c"):
-        raise cage.DesktopError("changed application drive")
-    exe = cage.windows_path(prefix, manifest.launch.entrypoint)
-    cage._real_path(prefix, exe.relative_to(prefix))
-    if not exe.is_file() or construction.sha256_file(exe) != manifest.modules[-1].file["sha256"]:
-        raise cage.DesktopError("changed executable retained")
-    if manifest.execution:
-        from compat.static_analysis import pe_file_machine
-        if pe_file_machine(exe) != 0x8664:
-            raise cage.DesktopError("unqualified Windows executable architecture")
-    return prefix
 
 
 def _select(launch, routes, record, origin, tip, rollback, runtime_policy, compatible=None, *, recover=False):
@@ -157,7 +127,7 @@ def _delivery(info):
     raw = construction._signed_bytes(construction.DELIVERY.with_name("migration.json"))
     signed = json.loads(raw)
     updates = cage.validate_update_policy(signed["updates"])
-    launch = launch_plan(manifest.to_dict(), plan, updates)
+    launch = construction.launch_plan(manifest.to_dict(), plan, updates)
     expected = auth.desktop_routes(launch, signed["routes"], mandatory=signed.get("mandatoryIntermediate", False))
     if raw != construction.canonical(expected) or compatible and signed.get("mandatoryIntermediate"):
         raise cage.DesktopError("migration authorization mismatch")
@@ -202,7 +172,7 @@ def inside(files, *, rollback=False):
         if not record and (receipt.exists() or (root / "prefix").exists() or (root / "generations").exists()):
             raise cage.DesktopError("incomplete application state retained")
         if compatible:
-            compatible = launch_plan(manifest.to_dict(), compatible, launch["desktop"]["updates"])
+            compatible = construction.launch_plan(manifest.to_dict(), compatible, launch["desktop"]["updates"])
         if record and set(cage._generation(record, record["active"])) == {"prefix", "identity"}:
             # A power cut can precede the first launch. Authenticate the
             # original contract before adding the missing profile metadata.
@@ -251,7 +221,7 @@ def inside(files, *, rollback=False):
 
         current = cage._generation(record, record["active"])
         if action != "update":
-            check_executable(root, source, manifest)
+            construction.check_executable(root, source["prefix"], manifest)
         if set(current) == {"prefix", "identity"}:
             if action != "launch":
                 raise cage.DesktopError("uncommitted first launch")
@@ -281,7 +251,7 @@ def inside(files, *, rollback=False):
                 validate_workspace(candidate)
             if storage.read_json(candidate / ".cage-state.json") != identity:
                 raise cage.DesktopError("changed activation generation")
-            check_executable(root, {"prefix": str(candidate.relative_to(root))}, manifest)
+            construction.check_executable(root, candidate.relative_to(root), manifest)
             return authorize(operation)
 
         seed = cage._real_path(root, source["prefix"])
@@ -307,7 +277,7 @@ def inside(files, *, rollback=False):
             if rollback and "deployment" in source:
                 entry["appCommit"] = source.get("appCommit", origin["appCommit"])
                 auth.remember(pending, origin, source["deployment"])
-            transaction = retirement.transaction(entry, pending["previous"], "preparing")
+            transaction = cage.generation_transaction(entry, pending["previous"], "preparing")
 
             def guarded(operation=None):
                 if storage.read_json(root / "transaction.json") != transaction:

@@ -40,6 +40,8 @@ def test_native_mono_opt_in_compiles_no_oci_seed_operation():
     script = render(plan)
     assert "Adopt verified native Mono prefix once" in script
     assert "--allow-unofficial-build" in script
+    assert "0" * 64 + "  choco.exe" in script
+    assert "allow-unofficial-build" not in render(native_plan(manifest))
     assert "CAGE_CHOCOLATEY_VERIFIED_FEED" in script
     subprocess.run(["bash", "-n"], input=script, text=True, check=True)
 
@@ -71,6 +73,10 @@ def test_foundation_identity_distinguishes_export_formats():
         native_construction({**target, "sdkCommit": "x"}, "flatpak")
 
 
+# Both beta and the pre-renderer PR revisions used this exact builder/desktop_mono.py.
+ORIGINAL_CONSUMER = "8023675dc98282c9c87890dd3c757b06812bfcf1361e631f4d7edb310df20360"
+
+
 @pytest.mark.parametrize("format", ["flatpak", "appimage"])
 @pytest.mark.parametrize("wayland", [False, True])
 def test_beta_mono_receipts_are_verifiable_but_never_used_for_new_builds(format, wayland):
@@ -83,6 +89,7 @@ def test_beta_mono_receipts_are_verifiable_but_never_used_for_new_builds(format,
     definition = native_construction(desktop_target(), format)
     definition.update(target=target, targetCommits=target_commits(target))
     definition["componentLocks"].update(
+        nativeConsumerSha256=ORIGINAL_CONSUMER,
         # The sealed beta used the original deflated smoke package.
         sharedSourceSha256="50e0b9e4133715c689a31f5929c9401279fa18332e5f0473522e62e002075bcc",
         nativeProducerSha256="3f2aac9e78d70f0d5979a3408660cd48dbff5b9a45b5f316903baf80ec68e454",
@@ -271,6 +278,9 @@ def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
 @pytest.mark.parametrize("format", ["flatpak", "appimage"])
 @pytest.mark.parametrize("wayland", [False, True])
 @pytest.mark.parametrize("source,producer,builder", [
+    ("2d2eeb4f6cb4323a5d68ec0ff3023d18735a31c021c75ed2561399f8ad4ce8c4",
+     "4647c731fe731428240f7e7f014330cc7bcd0deff46b955c5361246b7a4edd61",
+     "60b9f90ed56dd1095ec6957b51348bb4256fd37cf7b900b736706dce9bcb672b"),
     ("b4bce98e8fbbe13d72ef110a97d83288773757379b941dbb936a42450254eef7",
      "0ba149befbcba9b404dd0da3f2260da093d363d0046143a17c0df9ad76fa349a",
      "60b9f90ed56dd1095ec6957b51348bb4256fd37cf7b900b736706dce9bcb672b"),
@@ -294,7 +304,7 @@ def test_previous_candidate_is_receipt_only(format, wayland, source, producer, b
     old = native_construction(target, format)
     old["componentLocks"].update(
         sharedSourceSha256=source, nativeProducerSha256=producer,
-        nativeBuilderSha256=builder,
+        nativeBuilderSha256=builder, nativeConsumerSha256=ORIGINAL_CONSUMER,
     )
     assert old != native_construction(target, format)
     assert verify_construction(dict(old, constructionSha256=digest_json(old)), target, format) == old

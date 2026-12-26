@@ -13,12 +13,11 @@ from artifact.flatpak import stage_desktop_files
 from runtime.desktop_launch import DesktopError
 from runtime.shared_flatpak import authorization, first_launch, policy
 from runtime.shared_flatpak.extra_data import verify_file
-from runtime.shared_flatpak.launch import launch_plan
 
 
 def _stage_launcher(files, *, mono=False):
     """Copy only hash-checked wheel members. Never walk a development checkout."""
-    packages = {"artifact", "builder", "cage", "compat", "core", "foundations", "runtime"}
+    packages = {"artifact", "builder", "compat", "core", "runtime"}
     dist = metadata.distribution("cage")
     root = files / "libexec/cage"
     for member in dist.files or []:
@@ -120,7 +119,7 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
         extra.append("--allow=multiarch")
     if manifest.desktop.get("updates", updates) != updates:
         raise DesktopError("conflicting update policies")
-    launch = launch_plan(manifest.to_dict(), plan, updates)
+    launch = first_launch.launch_plan(manifest.to_dict(), plan, updates)
     migration = authorization.compile_routes(launch, [([], []), *histories], mandatory=mandatory)
     if reuse_commit and len(migration["routes"]) == 1:
         raise DesktopError("prefix reuse requires a signed predecessor history and app commit")
@@ -135,7 +134,7 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     _signed(data / "plan.json", envelope, sign, keyring)
     _signed(data / "migration.json", migration, sign, keyring)
     if reuse_commit:
-        overlap, _ = first_launch.compile_overlap(envelope, plan, reuse_commit, allow_mount=False, reuse=True)
+        overlap, _ = first_launch.compile_overlap(envelope, plan, reuse_commit)
         _signed(data / "overlap.json", overlap, sign, keyring)
     app = manifest.desktop["id"]
     (output / "metadata").write_text(f"[Application]\nname={app}\nruntime={ref}\nsdk={ref}\n")

@@ -63,6 +63,9 @@ class ChocolateyModule(ModuleBase):
     install: dict[str, Any] | None = None
     packages: list[str | dict[str, str]] | None = None
     package_source: str | None = None
+    # Compiler inputs on a private copy only. Neither is a recipe field.
+    _native_files: dict[str, str] | None = None
+    _installer_urls: dict[str, dict[str, str]] | None = None
 
     def validate(self) -> None:
         self._packages()
@@ -136,7 +139,7 @@ class ChocolateyModule(ModuleBase):
         self.validate()
         runtime = self._runtime_artifact()
         values = {
-            "CHOCOLATEY_IDENTITY_CHECK": _identity_check(runtime),
+            "CHOCOLATEY_IDENTITY_CHECK": _identity_check(runtime, self._native_files),
             "SMOKE_NUPKG_BASE64": base64.b64encode(
                 load_asset_bytes("cage-chocolatey-smoke.0.1.0.nupkg")
             ).decode("ascii"),
@@ -233,17 +236,21 @@ class ChocolateyModule(ModuleBase):
         runtime = self._runtime_artifact()
         source = self.package_source or DEFAULT_CHOCOLATEY_PACKAGE_SOURCE
         exact = any(version is not None for _, version, _ in requests)
+
+        def install(package, version):
+            urls = (self._installer_urls or {}).get(package, {})
+            settings = " ".join(f"{key}={shlex.quote(path)}" for key, path in urls.items())
+            command = f"  install_packages {shlex.quote(package)}"
+            if version:
+                command += f" --version {shlex.quote(version)}"
+            return ("  " + settings if settings else "") + command + " || { install_rc=$?; break; }"
+
         values = {
-            "CHOCOLATEY_IDENTITY_CHECK": _identity_check(runtime),
+            "CHOCOLATEY_IDENTITY_CHECK": _identity_check(runtime, self._native_files),
             "PACKAGE_ARGS": " ".join(shlex.quote(package) for package in packages),
             "PACKAGE_SOURCE": source,
             "SOURCE_ARG": " -s '" + source + "'",
-            "EXACT_INSTALL_COMMANDS": "\n".join(
-                f"  install_packages {shlex.quote(package)}"
-                + (f" --version {shlex.quote(version)}" if version else "")
-                + " || { install_rc=$?; break; }"
-                for package, version, _ in requests
-            ) if exact else "",
+            "EXACT_INSTALL_COMMANDS": "\n".join(install(p, v) for p, v, _ in requests) if exact else "",
             "EXACT_INSTALL": "true" if exact else "false",
             "EXACT_VERSIONS_JSON": json.dumps({package: version for package, version, _ in requests if version},
                                               separators=(",", ":")),
@@ -283,8 +290,8 @@ class ChocolateyModule(ModuleBase):
         return result
 
 
-def _identity_check(runtime: dict[str, Any] | None) -> str:
-    files = (runtime or {}).get("chocolateyFiles")
+def _identity_check(runtime: dict[str, Any] | None, files: dict[str, str] | None = None) -> str:
+    files = files or (runtime or {}).get("chocolateyFiles")
     if not files:
         return "unofficial=()"
     checksum_file = "".join(

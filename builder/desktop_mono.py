@@ -1,4 +1,5 @@
 """Desktop adapter for the ordered Chocolatey consumer operations."""
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -12,7 +13,6 @@ from zipfile import BadZipFile
 from builder.chocolatey_inputs import MAX_NUPKG_BYTES, _nuspec, requests_for
 from builder.pipeline import build_plan
 from core.build_step import BuildStep
-from core.modules.chocolatey import _identity_check
 from runtime.desktop_launch import DesktopError, verify_inventory
 
 
@@ -67,6 +67,10 @@ def stage_feed(manifest, supplied, feed):
 
 def native_plan(manifest, *, files=None, seed=None, feed=None):
     """Use the same readiness, install and export steps as the OCI consumer."""
+    if files is not None:
+        manifest = replace(manifest, modules=[
+            replace(m, _native_files=files) if m.type == "chocolatey" else m for m in manifest.modules
+        ])
     plan = [op for op in build_plan(manifest) if op["phase"] != "prefix-seed"]
     for op in plan:
         if op["id"] == "init-prefix":
@@ -85,9 +89,6 @@ def native_plan(manifest, *, files=None, seed=None, feed=None):
         if op["phase"] == "foundation-check" or op.get("moduleType") == "chocolatey":
             op["metadata"] = {key: value for key, value in op["metadata"].items()
                               if key not in {"runtimeId", "runtimeProvider", "runtimeAvailable"}}
-            if files is not None:
-                op["commands"] = [command.replace("unofficial=()", _identity_check({"chocolateyFiles": files}))
-                                  for command in op["commands"]]
     return plan
 
 

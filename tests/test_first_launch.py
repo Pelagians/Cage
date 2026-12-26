@@ -55,6 +55,8 @@ def test_recompile_and_verify_local_copy(tmp_path):
     assert plan["operationsDigest"] == pilot.digest_json(pipeline.build_plan(manifest))
     assert hashlib.sha256(script.encode()).hexdigest() == plan["buildScriptSha256"]
     assert "/opt/cage" not in script and "/workspace/" not in script
+    assert "/var/tmp/cage-first-launch/inputs" in script
+    assert "/var/tmp/cage-first-launch/bundle" in script
     local = tmp_path / "payload.zip"
     local.write_bytes(payload)
     inputs = pilot.stage(local, manifest, plan, tmp_path / "scratch")
@@ -87,17 +89,24 @@ def test_delivery_mismatch(change):
         pilot.verify_delivery(body, info)
 
 
-def test_signature_failure_precedes_parsing_and_state(tmp_path):
+@pytest.mark.parametrize("optional", [False, True])
+def test_signature_failure_precedes_parsing_and_state(tmp_path, optional):
     path = tmp_path / "plan.json"
     path.write_bytes(b"not JSON")
-    with patch.object(pilot, "DELIVERY", path), patch.object(pilot.subprocess, "run",
-            side_effect=subprocess.CalledProcessError(2, "gpgv")) as run, \
-            patch.object(pilot, "verify_delivery") as verify, patch.object(pilot, "construct") as launch:
-        with pytest.raises(subprocess.CalledProcessError):
-            pilot.authenticate(mounted())
-        assert run.call_args.kwargs["input"] == path.read_bytes()
-        verify.assert_not_called()
-        launch.assert_not_called()
+    results = [subprocess.CalledProcessError(2, "gpgv")]
+    failed = path
+    if optional:
+        primary, approval = reviewed_pair()
+        path.write_bytes(pilot.canonical(primary))
+        failed = tmp_path / "overlap.json"
+        failed.write_bytes(pilot.canonical(approval))
+        results.insert(0, None)
+    with (patch.object(pilot, "DELIVERY", path),
+          patch.object(pilot.subprocess, "run", side_effect=results) as run,
+          patch.object(pilot, "verify_delivery") as verify, pytest.raises(subprocess.CalledProcessError)):
+        pilot.authenticate(mounted())
+    assert run.call_args.kwargs["input"] == failed.read_bytes()
+    verify.assert_not_called()
 
 
 @pytest.mark.parametrize("change", ["inline", "mount", "check", "environment"])
@@ -158,9 +167,9 @@ def test_copy_budget_precedes_extraction(tmp_path):
 OTHER = "b" * 64
 
 
-def reviewed_pair(*, allow_mount=True, reuse=True):
+def reviewed_pair():
     primary, _, plan, _ = pilot.compile_plan(recipe()[0], REF, COMMIT)
-    decision, _ = pilot.compile_overlap(primary, plan, OTHER, allow_mount=allow_mount, reuse=reuse)
+    decision, _ = pilot.compile_overlap(primary, plan, OTHER)
     return primary, decision
 
 
@@ -172,40 +181,35 @@ def test_overlap_verifies_with_one_operation_plan():
     build.assert_called_once()
     _, _, expected, expected_script = pilot.compile_plan(primary["recipe"], REF, OTHER)
     assert alternate == expected and script == expected_script
+    assert approval == dict(schemaVersion="cage.flatpak-runtime-overlap/v1",
+                            primarySha256=hashlib.sha256(pilot.canonical(primary)).hexdigest(),
+                            alternateCommit=OTHER, alternateDigest=pilot.digest_json(expected),
+                            allowAlternateMount=False, reusePrefixes=True)
     assert plan["target"]["commit"] == COMMIT
 
 
-@pytest.mark.parametrize("current,origin", [(COMMIT, OTHER), (OTHER, COMMIT)])
-def test_exact_runtime_selected_and_other_identity_kept_separate(current, origin):
+@pytest.mark.parametrize("mount,reuse", [(True, True), (True, False), (False, False), (0, True), (False, 1),
+                                          (False, "false")])
+def test_overlap_only_permits_explicit_reuse(mount, reuse):
     primary, approval = reviewed_pair()
-    info = mounted().replace(COMMIT, current)
-    _, plan, script, compatible = pilot.verify_delivery(
-        pilot.canonical(primary), info, pilot.canonical(approval))
-    assert plan["target"]["commit"] == current
-    assert compatible["target"]["commit"] == origin
-    assert plan["buildScriptSha256"] == hashlib.sha256(script.encode()).hexdigest()
-    assert {pilot.digest_json(p) for p in (plan, compatible)} == {
-        primary["constructionDigest"], approval["alternateDigest"]}
+    approval.update(allowAlternateMount=mount, reusePrefixes=reuse)
+    with pytest.raises(DesktopError):
+        pilot.verify_delivery(pilot.canonical(primary), mounted(), pilot.canonical(approval))
 
 
-def test_separate_permission_for_state_and_execution():
-    primary, build_only = reviewed_pair(reuse=False)
-    _, reuse_only = reviewed_pair(allow_mount=False)
-    payload = pilot.canonical(primary)
-    info = mounted().replace(COMMIT, OTHER)
-    assert pilot.verify_delivery(payload, info, pilot.canonical(build_only))[-1] is None
-    assert pilot.verify_delivery(payload, mounted(), pilot.canonical(reuse_only))[-1]["target"]["commit"] == OTHER
-    for approval in (None, pilot.canonical(reuse_only)):
+def test_reuse_never_authorizes_an_alternate_mount():
+    primary, approval = reviewed_pair()
+    for decision in (None, pilot.canonical(approval)):
         with pytest.raises(DesktopError, match="mounted"):
-            pilot.verify_delivery(payload, info, approval)
+            pilot.verify_delivery(pilot.canonical(primary), mounted().replace(COMMIT, OTHER), decision)
 
 
 @pytest.mark.parametrize("change", ["third", "app", "branch", "recipe", "digest", "duplicate", "extra"])
 def test_overlap_is_bound_to_one_exact_pair(change):
     primary, approval = reviewed_pair()
-    info = mounted().replace(COMMIT, OTHER)
+    info = mounted()
     if change == "third":
-        info = info.replace(OTHER, "c" * 64)
+        info = info.replace(COMMIT, "c" * 64)
     elif change == "app":
         info = info.replace(APP, APP + "Other")
     elif change == "branch":
@@ -223,29 +227,11 @@ def test_overlap_is_bound_to_one_exact_pair(change):
         pilot.verify_delivery(pilot.canonical(primary), info, raw)
 
 
-@pytest.mark.parametrize("other,mount,reuse", [
-    (COMMIT, True, True), ("*", True, True), (OTHER, 1, True),
-    (OTHER, True, "false"), (OTHER, False, False),
-])
-def test_no_implicit_runtime_approval(other, mount, reuse):
+@pytest.mark.parametrize("other", [COMMIT, "*"])
+def test_no_implicit_runtime_approval(other):
     primary, _, plan, _ = pilot.compile_plan(recipe()[0], REF, COMMIT)
     with pytest.raises(DesktopError):
-        pilot.compile_overlap(primary, plan, other, allow_mount=mount, reuse=reuse)
-
-
-def test_invalid_optional_signature_cannot_fall_back_to_primary(tmp_path):
-    primary, approval = reviewed_pair()
-    delivery = tmp_path / "plan.json"
-    delivery.write_bytes(pilot.canonical(primary))
-    (tmp_path / "overlap.json").write_bytes(pilot.canonical(approval))
-    with patch.object(pilot, "DELIVERY", delivery), patch.object(
-            pilot.subprocess, "run", side_effect=[None, subprocess.CalledProcessError(2, "gpgv")]) as run, \
-            patch.object(pilot, "verify_delivery") as verify, patch.object(pilot, "construct") as launch:
-        with pytest.raises(subprocess.CalledProcessError):
-            pilot.authenticate(mounted())
-        assert run.call_args.kwargs["input"] == pilot.canonical(approval)
-        verify.assert_not_called()
-        launch.assert_not_called()
+        pilot.compile_overlap(primary, plan, other)
 
 
 def test_seed_is_private_until_migration_and_removed_on_interruption(tmp_path):
@@ -313,13 +299,6 @@ def test_first_launch_rejects_staging_drift(tmp_path, monkeypatch, file, after):
             pytest.fail("changed staging was accepted")
         assert child.call_count == int(after)
     assert not scratch.exists() and local.read_bytes() == data
-
-
-def test_build_uses_signed_disk_paths():
-    _, _, plan, script = pilot.compile_plan(recipe()[0], REF, COMMIT)
-    assert "/var/tmp/cage-first-launch/inputs" in script
-    assert "/var/tmp/cage-first-launch/bundle" in script
-    assert plan["buildScriptSha256"] == hashlib.sha256(script.encode()).hexdigest()
 
 
 @pytest.mark.parametrize("damage", ["cancel", "link", "foreign", "marker", "inode", "retry"])
@@ -685,8 +664,8 @@ def test_retire_only_verified_recovered_runner_files(tmp_path, scenario):
             record = dict(schemaVersion="cage.desktop-generations/v1", active=name, previous="prefix",
                           generations=[dict(prefix="prefix", identity=first),
                                        dict(prefix=name, identity=identity, action="update", runtimeMigration=edge)])
-            cage._write_state_record(root / "transaction.json", storage.transaction(
-                record["generations"][-1], "prefix", "preparing"))
+            cage._write_state_record(root / "transaction.json", dict(
+                candidate=name, previous="prefix", action="update", status="preparing", runtimeMigration=edge))
             publish_trial(root, prefix, record, inventory)
             if scenario == "legacy" and prefix == old:
                 # Older trials bind the whole list, so their marker must stay byte-identical.
@@ -813,7 +792,7 @@ def _mono(tmp_path, packages_and_versions=None, dependency="1.3.3"):
 
 
 def test_signed_offline_inputs_and_overlap(tmp_path):
-    from runtime.shared_flatpak.launch import launch_plan, select_input
+    from runtime.shared_flatpak.launch import select_input
     raw, delivery = _mono(tmp_path)
     env, manifest, plan, script = pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
     assert select_input(manifest) is None
@@ -824,10 +803,10 @@ def test_signed_offline_inputs_and_overlap(tmp_path):
         data = (tmp_path / item["name"]).read_bytes()
         assert item["size"] == len(data) and item["sha256"] == hashlib.sha256(data).hexdigest()
         assert item["url"].startswith("https://community.chocolatey.org/api/v2/package/")
-    approval, expected = pilot.compile_overlap(env, plan, "c" * 64, allow_mount=False, reuse=True)
+    approval, expected = pilot.compile_overlap(env, plan, "c" * 64)
     _, verified, _, other = pilot.verify_delivery(pilot.canonical(env), mounted(), pilot.canonical(approval))
     assert verified == plan and other == expected == pilot.compile_plan(raw, REF, "c"*64, mono=delivery)[2]
-    assert launch_plan(raw, plan, {})["payloadSha256"] == launch_plan(raw, other, {})["payloadSha256"]
+    assert pilot.launch_plan(raw, plan, {})["payloadSha256"] == pilot.launch_plan(raw, other, {})["payloadSha256"]
     downloads.reverse()
     with pytest.raises(DesktopError):
         pilot.verify_delivery(pilot.canonical(env), mounted())
@@ -876,9 +855,16 @@ def _installer(tmp_path, name):
     return dict(name=name, url="https://vendor.example/" + name, sha256=PIN)
 
 
+@pytest.mark.parametrize("field", ["_native_files", "_installer_urls"])
+def test_compiler_inputs_are_never_recipe_fields(tmp_path, field):
+    raw, delivery = _mono(tmp_path)
+    raw["modules"][0][field] = {"fake": "untrusted"}
+    with pytest.raises(ValueError):
+        pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
+
+
 def test_scoped_installer_overrides(tmp_path):
     from runtime.shared_flatpak.chocolatey import acquisition
-    from runtime.shared_flatpak.launch import launch_plan
 
     raw, delivery = _mono(tmp_path, [("jq", "1.8.1"), ("Example.Tool", "2.1.0")], dependency=None)
     _, _, _, ordinary = pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
@@ -894,7 +880,7 @@ def test_scoped_installer_overrides(tmp_path):
     assert all(item["name"] in override for item in slots.values())
     assert " install_packages jq --version 1.8.1 " in override
     assert "  install_packages Example.Tool --version 2.1.0 " in script
-    assert not any("Override" in key for key in launch_plan(raw, plan, {})["environment"])
+    assert not any("Override" in key for key in pilot.launch_plan(raw, plan, {})["environment"])
     # Run the generated call sites with a probe instead of Chocolatey.
     import shlex
     install, = [part for part in shlex.split(script, comments=True) if "ChocolateyUrl" in part]
@@ -1063,7 +1049,7 @@ def test_explicit_execution_targets_and_portable_grant():
     envelope, _, plan, _ = pilot.compile_plan(raw, REF, COMMIT, multiarch_for=APP)
     assert plan["multiarchFor"] == APP
     assert plan["target"]["architecture"] == plan["target"]["windowsArchitecture"] == "x86_64"
-    pilot.compile_overlap(envelope, plan, "b"*64, allow_mount=True, reuse=True)
+    pilot.compile_overlap(envelope, plan, "b"*64)
     targets = raw["execution"]["runtimeTargets"]
     with pytest.raises(DesktopError):
         pilot.compile_plan(raw, REF.replace("x86_64", "aarch64"), COMMIT, multiarch_for=APP)
@@ -1185,7 +1171,7 @@ def test_portable_extra_data(tmp_path, executable):
     assert not (tmp_path / "app/files/extra").exists()
     env = signed.call_args_list[0].args[1]
     _, _, original, _ = pilot.compile_plan(raw, REF, COMMIT, portable_size=len(data))
-    approval, _ = pilot.compile_overlap(env, original, "c"*64, allow_mount=False, reuse=True)
+    approval, _ = pilot.compile_overlap(env, original, "c"*64)
     manifest, plan, _, alternate = pilot.verify_delivery(pilot.canonical(env), mounted(), pilot.canonical(approval))
     assert alternate["target"]["commit"] == "c"*64
     with patch.object(pilot, "EXTRA", extra), patch("subprocess.run") as chooser:

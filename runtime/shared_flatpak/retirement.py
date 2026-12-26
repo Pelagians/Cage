@@ -66,16 +66,9 @@ def trial_receipt(entry, previous):
                 runtimeMigration=entry.get("runtimeMigration"), storageDigest=entry["storageDigest"])
 
 
-def transaction(entry, previous, status):
-    value = dict(action=entry["action"], candidate=entry["prefix"], previous=previous, status=status)
-    if "runtimeMigration" in entry:
-        value["runtimeMigration"] = entry["runtimeMigration"]
-    return value
-
-
 def verify_trial(root, entry, previous):
     """Recheck the live candidate before dispatch and promotion, including after the final flush."""
-    if read_json(root / "transaction.json") != transaction(entry, previous, "trial"):
+    if read_json(root / "transaction.json") != desktop.generation_transaction(entry, previous, "trial"):
         raise StorageError("changed trial transaction")
     if entry["action"] == "update":
         if read_json(root / "editor-trial.json") != trial_receipt(entry, previous):
@@ -100,7 +93,7 @@ def interrupted_trial(root, record):
             raise StorageError("conflicting committed transaction")
     elif tx["candidate"] == active:
         # The authoritative pointer reached disk before the advisory status.
-        if tx != transaction(parent, record["previous"], "trial"):
+        if tx != desktop.generation_transaction(parent, record["previous"], "trial"):
             raise StorageError("conflicting promotion")
     elif (tx["status"] not in {"preparing", "trial"} or tx["previous"] != active
           or not re.fullmatch("generations/[0-9a-f]{32}", tx["candidate"])
@@ -146,7 +139,7 @@ def retire_runner_files(root, record, lock_fd):
     if (record != desktop._read_generations(root)
             or any(real_path(root / p).exists() for p in ('work.json', 'origin.pending', 'prefix.partial'))
             or read_json(root / 'transaction.json') not in (dict(active=record['active'], status='committed'),
-                                                           transaction(active, record['previous'], 'trial'))):
+                                                           desktop.generation_transaction(active, record['previous'], 'trial'))):
         raise StorageError('incomplete or changed transaction')
     trial = read_json(root / 'editor-trial.json')
     if trial != trial_receipt(active, record['previous']):

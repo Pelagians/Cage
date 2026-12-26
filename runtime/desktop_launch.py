@@ -770,28 +770,27 @@ def _read_generations(root):
     value = json.loads(path.read_text())
     if not isinstance(value, dict):
         raise DesktopError("invalid state record; data retained")
-    if value.get("schemaVersion") == "cage.desktop-generations/v1":
-        entries = value.get("generations")
-        if (not isinstance(entries, list) or not entries or any(not isinstance(g, dict) for g in entries)
-                or len({g["prefix"] for g in entries}) != len(entries)):
-            raise DesktopError("missing or ambiguous state generation")
-        import re
-        for entry in value["generations"]:
-            if entry["prefix"] != "prefix" and not re.fullmatch(r"generations/[a-f0-9]{32}", entry["prefix"]):
-                raise DesktopError("invalid generation path")
-            prefix = _real_path(root, entry["prefix"])
-            marker = _real_path(prefix, ".cage-state.json")
-            if (not _real_path(prefix, "drive_c").is_dir() or not marker.is_file()
-                    or json.loads(marker.read_text()) != entry["identity"]):
-                raise DesktopError("incomplete generation; data retained for recovery")
-        _generation(value, value["active"])
-        return value
-    prefix = _real_path(root, "prefix")
-    marker = _real_path(prefix, ".cage-state.json")
-    if not _real_path(prefix, "drive_c").is_dir() or not marker.is_file() or json.loads(marker.read_text()) != value:
-        raise DesktopError("incomplete legacy generation; data retained")
-    return {"schemaVersion": "cage.desktop-generations/v1", "active": "prefix", "previous": None,
-            "generations": [{"prefix": "prefix", "identity": value}]}
+    legacy = value.get("schemaVersion") != "cage.desktop-generations/v1"
+    if legacy:
+        value = {"schemaVersion": "cage.desktop-generations/v1", "active": "prefix", "previous": None,
+                 "generations": [{"prefix": "prefix", "identity": value}]}
+    entries = value.get("generations")
+    if (not isinstance(entries, list) or not entries or any(not isinstance(g, dict) for g in entries)
+            or len({g["prefix"] for g in entries}) != len(entries)):
+        raise DesktopError("missing or ambiguous state generation")
+    import re
+    for entry in entries:
+        if entry["prefix"] != "prefix" and not re.fullmatch(r"generations/[a-f0-9]{32}", entry["prefix"]):
+            raise DesktopError("invalid generation path")
+        prefix = _real_path(root, entry["prefix"])
+        marker = _real_path(prefix, ".cage-state.json")
+        if (not _real_path(prefix, "drive_c").is_dir() or not marker.is_file()
+                or json.loads(marker.read_text()) != entry["identity"]):
+            if legacy:
+                raise DesktopError("incomplete legacy generation; data retained")
+            raise DesktopError("incomplete generation; data retained for recovery")
+    _generation(value, value["active"])
+    return value
 
 
 def _generation(record, name):
@@ -810,6 +809,13 @@ def state_info(root, identity):
                 if p.relative_to(root).as_posix() not in known] if directory.is_dir() else []
     return {"state": record, "packageIdentity": identity, "stateDirectory": str(root.absolute()),
             "retainedCandidates": sorted(retained)}
+
+
+def generation_transaction(entry, previous, status):
+    value = dict(action=entry["action"], candidate=entry["prefix"], previous=previous, status=status)
+    if "runtimeMigration" in entry:
+        value["runtimeMigration"] = entry["runtimeMigration"]
+    return value
 
 
 def prepare_generation(seed, inventory, root, identity, plan, action, *, rollback_source=None, workspace=None,
@@ -917,15 +923,16 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
     parent.mkdir(mode=0o700, exist_ok=True)
     relative = "generations/" + uuid.uuid4().hex
     prefix = root / relative
-    # Record preparation before any copy. A crash cannot make it active.
-    transaction = {"status": "preparing", "action": action,
-                   "candidate": relative, "previous": record["active"]}
-    repair_audit = ({'source': repair_source['prefix'], 'from': repair_source['identity'], 'to': identity}
-                    if repair_source else None)
-    if repair_audit:
-        transaction['rollbackRepair'] = repair_audit
+    entry = dict(prefix=relative, identity=identity, profile=policy["profile"],
+                 application=plan.get("application", {}), action=action)
+    if repair_source:
+        entry["rollbackRepair"] = {"source": repair_source["prefix"], "from": repair_source["identity"], "to": identity}
     elif transition:
-        transaction['runtimeMigration'] = transition
+        entry["runtimeMigration"] = transition
+    # Record preparation before any copy. Only the standalone adapter can repair.
+    transaction = generation_transaction(entry, record["active"], "preparing")
+    if repair_source:
+        transaction["rollbackRepair"] = entry["rollbackRepair"]
     _write_state_record(root / "transaction.json", transaction)
     ignore = None
     if workspace is not None:
@@ -952,13 +959,6 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
     current.setdefault("profile", policy["profile"])
     record["previous"] = record["active"]
     record["active"] = relative
-    entry = {"prefix": relative, "identity": identity,
-        "profile": policy["profile"], "application": plan.get("application", {}),
-        "action": action}
-    if repair_audit:
-        entry['rollbackRepair'] = repair_audit
-    elif transition:
-        entry['runtimeMigration'] = transition
     record["generations"].append(entry)
     return prefix, record
 
