@@ -13,8 +13,8 @@ import time
 from core.chocolatey import asset_sha256
 from core.chocolatey.assets.runtime_artifact import OPEN_MONO_IMPLEMENTATION
 from core.media import extract_archive
-from foundations import identity
-from foundations.producer import _podman, _run_owned, acquire, ensure_runner_image
+from foundations import identity, synchro
+from foundations.producer import _run_owned, acquire, ensure_runner_image, runner_preflight
 
 HERE = Path(__file__).parent
 
@@ -36,9 +36,10 @@ def plan(definition: dict, *, references: str = "none") -> dict:
     inputs = record("inputs.json")
     from foundations.mono import source_xdt
 
-    dependencies = {**inputs["inputs"], **source_xdt.dependencies()}
+    dependencies = {**inputs["inputs"], "powershell": synchro.POWERSHELL,
+                    **synchro.dependencies(), **source_xdt.dependencies()}
     sources = {p.name: identity.digest(p) for p in sorted(HERE.iterdir()) if p.is_file()}
-    for name in ("identity.py", "cache.py", "producer.py"):
+    for name in ("identity.py", "cache.py", "producer.py", "synchro.py"):
         sources["shared/" + name] = identity.digest(identity.ASSETS / name)
     for name in ("runtime_artifact.py", "seed-foundation.sh", "verify-chocolatey.sh",
                  "feature-policy.sh", "smoke-lifecycle.sh", "install-package.sh",
@@ -109,22 +110,11 @@ def build_open_shim(stage: Path, definition: dict, *, timeout: int) -> Path:
 
 
 def build_cli(stage: Path, *, offline: bool, timeout: int, shim: Path, metrics: dict) -> Path:
-    sdk = record("inputs.json")["sdk"]
-    image = sdk["image"]
+    from foundations.mono.source_xdt import build_chain, ensure_sdk
+
     started = time.monotonic()
-    try:
-        inspected = _podman("image", "inspect", image)
-    except ValueError:
-        if offline:
-            raise
-        _podman("pull", "--platform=linux/amd64", image, timeout=timeout)
-        inspected = _podman("image", "inspect", image)
-    item, = json.loads(inspected)
-    if (item["Digest"] != image.split("@")[1] or item["Id"].removeprefix("sha256:") != sdk["config"]
-            or (item["Os"], item["Architecture"]) != ("linux", "amd64")):
-        raise ValueError("Chocolatey SDK does not match its immutable manifest and config")
+    ensure_sdk(record("inputs.json")["sdk"], offline=offline, timeout=timeout)
     metrics["sdkImageSeconds"] = round(time.monotonic() - started, 3)
-    from foundations.mono.source_xdt import build_chain
 
     work = stage / "source-xdt"
     output = build_chain(stage / "dependencies", shim, work, owner=stage, timeout=timeout, probes=True)
@@ -141,24 +131,9 @@ def build_cli(stage: Path, *, offline: bool, timeout: int, shim: Path, metrics: 
         (stage / "notices/XDT-LICENSE").write_bytes(archive.read("LICENSE.txt"))
     return output
 
-def build(stage: Path, definition: dict, *, inputs: Path | None, offline: bool, timeout: int):
-    if definition["implementation"] != OPEN_MONO_IMPLEMENTATION:
-        raise ValueError("unsupported Mono foundation implementation")
-    target = definition["target"]
-    stages = {"runnerImage": ensure_runner_image(target, offline=offline)}
-    (stage / "home").mkdir()
-    (stage / "notices").mkdir()
-    shutil.copyfile(identity.ASSETS / "identity.py", stage / "identity.py")
-    common = (
-        "--rm", "--pull=never", "--read-only", "--network=none", "--userns=keep-id",
-        "--cap-drop=ALL", "--security-opt=no-new-privileges", "--http-proxy=false", "--image-volume=ignore",
-        "--tmpfs", "/tmp:rw,exec,mode=1777", "--env", "HOME=/work/home", "--workdir", "/work",
-        "--volume", f"{stage}:/work:Z",
-    )
-    observed = json.loads(_run_owned(stage, common, target["image"], "/usr/bin/python3", "/work/identity.py",
-                                     metrics=stages.setdefault("runnerPreflight", {})))
-    identity.verify_observation(definition, observed)
-    metrics = acquire(stage, definition, inputs, offline=offline)
+
+def prepare_cli(stage, definition, *, timeout, offline, metrics):
+    stages = metrics.get("stages", metrics)
     started = time.monotonic()
     for key, destination in (("source", "source"), ("powershell", "powershell"), ("chocolatey", "vendor-chocolatey")):
         extract_archive(stage / "dependencies" / definition["dependencies"][key]["filename"], stage / destination)
@@ -173,8 +148,21 @@ def build(stage: Path, definition: dict, *, inputs: Path | None, offline: bool, 
     verify_open_shim(identity.digest(output / "tools/shimgen.exe"))
     shutil.copytree(output, stage / "cli")
     metrics["compileSeconds"] = round(time.monotonic() - started, 3)
-    for name in ("provision.sh", "qualify.sh", "fixture.py"):
+    for name in ("provision.sh", "fixture.py", "qualify.sh", "probe-powershell.sh"):
         shutil.copyfile(HERE / name, stage / name)
+    shutil.copyfile(identity.ASSETS / "synchro.py", stage / "synchro.py")
+
+
+def build(stage: Path, definition: dict, *, inputs: Path | None, offline: bool, timeout: int):
+    if definition["implementation"] != OPEN_MONO_IMPLEMENTATION:
+        raise ValueError("unsupported Mono foundation implementation")
+    target = definition["target"]
+    stages = {"runnerImage": ensure_runner_image(target, offline=offline)}
+    (stage / "notices").mkdir()
+    common, observed = runner_preflight(stage, definition, stages.setdefault("runnerPreflight", {}))
+    metrics = acquire(stage, definition, inputs, offline=offline)
+    metrics["stages"] = stages
+    prepare_cli(stage, definition, offline=offline, timeout=timeout, metrics=metrics)
     started = time.monotonic()
     mono = definition["monoRuntime"]
     references = definition["monoReferences"]
@@ -194,5 +182,5 @@ def build(stage: Path, definition: dict, *, inputs: Path | None, offline: bool, 
     shutil.copyfile(stage / "notices/shim-build.log", stage / "proofs/shim-build.log")
     shutil.copyfile(stage / "notices/source-xdt-build.json", stage / "proofs/source-xdt-build.json")
     return observed, {**json.loads((stage / "proofs.json").read_bytes()), "wineIdentity": True}, {
-        **metrics, "stages": stages, "workloadSeconds": round(time.monotonic() - started, 3),
+        **metrics, "workloadSeconds": round(time.monotonic() - started, 3),
     }

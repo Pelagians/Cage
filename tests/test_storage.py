@@ -357,3 +357,47 @@ class StorageTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_doctor_release_caches_and_provider_json(tmp_path, monkeypatch, capsys):
+    from cage.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    cache = tmp_path / "cage/releases"
+    cache.mkdir(parents=True)
+    args = ["doctor", "--required-free-mib", "0"]
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)["storage"]["packages"][0]
+    assert report["installations"] == [] and "not-checked" in report["signatureVerification"]
+    app = "org.example.Editor"
+    custom = tmp_path / "external"
+    receipt = custom / "installed" / app / "flatpak/installation.json"
+    receipt.parent.mkdir(parents=True)
+    record = dict(schemaVersion="cage.release-installation/v2", applicationId=app, format="flatpak",
+                  highWater=1, releases=["b"*64])
+    receipt.write_text(json.dumps(record))
+    args.extend(["--package-dir", str(custom)])
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["healthy"]
+    import fcntl
+    with (receipt.parent / "launch.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert main(args) == 0
+        packages = json.loads(capsys.readouterr().out)["storage"]["packages"]
+        assert any(i["lock"] == "busy" for p in packages for i in p["installations"])
+    record["pending"] = dict(action="install", target="b"*64)
+    receipt.write_text(json.dumps(record))
+    assert main(args) == 15
+    assert any("cage release recover " + app in p for p in json.loads(capsys.readouterr().out)["problems"])
+    for bad in ("{", '{"k":1,"k":2}', json.dumps(dict(record, pending={})), json.dumps(dict(record, releases="invalid")),
+                json.dumps(dict(record, applicationId="wrong"))):
+        receipt.write_text(bad)
+        assert main(args) == 15
+        assert any(str(receipt) in p for p in json.loads(capsys.readouterr().out)["problems"])
+        assert receipt.read_text() == bad
+    assert main(["providers", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schemaVersion"] and data["providers"]
+    assert [row["provider"] for row in data["providers"]] == sorted(row["provider"] for row in data["providers"])

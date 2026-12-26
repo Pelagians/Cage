@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +21,18 @@ SPEC.loader.exec_module(impact)
     ("core/chocolatey/assets/verify-chocolatey.sh", "fast oci flatpak appimage"),
     ("foundations/mono/build-shim.sh", "fast oci flatpak appimage"),
     ("artifact/appimage.py", "fast appimage capability updates migration installed arm-wayland"),
+    *((path, "fast flatpak") for path in (
+        "runtime/shared_flatpak/authorization.py", "runtime/shared_flatpak/first_launch.py",
+        "artifact/shared_flatpak.py", "artifact/shared_runtime.py", "scripts/test-shared-flatpak.py", "scripts/test-shared-flatpak.sh",
+        "tests/test_shared_policy.py", "tests/test_shared_runtime.py",
+        "tests/test_migration_authorization.py", "tests/test_first_launch.py",
+        "tests/test_flatpak_workspace.py", "tests/test_flatpak_activation.py")),
+    ("compat/static_analysis.py", "fast flatpak capability"),
+    ("scripts/qualify_specialist.py", "fast"),
+    ("tests/test_specialist.py", "fast"),
+    (".github/ci/flatpak-consumer.sh", "fast flatpak arm"),
+    (".github/ci/prepare-parity.sh", "fast capability installed"),
+    ("builder/desktop_construction.py", "fast flatpak appimage arm capability updates migration installed arm-wayland"),
     ("builder/flatpak.py", "fast flatpak appimage arm capability updates migration installed arm-wayland"),
     ("scripts/test-runtime-migration.py", "fast migration"),
     ("runtime/arm64ec.py", "fast arm appimage updates migration arm-wayland"),
@@ -42,6 +55,25 @@ def test_select_exact_affected_lanes(path, expected):
 def test_missing_diff_and_full_qualification_select_all_lanes():
     for reasons in (impact.plan([]), impact.plan(["docs/usage.md"], full=True)):
         assert all(reasons.values())
+
+
+@pytest.mark.parametrize("program", ["wine", "cage"])
+def test_flatpak_consumer_refuses_host_tools(tmp_path, program):
+    tool = tmp_path / program
+    tool.touch(mode=0o755)
+    result = subprocess.run(
+        ["/bin/bash", ROOT / ".github/ci/flatpak-consumer.sh"],
+        env={"PATH": str(tmp_path)}, capture_output=True, text=True,
+    )
+    assert result.returncode == 1 and "without Wine or Cage" in result.stderr
+
+
+def test_container_writers_require_upstream_main():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/containers.yml").read_text())
+    for job in workflow["jobs"].values():
+        if "write" in job.get("permissions", {}).values():
+            assert "github.repository == 'Pelagians/Cage'" in job["if"]
+            assert "github.ref == 'refs/heads/main'" in job["if"]
 
 
 def test_diff_uses_final_tree_across_renames_deletes_and_merge(tmp_path, monkeypatch):

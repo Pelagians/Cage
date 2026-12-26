@@ -173,6 +173,7 @@ def build_run_plan(
         compatibility_env,
         receipt=receipt_plan,
         input_mapping=disposable_wine and bool(file_arguments),
+        managed_prefix=bool(state_dir and session_contract != "cage.native-wine/v1"),
         windows_working_dir=windows_working_dir,
     )
     if session_contract == "cage.native-wine/v1" and verification.get("runnable"):
@@ -186,14 +187,6 @@ def build_run_plan(
             managed = managed_plan(bundle, image)
         except DesktopError as exc:
             raise RunError(str(exc)) from exc
-        # The normal launch script still owns graphics, compatibility and launch.
-        # Only its temporary-prefix preparation is replaced for this opt-in path.
-        if ('export WINEPREFIX=/tmp/cage-prefix' not in script or
-                'rm -rf "$WINEPREFIX"\ncp -a "$CAGE_PREFIX_SOURCE" "$WINEPREFIX"' not in script):
-            raise RunError("existing launch script no longer matches the managed-prefix adapter")
-        script = script.replace('export WINEPREFIX=/tmp/cage-prefix',
-                                'export WINEPREFIX="$CAGE_MANAGED_PREFIX"')
-        script = script.replace('rm -rf "$WINEPREFIX"\ncp -a "$CAGE_PREFIX_SOURCE" "$WINEPREFIX"', ': # generation manager prepared WINEPREFIX')
         encoded_plan = base64.b64encode(json.dumps(managed).encode()).decode()
         encoded_script = base64.b64encode(script.encode()).decode()
         script = ('exec /usr/bin/python3 -I /opt/cage-lifecycle/container_state.py --plan-b64 '
@@ -576,6 +569,7 @@ def _launch_script(
     *,
     receipt: dict[str, str] | None = None,
     input_mapping: bool = False,
+    managed_prefix: bool = False,
     windows_working_dir: str | None = None,
 ) -> str:
     lines = [
@@ -583,11 +577,13 @@ def _launch_script(
         f"export CAGE_BUNDLE={shlex.quote(BUNDLE_MOUNT)}",
         f"export CAGE_GRAPH={shlex.quote(BUNDLE_MOUNT + '/metadata/graph.json')}",
         f"export CAGE_PREFIX_SOURCE={shlex.quote(BUNDLE_MOUNT + '/prefix')}",
-        f"export WINEPREFIX={shlex.quote(PREFIX_COPY)}",
+        'export WINEPREFIX="$CAGE_MANAGED_PREFIX"' if managed_prefix else f"export WINEPREFIX={shlex.quote(PREFIX_COPY)}",
         "export WINEFS=launcher",
         f"export CAGE_GRAPHICS={shlex.quote(mode)}",
-        "rm -rf \"$WINEPREFIX\"",
-        "cp -a \"$CAGE_PREFIX_SOURCE\" \"$WINEPREFIX\"",
+        *([': # generation manager prepared WINEPREFIX'] if managed_prefix else [
+            'rm -rf "$WINEPREFIX"',
+            'cp -a "$CAGE_PREFIX_SOURCE" "$WINEPREFIX"',
+        ]),
         "/usr/local/libexec/cage-select-wine-graphics",
     ]
     if input_mapping:

@@ -184,3 +184,52 @@ def test_exact_package_receipt_rejects_wrong_version_even_with_matching_hash(tmp
     assert not _write_host_chocolatey_package_evidence(Manifest.from_dict(spec), tmp_path)
     (package / "jq.nuspec").write_text("<package><metadata><id>jq</id><version>1.8.1</version></metadata></package>")
     assert _write_host_chocolatey_package_evidence(Manifest.from_dict(spec), tmp_path)
+
+
+def test_shared_cli_preparation_preserves_offline_and_stages_wrappers(tmp_path, monkeypatch):
+    from foundations.mono import producer
+
+    out = tmp_path / "output"
+    (out / "tools").mkdir(parents=True)
+    (out / "tools/shimgen.exe").write_bytes(b"probe")
+    monkeypatch.setattr(producer, "extract_archive", lambda source, target: target.mkdir())
+    monkeypatch.setattr(producer, "build_open_shim", lambda *a, **kw: "test-shim")
+    monkeypatch.setattr(producer, "verify_open_shim", lambda value: None)
+
+    def compile_cli(stage, *, offline, timeout, shim, metrics):
+        assert offline and timeout == 60 and shim == "test-shim"
+        return out
+
+    monkeypatch.setattr(producer, "build_cli", compile_cli)
+    metrics = {}
+    producer.prepare_cli(tmp_path, plan(definitions()[0]), offline=True, timeout=60, metrics=metrics)
+    assert metrics["compileSeconds"] >= 0
+    assert (tmp_path / "synchro.py").is_file()
+    assert (tmp_path / "cli/tools/shimgen.exe").read_bytes() == b"probe"
+
+
+def test_source_sdk_requires_exact_rootless_image_and_never_pulls_offline(monkeypatch):
+    from foundations.mono import source_xdt
+
+    sdk = json.loads(source_xdt.RECIPE.read_bytes())["sdk"]
+    image = dict(Digest=sdk["image"].split("@")[1], Id="sha256:" + sdk["config"], Os="linux", Architecture="amd64")
+
+    def podman(command, *args, **kwargs):
+        if command == "info":
+            return "true"
+        assert command == "image" and args == ("inspect", sdk["image"])
+        if not image:
+            raise ValueError("absent SDK")
+        return json.dumps([image])
+
+    monkeypatch.setattr(source_xdt, "_podman", podman)
+    source_xdt.ensure_sdk(sdk)
+    image["Architecture"] = "arm64"
+    with pytest.raises(ValueError, match="immutable"):
+        source_xdt.ensure_sdk(sdk)
+    image.clear()
+    with pytest.raises(ValueError, match="absent"):
+        source_xdt.ensure_sdk(sdk)
+    monkeypatch.setattr(source_xdt, "_podman", lambda *_: "false")
+    with pytest.raises(ValueError, match="rootless"):
+        source_xdt.ensure_sdk(sdk)

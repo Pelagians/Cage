@@ -28,14 +28,16 @@ def existing_runtime_target(target):
     Producers still use runtime_target(). Only exact previously shipped
     pins are accepted here; this does not permit cross-runtime prefix migration.
     """
-    if target == runtime_target():
-        return target
     current = runtime_target()
-    if target == {**current, 'id': current['id']+'-wayland', 'graphics': 'wayland'}:
+    if target == current or target == {**current, 'id': current['id']+'-wayland', 'graphics': 'wayland'}:
         return target
-    for name in ('wine-arm64ec-11.20-fex-2610.json', 'wine-arm64ec-11.20-fex-2610-cage1.json'):
+    for name in ('wine-arm64ec-11.20-fex-2610-exit1.json', 'wine-arm64ec-11.20-fex-2610-cage1.json',
+                 'wine-arm64ec-11.20-fex-2610.json'):
         previous = json.loads((LOCK.parent / 'legacy' / name).read_text())
-        if target == previous:return target
+        # Only the exit1 beta also shipped a distinct Wayland target.
+        if target == previous or ('nativeExit' in previous and
+                                  target == {**previous, 'id': previous['id']+'-wayland', 'graphics': 'wayland'}):
+            return target
     raise DesktopError('unknown ARM64EC runtime identity; retained state was not changed')
 
 

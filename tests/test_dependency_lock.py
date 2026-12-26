@@ -118,22 +118,53 @@ def test_workspace_hash_is_not_post_install_evidence(tmp_path):
         compile_lock(recipe(ref), catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
 
 
-def test_failure_cannot_become_dependency_construction(tmp_path):
+@pytest.mark.parametrize("damage", ["none", "missing", "duplicate", "wrong-type", "skipped", "failed",
+                                    "reordered", "missing-service", "restart", "code-bool", "requested-int", "completed-str"])
+def test_dependency_evidence_matches_locked_plan(tmp_path, damage, monkeypatch):
+    from builder.pipeline import build_plan
+
+    ref = 'local@1/neutral'
+    lock = compile_lock(recipe(ref), catalog(**{ref: definition('ok')}), CATALOG_HASH, CONFIG, tmp_path)
+    path = tmp_path / 'lock.json'
+    path.write_text(json.dumps(lock))
+    manifest, *_ = read_lock(path, hashlib.sha256(path.read_bytes()).hexdigest(), tmp_path, None)
+    steps = [dict(id=p['id'], moduleIndex=p.get('moduleIndex'), moduleType=p.get('moduleType'),
+                  attempted=True, success=True) for p in build_plan(manifest)]
+    i = next(i for i, step in enumerate(steps) if step['moduleIndex'])
+    if damage in {"missing-service", "restart", "code-bool", "requested-int", "completed-str"}:
+        plan = build_plan(manifest)
+        plan[i].update(moduleType='windows-service', metadata={'restart': 'wine-reboot'})
+        monkeypatch.setattr('builder.dependency_lock.build_plan', lambda _: plan)
+        steps[i]['moduleType'] = "windows-service"
+        if damage != "missing-service":
+            steps[i]['windowsService'] = dict(expectedState=True, windowsVersionRestored=True,
+                                              windowsCode=3010, restartRequested=True, restartCompleted=damage != "restart")
+            if damage == "code-bool":
+                steps[i]['windowsService'].update(windowsCode=False, restartRequested=False)
+            if damage == "requested-int":
+                steps[i]['windowsService'].update(restartRequested=1)
+            if damage == "completed-str":
+                steps[i]['windowsService'].update(restartCompleted="no")
+    elif damage == "missing":
+        del steps[i]
+    elif damage == "duplicate":
+        steps.insert(i, steps[i])
+    elif damage == "reordered":
+        steps[i:i+2] = reversed(steps[i:i+2])
+    elif damage == "wrong-type":
+        steps[i]['moduleIndex'] = True
+    elif damage == "failed":
+        steps[i]['success'] = False
+    elif damage == "skipped":
+        steps[i]['attempted'] = False
     (tmp_path / 'metadata').mkdir()
-    (tmp_path / 'build').mkdir()
-    (tmp_path / 'build/build-plan.json').write_text('{"phases":[]}')
-    evidence = tmp_path / 'metadata/step-evidence.json'
-    event = {'dependency': 'sample@1/x86', 'moduleStart': 0, 'moduleEnd': 2}
-    steps = [{'id': 'install', 'moduleType': 'windows-service', 'moduleIndex': 1, 'success': True},
-             {'id': 'check', 'moduleIndex': 2, 'success': True}]
-    evidence.write_text(json.dumps({'steps': steps}))
-    with pytest.raises(ManifestError, match='complete observed operations'):
-        observed_dependencies(tmp_path, [event], CATALOG_HASH)
-    steps[0]['windowsService'] = {'windowsCode': 0, 'expectedState': True}
-    steps[1]['success'] = False
-    evidence.write_text(json.dumps({'steps': steps}))
-    with pytest.raises(ManifestError, match='complete observed operations'):
-        observed_dependencies(tmp_path, [event], CATALOG_HASH)
+    (tmp_path / 'metadata/step-evidence.json').write_text(json.dumps({'steps': steps}))
+    args = tmp_path, lock['dependencyEvents'], CATALOG_HASH, manifest
+    if damage == "none":
+        assert observed_dependencies(*args)['dependencies'][0]['operationIds']
+    else:
+        with pytest.raises(ManifestError, match="complete observed operations"):
+            observed_dependencies(*args)
 
 
 def test_bottles_import_refuses_unknown_actions_even_with_valid_review(tmp_path):
@@ -165,3 +196,66 @@ def test_missing_or_wrong_local_runner_cannot_start_locked_build(tmp_path, monke
         with pytest.raises(ManifestError, match=message):
             execute_inside_container(manifest, tmp_path, engine='podman', image_ref=IMAGE,
                                      locked_image_config=CONFIG)
+
+
+def test_standalone_powershell_uses_verified_win64_lock(tmp_path, monkeypatch):
+    from zipfile import ZipFile
+
+    from builder.powershell import prepare
+    from foundations import synchro
+
+    def pe(machine):
+        return b"MZ".ljust(60, b"\0") + struct.pack("<I4sH", 64, b"PE\0\0", machine) + bytes(18)
+
+    def pin(file):
+        return hashlib.sha256(file.read_bytes()).hexdigest()
+
+    inputs = tmp_path / "originals"
+    inputs.mkdir()
+    for key, (system, machine, _) in synchro.WRAPPERS.items():
+        file = inputs / synchro.dependencies()[key]["filename"]
+        file.write_bytes(pe(machine))
+        monkeypatch.setitem(synchro.WRAPPERS, key, (system, machine, pin(file)))
+    archive = inputs / synchro.POWERSHELL["filename"]
+    with ZipFile(archive, "w") as package:
+        package.writestr("pwsh.exe", pe(0x8664))
+    monkeypatch.setitem(synchro.POWERSHELL, "sha256", pin(archive))
+    monkeypatch.setattr(synchro, "PWSH_SHA256", hashlib.sha256(pe(0x8664)).hexdigest())
+    data = prepare(tmp_path, inputs, offline=True)
+    ref, = data["dependencies"]
+    workspace = tmp_path / "dependencies"
+    lock = compile_lock(recipe(ref), data, CATALOG_HASH, CONFIG, workspace)
+    assert len(lock["inputs"]) == 3
+    assert [m["type"] for m in lock["manifest"]["modules"]] == ["extract", "files", "registry"] + ["check"] * 3
+    with pytest.raises(ManifestError, match="win32"):
+        compile_lock(recipe(ref, arch="win32"), data, CATALOG_HASH, CONFIG, workspace)
+    desktop = recipe(ref)
+    desktop.update(runtime=dict(provider="wine", version="11.0", network="none", wineGraphics="xwayland"),
+                   desktop=dict(id="org.example.Probe", name="Probe", summary="Test PowerShell",
+                                license="MIT", homepage="https://example.org/", documentsDirectory="Probe"),
+                   launch=dict(entrypoint="C:/Program Files/PowerShell/7/pwsh.exe"))
+    with pytest.raises(ManifestError, match="cleared"):
+        compile_lock(desktop, data, CATALOG_HASH, None, workspace, target="flatpak")
+    for source in data["dependencies"][ref]["sources"]:
+        source["policy"] = "synthetic-fixture"
+    for target in ("flatpak", "appimage"):
+        lock = compile_lock(desktop, data, CATALOG_HASH, None, workspace, target=target)
+        assert lock["desktopConstruction"]["format"] == target
+    (workspace / "powershell32.exe").write_bytes(pe(0x8664))
+    with pytest.raises(ManifestError, match="verification failed"):
+        compile_lock(recipe(ref), data, CATALOG_HASH, CONFIG, workspace)
+
+
+def test_servicing_sources_match_integrity_and_path_audit(tmp_path):
+    from core.sources import audit_manifest_sources, verify_manifest_sources
+
+    pin = hashlib.sha256(b"fixture").hexdigest()
+    for name in ("helper.exe", "setup.exe"):
+        (tmp_path / name).write_bytes(b"fixture")
+    service = dict(type="windows-service", architecture="x86", source="helper.exe", sha256=pin, payloadSha256=pin)
+    for action, payload, expected in (("exe", "setup.exe", ["setup.exe", "helper.exe"]),
+                                      ("com-register", "C:/installed.dll", ["helper.exe"])):
+        manifest = Manifest.from_dict(recipe(dict(service, action=action, payload=payload)))
+        for inspect in (verify_manifest_sources, audit_manifest_sources):
+            result = inspect(manifest, workspace=tmp_path)
+            assert result["valid"] and [item["source"] for item in result["items"]] == expected

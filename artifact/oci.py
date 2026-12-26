@@ -6,6 +6,7 @@ state and exports under dedicated paths.
 '''
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -231,16 +232,17 @@ def prepare_oci_build_context(
             raise OCIExportError('managed OCI seed changed after planning')
         lifecycle = context / 'lifecycle'
         lifecycle.mkdir()
-        shutil.copyfile(desktop_launch.__file__, lifecycle / 'desktop_launch.py')
-        shutil.copyfile(container_state.__file__, lifecycle / 'container_state.py')
-        shutil.copyfile(Path(container_state.__file__).with_name('container_init.py'), lifecycle / 'container_init.py')
+        for source, key in ((Path(desktop_launch.__file__), 'launcherSha256'),
+                            (Path(container_state.__file__), 'adapterSha256'),
+                            (Path(container_state.__file__).with_name('container_init.py'), 'initSha256')):
+            staged = lifecycle / source.name
+            shutil.copyfile(source, staged)
+            if hashlib.sha256(staged.read_bytes()).hexdigest() != plan['managedState']['state'][key]:
+                raise OCIExportError('lifecycle helper changed after planning')
         if plan['managedState']['state'].get('managerVersion') == 2:
             shutil.copyfile(Path(container_state.__file__).with_name('capability_guard.py'), lifecycle / 'capability_guard.py')
         _write_json(lifecycle / 'plan.json', plan['managedState'])
-        legacy = _launcher_script(plan['artifactMetadata']['compatibility'])
-        # Preserve all existing image launch setup, skip its first-use copy only.
-        legacy = legacy.replace('if [ ! -d "$WINEPREFIX/drive_c" ]; then',
-                                'if [ -z "${CAGE_MANAGED_PREFIX:-}" ] && [ ! -d "$WINEPREFIX/drive_c" ]; then')
+        legacy = _launcher_script(plan['artifactMetadata']['compatibility'], managed=True)
         (lifecycle / 'legacy.sh').write_text(legacy)
     launcher = context / plan['launcher']['path']
     if plan['runtime'].get('provider') == 'wine-arm64ec':
@@ -745,23 +747,46 @@ def _containerfile(
         f'{lifecycle}'
     )
 
-def _launcher_script(compatibility: dict) -> str:
+_INITIAL_PREFIX = '''python3 - <<'INIT'
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import tempfile
+
+prefix = Path(os.environ["WINEPREFIX"])
+prefix.parent.mkdir(parents=True, exist_ok=True)
+fd = os.open(prefix.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+fcntl.flock(fd, fcntl.LOCK_EX)
+if not os.path.lexists(prefix):
+    with tempfile.TemporaryDirectory(dir=prefix.parent) as stage:
+        candidate = Path(stage) / "prefix"
+        shutil.copytree(Path(os.environ["CAGE_BUNDLE"]) / "prefix", candidate, symlinks=True)
+        if not (candidate / "drive_c").is_dir() or (candidate / "drive_c").is_symlink():
+            raise SystemExit("Incomplete application seed")
+        if os.path.lexists(prefix):
+            raise SystemExit("Prefix occupied during initialization; data retained")
+        candidate.rename(prefix)
+if prefix.is_symlink() or (prefix / "drive_c").is_symlink() or not (prefix / "drive_c").is_dir():
+    raise SystemExit("Incomplete or linked Wine prefix; data retained")
+INIT
+'''
+
+
+def _launcher_script(compatibility: dict, *, managed=False) -> str:
     environment = compatibility_environment(compatibility.get("requestedPolicy"))
+    prefix = '"${CAGE_MANAGED_PREFIX:?missing managed generation}"' if managed else '"${WINEPREFIX:-${CAGE_STATE}/prefix}"'
     return f'''#!/usr/bin/env bash
 set -euo pipefail
 
 export CAGE_BUNDLE="${{CAGE_BUNDLE:-{BUNDLE_ROOT}}}"
 export CAGE_STATE="${{CAGE_STATE:-{STATE_ROOT}}}"
 export CAGE_EXPORTS="${{CAGE_EXPORTS:-{EXPORTS_ROOT}}}"
-export WINEPREFIX="${{WINEPREFIX:-${{CAGE_STATE}}/prefix}}"
+export WINEPREFIX={prefix}
 export CAGE_GRAPH="${{CAGE_GRAPH:-${{CAGE_BUNDLE}}/metadata/graph.json}}"
 mkdir -p "$CAGE_STATE" "$CAGE_EXPORTS"
 
-if [ ! -d "$WINEPREFIX/drive_c" ]; then
-  rm -rf "$WINEPREFIX"
-  mkdir -p "$(dirname "$WINEPREFIX")"
-  cp -a "$CAGE_BUNDLE/prefix" "$WINEPREFIX"
-fi
+{"" if managed else _INITIAL_PREFIX}
 
 if [ "${{CAGE_GRAPHICS:-headless}}" = selkies ] || [ "${{CAGE_GRAPHICS:-headless}}" = desktop ]; then
   /usr/local/libexec/cage-select-wine-graphics

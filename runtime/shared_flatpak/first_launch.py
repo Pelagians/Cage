@@ -1,0 +1,541 @@
+"""Compile and verify a portable payload before constructing a private seed."""
+from __future__ import annotations
+
+from runtime.capability_guard import flatpak_instance
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import zipfile
+
+from artifact.bundle import create_bundle
+from artifact.desktop import desktop_target, normalize_seed
+from core.capabilities import TARGET_FIELDS
+from runtime.shared_flatpak import REF, WINE_VERSION
+from runtime.shared_flatpak.extra_data import EXTRA, check_mount, https, verify_file
+from builder.desktop_construction import construction_plan, preflight_sources, verify_staging
+from builder.pipeline import generate_build_script
+from core.manifest import Manifest
+from core.media import _safe_stage_name, stage_media
+from core.sources import sha256_file
+from core.windows_paths import split_path
+from runtime import desktop_launch as desktop
+from runtime.desktop_launch import DesktopError, digest_json
+
+RUNTIME = Path("/usr/cage")
+DELIVERY = Path("/app/share/cage/plan.json")
+# Flatpak's /tmp can be a small per-user tmpfs. Compile the private disk
+# path into the reviewed script. Never reuse an existing scratch tree.
+SCRATCH = Path("/var/tmp/cage-first-launch")
+ZIP_LIMIT = 64 * 1024**2
+SCHEMA = "cage.flatpak-first-launch/v1"
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _authorize(manifest, target, multiarch_for):
+    execution = manifest.execution
+    requests = manifest.permissions.get("requests", [])
+    if execution:
+        if (execution["targets"] != ["flatpak"] or execution["environment"] != "local-desktop"
+                or execution["fallbacks"] or manifest.runtime.wine_graphics != "xwayland"
+                or {r["kind"] for r in requests} - {"multiarch"} != {"display"}
+                or any(not r["required"] or r.get("backend", "x11") != "x11" for r in requests)):
+            raise DesktopError("shared construction requires local Flatpak X11 and only required capabilities")
+        rows = execution.get("runtimeTargets", [])
+        for row in rows:
+            lock = desktop_target(row["provider"])
+            if row["provider"] == "wine" and WINE_VERSION.fullmatch(row["version"]):
+                lock["version"] = row["version"]
+            if any(row[k] != lock[k] for k in TARGET_FIELDS):
+                raise DesktopError("unknown runtime target")
+        selected = {k: target[k] for k in TARGET_FIELDS}
+        if rows and selected not in rows or not rows and target["version"] != manifest.runtime.version:
+            raise DesktopError("selected runtime target was not requested")
+    requested = any(r["kind"] == "multiarch" for r in requests)
+    if multiarch_for != (manifest.desktop["id"] if requested else None):
+        raise DesktopError("multiarch needs both a recipe request and matching publisher approval")
+
+
+def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch_for=None, portable_size=None):
+    """Compile on both sides. The shared runner replaces the eager SDK/base target."""
+    match = REF.fullmatch(ref)
+    if not match or not re.fullmatch("[0-9a-f]{64}", commit):
+        raise DesktopError("expected an exact shared runtime ref and commit")
+    manifest = Manifest.from_dict(recipe)
+    if (manifest.compatibility or not manifest.launch
+            or manifest.launch.env or manifest.runtime.network != "none"
+            or not manifest.modules or manifest.modules[-1].type != "check"):
+        raise DesktopError("construction requires an offline recipe and a pinned executable")
+    check = manifest.modules[-1].file
+    if (not check or check.get("path") != manifest.launch.entrypoint or not check.get("exists", True)
+            or not re.fullmatch("[0-9a-f]{64}", check.get("sha256") or "")):
+        raise DesktopError("construction requires a pinned launch executable")
+    if any(token in json.dumps(manifest.to_dict()) for token in ("/opt/cage", "/workspace")):
+        raise DesktopError("reserved construction path in recipe")
+    if mono is not None:
+        from runtime.shared_flatpak.chocolatey import compile_mono
+        if wine_version is not None or portable_size is not None:
+            raise DesktopError("unexpected Wine or portable source substitution for Mono")
+        plan, script = compile_mono(manifest, mono)
+    else:
+        plan, script = _portable(manifest, portable_size)
+    target = {key: plan["target"][key] for key in
+              ("provider", "version", "graphics", "wineVersionOutput", "wine", "wineserver")}
+    if wine_version is not None:
+        if not WINE_VERSION.fullmatch(wine_version):
+            raise DesktopError("unqualified Wine version")
+        target.update(version=wine_version, wineVersionOutput="wine-" + wine_version)
+    if match["architecture"] != plan["target"]["architecture"]:
+        raise DesktopError("runtime target does not match the qualified Flatpak architecture")
+    if manifest.execution:
+        target.update({k: plan["target"][k] for k in TARGET_FIELDS - target.keys()})
+    _authorize(manifest, target, multiarch_for)
+    approval = {"multiarchFor": multiarch_for} if multiarch_for is not None else {}
+    plan.update(approval)
+    plan.update(schemaVersion=SCHEMA, target=dict(target, runtime=ref, commit=commit),
+                buildScriptSha256=hashlib.sha256(script.encode()).hexdigest())
+    envelope = dict(schemaVersion=SCHEMA, recipe=recipe, runtime=ref, commit=commit,
+                    constructionDigest=digest_json(plan), **approval)
+    if wine_version is not None:
+        envelope["wineVersion"] = wine_version
+    if portable_size is not None:
+        envelope["portableSize"] = portable_size
+    if mono is not None:
+        envelope["mono"] = mono
+    return envelope, manifest, plan, script
+
+
+def _portable(manifest, size):
+    plan = construction_plan(manifest)
+    if (len(manifest.sources) != 1 or [m.type for m in manifest.modules] != ["files", "check"]
+            or len(manifest.modules[0].mappings) != 1):
+        raise DesktopError("expected one portable source, mapping and executable check")
+    source = manifest.sources[0]
+    mapping = manifest.modules[0].mappings[0]
+    archive = source.type == "archive"
+    if source.source or "source" not in mapping:
+        raise DesktopError("ambiguous portable input")
+    if size is None:
+        if (source.policy != "bring-your-own-files" or source.url or not archive
+                or source.path != "sources/payload.zip" or mapping["source"] != "sources/local/media"
+                or "exclude" in mapping):
+            raise DesktopError("expected the local BYO ZIP or explicit portable acquisition")
+    else:
+        https(source.url)
+        extension = "zip" if archive else "exe"
+        if (source.policy != "redistributable" or type(size) is not int or not 0 < size <= ZIP_LIMIT
+                or not re.fullmatch(r"sources/[A-Za-z0-9][A-Za-z0-9._-]{0,126}\." + extension, source.path)):
+            raise DesktopError("expected one bounded, redistributable ZIP or executable")
+        plan["downloads"] = [dict(name=Path(source.path).name, size=size, url=source.url, sha256=source.sha256)]
+
+    drive, folder = split_path(mapping["target"])
+    exe_drive, entrypoint = split_path(manifest.launch.entrypoint)
+    if drive != "C" or exe_drive != drive or len(folder) < 2 or folder[0] != "Program Files" or len(entrypoint) < 3:
+        raise DesktopError("portable files must stay in a dedicated Program Files directory")
+    if archive:
+        directory = Path(mapping["source"]).parent
+        if (mapping.get("mode") != "merge" or "sha256" in mapping
+                or mapping["source"] != f"sources/{_safe_stage_name(directory.name)}/media"
+                or directory == Path(source.path)
+                or entrypoint[:len(folder)] != folder or len(entrypoint) == len(folder)):
+            raise DesktopError("expected one staged ZIP merge containing the launch executable")
+    elif (source.type != "files" or mapping["source"] != source.path or mapping.get("mode", "copy") != "copy"
+          or "exclude" in mapping or mapping["target"] != manifest.launch.entrypoint
+          or not mapping["target"].lower().endswith(".exe") or manifest.modules[-1].file["sha256"] != source.sha256):
+        raise DesktopError("expected a direct copy of the pinned executable")
+
+    script = generate_build_script(manifest, settle_prefix=True)
+    script = script.replace("/opt/cage", str(SCRATCH / "bundle")).replace("/workspace", str(SCRATCH / "inputs"))
+    return plan, script
+
+
+def _recompile(value, commit):
+    return compile_plan(value["recipe"], value["runtime"], commit, wine_version=value.get("wineVersion"),
+                        mono=value.get("mono"), portable_size=value.get("portableSize"),
+                        multiarch_for=value.get("multiarchFor"))
+
+
+def _overlap(primary, alternate_commit, *, allow_mount, reuse):
+    """Review exactly one other build of this same recipe on this same branch."""
+    if (not isinstance(allow_mount, bool) or not isinstance(reuse, bool)
+            or alternate_commit == primary["commit"] or not (allow_mount or reuse)):
+        raise DesktopError("invalid runtime overlap decision")
+    alternate, _, plan, script = _recompile(primary, alternate_commit)
+    value = dict(schemaVersion="cage.flatpak-runtime-overlap/v1",
+                 primarySha256=hashlib.sha256(canonical(primary)).hexdigest(),
+                 alternateCommit=alternate_commit, alternateDigest=alternate["constructionDigest"],
+                 allowAlternateMount=allow_mount, reusePrefixes=reuse)
+    return value, plan, script
+
+
+def compile_overlap(primary, alternate_commit, *, allow_mount, reuse):
+    return _overlap(primary, alternate_commit, allow_mount=allow_mount, reuse=reuse)[0]
+
+
+def verify_delivery(payload, info, approval=None):
+    """Only called after checking detached signatures on the exact delivered bytes."""
+    value = json.loads(payload)
+    envelope, manifest, plan, script = _recompile(value, value["commit"])
+    if canonical(envelope) != payload:
+        raise DesktopError("noncanonical delivery or construction digest mismatch")
+    mounted = flatpak_instance(info)
+    features = mounted.get("Context", "features", fallback="").split(";")
+    granted = {f for f in features if f and not f.startswith("!")}
+    expected = {"multiarch"} if "multiarchFor" in plan else set()
+    if granted != expected or "network" in mounted.get("Context", "shared", fallback="").split(";"):
+        raise DesktopError("mounted multiarch or network permissions differ from signed plan")
+    app = mounted["Application"]
+    instance = mounted["Instance"]
+    commit = instance["runtime-commit"]
+    compatible = None
+    if approval is not None:
+        decision = json.loads(approval)
+        other = decision["alternateCommit"]
+        expected, alternate, other_script = _overlap(
+            envelope, other, allow_mount=decision["allowAlternateMount"], reuse=decision["reusePrefixes"])
+        if canonical(expected) != approval:
+            raise DesktopError("runtime approval does not match the reviewed plan")
+        if commit == other and expected["allowAlternateMount"]:
+            plan, alternate, script = alternate, plan, other_script
+        if expected["reusePrefixes"]:
+            compatible = alternate
+    if (app["name"] != manifest.desktop["id"] or app["runtime"] != "runtime/" + envelope["runtime"]
+            or commit != plan["target"]["commit"]):
+        raise DesktopError("mounted application or runtime mismatch")
+    return manifest, plan, script, compatible
+
+
+def _signed_bytes(path):
+    payload = path.read_bytes()
+    with tempfile.TemporaryDirectory(dir="/tmp") as home:
+        subprocess.run(["/usr/bin/gpgv", "--homedir", home, "--keyring", DELIVERY.with_name("reviewer.gpg"),
+                        str(path) + ".sig", "-"], input=payload, env={"PATH": "/usr/bin"},
+                       check=True, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return payload
+
+
+def authenticate(info):
+    payload = _signed_bytes(DELIVERY)
+    path = DELIVERY.with_name("overlap.json")
+    approval = _signed_bytes(path) if path.exists() or path.with_suffix(".json.sig").exists() else None
+    result = verify_delivery(payload, info, approval)
+    if "mono" in result[1]:
+        from runtime.shared_flatpak.chocolatey import check_foundation
+        check_foundation(result[1])
+    return result
+
+
+def stage(payload, manifest, plan, scratch):
+    workspace = scratch / "workspace"
+    source = manifest.sources[0]
+    if "downloads" in plan:
+        if payload is not None:
+            raise DesktopError("local substitution for extra-data is forbidden")
+        check_mount(EXTRA, plan["downloads"])
+        payload = EXTRA / plan["downloads"][0]["name"]
+    snapshot = workspace / source.path
+    snapshot.parent.mkdir(parents=True)
+    if payload.is_symlink() or not payload.is_file():
+        raise DesktopError("expected a regular portable input")
+    with os.fdopen(os.open(payload, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
+        if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+            raise DesktopError("expected a regular file")
+        with snapshot.open("xb") as dst:
+            while chunk := src.read(1024 * 1024):
+                if dst.tell() + len(chunk) > ZIP_LIMIT:
+                    raise DesktopError("portable source exceeds 64 MiB construction limit")
+                dst.write(chunk)
+    verify_file(snapshot, source.sha256)
+    name, = plan["inputs"]
+    staged = snapshot
+    if source.type == "archive":
+        if not zipfile.is_zipfile(snapshot):
+            raise DesktopError("expected a ZIP archive")
+        with zipfile.ZipFile(snapshot) as z:
+            if len(z.infolist()) > 4096 or sum(i.file_size for i in z.infolist()) > 256 * 1024**2:
+                raise DesktopError("ZIP exceeds construction extraction limits")
+        staged = Path(stage_media(snapshot, name=Path(name).parent.name, workspace=workspace)["stagedPath"])
+    preflight_sources(manifest, workspace, plan=plan)
+    inputs = scratch / "inputs"
+    target = inputs / name
+    target.parent.mkdir(parents=True)
+    staged.rename(target)
+    return inputs
+
+
+def admit_construction(root):
+    """Budget an ordinary copy, even on reflink filesystems."""
+    from artifact.storage import usage
+    mib = 1024 ** 2
+    info = desktop.state_info(root, {})
+    candidates = info["retainedCandidates"]
+    if sum(usage(root / name)["allocatedBytes"] for name in candidates) >= 4 * 1024 * mib:
+        raise DesktopError("Interrupted updates need review. Files retained.")
+    # Never discount sparse files or assume a second filesystem has the same free space.
+    extra = 0
+    record = info["state"]
+    if record:
+        sources = {record["active"]}
+        trial = desktop._real_path(root, "editor-trial.json")
+        if trial.exists():
+            name = json.loads(trial.read_bytes())["candidate"]
+            if not isinstance(name, str) or not re.fullmatch("generations/[a-f0-9]{32}", name):
+                raise DesktopError("Invalid recovery receipt. Files retained.")
+            sources.add(name)
+        else:
+            # A cut after marking a prepared generation can precede the first
+            # interactive trial. No application ever received this prefix.
+            marked = [name for name in candidates
+                      if desktop._real_path(root, name + "/.cage-state.json").exists()]
+            if marked:
+                transaction = json.loads(desktop._real_path(root, "transaction.json").read_bytes())
+                if (transaction.get("status") != "preparing" or marked != [transaction.get("candidate")]
+                        or transaction.get("previous") != record["active"]):
+                    raise DesktopError("Missing trial receipt. Review saved work before updating.")
+        for name in sources:
+            users = desktop._real_path(root, name + "/drive_c/users")
+            if users.is_dir():
+                size = usage(users, count_copies=True)
+                extra += size["logicalBytes"] + 16384 * size["files"]
+    scratch = SCRATCH.parent
+    budgets = {root: 1280 * mib + extra}
+    if root.stat().st_dev == scratch.stat().st_dev:
+        budgets[root] += 2560 * mib
+    else:
+        budgets[scratch] = 2560 * mib
+    for directory, needed in budgets.items():
+        if shutil.disk_usage(directory).free < needed + 128 * mib:
+            raise DesktopError("Insufficient space before construction. Existing files retained.")
+
+
+def share_wine_files(seed, runtime):
+    """Let Linux share equal extents, never replace a DLL or require shared storage."""
+    import errno
+    import fcntl
+    import struct
+    from artifact.storage import directory_fd
+
+    # struct file_dedupe_range followed by one file_dedupe_range_info.
+    # Unlike FICLONE this compares bytes in the kernel before changing extents.
+    for folder, arch in (("system32", "x86_64-windows"), ("syswow64", "i386-windows")):
+        target = seed / "drive_c/windows" / folder
+        source = runtime / "lib/wine" / arch
+        try:
+            with directory_fd(source) as src, directory_fd(target) as dst:
+                if os.fstat(src).st_dev != os.fstat(dst).st_dev:
+                    continue
+                for name in os.listdir(src):
+                    if not name.lower().endswith((".dll", ".exe", ".sys")):
+                        continue
+                    try:
+                        original = os.stat(name, dir_fd=src, follow_symlinks=False)
+                        copy = os.stat(name, dir_fd=dst, follow_symlinks=False)
+                        if (not stat.S_ISREG(original.st_mode) or not stat.S_ISREG(copy.st_mode)
+                                or copy.st_nlink != 1 or not copy.st_size or copy.st_size != original.st_size):
+                            continue
+                        flags = os.O_NOFOLLOW | os.O_NONBLOCK
+                        with os.fdopen(os.open(name, flags | os.O_RDONLY, dir_fd=src), "rb") as a, \
+                                os.fdopen(os.open(name, flags | os.O_RDWR, dir_fd=dst), "r+b") as b:
+                            if not os.path.samestat(copy, os.fstat(b.fileno())):
+                                continue
+                            request = bytearray(struct.pack("=QQHHIqQQiI", 0, copy.st_size, 1, 0, 0,
+                                                            b.fileno(), 0, 0, 0, 0))
+                            fcntl.ioctl(a, 0xc0189436, request)  # FIDEDUPERANGE, best effort.
+                    except OSError as exc:
+                        if exc.errno in (errno.ENOTTY, errno.EOPNOTSUPP, errno.EXDEV):
+                            return
+        except OSError:
+            continue
+
+
+@contextmanager
+def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check=None):
+    """Keep the verified scratch seed alive only for the state transaction."""
+    admit_construction(owner)
+    # Publish the private work directory only after its matching receipt.
+    if SCRATCH.is_symlink() or SCRATCH.exists():
+        raise DesktopError("existing construction directory retained")
+    staging = Path(tempfile.mkdtemp(dir=SCRATCH.parent, prefix=".cage-work-"))
+    token = dict(nonce=os.urandom(16).hex(), inode=staging.stat().st_ino)
+    desktop._write_state_record(staging / ".owner", token)
+    desktop._write_state_record(owner / "work.json", token)
+    staging.rename(SCRATCH)
+    _sync_directory(SCRATCH.parent)
+    try:
+        if "mono" in plan:
+            from runtime.shared_flatpak.chocolatey import build
+            seed, inventory = build(manifest, plan, SCRATCH, lock_fd, check)
+        else:
+            seed = _build_portable(payload, manifest, plan, script, lock_fd, check)
+            inventory = normalize_seed(seed)
+        share_wine_files(seed, RUNTIME)
+        yield seed, inventory
+    finally:
+        _discard_work(owner / "work.json")
+
+
+def _build_portable(payload, manifest, plan, script, lock_fd, check):
+    inputs = stage(payload, manifest, plan, SCRATCH)
+    from compat.static_analysis import pe_file_machine
+    for path in desktop._members(inputs):
+        if path.is_file():
+            with path.open("rb") as stream:
+                binary = stream.read(2) == b"MZ"
+            if (binary or path.suffix.lower() in {".exe", ".dll"}) and pe_file_machine(path) != 0x8664:
+                raise DesktopError("unsupported portable application architecture")
+    inventory = desktop.inventory_tree(inputs)
+    bundle = SCRATCH / "bundle"
+    create_bundle(manifest, SCRATCH / "output", dry_run=False).rename(bundle)
+    run = bundle / "build/run.sh"
+    run.write_text(script)
+    verify_staging(bundle, plan, inputs, inventory)
+    home = SCRATCH / "home"
+    home.mkdir()
+    env = {key: os.environ[key] for key in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR") if key in os.environ}
+    env.update(HOME=str(home), PATH=f"{RUNTIME}/bin:/usr/bin", LANG="C.UTF-8",
+               CAGE_BUILD_PREFIX=str(SCRATCH / "wine"), PYTHONSAFEPATH="1", WINEDEBUG="-all")
+    def start():
+        # Reserve stdin and stdout for the application, including its first invocation.
+        return subprocess.Popen(["/usr/bin/bash", run], cwd=SCRATCH, env=env,
+                                stdin=subprocess.DEVNULL, stdout=2, pass_fds=(lock_fd,))
+
+    with (check(operation=start) if check else start()) as child:
+        if child.wait():
+            raise DesktopError("construction failed")
+    verify_staging(bundle, plan, inputs, inventory)
+    return bundle / "prefix"
+
+
+def _sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _discard_work(work, *, confirm=None):
+    """Resume only our exact work tree. Keep both receipts through recursive deletion."""
+    if not work.is_file():
+        if SCRATCH.is_symlink() or SCRATCH.exists():
+            raise DesktopError("unrecognized construction directory retained")
+        return
+    token = json.loads(work.read_bytes())
+    if (not isinstance(token, dict) or set(token) != {"nonce", "inode"}
+            or not isinstance(token["nonce"], str) or not re.fullmatch("[0-9a-f]{32}", token["nonce"])
+            or type(token["inode"]) is not int):
+        raise DesktopError("invalid work receipt")
+    retired = SCRATCH.with_name(".cage-discard-" + token["nonce"])
+    live = SCRATCH.is_symlink() or SCRATCH.exists()
+    if live and (retired.is_symlink() or retired.exists()):
+        raise DesktopError("ambiguous construction directories retained")
+    tree = SCRATCH if live else retired
+    if tree.is_symlink() or tree.exists():
+        info = tree.lstat()
+        marker = desktop._real_path(tree, ".owner")
+        if (not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700
+                or info.st_uid != os.getuid() or info.st_ino != token["inode"]):
+            raise DesktopError("changed construction directory retained")
+        # Only an empty retired directory may have lost its marker at the last unlink.
+        if marker.is_file():
+            if json.loads(marker.read_bytes()) != token:
+                raise DesktopError("changed construction marker retained")
+        elif live or any(tree.iterdir()):
+            raise DesktopError("unrecognized construction directory retained")
+        fd = os.open(tree, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            def verify(directory):
+                if not os.path.samestat(info, os.fstat(fd)) or not os.path.samestat(info, directory.lstat()):
+                    raise DesktopError("changed construction directory retained")
+                if live or os.listdir(fd):
+                    with os.fdopen(os.open(".owner", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)) as owner:
+                        if json.load(owner) != token:
+                            raise DesktopError("changed construction marker retained")
+
+            if live:
+                if confirm:
+                    confirm()
+                verify(SCRATCH)
+                SCRATCH.rename(retired)
+                _sync_directory(retired.parent)
+            verify(retired)
+            for name in os.listdir(fd):
+                if name != ".owner":
+                    if stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                        shutil.rmtree(name, dir_fd=fd)
+                    else:
+                        os.unlink(name, dir_fd=fd)
+            _sync_directory(retired)
+            verify(retired)
+            if ".owner" in os.listdir(fd):
+                os.unlink(".owner", dir_fd=fd)
+            if not os.path.samestat(info, retired.lstat()):
+                raise DesktopError("changed construction directory retained")
+        finally:
+            os.close(fd)
+        retired.rmdir()
+    _sync_directory(retired.parent)
+    work.unlink()
+    _sync_directory(work.parent)
+
+
+def recover_construction(root, launch, confirm, *, app_commit):
+    """Under the lifecycle lock, resume only an exact unlaunched construction."""
+    _discard_work(desktop._real_path(root, "work.json"), confirm=confirm)
+    pending = desktop._real_path(root, "origin.pending")
+    prefix = desktop._real_path(root, "prefix")
+    receipt = desktop._real_path(root, "origin.json")
+    partial = desktop._real_path(root, "prefix.partial")
+    if partial.exists():
+        receipt_path = desktop._real_path(root, "partial.json")
+        if (not pending.is_file() or not receipt_path.is_file()
+                or json.loads(receipt_path.read_bytes()) != dict(inode=partial.stat().st_ino,
+                                                                identity=json.loads(pending.read_bytes())["identity"])):
+            raise DesktopError("Unknown partial construction retained")
+    if not pending.exists():
+        return
+    intent = json.loads(pending.read_bytes())
+    identity = desktop.plan_identity(dict(launch, seedDigest=intent["identity"]["seedDigest"]))
+    expected = dict(constructionDigest=launch["constructionDigest"], identity=identity, appCommit=app_commit)
+    if intent != expected:
+        raise DesktopError("interrupted construction belongs to a different release")
+    if prefix.exists():
+        # The prefix may have been promoted before either external record was durable.
+        marker = desktop._real_path(prefix, ".cage-state.json")
+        inventory = [i for i in desktop.inventory_tree(prefix) if i["path"] != marker.name]
+        if (json.loads(marker.read_bytes()) != identity or digest_json(inventory) != identity["seedDigest"]
+                or (receipt.exists() and json.loads(receipt.read_bytes()) != intent)):
+            raise DesktopError("interrupted prefix changed; data retained")
+        desktop.initialize_state(prefix, inventory, root, identity)
+        desktop._flush_tree(prefix)
+        desktop._write_state_record(receipt, intent)
+    if partial.exists():
+        if prefix.exists():
+            raise DesktopError("Ambiguous partial construction retained")
+        shutil.rmtree(partial)
+        _sync_directory(root)
+    (root / "partial.json").unlink(missing_ok=True)
+    pending.unlink()
+    _sync_directory(root)
+
+
+def construct(payload, manifest, plan, script, root, launch, lock_fd, *, check, app_commit):
+    with prepared_seed(payload, manifest, plan, script, lock_fd, owner=root, check=check) as (seed, inventory):
+        desktop.migration_space(root, seed)
+        identity = desktop.plan_identity(dict(launch, seedDigest=digest_json(inventory)))
+        intent = dict(constructionDigest=launch["constructionDigest"], identity=identity, appCommit=app_commit)
+        check(operation=lambda: desktop._write_state_record(root / "origin.pending", intent))
+        desktop.initialize_state(seed, inventory, root, identity, durable=True, authorize=check)
+        desktop._write_state_record(root / "origin.json", intent)
+        (root / "partial.json").unlink(missing_ok=True)
+        (root / "origin.pending").unlink()
+        _sync_directory(root)

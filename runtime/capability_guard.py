@@ -25,6 +25,15 @@ def policy_digest(snapshot):
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode()).hexdigest()
 
 
+def flatpak_instance(text):
+    """Read Flatpak's instance key file. A substituted tree can keep the old commit."""
+    parser = configparser.ConfigParser(interpolation=None, strict=True)
+    parser.read_string(text)
+    if any(parser.has_option('Instance', key) for key in ('original-app-path', 'original-runtime-path')):
+        raise ValueError('Flatpak filesystem override is not authorized')
+    return parser
+
+
 def check(plan, *, environment=None, proc=Path('/proc'), flatpak_info=Path('/.flatpak-info')):
     if plan.get('state', {}).get('managerVersion') != 2:
         return
@@ -50,8 +59,7 @@ def check(plan, *, environment=None, proc=Path('/proc'), flatpak_info=Path('/.fl
             raise ValueError('folder changed between host inspection and namespace launch; reinspect')
     if plan.get('format') == 'flatpak':
         text = flatpak_info.read_text()
-        parser = configparser.ConfigParser(interpolation=None)
-        parser.read_string(text)
+        parser = flatpak_instance(text)
         if parser.get('Application', 'name', fallback='') != plan['desktop']['id']:
             raise ValueError('native Flatpak application identity mismatch')
         if parser.get('Instance', 'app-commit', fallback='') != env.get('CAGE_EXPECTED_FLATPAK_COMMIT'):

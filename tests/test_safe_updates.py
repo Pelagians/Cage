@@ -536,3 +536,29 @@ class SafeUpdateTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_exclusive_copy_never_unlinks_existing_files(tmp_path):
+    import pytest
+    from runtime.desktop_launch import copy_file
+
+    src, dst = tmp_path / "source", tmp_path / "saved"
+    src.write_bytes(b"candidate")
+    dst.write_bytes(b"original")
+    with pytest.raises(FileExistsError):
+        copy_file(src, dst)
+    assert dst.read_bytes() == b"original"
+    dst.unlink()
+    with patch("fcntl.ioctl", side_effect=OSError), patch("shutil.copyfileobj", side_effect=OSError):
+        with pytest.raises(OSError):
+            copy_file(src, dst)
+    assert not dst.exists()
+
+
+def test_flush_refuses_special_files_without_blocking(tmp_path):
+    import pytest
+    from runtime.desktop_launch import _flush_tree
+
+    os.mkfifo(tmp_path / "fifo")
+    with pytest.raises(DesktopError, match="special file"):
+        _flush_tree(tmp_path)

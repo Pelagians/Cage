@@ -5,12 +5,10 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 
 from importlib.resources import files
 from artifact.desktop import desktop_target, normalize_seed
 from builder.flatpak import ensure_target, initialize_flatpak, run_flatpak
-from core.media import extract_archive
 from foundations.identity import digest, definitions
 from foundations.producer import acquire
 from foundations.mono import producer
@@ -33,13 +31,13 @@ def target_commits(target):
 
 def approved_observation(target):
     # Measured on the pinned signed Wine base independently of construction.
-    wine = "d7db4e6a03a514bbcc4b56162349579a6ddc28207c170174d5df45d6a0a88d8b"
+    wine = "03a9ccd93ef56543171e4dff5edf223fbc3a96e12f2358db0ee082d453400d9d"
     return [
         f"wine-version {target['wineVersionOutput']}",
         *(f"{name} {wine}  /app/bin/wine" for name in ("wine", "wineboot", "winepath", "wineconsole")),
-        "wineserver d22c9dd9e17d4a5685ae6347f02681859ce5475786c74023405de76da834fabe  /app/bin/wineserver",
+        "wineserver 70703c273bf026ea354dc1a2fa79ed6fcfc7d0fba4e40b576e8277f6f4762282  /app/bin/wineserver",
         "410947667c4f96368d5d13444b170df2984ca4ea8604ea57a0322668f71b6832  /app/lib/wine/i386-windows/ntdll.dll",
-        "612861435ec6b8efc7c06fb77305a179f03e832c1ed7cb5669fa00bb09819b56  /app/lib/wine/x86_64-unix/ntdll.so",
+        "b7f750470159bd77b45dea40a4f5db464017d9b12f7bad657d203fc0ed382283  /app/lib/wine/x86_64-unix/ntdll.so",
         "52bcb6397ff25d91dbc5d1330e78487ede1be08cdd1eaa50d41322257f0758ed  /app/lib/wine/x86_64-windows/ntdll.dll",
     ]
 
@@ -81,6 +79,28 @@ def native_construction(target, format):
 
 
 def verify_construction(record, target, format):
+    # dcdf1e4 sealed the original loader and producer sources in the definition.
+    # These digests admit existing receipts only. Producers and caches
+    # always require the current definition from native_construction().
+    definition = {key: value for key, value in record.items() if key != "constructionSha256"}
+    if (record.get("constructionSha256") in (
+            # e443f11, before diagnostic and preflight changes to hashed modules.
+            "f1bf37930a2c6d2d3cfe243beb15508608bec2e20c56f3a222524b4c80c96fd8",
+            "2c6e38e5d37f5352548d8ebd1c75efeb1117755ead40b69a22fa0c07238a198a",
+            "38ea798705ffee6663258872ffd1717de970dcef852b046d0884efe72c26ad80",
+            "ec13d3858244891833fbe6b417ac8764c78984512f128722d99baf8a94f5de72",
+            # Last qualified pre-consolidation builds at 0eaac24.
+            "498d34e1493cb44b3a5958f21aecd65d57580c0dc78a68c86de1f61b9d41da85",
+            "e02f598309dc08053ed4065e8ef1d42260f7f70c2c7d28163c6c25803a99b44f",
+            "e9cb8eb67f37d7d3655f6a61cb166a55ab8494aaf6a3308d212b85811cdf7644",
+            "d217c7adc836fe6930435049a3362407d0aadc1374a8f3186a3349618f6c88f5",
+            "d66ef8e5a303acec4686d3864aee3af19320ce8dba2a77cda2188aca60b003e8",
+            "4136a9b6239af99a7c27fb4e1cea7925b8e9d7250a592ca07ff9d9d4e5eece7e",
+            "39249bd9d96ffdd03d64a4266dfb580bb15871a81d1e1553b2a4bfbf12aa3793",
+            "902737bd233bcbd3b975246e79e2275866d10562700fd155d4c8562afb408b00")
+            and digest_json(definition) == record["constructionSha256"]
+            and definition["target"] == target and definition["format"] == format):
+        return definition
     expected = native_construction(target, format)
     if record == {**expected, "constructionSha256": digest_json(expected)}:
         return expected
@@ -152,36 +172,7 @@ def construct(work, store, inputs, *, offline, timeout, target=None, format="fla
     }, indent=2, sort_keys=True) + "\n")
 
     metrics = acquire(stage, components, inputs, offline=offline)
-    for key, destination in (("source", "source"), ("powershell", "powershell"), ("chocolatey", "vendor-chocolatey")):
-        extract_archive(stage / "dependencies" / components["dependencies"][key]["filename"], stage / destination)
-    for directory in (stage / "source", stage / "vendor-chocolatey"):
-        if any(path.name.casefold() in {"shimgen.exe", "shimgen.license.txt"} for path in directory.rglob("*")):
-            raise DesktopError("unapproved ShimGen input in native Mono build")
-    shim = producer.build_open_shim(stage, components, timeout=timeout)
-    cli = producer.build_cli(stage, offline=offline, timeout=timeout, shim=shim, metrics=metrics)
-    producer.verify_open_shim(digest(cli / "tools/shimgen.exe"))
-    shutil.copytree(cli, stage / "cli")
-    for name in ("provision.sh", "fixture.py"):
-        shutil.copyfile(producer.HERE / name, stage / name)
-    # The pinned SDK has libX11 but does not ship the xset command. Verify
-    # actual access to the private display before the unchanged Wine probes.
-    qualify = (producer.HERE / "qualify.sh").read_text()
-    display_check = "xset q > /work/proofs/display.log"
-    if qualify.count(display_check) != 1:
-        raise DesktopError("shared Mono qualification display check changed")
-    (stage / "qualify.sh").write_text(qualify.replace(display_check, """\
-python3 - <<'PY' > /work/proofs/display.log
-import ctypes
-x11 = ctypes.CDLL("libX11.so.6")
-x11.XOpenDisplay.argtypes = (ctypes.c_char_p,)
-x11.XOpenDisplay.restype = ctypes.c_void_p
-display = x11.XOpenDisplay(None)
-if not display:
-    raise SystemExit("cannot connect to the private X11 display")
-x11.XCloseDisplay.argtypes = (ctypes.c_void_p,)
-x11.XCloseDisplay(display)
-print("X11 display connected")
-PY"""))
+    producer.prepare_cli(stage, components, timeout=timeout, offline=offline, metrics=metrics)
     mono = components["monoRuntime"]
     run_flatpak([*sandbox, "bash", "/work/provision.sh", components["monoReferences"],
                  mono["method"], mono["version"], mono["path"], mono["sha256"]], store=store, timeout=timeout)

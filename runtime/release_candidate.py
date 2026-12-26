@@ -152,6 +152,18 @@ def capture_release_metadata(discovery: Path, family: str, revision: str, destin
         stream.write(response)
 
 
+def uploaded_asset(release: dict, repository: str, tag: str, name: str) -> dict:
+    """Match a single uploaded file. The caller verifies the release's source binding."""
+    matches = [a for a in release["assets"] if a["name"] == name and a["state"] == "uploaded"]
+    if len(matches) != 1:
+        raise ValueError("expected one uploaded release asset")
+    asset, = matches
+    expected = f"https://github.com/{repository}/releases/download/{tag}/{name}"
+    if asset["browser_download_url"] != expected or not re.fullmatch(r"sha256:[a-f0-9]{64}", asset["digest"] or ""):
+        raise ValueError("unexpected release asset URL or digest")
+    return asset
+
+
 def soda_asset(provider: dict, source: dict, evidence: Path, inputs: Path,
                release_metadata: Path | None = None) -> dict:
     repository = provider["repository"]
@@ -169,13 +181,8 @@ def soda_asset(provider: dict, source: dict, evidence: Path, inputs: Path,
     if release["tag_name"] != tag or release["draft"] or target != source["sourceRevision"]:
         raise ValueError("Soda release does not bind the observed build revision")
     archive_name = f"{tag}-x86_64.tar.xz"
-    assets = [asset for asset in release["assets"] if asset["name"] == archive_name and asset["state"] == "uploaded"]
-    if len(assets) != 1:
-        raise ValueError("no unique uploaded AMD64 Soda release asset")
-    asset, = assets
-    expected = f"https://github.com/{repository}/releases/download/{tag}/{archive_name}"
-    if asset["browser_download_url"] != expected or not re.fullmatch(r"sha256:[a-f0-9]{64}", asset["digest"] or ""):
-        raise ValueError("Soda AMD64 release asset lacks a pinned digest")
+    asset = uploaded_asset(release, repository, tag, archive_name)
+    expected = asset["browser_download_url"]
     tar = inputs / "runner.tar.xz"
     downloaded = fetch(expected, tar, limit=384 * 1024**2, sha256=asset["digest"][7:], size=asset["size"])
     top = archive_name.removesuffix(".tar.xz")

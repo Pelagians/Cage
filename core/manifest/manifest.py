@@ -43,6 +43,8 @@ def load_manifest(path: Path) -> Manifest:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
         raise ManifestError(f"file not found: {path}") from exc
+    except (OSError, UnicodeError) as exc:
+        raise ManifestError(f"cannot read recipe: {path}") from exc
 
     if suffix in {".yaml", ".yml"}:
         data = _load_strict_yaml(text)

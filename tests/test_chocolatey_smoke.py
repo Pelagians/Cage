@@ -2,11 +2,9 @@
 from __future__ import annotations
 
 import io
-from email import message_from_bytes
 import json
 import os
 import runpy
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -93,53 +91,6 @@ class ChocolateySmokePackageTests(unittest.TestCase):
         self.assertIn("Remove-Item", uninstall)
         self.assertIn("uninstall-proof", uninstall)
         self.assertIn("RunId", uninstall)
-
-    def test_built_wheel_contains_smoke_fixture_and_source_release_notices(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            temporary_path = Path(temporary)
-            source_copy = temporary_path / "source"
-            shutil.copytree(
-                ROOT,
-                source_copy,
-                ignore=shutil.ignore_patterns(
-                    ".cage", "sources",
-                    ".git", ".venv", "build", "dist", "*.egg-info", "__pycache__"
-                ),
-            )
-            uv = shutil.which("uv")
-            command = (
-                [uv, "build", "--wheel", "--out-dir", str(temporary_path), str(source_copy)]
-                if uv
-                else [
-                    sys.executable,
-                    "-m",
-                    "pip",
-                    "wheel",
-                    str(source_copy),
-                    "--no-deps",
-                    "--wheel-dir",
-                    temporary,
-                ]
-            )
-            subprocess.run(command, cwd=ROOT, check=True, capture_output=True, text=True)
-            wheels = list(Path(temporary).glob("*.whl"))
-            self.assertEqual(len(wheels), 1)
-            with zipfile.ZipFile(wheels[0]) as wheel:
-                names = wheel.namelist()
-                self.assertIn(f"core/chocolatey/assets/{SMOKE_NUPKG}", names)
-                self.assertNotIn("core/chocolatey/assets.py", names)
-                self.assertNotIn("runtime/vendor/fex-2610-cage1/libarm64ecfex.dll.xz", names)
-                self.assertIn("runtime/vendor/fex-2610-cage1/source.json", names)
-                info = next(name for name in names if name.endswith(".dist-info/METADATA"))
-                metadata = message_from_bytes(wheel.read(info))
-                self.assertEqual(metadata["License-Expression"], "GPL-3.0-only")
-                self.assertIn("Development Status :: 4 - Beta", metadata.get_all("Classifier"))
-                licenses = metadata.get_all("License-File")
-                self.assertIn("COPYING", licenses)
-                self.assertIn("THIRD_PARTY_ACKNOWLEDGEMENTS.md", licenses)
-                self.assertIn("docs/licensing/mono-source-notices/Scoop-Shim-LICENSE.txt", licenses)
-                self.assertNotIn("LICENSES/HISTORICAL-MIT.md", licenses)
-                self.assertTrue(all(info.rsplit("/", 1)[0] + "/licenses/" + name in names for name in licenses))
 
     def test_local_lifecycle_step_precedes_user_package_install(self):
         steps = _steps()

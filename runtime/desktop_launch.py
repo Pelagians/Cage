@@ -224,13 +224,22 @@ def plan_identity(plan):
 
 
 
+def _members(root):
+    def fail(error):
+        raise error
+
+    for directory, folders, files in os.walk(root, onerror=fail):
+        for name in folders + files:
+            yield Path(directory) / name
+
+
 def inventory_tree(root, *, state_snapshot=False):
     """Hash all bytes and metadata, rejecting special files and escaping links."""
     root = Path(root)
     if root.is_symlink() or not root.is_dir():
         raise DesktopError(f"payload root must be a real directory: {root}")
     result = []
-    for path in sorted(root.rglob("*")):
+    for path in sorted(_members(root)):
         info = path.lstat()
         item = {"path": path.relative_to(root).as_posix(), "mode": stat.S_IMODE(info.st_mode)}
         if info.st_mode & 0o6000:
@@ -262,20 +271,30 @@ def verify_inventory(root, inventory):
 
 
 def _flush_tree(root):
-    for path in [*Path(root).rglob('*'), Path(root)]:
-        if path.is_symlink():
-            continue
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+    def fail(error):
+        raise error
+
+    for _, _, names, directory in os.fwalk(root, topdown=False, onerror=fail):
+        for name in names:
+            mode = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode
+            if stat.S_ISLNK(mode):
+                continue
+            if not stat.S_ISREG(mode):
+                raise DesktopError("special file in generation; promotion paused")
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise DesktopError("changed file in generation; promotion paused")
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        os.fsync(directory)
 
 
 def migration_space(root, source):
-    """Conservative full-copy budget unless this actual source supports reflinks."""
+    """Admit a full copy even when a sample file can be cloned."""
     root, source = Path(root), Path(source)
-    files = [p for p in source.rglob('*') if not p.is_symlink() and p.is_file()]
+    files = [p for p in _members(source) if not p.is_symlink() and p.is_file()]
     logical = sum(p.stat().st_size for p in files)
     clone = False
     sample = next((p for p in files if p.stat().st_size), None)
@@ -288,7 +307,7 @@ def migration_space(root, source):
             except OSError:
                 pass
     reserve = 128 * 1024 * 1024
-    required = reserve + (len(files) * 16384 if clone else logical)
+    required = reserve + logical + len(files) * 16384
     available = shutil.disk_usage(root).free
     if available < required:
         raise DesktopError('insufficient space for migration; old state retained (required '
@@ -391,7 +410,7 @@ def _write_state_record(path, identity):
             temporary.unlink(missing_ok=True)
 
 
-def initialize_state(seed, inventory, state_root, identity):
+def initialize_state(seed, inventory, state_root, identity, *, durable=False, authorize=None):
     """Copy once under a lock and atomically commit; never migrate an old prefix."""
     import fcntl
     seed, root = Path(seed), Path(state_root)
@@ -407,10 +426,11 @@ def initialize_state(seed, inventory, state_root, identity):
         if record.exists():
             if json.loads(record.read_text()) != identity:
                 raise DesktopError("state belongs to a different seed/runtime; previous data retained; migration is not implemented")
-            if not (prefix / "drive_c").is_dir():
+            if not _real_path(prefix, "drive_c").is_dir():
                 raise DesktopError("persistent prefix is incomplete; restore it before launching")
             return prefix
-        # An interrupted promotion without its record is not treated as valid state.
+        if any(os.path.lexists(root / name) for name in ("generations", "transaction.json", "origin.json")):
+            raise DesktopError("missing state ledger with retained history; restore it before launching")
         if prefix.exists():
             marker = prefix / ".cage-state.json"
             if marker.is_file() and not marker.is_symlink() and json.loads(marker.read_text()) == identity:
@@ -420,16 +440,34 @@ def initialize_state(seed, inventory, state_root, identity):
                 return prefix
             raise DesktopError("uncommitted prefix retained; move it aside for recovery before retrying")
         if partial.exists():
-            shutil.rmtree(partial)
+            if durable:
+                raise DesktopError("unverified partial construction retained")
+            # Older partials have no ownership proof. Keep them for recovery.
+            partial = root / (".initial-" + os.urandom(16).hex())
         verify_inventory(seed, inventory)
+        partial.mkdir(mode=0o700)
+        owned = partial.lstat()
         try:
-            shutil.copytree(seed, partial, symlinks=True, copy_function=copy_file)
+            if durable:
+                _write_state_record(root / "partial.json", dict(inode=owned.st_ino, identity=identity))
+            shutil.copytree(seed, partial, symlinks=True, copy_function=copy_file, dirs_exist_ok=True)
             verify_inventory(partial, inventory)
-            (partial / ".cage-state.json").write_text(json.dumps(identity, sort_keys=True) + "\n")
-            partial.rename(prefix)
-            _write_state_record(record, identity)
+            with (partial / ".cage-state.json").open("x") as marker:
+                marker.write(json.dumps(identity, sort_keys=True) + "\n")
+            _flush_tree(partial)
+
+            def publish():
+                if not os.path.samestat(owned, partial.lstat()) or os.path.lexists(prefix):
+                    raise DesktopError("state changed during initialization; data retained")
+                partial.rename(prefix)
+                _write_state_record(record, identity)
+
+            if authorize:
+                authorize(operation=publish)
+            else:
+                publish()
         except BaseException:
-            if partial.exists():
+            if partial.exists() and os.path.samestat(owned, partial.lstat()):
                 shutil.rmtree(partial)
             raise
         return prefix
@@ -616,17 +654,24 @@ def copy_file(source, destination):
     info = Path(source).lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o6000:
         raise DesktopError("state copies require ordinary files; source retained")
-    try:
-        with open(source, "rb") as src, open(destination, "xb") as dst:
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
+        if not os.path.samestat(info, os.fstat(src.fileno())):
+            raise DesktopError("state copy source changed")
+        # Only clean up a file this call actually created.
+        with open(destination, "xb") as dst:
+            created = os.fstat(dst.fileno())
             try:
-                fcntl.ioctl(dst.fileno(), 0x40049409, src.fileno())  # FICLONE
-            except OSError:
-                shutil.copyfileobj(src, dst, 1024 * 1024)
-        shutil.copystat(source, destination)
-        return destination
-    except BaseException:
-        Path(destination).unlink(missing_ok=True)
-        raise
+                try:
+                    fcntl.ioctl(dst.fileno(), 0x40049409, src.fileno())  # FICLONE
+                except OSError:
+                    shutil.copyfileobj(src, dst, 1024 * 1024)
+                dst.flush()
+                shutil.copystat(src.fileno(), dst.fileno())
+            except BaseException:
+                if os.path.samestat(created, os.lstat(destination)):
+                    Path(destination).unlink()
+                raise
+    return destination
 
 
 def _real_path(root, relative):
@@ -643,7 +688,7 @@ def _real_path(root, relative):
     return path
 
 
-def _migration_path(root, relative, external_documents):
+def _migration_path(root, relative, external_documents, workspace=None):
     parts = Path(relative).parts
     if (not external_documents or len(parts) != 4 or parts[:2] != ('drive_c', 'users')
             or parts[-1] not in {'Documents', 'Desktop', 'Pictures', 'Music', 'Videos'}):
@@ -653,13 +698,14 @@ def _migration_path(root, relative, external_documents):
     # traverse it, treat settings as mappings, or accept linked parent paths.
     path = _real_path(root, Path(relative).parent) / parts[-1]
     if path.is_symlink():
-        target = Path.home() / parts[-1]
+        target = (Path(workspace) if workspace is not None and parts[2:] == ('Public', 'Documents')
+                  else Path.home() / parts[-1])
         if os.readlink(path) != str(target) or target.is_relative_to(Path(root).absolute()):
             raise DesktopError('unrecognized document mapping; data retained')
     return path
 
 
-def _migrate_paths(source, destination, patterns, *, replace_missing=False, external_documents=False):
+def _migrate_paths(source, destination, patterns, *, replace_missing=False, external_documents=False, workspace=None):
     users = _real_path(source, "drive_c/users")
     accounts = {p.name for p in users.iterdir()} if users.exists() else set()
     if replace_missing:
@@ -672,43 +718,39 @@ def _migrate_paths(source, destination, patterns, *, replace_missing=False, exte
             raise DesktopError("linked or invalid Wine user; migration refused")
         for pattern in patterns:
             relative = pattern.replace("/users/*/", "/users/" + account.name + "/", 1)
-            src = _migration_path(source, relative, external_documents)
-            dst = _migration_path(destination, relative, external_documents)
-            if src.is_symlink():
-                # Preserve the mapping itself, not the host's files. Removing a
-                # destination link must never remove or rewrite its target.
-                if dst.is_symlink():
-                    dst.unlink()
-                elif dst.is_dir():
+            src = _migration_path(source, relative, external_documents, workspace)
+            dst = _migration_path(destination, relative, external_documents, workspace)
+            mapped = workspace is not None and relative == "drive_c/users/Public/Documents"
+            if mapped and not src.is_symlink():
+                raise DesktopError("missing document mapping; restore the workspace")
+            if not src.is_symlink() and not src.exists() and not replace_missing:
+                continue
+            # Replace only the copy in this unpublished candidate. A new
+            # workspace alias must never hide or discard local documents.
+            if dst.is_symlink():
+                dst.unlink()
+            elif dst.is_dir():
+                if mapped:
+                    dst.rmdir()  # refuse nonempty seeds
+                else:
                     shutil.rmtree(dst)
-                elif dst.exists():
-                    dst.unlink()
+            elif dst.exists():
+                if mapped:
+                    raise DesktopError("occupied document mapping")
+                dst.unlink()
+            if src.is_symlink():
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.symlink_to(os.readlink(src))
                 continue
             if not src.exists():
-                if replace_missing:
-                    if dst.is_symlink():
-                        dst.unlink()
-                    elif dst.is_dir():
-                        shutil.rmtree(dst)
-                    elif dst.exists():
-                        dst.unlink()
                 continue
             # inspect before copying; no escaping, special or linked user data.
             # Even an in-tree link could alias settings to application binaries.
-            members = [src, *src.rglob("*")] if src.is_dir() else [src]
+            members = [src, *_members(src)] if src.is_dir() else [src]
             for member in members:
                 mode = member.lstat().st_mode
                 if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)) or mode & 0o6000:
                     raise DesktopError("migration requires ordinary files/directories; data retained")
-            if dst.is_symlink():
-                dst.unlink()
-            elif dst.exists():
-                if dst.is_dir():
-                    shutil.rmtree(dst)
-                else:
-                    dst.unlink()
             dst.parent.mkdir(parents=True, exist_ok=True)
             if src.is_dir():
                 shutil.copytree(src, dst, copy_function=copy_file)
@@ -721,21 +763,27 @@ def _read_generations(root):
     if not path.is_file():
         return None
     value = json.loads(path.read_text())
+    if not isinstance(value, dict):
+        raise DesktopError("invalid state record; data retained")
     if value.get("schemaVersion") == "cage.desktop-generations/v1":
+        entries = value.get("generations")
+        if (not isinstance(entries, list) or not entries or any(not isinstance(g, dict) for g in entries)
+                or len({g["prefix"] for g in entries}) != len(entries)):
+            raise DesktopError("missing or ambiguous state generation")
         import re
         for entry in value["generations"]:
             if entry["prefix"] != "prefix" and not re.fullmatch(r"generations/[a-f0-9]{32}", entry["prefix"]):
                 raise DesktopError("invalid generation path")
             prefix = _real_path(root, entry["prefix"])
             marker = _real_path(prefix, ".cage-state.json")
-            if (not (prefix / "drive_c").is_dir() or not marker.is_file()
+            if (not _real_path(prefix, "drive_c").is_dir() or not marker.is_file()
                     or json.loads(marker.read_text()) != entry["identity"]):
                 raise DesktopError("incomplete generation; data retained for recovery")
         _generation(value, value["active"])
         return value
     prefix = _real_path(root, "prefix")
     marker = _real_path(prefix, ".cage-state.json")
-    if not (prefix / "drive_c").is_dir() or not marker.is_file() or json.loads(marker.read_text()) != value:
+    if not _real_path(prefix, "drive_c").is_dir() or not marker.is_file() or json.loads(marker.read_text()) != value:
         raise DesktopError("incomplete legacy generation; data retained")
     return {"schemaVersion": "cage.desktop-generations/v1", "active": "prefix", "previous": None,
             "generations": [{"prefix": "prefix", "identity": value}]}
@@ -759,7 +807,8 @@ def state_info(root, identity):
             "retainedCandidates": sorted(retained)}
 
 
-def prepare_generation(seed, inventory, root, identity, plan, action):
+def prepare_generation(seed, inventory, root, identity, plan, action, *, rollback_source=None, workspace=None,
+                       migration_from=None):
     """Called with the lifecycle lock held. Return prefix and pending commit.
 
     A pending generation is never the active one. Interrupted/failed candidates
@@ -788,7 +837,13 @@ def prepare_generation(seed, inventory, root, identity, plan, action):
                           or (policy or {}).get('nativeFoundationUpdateFrom') != current['identity']
                           or current['identity'].get('runtimeDigest') != identity['runtimeDigest'])):
         raise DesktopError('v2 state-affecting transition is unqualified; all prefixes and recovery generations retained')
-    transition = runtime_migration(current, identity, plan) if not native_v2 and action in {'update', 'migrate'} else None
+    # Shared Flatpaks can authenticate a newer deployment of this same prefix.
+    previous = current
+    if migration_from is not None:
+        if action != "update" or migration_from != current["deployment"]["identity"]:
+            raise DesktopError("changed deployment before migration")
+        previous = dict(current, identity=migration_from)
+    transition = runtime_migration(previous, identity, plan) if not native_v2 and action in {'update', 'migrate'} else None
     repair_source = None
     if action == 'rollback-repair':
         repair_source, transition = rollback_repair_source(record, identity, plan)
@@ -809,7 +864,9 @@ def prepare_generation(seed, inventory, root, identity, plan, action):
         migration_space(root, seed)
         snapshot_legacy(root, identity)
         action = 'update'
-    if current["identity"] == identity and action not in {"rollback", "rollback-repair"}:
+    # An authorized migration can return to the physical builder after reuse.
+    # Matching that old marker must never skip the new trial.
+    if migration_from is None and current["identity"] == identity and action not in {"rollback", "rollback-repair"}:
         if policy and identity.get("schemaVersion") == "cage.desktop-state/v1" and not current.get("profile"):
             current.update(profile=policy["profile"], application=plan.get("application", {}))
             _write_state_record(root / "state.json", record)
@@ -823,7 +880,11 @@ def prepare_generation(seed, inventory, root, identity, plan, action):
     if action == "rollback":
         if not record.get("previous"):
             raise DesktopError("no previous generation to roll back")
-        original = _generation(record, record["previous"])
+        # An opt-in caller can supply a verified logical parent after consecutive
+        # rollbacks. Ordinary exports always use the previous active generation.
+        original = _generation(record, record["previous"] if rollback_source is None else rollback_source)
+        if rollback_source is not None and (original == current or original["identity"] != identity):
+            raise DesktopError("rollback source must match the exact retained contract")
         legacy_match = (original["identity"].get("schemaVersion") == "cage.desktop-state/v0"
                         and all(original["identity"].get(key) == identity.get(key) for key in ("seedDigest", "runtimeDigest")))
         if original["identity"] != identity and not legacy_match:
@@ -845,7 +906,7 @@ def prepare_generation(seed, inventory, root, identity, plan, action):
             with old_executable.open('rb') as old, new_executable.open('rb') as new:
                 if hashlib.file_digest(old, 'sha256').digest() != hashlib.file_digest(new, 'sha256').digest():
                     raise DesktopError('runtime migration requires the same pinned executable; update the application separately')
-            migration_space(root, source)
+    migration_space(root, source)
     import uuid
     parent = _real_path(root, "generations")
     parent.mkdir(mode=0o700, exist_ok=True)
@@ -861,12 +922,24 @@ def prepare_generation(seed, inventory, root, identity, plan, action):
     elif transition:
         transaction['runtimeMigration'] = transition
     _write_state_record(root / "transaction.json", transaction)
-    shutil.copytree(source, prefix, symlinks=True, copy_function=copy_file)
+    ignore = None
+    if workspace is not None:
+        documents = "drive_c/users/Public/Documents"
+        active = _real_path(root, current["prefix"])
+        if ("drive_c/users/*/Documents" not in policy["documents"]
+                or not _migration_path(active, documents, True, workspace).is_symlink()):
+            raise DesktopError("missing document mapping; restore the workspace")
+        if action == "rollback":
+            # A previous generation may predate the grant. Never clone stale local documents.
+            parent = _real_path(source, Path(documents).parent)
+            def ignore(path, names):
+                return {"Documents"} if Path(path) == parent else set()
+    shutil.copytree(source, prefix, symlinks=True, copy_function=copy_file, ignore=ignore)
     if action in {"update", "rollback-repair"}:
         verify_inventory(prefix, inventory)
         _migrate_paths(_real_path(root, (repair_source or current)["prefix"]), prefix, policy["settings"])
     _migrate_paths(_real_path(root, current["prefix"]), prefix, policy["documents"],
-                   replace_missing=True, external_documents=True)
+                   replace_missing=True, external_documents=True, workspace=workspace)
     _write_state_record(prefix / ".cage-state.json", identity)
     # Check the application before it can write to the candidate.
     if not windows_path(prefix, plan["launch"]["entrypoint"]).is_file():
@@ -895,17 +968,27 @@ def select_retained_generation(root, record, active, previous):
     _write_state_record(Path(root) / 'state.json', record)
 
 
-def commit_generation(root, record):
+def commit_generation(root, record, *, before_commit=None):
     # Prefix contents must reach disk before the active pointer. Wine has already
     # stopped. syncfs is not portable Python; fsync every regular file/directory.
     prefix = _real_path(root, record["active"])
+    entry = _generation(record, record["active"])
+    if (not _real_path(prefix, "drive_c").is_dir()
+            or json.loads(_real_path(prefix, ".cage-state.json").read_bytes()) != entry["identity"]):
+        raise DesktopError("candidate changed during launch; previous state retained")
     _flush_tree(prefix)
     descriptor = os.open(prefix.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
-    _write_state_record(root / "state.json", record)
+    def publish():
+        _write_state_record(root / "state.json", record)
+
+    if before_commit:
+        before_commit(prefix, publish)
+    else:
+        publish()
     try:
         _write_state_record(root / "transaction.json", {"status": "committed", "active": record["active"]})
     except OSError:
@@ -992,7 +1075,9 @@ def launch(metadata_path, files):
         return _launch_locked(metadata_path, files, plan, inventory, state_root, identity, seed, action, lock_fd)
 
 
-def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, seed, action, lock_fd):
+def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, seed, action, lock_fd, *,
+                   rollback_source=None, before_trial=None, workspace=None, session=None, before_commit=None,
+                   authorize=None, migration_from=None):
     runtime_root = Path(plan["layout"]["runtime"])
     if plan.get("format") == "appimage" and not plan.get('managedNamespace'):
         # AppImage mounts and extracted AppDirs relocate between launches.
@@ -1036,8 +1121,14 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
         environment.pop('WAYLAND_SOCKET', None)
         if not environment.get('WAYLAND_DISPLAY') or not environment.get('XDG_RUNTIME_DIR'):
             raise DesktopError('native Wayland requires its granted compositor socket')
-    assert_quiescent(state_root, server, environment)
-    prefix, pending = prepare_generation(seed, inventory, state_root, identity, plan, action)
+    assert_quiescent(state_root, server, environment, authorize=authorize)
+    folder = workspace(_real_path(state_root, _read_generations(state_root)["active"])) if workspace else None
+
+    def prepare():
+        return prepare_generation(seed, inventory, state_root, identity, plan, action,
+                                  rollback_source=rollback_source, workspace=folder, migration_from=migration_from)
+
+    prefix, pending = authorize(prepare) if authorize else prepare()
     environment["WINEPREFIX"] = str(prefix)
     configure_fonts(plan, prefix, wine, server, environment, state_root, lock_fd)
     previous_prefix = (_real_path(state_root, pending['previous']) if pending is not None
@@ -1049,7 +1140,9 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
     zdrive = prefix / "dosdevices/z:"
     if not zdrive.exists() and not zdrive.is_symlink():
         zdrive.symlink_to("/")
-    if plan.get('state', {}).get('managerVersion') == 2:
+    if workspace is not None:
+        configure_managed_drives(prefix, {'CAGE_WINE_DRIVES': json.dumps({'D': str(folder)})})
+    elif plan.get('state', {}).get('managerVersion') == 2:
         configure_managed_drives(prefix, environment)
     arguments = document_arguments(files)
     contract = plan["launch"]
@@ -1059,11 +1152,19 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
     cwd = windows_path(prefix, contract["workingDirectory"]) if contract.get("workingDirectory") else executable.parent
     if not cwd.is_dir():
         raise DesktopError("application working directory is missing")
+    if before_trial is not None and pending is not None:
+        before_trial(prefix, pending)
+    if workspace:
+        workspace(prefix)
     result = _run_application([wine, contract["entrypoint"], *contract.get("args", []), *arguments],
-                            server, environment, cwd, state_root, locked=True, lock_fd=lock_fd)
+                            server, environment, cwd, state_root, locked=True, lock_fd=lock_fd, session=session)
 
     if pending is not None and result == 0:
-        commit_generation(state_root, pending)
+        if workspace:
+            workspace(prefix)
+        if not _real_path(prefix, executable.relative_to(prefix)).is_file():
+            raise DesktopError("application missing after trial; previous state retained")
+        commit_generation(state_root, pending, before_commit=before_commit)
     return result
 
 
@@ -1073,15 +1174,17 @@ def configure_managed_drives(prefix, environment):
     drives = json.loads(environment.get('CAGE_WINE_DRIVES', '{}'))
     if not isinstance(drives, dict) or any(not re.fullmatch('[A-BD-Y]', k) or not isinstance(v,str) or not v.startswith('/') for k,v in drives.items()):
         raise DesktopError('invalid host-resolved Wine drive receipt')
-    marker = Path(prefix)/'.cage-capability-drives.json'
+    marker = _real_path(Path(prefix), '.cage-capability-drives.json')
     previous = json.loads(marker.read_text()) if marker.is_file() and not marker.is_symlink() else {}
     if not isinstance(previous,dict) or any(not isinstance(k,str) or not re.fullmatch('[A-BD-Y]',k) or not isinstance(v,str) or not v.startswith('/') for k,v in previous.items()):
         raise DesktopError('invalid retained Wine drive receipt; aliases retained')
-    directory = Path(prefix)/'dosdevices'
+    directory = _real_path(Path(prefix), 'dosdevices')
     directory.mkdir(exist_ok=True)
     for name in set(previous)|set(drives):
         path = directory/(name.lower()+':')
-        if path.exists() or path.is_symlink():
+        if path.is_symlink() or path.exists():
+            if name in drives and path.is_symlink() and os.readlink(path) == drives[name]:
+                continue
             if not path.is_symlink() or os.readlink(path) not in {previous.get(name),drives.get(name)}:
                 raise DesktopError('unowned Wine drive alias retained; reconcile before binding')
             path.unlink()
@@ -1089,7 +1192,7 @@ def configure_managed_drives(prefix, environment):
     _write_state_record(marker,drives)
 
 
-def assert_quiescent(root, server, environment):
+def assert_quiescent(root, server, environment, *, authorize=None):
     """An orphan Wine service must not race migration after a killed launcher."""
     root = Path(root)
     prefixes = [_real_path(root, "prefix")]
@@ -1099,24 +1202,36 @@ def assert_quiescent(root, server, environment):
     for prefix in prefixes:
         if not prefix.is_dir():
             continue
-        try:
-            subprocess.run([server, "-w"], env={**environment, "WINEPREFIX": str(prefix)},
+
+        def probe(path=prefix):
+            subprocess.run([server, "-w"], env={**environment, "WINEPREFIX": str(path)},
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1, check=True)
+        try:
+            if authorize:
+                authorize(probe)
+            else:
+                probe()
         except subprocess.TimeoutExpired as exc:
             raise DesktopError("Wine is still running in retained state; close it before updating or launching") from exc
 
 
-def _run_application(command, server, environment, cwd, state_root, *, locked=False, lock_fd=None):
+def _run_application(command, server, environment, cwd, state_root, *, locked=False, lock_fd=None, session=None):
     """Own one prefix lifecycle; Wine services must not outlive its GUI app."""
     if not locked:
         with lifecycle_lock(state_root) as lock_fd:
-            return _run_application(command, server, environment, cwd, state_root, locked=True, lock_fd=lock_fd)
+            return _run_application(command, server, environment, cwd, state_root, locked=True, lock_fd=lock_fd, session=session)
+
+    def finish():
+        subprocess.run([server, "-k"], env=environment, timeout=15, check=False)
+        subprocess.run([server, "-w"], env=environment, timeout=30, check=True)
+
+    if session is not None:
+        return session(command, env=environment, cwd=cwd, pass_fds=(lock_fd,), finish=finish)
     try:
         return subprocess.run(command, env=environment, cwd=cwd,
                               pass_fds=() if lock_fd is None else (lock_fd,)).returncode
     finally:
-        subprocess.run([server, "-k"], env=environment, timeout=15, check=False)
-        subprocess.run([server, "-w"], env=environment, timeout=30, check=True)
+        finish()
 
 
 if __name__ == "__main__":

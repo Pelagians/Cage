@@ -399,10 +399,12 @@ class ChocolateyModuleUnitTests(unittest.TestCase):
                 self.assertNotIn("unset WINEDLLOVERRIDES", (assets / name).read_text(encoding="utf-8"))
 
     def test_chocolatey_commands_use_windows_working_directory_without_desktop_preloads(self):
-        assets = Path(__file__).resolve().parents[1] / "core/chocolatey/assets"
-        for name in ("verify-chocolatey.sh", "feature-policy.sh", "smoke-lifecycle.sh", "install-package.sh"):
-            with self.subTest(name=name):
-                source = (assets / name).read_text(encoding="utf-8")
+        module = _manifest().modules[0]
+        steps = module.foundation_steps()[-3:] + module.build()
+        self.assertEqual(len(steps), 4)
+        for step in steps:
+            with self.subTest(name=step.description):
+                source = _all_commands([step])
                 self.assertIn('choco_working_directory="$wine_prefix/drive_c"', source)
                 self.assertIn('cd "$choco_working_directory"', source)
                 self.assertIn("unset LD_PRELOAD", source)

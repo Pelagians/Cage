@@ -302,8 +302,8 @@ def _desktop_contract(manifest, target):
         return None
     if target not in {'flatpak', 'appimage'}:
         raise ManifestError('unsupported native dependency target')
-    from artifact.desktop import validate_desktop_recipe
-    runtime = validate_desktop_recipe(manifest, locked_dependencies=True)
+    from builder.flatpak import eager_target
+    runtime = eager_target(manifest, target, locked_dependencies=True)
     return {'format': target, 'target': runtime}
 
 
@@ -445,13 +445,22 @@ def read_lock(path, digest, workspace, authorization, *, target='container'):
     return manifest, config, current, events
 
 
-def observed_dependencies(bundle, events, lock_sha256):
+def observed_dependencies(bundle, events, lock_sha256, manifest):
     """Bind checked operation results to the exact lock after a successful build."""
     evidence = bundle / 'metadata/step-evidence.json'
     evidence, evidence_sha256 = read_document(evidence)
-    steps = evidence['steps']
-    phases, _ = read_document(bundle / 'build/build-plan.json')
-    restart_expected = {phase['id'] for phase in phases['phases']
+    # The bundle is writable by build processes. Recompile from the locked
+    # manifest instead of treating a second file in that bundle as authority.
+    phases = build_plan(manifest)
+    steps = evidence.get('steps')
+    if (not isinstance(steps, list) or len(steps) != len(phases)
+            or any(not isinstance(step, dict) or step.get('attempted') is not True
+                   or step.get('success') is not True
+                   or any(step.get(k) != phase.get(k) for k in ('id', 'moduleIndex', 'moduleType'))
+                   or type(step.get('moduleIndex')) is not type(phase.get('moduleIndex'))
+                   for phase, step in zip(phases, steps))):
+        raise ManifestError('no complete observed operations for locked build')
+    restart_expected = {phase['id'] for phase in phases
                         if phase.get('metadata', {}).get('restart') == 'wine-reboot'}
     dependencies = []
     for event in events:
@@ -459,13 +468,14 @@ def observed_dependencies(bundle, events, lock_sha256):
                      and event['moduleStart'] < step['moduleIndex'] <= event['moduleEnd']]
         windows_steps = [step.get('windowsService', {}) for step in performed
                          if step.get('moduleType') == 'windows-service']
-        if (not performed or not all(step.get('success') for step in performed)
-                or any(not receipt.get('expectedState') or not receipt.get('windowsVersionRestored')
+        if (not performed or any(not isinstance(receipt, dict) or receipt.get('expectedState') is not True
+                       or receipt.get('windowsVersionRestored') is not True
+                       or type(receipt.get('windowsCode')) is not int
                        or receipt.get('windowsCode') not in (0, 3010)
-                       or receipt.get('restartRequested') != (receipt.get('windowsCode') == 3010)
+                       or receipt.get('restartRequested') is not (receipt.get('windowsCode') == 3010)
                        for receipt in windows_steps)
                 or any(step['id'] in restart_expected and step.get('windowsService', {}).get('restartRequested')
-                       and not step['windowsService'].get('restartCompleted') for step in performed)):
+                       and step['windowsService'].get('restartCompleted') is not True for step in performed)):
             raise ManifestError(f'no complete observed operations for {event["dependency"]}')
         dependencies.append({**event, 'operationIds': [step['id'] for step in performed]})
     return {'schemaVersion': 'cage.dependency-construction/v1', 'lockSha256': lock_sha256,

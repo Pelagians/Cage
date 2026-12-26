@@ -20,13 +20,13 @@ MEMBERS = (
 
 def build(output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+    # Store the three small files verbatim. zlib and zlib-ng produce different deflate streams.
+    with zipfile.ZipFile(output, "w") as archive:
         for source, name in MEMBERS:
             info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-            info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o100644 << 16
             info.create_system = 3
-            archive.writestr(info, source.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+            archive.writestr(info, source.read_bytes())
 
 
 if __name__ == "__main__":

@@ -57,7 +57,13 @@ RUN set -eux; \
     pelagian-shellctl status >/dev/null; \
     pelagian-layoutd status >/dev/null; \
     for arch in x86_64 i386; do \
-      test -s "/opt/cage-wine/lib/wine/${arch}-unix/winex11.so"; \
+      unix="/opt/cage-wine/lib/wine/${arch}-unix"; \
+      test -s "$unix/winex11.so"; \
+      if [ "$PRODUCER_FORMAT" = github-tar-xz ]; then \
+        test -s "/opt/cage-wine/lib/wine/${arch}-windows/winewayland.drv"; \
+        deps="$(LC_ALL=C LD_LIBRARY_PATH="$unix" ldd "$unix/winewayland.so")"; \
+        case "$deps" in *"not found"*) echo "$deps" >&2; exit 1 ;; esac; \
+      fi; \
       test -s "/opt/cage-wine/lib/wine/${arch}-windows/cmd.exe"; \
     done
 WORKDIR /opt/cage

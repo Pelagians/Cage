@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from artifact.bundle import bundle_path_for, create_bundle
-from artifact.checkpoint import CheckpointError, inspect_checkpoint, seed_bundle_from_checkpoint
+from artifact.checkpoint import CheckpointError, _reject_symlinked_existing_components, inspect_checkpoint, seed_bundle_from_checkpoint
 from artifact.index import default_index_path, register_bundle
 from artifact.inspection import verify_bundle
 from builder.executor import execute_inside_container
@@ -308,13 +308,3 @@ def _reject_attempt_overlaps_resume_source(source_bundle: Path, attempt_bundle: 
         pass
     else:
         raise CheckpointError(f"compat attempt bundle would contain the resume checkpoint: {attempt}")
-
-
-def _reject_symlinked_existing_components(path: Path, *, label: str) -> None:
-    candidates = [path, *path.parents]
-    for candidate in candidates:
-        if candidate.exists() or candidate.is_symlink():
-            if candidate.is_symlink():
-                raise CheckpointError(f"{label} must not contain symlink components: {candidate}")
-            if not candidate.is_dir():
-                raise CheckpointError(f"{label} must not contain non-directory components: {candidate}")

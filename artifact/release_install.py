@@ -44,6 +44,12 @@ def package(release):
     return str(Path(release['directory'])/release['entry']['package']['name'])
 
 
+def _flatpak_entry(release):
+    entry = release['entry']
+    return dict(sha256=entry['package']['sha256'], identity=entry['identity'],
+                plan=entry['plan'], commit=entry['flatpakCommit'])
+
+
 def _state(record, release):
     entry=release['entry'];kind=entry['format'];app=release['manifest']['application']['id']
     if kind=='flatpak':
@@ -51,7 +57,7 @@ def _state(record, release):
             from artifact.managed_launch import state_root
             return _read_generations(state_root(record,release))
         from artifact.updates import _state as flatpak_state
-        info=flatpak_state({'plan':entry['plan']},dict(os.environ));return info.get('state')
+        info=flatpak_state(_flatpak_entry(release),dict(os.environ));return info.get('state')
     if kind=='appimage':
         data=Path(os.environ.get('XDG_DATA_HOME',str(Path.home()/'.local/share')))
         return _read_generations(data/'cage/appimage'/app)
@@ -66,9 +72,10 @@ def _selected(root, record, key, kind, *, previous=False):
     history=[retained(root,digest,key,kind) for digest in record['releases']]
     if kind=='flatpak':
         commit=_flatpak_commit(baseline)
-        if commit not in {rel['entry']['flatpakCommit'] for rel in history}:
+        deployed = next((rel for rel in history if rel['entry']['flatpakCommit'] == commit), None)
+        if deployed is None:
             raise r.ReleaseError('installed Flatpak commit is not in retained signed history; no application code executed')
-    state=_state(record,baseline)
+    state=_state(record, deployed if kind == "flatpak" else baseline)
     if state is None:
         if previous:raise r.ReleaseError('launch the installed baseline before rollback')
         return baseline
@@ -126,12 +133,12 @@ def _container_args(record, release, files, action=None):
 def _install(record, release):
     entry=release['entry'];kind=entry['format']
     if kind=='flatpak':
-        from artifact.updates import _command, _ref, identity
+        from artifact.updates import _command, _ref, _run_args, identity
         env=dict(os.environ);target={'plan':entry['plan']};ref=_ref(target)
         existing=subprocess.run(['flatpak','info','--user',ref],env=env,capture_output=True,text=True)
         if existing.returncode==0:
             if _flatpak_commit(release)!=entry['flatpakCommit']:raise r.ReleaseError('installed Flatpak commit differs from signed baseline')
-            plan=json.loads(_command(['run','--user','--command=cat',ref,'/app/share/cage/'+entry['plan']['desktop']['id']+'/desktop.json'],env))
+            plan=json.loads(_command([*_run_args(_flatpak_entry(release), '--command=/usr/bin/cat'),'/app/share/cage/'+entry['plan']['desktop']['id']+'/desktop.json'],env))
             if identity(plan)!=entry['identity']:raise r.ReleaseError('an existing Flatpak differs from this baseline; use its supported migration/update workflow')
         else:
             # Native Flatpak handles platform installation through remotes the
@@ -158,9 +165,9 @@ def _install(record, release):
 def _launch(record, release, files, action=None, previous=None, folder=None):
     kind=release['entry']['format']
     if kind=='flatpak':
-        from artifact.updates import update_flatpak, _ref
+        from artifact.updates import update_flatpak, _run_args
         if action:return update_flatpak(package(release),package(previous),rollback=action=='rollback',repair=action=='rollback-repair',files=files,cache=folder/'flatpak-transaction')
-        return r.command(['flatpak','run','--user',_ref({'plan':release['entry']['plan']}),'--',*map(str,files)])
+        return r.command(['flatpak', *_run_args(_flatpak_entry(release)), '--', *map(str,files)])
     if kind=='appimage':
         return r.command([package(release),*(['--cage-'+action] if action else []),'--',*map(str,files)])
     return r.command(_container_args(record,release,files,action))
@@ -278,17 +285,12 @@ def operate(app, key, kind, *, action='run', cache=None, files=(), appimage_mode
                 target=retained(root,pending['target'],key,kind);_install(record,target)
             elif kind=='flatpak' and (folder/'flatpak-transaction/transaction.json').exists():
                 from artifact.updates import recover_flatpak
-                journal=r.parse(r.small(folder/'flatpak-transaction/transaction.json'))
                 history=[retained(root,d,key,kind) for d in record['releases']]
                 if _flatpak_commit(history[0]) not in {rel['entry']['flatpakCommit'] for rel in history}:
                     raise r.ReleaseError('installed Flatpak commit is not in signed history; no recovery helper executed')
-                authorized={rel['entry']['package']['sha256']:{'sha256':rel['entry']['package']['sha256'],
-                            'identity':rel['entry']['identity'],'plan':rel['entry']['plan']} for rel in history}
-                for field in ('candidate','previous'):
-                    entry=journal[field]
-                    if authorized.get(entry['sha256'])!=entry:raise r.ReleaseError('recovery journal refers to an unsigned package/plan; all state retained')
-                recover_flatpak(folder/'flatpak-transaction')
+                recover_flatpak(folder/'flatpak-transaction', authorized=[_flatpak_entry(rel) for rel in history])
             selected=_selected(root,record,key,kind)
+            _check_deployment(record, selected)
             record.pop('pending',None);_save(folder,record)
             return {'recovered':True,'activeReleaseSha256':selected['digest'],'stateRetained':True}
         selected=_selected(root,record,key,kind)
