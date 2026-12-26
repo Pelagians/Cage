@@ -25,6 +25,18 @@ run `python scripts/qualify-management.py wine bridge` or replace `bridge`
 with `powershell`. Repeat for `wine-staging` and `soda`. No protected worker
 or user prefix is needed. Only run the outer script.
 
+The optional matrix also runs `python scripts/qualify-management.py wine mono`.
+This builds the source-XDT package and the Stable Mono producer from pinned
+public originals in an empty directory. Acquisition ends before the offline
+producer runs. Its own probes cover PE32 and AMD64, Chocolatey install,
+upgrade and uninstall, failed scripts, external PowerShell, shim cleanup,
+source XDT and Wine shutdown. The job exports no prefix or vendor inputs.
+Protected builds, retained seals and native Framework media stay separate.
+
+The bridge probe also writes different HKLM values through Wine's PE32 view
+and the bridge's default AMD64 view. It checks both after Wine restarts.
+The released API cannot request a specific view.
+
 The [Rust executable release](https://github.com/bottlesdevs/bottles-next/releases/tag/winebridge-v0.0.0)
 belongs to workspace `809d65e854cd49e56b84a81e8098b06c4a305692`.
 It pairs [bridge d99e331](https://github.com/bottlesdevs/next-winebridge/tree/d99e3316ff66664215591bd2cb03978a87677a9e)

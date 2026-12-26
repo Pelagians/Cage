@@ -87,6 +87,8 @@ jobs:
       matrix:
         family: [wine, wine-staging, soda]
         probe: [bridge, powershell]
+        include:
+          - {family: wine, probe: mono}
     steps:
       - uses: actions/checkout@v4
         with:

@@ -69,6 +69,15 @@ def exercise(rpc):
     missing(rpc.GetRegistryKey, tree)
     rpc.CreateRegistryKey(tree, timeout=5)
     rpc.SetRegistryValue(write, timeout=5)
+    # The released x64 bridge has no view selector. Seed a separate PE32
+    # value through Wine and verify both views again after full shutdown.
+    view = dict(hive=pb.REGISTRY_HIVE_LOCAL_MACHINE, subkey=r"Software\CageView", name="bits")
+    run("wine", "reg", "add", r"HKLM\Software\CageView", "/v", "bits", "/d", "PE32", "/reg:32", "/f")
+    request = pb.RegistryValueRequest(**view)
+    rpc.CreateRegistryKey(pb.RegistryKeyRequest(hive=request.hive, subkey=request.subkey), timeout=5)
+    missing(rpc.GetRegistryValue, request)
+    rpc.SetRegistryValue(pb.SetRegistryValueRequest(**view, value=pb.RegistryValue(string="AMD64")), timeout=5)
+    assert rpc.GetRegistryValue(request, timeout=5).string == "AMD64"
     dll = pb.DllOverrideRequest(dll="cageprobe")
     rpc.SetDllOverride(pb.SetDllOverrideRequest(dll=dll.dll, mode=pb.NATIVE_BUILTIN), timeout=5)
     assert rpc.GetDllOverride(dll, timeout=5).mode == pb.NATIVE_BUILTIN
@@ -115,6 +124,13 @@ def benchmark():
     run("wineserver", "-w")
     sample("quiescent")
     run("wine", "reg", "query", r"HKCU\Software\CageProbe", "/v", "bulk99")
+    run("wineserver", "-w")
+    for bits, marker in (("32", b"PE32"), ("64", b"AMD64")):
+        result = subprocess.check_output(["wine", "reg", "query", r"HKLM\Software\CageView",
+                                          "/v", "bits", "/reg:" + bits], timeout=30)
+        if marker not in result:
+            raise RuntimeError("registry view mismatch after restart")
+    print("separate PE32 / AMD64 registry views persisted")
     run("wineserver", "-w")
     session(port, interrupt=True)
     run("wineserver", "-w")

@@ -1,6 +1,7 @@
 """Disposable amd64 qualification. No listening service or credentials on the host."""
 import argparse
 import json
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -77,24 +78,66 @@ def powershell(root, target, options):
     probes = Path("foundations/mono/probe-powershell.sh").read_text()
     shutil.copyfile(synchro.__file__, root / "synchro.py")
     probes += """
-wineserver -w
+timeout 60 wineserver -w
 python3 /work/synchro.py
 export CAGE_EXPECT_ARGUMENT='no arguments'
-wineserver -w
+timeout 60 wineserver -w
 for system in syswow64 system32; do
     wrapper="C:/windows/$system/WindowsPowerShell/v1.0/powershell.exe"
     probe_pwsh "reinstalled-$system" "$wrapper" -File 'C:/CageLab/probe.ps1'
 done
+timeout 60 wineserver -w
 """
     print(producer._run_owned(root, (*options, "--volume", f"{prefix}:/work/prefix:Z",
           "--env", "WINEPREFIX=/work/prefix", "--env", "CAGE_RUN_ID=" + pin),
           target["image"], "bash", "-euc", probes + '\necho "PowerShell probes passed"', timeout=300))
 
 
+def mono(root, plan):
+    """Use public originals only. No private worker, prefix transfer or export."""
+    from foundations.mono import prepare_inputs, producer as managed, source_xdt
+
+    definition = managed.plan(plan)
+    lock = json.loads(source_xdt.RECIPE.read_bytes())
+    public = {key: row for key, row in definition["dependencies"].items() if "acquisition" not in row}
+    archives = [lock["sources"]["nuget"], *lock["submodules"].values(),
+                dict(file="xdt.tar.gz", origin="https://github.com/dotnet/xdt",
+                     revision=lock["xdtSourceRevision"], sha256=lock["xdtSourceArchiveSha256"])]
+    for row in archives:
+        origin = row["origin"].replace("github.com/", "codeload.github.com/")
+        public[row["file"]] = dict(filename=row["file"], sha256=row["sha256"],
+                                   origin=f"{origin}/tar.gz/{row['revision']}")
+    for name, pin in lock["packages"].items():
+        if name.startswith("cage.source.xdt."):
+            continue
+        package, *parts = name.removesuffix(".nupkg").rsplit(".", 3)
+        public[name] = dict(filename=name, sha256=pin,
+                            origin=f"https://api.nuget.org/v3-flatcontainer/{package}/{'.'.join(parts)}/{name}")
+    producer.acquire(root, {"dependencies": public}, None, offline=False)
+    vendor = root / "dependencies"
+    prepare_inputs.prepare(vendor, root, None)
+    source_xdt.ensure_sdk(lock["sdk"], offline=False)
+    build = runpy.run_path(str(Path(__file__).with_name("build-source-xdt.py")))["build"]
+    build(vendor / "xdt.tar.gz", vendor, root / "xdt")
+    package, = (root / "xdt").glob("*.nupkg")
+    package.rename(vendor / package.name)
+
+    stage = root / "producer"
+    stage.mkdir(mode=0o700)
+    start = monotonic()
+    _, proofs, metrics = managed.build(stage, definition, inputs=vendor, offline=True, timeout=900)
+    if proofs != dict.fromkeys(definition["requiredProofs"], True) or metrics["downloadedBytes"]:
+        raise ValueError("incomplete offline Mono qualification")
+    print("Offline Mono build and lifecycle seconds", round(monotonic() - start, 2))
+    print(definition["constructionSha256"], proofs)
+    for directory in (vendor, stage / "prefix", root.parent):
+        subprocess.run(["du", "-sk", directory], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("family", choices=["wine", "wine-staging", "soda"])
-    parser.add_argument("probe", choices=["bridge", "powershell"])
+    parser.add_argument("probe", choices=["bridge", "powershell", "mono"])
     args = parser.parse_args()
     plans = identity.definitions()
     if args.family == "soda":
@@ -106,6 +149,9 @@ def main():
         root = Path(temporary) / "stage"
         root.mkdir()
         producer.ensure_runner_image(target, offline=False)
+        if args.probe == "mono":
+            mono(root, plan)
+            return
         options, _ = producer.runner_preflight(root, plan)
         if args.probe == "powershell":
             powershell(root, target, options)
