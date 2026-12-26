@@ -11,41 +11,8 @@ from time import monotonic
 
 from builder.dependency_lock import AUTHORIZATION, compile_lock
 from builder.powershell import prepare
-from core.media import extract_archive
-from core.modules.registry import compile_reg
 from foundations import identity, producer, synchro
 from foundations.runner_contracts import promoted_definitions
-
-RELEASE = "https://github.com/bottlesdevs/bottles-next/releases/download/winebridge-v0.0.0"
-PROTO = "https://raw.githubusercontent.com/bottlesdevs/next-proto/93040d1b298e224dd599e021349c9ca195ae4931/proto"
-BRIDGE = {
-    "bridge": dict(filename="bottles-winebridge.tar.xz", origin=RELEASE + "/bottles-winebridge.tar.xz",
-                   sha256="c31e95ffbc785211f7878a223e8abb150f2173eee184e762a3e9a50963fd130e"),
-    "protocol": dict(filename="winebridge.proto", origin=PROTO + "/winebridge.proto",
-                     sha256="ffd48dd2746eeb0728b699ebd010feb20783f584bed2fad7cc2a4b481b138c62"),
-}
-
-
-def bridge_inputs(root, version):
-    import grpc_tools
-
-    producer.acquire(root, {"dependencies": BRIDGE}, None, offline=False)
-    deps = root / "dependencies"
-    probe = root / "probe"
-    extract_archive(deps / BRIDGE["bridge"]["filename"], probe)
-    if identity.digest(probe / "bottles-winebridge.exe") != "960f65c1158dfe14e85587e2555def29516d02aae99924b76825905b24607088":
-        raise ValueError("unexpected WineBridge executable")
-    subprocess.run([sys.executable, "-m", "grpc_tools.protoc", "-I", deps,
-                    "-I", Path(grpc_tools.__file__).parent / "_proto", f"--python_out={probe}",
-                    f"--grpc_python_out={probe}", deps / "winebridge.proto"], check=True)
-    subprocess.run([sys.executable, "-m", "pip", "install", "--only-binary=:all:", "--target", probe,
-                    "--python-version", version, "grpcio==1.78.0", "protobuf==6.33.5", "typing_extensions==4.15.0"],
-                   check=True, timeout=180)
-    shutil.copyfile(Path(__file__).with_name("probe-winebridge.py"), probe / "probe.py")
-    changes = [dict(action="set", key=r"HKCU\Software\CageProbe", name=f"bulk{i}",
-                    type="expandString", value=r"%TEMP%\probe") for i in range(100)]
-    (probe / "baseline.reg").write_bytes(compile_reg(changes).encode("utf-16"))
-    return probe
 
 
 def powershell(root, target, options):
@@ -151,7 +118,7 @@ def mono(root, plan, *, native):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("family", choices=["wine", "wine-staging", "soda"])
-    parser.add_argument("probe", choices=["bridge", "powershell", "mono", "native-mono"])
+    parser.add_argument("probe", choices=["powershell", "mono", "native-mono"])
     args = parser.parse_args()
     plans = identity.definitions()
     if args.family == "soda":
@@ -166,22 +133,11 @@ def main():
             parser.error("the native producer requires the pinned Stable Flatpak")
         if args.probe != "native-mono":
             producer.ensure_runner_image(target, offline=False)
-        if args.probe in ("mono", "native-mono"):
-            mono(root, plan, native=args.probe == "native-mono")
-            return
-        options, _ = producer.runner_preflight(root, plan)
         if args.probe == "powershell":
+            options, _ = producer.runner_preflight(root, plan)
             powershell(root, target, options)
-            return
-        version = producer._run_owned(root, options, target["image"], "python3", "-c",
-            'import sys;print("%d.%d"%sys.version_info[:2])', private_display=False).strip()
-        probe = bridge_inputs(root, version)
-        # Replace the producer's writable stage with ephemeral state and read-only inputs.
-        options = (*producer.RUNNER_OPTIONS, "--tmpfs", "/work:rw,exec,mode=1777", "--volume", f"{probe}:/probe:ro,Z",
-                   "--env", "WINEPREFIX=/work/home/prefix", "--env", "WINEDEBUG=-all")
-        (root / "other-prefix").mkdir()
-        host_net = str(Path("/proc/self/ns/net").stat().st_ino)
-        print(producer._run_owned(root, options, target["image"], "python3", "/probe/probe.py", host_net, timeout=240))
+        else:
+            mono(root, plan, native=args.probe == "native-mono")
 
 
 if __name__ == "__main__":
