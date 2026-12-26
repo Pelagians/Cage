@@ -507,6 +507,9 @@ def inspect_release_cache(path):
                 releases = record.get('releases', [])
                 if not isinstance(releases, list):
                     raise StorageError('invalid retained release history; inspect installation ledger')
+                if kind == 'oci' and (record.get('engine') != 'podman' or record.get('stateDirectory') is None
+                        or record['schemaVersion'] == 'cage.release-installation/v1' and record.get('exportsDirectory') is None):
+                    raise StorageError('missing OCI state, exports or required Podman engine; retain installation ledger')
                 if any(record.get(key) is not None and (not isinstance(record[key], str)
                        or not Path(record[key]).is_absolute() or '\0' in record[key])
                        for key in ('stateDirectory', 'exportsDirectory')):
@@ -565,6 +568,20 @@ def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_d
     output = real_path(output_dir)
     states = {Path(os.path.abspath(p)) for p in state_dirs}
     bundles, issues, ids = [], [], set()
+
+    def add_id(app_id):
+        if isinstance(app_id, str) and re.fullmatch(r'[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+', app_id):
+            ids.add(app_id)
+        else:
+            issues.append('invalid application ID in receipt/index; no path followed')
+
+    def add_desktop(plan):
+        desktop = plan.get('desktop', {})
+        if not isinstance(desktop, dict):
+            issues.append('invalid application ID metadata; expected a desktop object')
+        elif 'id' in desktop:
+            add_id(desktop['id'])
+
     try:
         index_file = real_path(index_path or output / '.cage/artifacts.json')
         index = read_json(index_file) if index_file.exists() else empty_index()
@@ -578,10 +595,7 @@ def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_d
                 bundles.append(bundle)
                 try:
                     bundle['usage'] = usage(path)
-                    manifest = read_json(path / 'manifest.cage.json')
-                    app_id = manifest.get('desktop', {}).get('id')
-                    if app_id:
-                        ids.add(app_id)
+                    add_desktop(read_json(path / 'manifest.cage.json'))
                 except (OSError, ValueError, AttributeError, TypeError, StorageError) as exc:
                     bundle['error'] = str(exc)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, StorageError, RuntimeError) as exc:
@@ -593,9 +607,7 @@ def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_d
         for receipt in [*output.glob('*.AppImage.json'), *output.glob('*.flatpak.json')]:
             try:
                 value = read_json(receipt)
-                app_id = value.get('plan', {}).get('desktop', {}).get('id')
-                if app_id:
-                    ids.add(app_id)
+                add_desktop(value.get('plan', {}))
                 package = real_path(str(receipt)[:-5])
                 if value.get('schemaVersion') in {'cage.appimage-export-result/v0', 'cage.flatpak-export-result/v0'}:
                     exports.append({'path': str(package), 'category': 'exported-package', 'protected': True,
@@ -606,8 +618,10 @@ def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_d
                 issues.append(str(receipt) + ': ' + str(exc))
     data = home_path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
     package_roots = {Path(os.path.abspath(p)) for p in package_dirs}
-    release_roots = {p for p in package_roots if (p / 'installed').is_dir()
-                     and not (p / 'installation.json').exists() and not (p / 'transaction.json').exists()}
+    # A fetched release can precede the first installation. Native package receipts take precedence.
+    release_roots = {p for p in package_roots
+                     if not any(os.path.lexists(p / name) for name in ('installation.json', 'transaction.json'))
+                     and any(not sub.is_symlink() and sub.is_dir() for sub in (p / 'installed', p / 'releases'))}
     if (data / 'cage/releases').exists():
         release_roots.add(data / 'cage/releases')
         package_roots.add(data / 'cage/releases')
@@ -616,7 +630,7 @@ def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_d
         for entry in report['installations']:
             if entry.get('lock') == 'busy':
                 continue
-            ids.add(entry['applicationId'])
+            add_id(entry['applicationId'])
             if entry['format'] == 'oci' and isinstance(entry.get('stateDirectory'), str):
                 state = Path(entry['stateDirectory']) / entry['applicationId']
                 if state.is_absolute() and (state.exists() or state.is_symlink()):
@@ -628,11 +642,10 @@ def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_d
             issues.append(str(exc))
             continue
         if base.is_dir():
-            ids.update(p.name for p in base.iterdir() if p.is_dir() and not p.is_symlink())
+            for path in base.iterdir():
+                if path.is_dir() and not path.is_symlink():
+                    add_id(path.name)
     for app_id in ids:
-        if not isinstance(app_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+', app_id):
-            issues.append('invalid application ID in receipt/index; no path followed')
-            continue
         for path in (home_path(Path.home()) / '.var/app' / app_id / 'data' / app_id,
                      data / 'cage/appimage' / app_id):
             if path.exists() or path.is_symlink():

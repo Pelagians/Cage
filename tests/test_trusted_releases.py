@@ -98,6 +98,12 @@ class TrustedReleaseTests(unittest.TestCase):
 
     def test_real_signature_and_cached_offline_verification(self):
         value=r.fetch_release(self.old,self.key,'appimage',cache=self.cache)
+        from artifact.storage import doctor
+        with patch.dict(os.environ, HOME=str(self.root), XDG_DATA_HOME=str(self.root)):
+            report = doctor(output_dir=self.root/'dist', package_dirs=[self.cache], required_free_mib=0)
+        self.assertTrue(report['healthy'], report['problems'])
+        self.assertEqual(report['storage']['packages'][0]['installations'], [])
+        self.assertFalse((self.cache/'installed').exists())
         with patch('artifact.releases.build_opener',side_effect=AssertionError('offline')):
             cached=r.cached_release(value['directory'],self.key,'appimage')
         self.assertEqual(cached['digest'],value['digest'])

@@ -36,7 +36,9 @@ managed installs and pending recovery. Neither is required for `apps`, which
 reads native Flatpak refs and deployed Cage plans for eager exports and shared
 first-launch applications. It accepts custom IDs and remotes. Use `--installed`
 to include the same observations in storage diagnostics. Pruning has no such
-option. Doctor checks ledger structure and reports pending recovery. Use
+option. A custom release cache can contain only fetched releases before the
+first installation. Doctor checks ledger structure, including required OCI
+mount records, and reports pending recovery. Use
 `cage release info` with the trusted key for signature verification.
 
 Both apps commands return one `cage.apps/v1` JSON document. `applications`

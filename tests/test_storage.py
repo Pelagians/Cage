@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 from artifact import storage
 
 
@@ -359,16 +361,48 @@ if __name__ == '__main__':
     unittest.main()
 
 
-def test_doctor_non_string_desktop_id(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("desktop", [{"id": value} for value in (1234, 0, False, [], {}, None, "")] + [[], "bad"])
+def test_doctor_invalid_desktop_id(tmp_path, monkeypatch, capsys, desktop):
     from cage.cli import main
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     Path("dist").mkdir()
-    Path("dist/foo.flatpak.json").write_text(json.dumps({"plan": {"desktop": {"id": 1234}}}))
+    Path("dist/foo.flatpak.json").write_text(json.dumps({"plan": {"desktop": desktop}}))
     assert main(["doctor", "--required-free-mib", "0"]) == 15
     assert any("invalid application ID" in msg for msg in json.loads(capsys.readouterr().out)["problems"])
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_doctor_oci_ledger_requires_container_fields(tmp_path, monkeypatch, version):
+    from artifact.releases import state_binding
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    app, pin, key = "org.example.Proof", "a"*64, "b"*64
+    ledger = tmp_path / "cage/releases/installed" / app / "oci/installation.json"
+    ledger.parent.mkdir(parents=True)
+    record = dict(schemaVersion=f"cage.release-installation/v{version}", applicationId=app, format="oci",
+                  highWater=1, releases=[pin], baseline=pin, publisherKeySha256=key,
+                  engine="podman", stateDirectory=str(tmp_path / "state"))
+    fields = ["engine", "stateDirectory"]
+    if version == 1:
+        record["exportsDirectory"] = str(tmp_path / "documents")
+        fields.append("exportsDirectory")
+    else:
+        identity = dict(schemaVersion="cage.desktop-state/v2", seedDigest=pin, runtimeDigest=pin, contractDigest=pin)
+        record.update(activeReleaseDigest=pin, previousReleaseDigest=None,
+                      releaseBindings={pin: state_binding(app, key, identity)})
+
+    def healthy(value):
+        ledger.write_text(json.dumps(value))
+        return storage.doctor(output_dir=tmp_path / "dist", required_free_mib=0)["healthy"]
+
+    assert healthy(record)
+    for field in fields:
+        assert not healthy({k: v for k, v in record.items() if k != field})
+    assert not healthy(dict(record, engine="other"))
 
 
 def test_doctor_release_caches_and_provider_json(tmp_path, monkeypatch, capsys):
