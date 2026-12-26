@@ -67,3 +67,9 @@ jobs:
           image: localhost/cage-verification:${{ matrix.tag }}
           provider: ${{ matrix.provider }}
           version: ${{ matrix.version }}
+      - name: Check Direct3D 11 and 12 with software Vulkan
+        if: matrix.provider == 'wine' && matrix.version == '11.0'
+        run: |
+          sudo apt-get install -y gcc-mingw-w64-x86-64 zstd xvfb xauth
+          image=$(podman image inspect --format '{{.Id}}' "localhost/cage-shell-smoke:$GITHUB_RUN_ID")
+          xvfb-run -a -s '-screen 0 1280x900x24 -noreset' bash tests/smoke-direct3d.sh "sha256:${image#sha256:}"

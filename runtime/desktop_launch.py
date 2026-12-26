@@ -263,6 +263,10 @@ def select_renderer(environment, mode, permitted):
     if permitted and mode != "software":
         observed = _probe_glx(environment)
         if observed and observed["accelerated"]:
+            if mode == "hardware":
+                # Keep the loader's existing exclusions and skip Mesa's CPU ICD.
+                key = "VK_LOADER_DRIVERS_DISABLE"
+                environment[key] = ",".join(filter(None, (environment.get(key), "lvp_icd*")))
             return observed, None
         reason = "native GLX initialization failed" if not observed else "native GLX selected software"
         if mode == "hardware":
@@ -273,6 +277,9 @@ def select_renderer(environment, mode, permitted):
     observed = _probe_glx(environment)
     if not observed or observed["accelerated"] or not observed["renderer"].lower().startswith("llvmpipe"):
         raise GraphicsError("cannot verify LLVMpipe; check the display and Mesa software driver")
+    # GL variables do not affect Vulkan when DRI remains visible (e.g. Flatpak).
+    # Filter discovered manifests, without injecting host paths or changing DLLs.
+    environment["VK_LOADER_DRIVERS_SELECT"] = "lvp_icd*"
     return observed, reason
 
 

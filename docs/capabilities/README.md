@@ -112,9 +112,51 @@ combining GPU and All Devices. A required missing grant blocks launch.
 Physical evidence is limited to Asahi M1 and ARM64EC Wine with XWayland.
 Managed desktop gates still apply. AppImages depend on compatible userspace
 visible to their private loader. Managed AppImages lack a qualified driver
-closure. Native Wayland, proprietary NVIDIA, Vulkan, DXVK and VKD3D-Proton
-remain outside this verification path. Renderer choice leaves DLL and
-translation policy unchanged.
+closure. Native Wayland and proprietary NVIDIA remain unqualified.
+
+### Vulkan, DXVK and VKD3D-Proton
+
+A GPU grant enables device access. The app recipe chooses its Direct3D
+implementation. Cage leaves Wine's defaults in place unless configured.
+For a 64-bit Windows app, use the existing hash-pinned `files` mappings to
+place the required x64 DLLs beside the executable. Select only the DLLs
+you ship under `compatibility.dllPolicy`.
+
+| API | App-local files | Native overrides |
+| --- | --- | --- |
+| Direct3D 11 | DXVK `dxgi.dll`, `d3d11.dll` | `dxgi`, `d3d11` |
+| Direct3D 12 | DXVK `dxgi.dll` plus VKD3D-Proton `d3d12.dll`, `d3d12core.dll` | `dxgi`, `d3d12`, `d3d12core` |
+
+Use a single copy of DXGI for both APIs. The [probe recipe](../../tests/probes/direct3d_recipe.py)
+uses `native` for each override so a missing DLL cannot silently switch
+backends. It checks the [DXVK](https://github.com/doitsujin/dxvk/releases/tag/v3.2.1)
+and [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton/releases/tag/v3.2)
+archives, then pins the individual files. No third-party DLLs are included
+in Cage. Check redistribution terms separately before shipping an app.
+
+New Wine OCI builds request the Vulkan loader and Mesa drivers. Existing
+images retain their original contents. Rebuild the runtime and app bundle
+to pick up missing drivers. Flatpak uses its GL extension and standalone
+AppImages use a compatible host Vulkan stack. With a
+[loader supporting driver filters](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderDriverInterface.md#driver-filtering),
+software mode and software fallback select Mesa's Lavapipe manifests
+(`lvp_icd*`). Hardware mode excludes those manifests. Successful native auto
+keeps the loader's selection. These filters apply only to the launch.
+They do not grant access or verify that the app's Vulkan requirements
+are met. A missing or incompatible driver can still fail at device creation.
+The GLX diagnostic covers OpenGL only.
+
+Use `bash tests/smoke-direct3d.sh [runtime-image]` from an X11 session
+with rootless Podman, x64 MinGW GCC, curl, GNU tar and zstd. The test builds
+a private bundle and runs without a GPU grant. Use its printed work directory
+to repeat with `cage run dist/vulkanproof-1.0 --engine podman --graphics desktop
+--network none --allow-gpu --renderer hardware` or build the same `proof.json`
+for desktop export. [The Windows probe](../../tests/probes/direct3d.c) checks
+loaded DLL paths, reports the DXGI adapter, reads back a red D3D11 pixel
+and a green D3D12 pixel and presents both frames. Require a successful exit,
+the expected adapter and both pixel checks. Lavapipe reports `llvmpipe` here.
+This covers device creation, clears, readback and presentation on the tested
+drivers. It does not establish application compatibility or shader performance.
 
 ## Tests and evidence
 

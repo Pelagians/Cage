@@ -16,6 +16,7 @@ RUN set -eux; \
     curl -fsSL https://dl.winehq.org/wine-builds/debian/dists/trixie/winehq-trixie.sources -o /etc/apt/sources.list.d/winehq.sources; \
     apt-get update -o Acquire::Retries=5; \
     apt-get install --no-install-recommends -y \
+      libvulkan1 libvulkan1:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386 \
       "winehq-${WINE_CHANNEL}=${WINE_PACKAGE_VERSION}" \
       "wine-${WINE_CHANNEL}=${WINE_PACKAGE_VERSION}" \
       "wine-${WINE_CHANNEL}-amd64=${WINE_PACKAGE_VERSION}" \

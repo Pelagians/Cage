@@ -165,7 +165,8 @@ def test_failure_before_wine_and_verified_retry(monkeypatch):
     observed, reason = desktop.select_renderer(env,"auto",True)
     assert observed == SOFT and "failed" in reason and probe.call_count == 2
     assert env == {"DISPLAY":":1","DRI_PRIME":"1","WINEDLLOVERRIDES":"d3d11=n",
-                   "LIBGL_ALWAYS_SOFTWARE":"true","GALLIUM_DRIVER":"llvmpipe"}
+                   "LIBGL_ALWAYS_SOFTWARE":"true","GALLIUM_DRIVER":"llvmpipe",
+                   "VK_LOADER_DRIVERS_SELECT":"lvp_icd*"}
     probe.reset_mock()
     for environment, allowed in [({},True), (env,False)]:
         with pytest.raises(desktop.GraphicsError):
@@ -179,6 +180,22 @@ def test_failure_before_wine_and_verified_retry(monkeypatch):
         probe.side_effect = [result]
         with pytest.raises(desktop.GraphicsError, match="LLVMpipe"):
             desktop.select_renderer(env,"software",True)
+
+
+def test_vulkan_driver_filters_preserve_translation_and_native_auto(monkeypatch):
+    monkeypatch.setattr(desktop, "_probe_glx", Mock(side_effect=[HARD, HARD, SOFT, SOFT]))
+    original = {"DISPLAY": ":1", "WINEDLLOVERRIDES": "dxgi=n;d3d11=n;d3d12=n;d3d12core=n",
+                "VK_LOADER_DRIVERS_DISABLE": "other_icd*"}
+    env = original.copy()
+    desktop.select_renderer(env, "auto", True)
+    assert env == original
+    desktop.select_renderer(env, "hardware", True)
+    assert env == {**original, "VK_LOADER_DRIVERS_DISABLE": "other_icd*,lvp_icd*"}
+    for mode, allowed in (("software", True), ("auto", False)):
+        env = {**original, "VK_LOADER_DRIVERS_SELECT": "asahi_icd*"}
+        desktop.select_renderer(env, mode, allowed)
+        assert env["VK_LOADER_DRIVERS_SELECT"] == "lvp_icd*"
+        assert all(env[key] == value for key, value in original.items())
 
 
 def test_missing_loader_and_timeout(monkeypatch):
