@@ -7,10 +7,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = Path(__file__).resolve().parent / "source"
-OUTPUTS = (
-    Path(__file__).resolve().parent / "cage-chocolatey-smoke.0.1.0.nupkg",
-    ROOT / "core/chocolatey/assets/cage-chocolatey-smoke.0.1.0.nupkg",
-)
+OUTPUT = ROOT / "core/chocolatey/assets/cage-chocolatey-smoke.0.1.0.nupkg"
 MEMBERS = (
     (SOURCE / "cage-chocolatey-smoke.nuspec", "cage-chocolatey-smoke.nuspec"),
     (SOURCE / "tools/chocolateyInstall.ps1", "tools/chocolateyInstall.ps1"),
@@ -30,6 +27,5 @@ def build(output: Path) -> None:
 
 
 if __name__ == "__main__":
-    for destination in OUTPUTS:
-        build(destination)
-        print(destination)
+    build(OUTPUT)
+    print(OUTPUT)

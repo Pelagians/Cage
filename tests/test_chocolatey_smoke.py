@@ -69,8 +69,6 @@ class ChocolateySmokePackageTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(archived[name], source.read_bytes())
 
-        fixture_package = fixture_root / SMOKE_NUPKG
-        self.assertEqual(package, fixture_package.read_bytes())
         builder = runpy.run_path(str(fixture_root / "build_smoke_package.py"))
         with tempfile.TemporaryDirectory() as temporary:
             rebuilt = Path(temporary) / SMOKE_NUPKG
