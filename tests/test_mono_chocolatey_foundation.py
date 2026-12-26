@@ -206,3 +206,30 @@ def test_shared_cli_preparation_preserves_offline_and_stages_wrappers(tmp_path, 
     assert metrics["compileSeconds"] >= 0
     assert (tmp_path / "synchro.py").is_file()
     assert (tmp_path / "cli/tools/shimgen.exe").read_bytes() == b"probe"
+
+
+def test_source_sdk_requires_exact_rootless_image_and_never_pulls_offline(monkeypatch):
+    from foundations.mono import source_xdt
+
+    sdk = json.loads(source_xdt.RECIPE.read_bytes())["sdk"]
+    image = dict(Digest=sdk["image"].split("@")[1], Id="sha256:" + sdk["config"], Os="linux", Architecture="amd64")
+
+    def podman(command, *args, **kwargs):
+        if command == "info":
+            return "true"
+        assert command == "image" and args == ("inspect", sdk["image"])
+        if not image:
+            raise ValueError("absent SDK")
+        return json.dumps([image])
+
+    monkeypatch.setattr(source_xdt, "_podman", podman)
+    source_xdt.ensure_sdk(sdk)
+    image["Architecture"] = "arm64"
+    with pytest.raises(ValueError, match="immutable"):
+        source_xdt.ensure_sdk(sdk)
+    image.clear()
+    with pytest.raises(ValueError, match="absent"):
+        source_xdt.ensure_sdk(sdk)
+    monkeypatch.setattr(source_xdt, "_podman", lambda *_: "false")
+    with pytest.raises(ValueError, match="rootless"):
+        source_xdt.ensure_sdk(sdk)

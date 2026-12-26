@@ -9,7 +9,7 @@ from zipfile import ZipFile
 
 from core.media import extract_archive
 from foundations.identity import digest
-from foundations.producer import _run_owned
+from foundations.producer import _podman, _run_owned
 from runtime.desktop_launch import digest_json
 
 
@@ -123,13 +123,26 @@ def prepare(inputs, work, lock, shim):
     return chocolatey, nuget
 
 
+def ensure_sdk(sdk, *, offline=True, timeout=600):
+    if _podman("info", "--format", "{{.Host.Security.Rootless}}").strip() != "true":
+        raise ValueError("source-chain research requires rootless Podman")
+    image = sdk["image"]
+    try:
+        inspected = _podman("image", "inspect", image)
+    except ValueError:
+        if offline:
+            raise
+        _podman("pull", "--platform=linux/amd64", image, timeout=timeout)
+        inspected = _podman("image", "inspect", image)
+    item, = json.loads(inspected)
+    if (item["Digest"] != image.split("@")[1] or item["Id"].removeprefix("sha256:") != sdk["config"]
+            or (item["Os"], item["Architecture"]) != ("linux", "amd64")):
+        raise ValueError("Chocolatey SDK does not match its immutable manifest and config")
+
+
 def sdk_command(lock, chocolatey, nuget, feed, work, owner, stage, timeout):
     sdk = lock["sdk"]
-    image, = json.loads(subprocess.check_output(["podman", "image", "inspect", sdk["image"]], timeout=45))
-    if (image["Digest"], image["Id"].removeprefix("sha256:"), image["Os"], image["Architecture"]) != (
-        sdk["image"].split("@")[1], sdk["config"], "linux", "amd64",
-    ):
-        raise ValueError("SDK manifest/config does not match the source-chain lock")
+    ensure_sdk(sdk)
     options = (
             "--rm", "--pull=never", "--read-only", "--network=none",
             "--userns=keep-id", "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -170,9 +183,7 @@ def restore_identities(chocolatey, nuget):
 
 def build_chain(inputs, shim, work, *, owner=None, timeout=600, probes=False):
     lock = json.loads(RECIPE.read_bytes())
-    if subprocess.check_output(["podman", "info", "--format", "{{.Host.Security.Rootless}}"],
-                               text=True, timeout=45).strip() != "true":
-        raise ValueError("source-chain research requires rootless Podman")
+    ensure_sdk(lock["sdk"])
     work.mkdir(mode=0o700)
     chocolatey, nuget = prepare(inputs, work, lock, shim)
     if probes:

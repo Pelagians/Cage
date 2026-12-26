@@ -9,31 +9,20 @@ from zipfile import ZipFile, ZipInfo
 
 from core.media import extract_archive
 from foundations.identity import digest
-from foundations.mono.producer import record
+from foundations.mono.source_xdt import RECIPE, VERSION, ensure_sdk
 
 
-REVISION = "d4d088b6a9c793525b1a27a119cb66ba4587bb39"
+LOCK = json.loads(RECIPE.read_bytes())
+REVISION = LOCK["xdtSourceRevision"]
 PACKAGE = "Cage.Source.Xdt"
-VERSION = "3.0.0-source.d4d088b"
-SOURCE = "1ff994e39b73cb22e4ee1ebb39a5deab3a812cb6f7a97c37510e637a053a0059"
-REFERENCES = {
-    "microsoft.netframework.referenceassemblies.1.0.3.nupkg":
-        "141a093f90c7645d101ccd312e6f727781c965540eb92a52280f95411a698441",
-    "microsoft.netframework.referenceassemblies.net48.1.0.3.nupkg":
-        "8a7e348538e7eb91351696911689f49e3d4f63f8bab517432bbe159b8b1104a2",
-}
+SOURCE = LOCK["xdtSourceArchiveSha256"]
+REFERENCES = {name: pin for name, pin in LOCK["packages"].items()
+              if name.startswith("microsoft.netframework.referenceassemblies.")}
 
 
 def build(archive, references, output):
-    sdk = record("inputs.json")["sdk"]
-    image, = json.loads(subprocess.check_output(["podman", "image", "inspect", sdk["image"]], timeout=45))
-    if (image["Digest"], image["Id"].removeprefix("sha256:"), image["Os"], image["Architecture"]) != (
-        sdk["image"].split("@")[1], sdk["config"], "linux", "amd64",
-    ):
-        raise ValueError("XDT build SDK does not match the locked OCI manifest/config")
-    if subprocess.check_output(["podman", "info", "--format", "{{.Host.Security.Rootless}}"],
-                               text=True, timeout=45).strip() != "true":
-        raise ValueError("XDT research requires rootless Podman")
+    sdk = LOCK["sdk"]
+    ensure_sdk(sdk)
     output.mkdir(mode=0o700)
     source = output / "source.tar.gz"
     shutil.copyfile(archive, source)
@@ -81,6 +70,8 @@ dotnet build src/Microsoft.Web.XmlTransform/Microsoft.Web.XmlTransform.csproj \
 <Default Extension="txt" ContentType="text/plain"/></Types>""")
         archive.writestr(ZipInfo("LICENSE.txt"), (tree / "LICENSE.txt").read_bytes())
         archive.writestr(ZipInfo("lib/net48/Microsoft.Web.XmlTransform.dll"), assembly.read_bytes())
+    if digest(assembly) != LOCK["xdtAssemblySha256"] or digest(package) != LOCK["packages"][package.name]:
+        raise ValueError("rebuilt XDT package differs from the source-chain lock")
     identity = {"revision": REVISION, "sourceSha256": SOURCE, "sdk": sdk, "referenceInputs": REFERENCES,
                 "packageId": PACKAGE, "version": VERSION, "assemblySha256": digest(assembly),
                 "packageSha256": digest(package), "recipeSha256": digest(Path(__file__))}

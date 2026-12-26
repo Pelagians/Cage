@@ -14,7 +14,7 @@ from core.chocolatey import asset_sha256
 from core.chocolatey.assets.runtime_artifact import OPEN_MONO_IMPLEMENTATION
 from core.media import extract_archive
 from foundations import identity, synchro
-from foundations.producer import _podman, _run_owned, acquire, ensure_runner_image, runner_preflight
+from foundations.producer import _run_owned, acquire, ensure_runner_image, runner_preflight
 
 HERE = Path(__file__).parent
 
@@ -110,22 +110,11 @@ def build_open_shim(stage: Path, definition: dict, *, timeout: int) -> Path:
 
 
 def build_cli(stage: Path, *, offline: bool, timeout: int, shim: Path, metrics: dict) -> Path:
-    sdk = record("inputs.json")["sdk"]
-    image = sdk["image"]
+    from foundations.mono.source_xdt import build_chain, ensure_sdk
+
     started = time.monotonic()
-    try:
-        inspected = _podman("image", "inspect", image)
-    except ValueError:
-        if offline:
-            raise
-        _podman("pull", "--platform=linux/amd64", image, timeout=timeout)
-        inspected = _podman("image", "inspect", image)
-    item, = json.loads(inspected)
-    if (item["Digest"] != image.split("@")[1] or item["Id"].removeprefix("sha256:") != sdk["config"]
-            or (item["Os"], item["Architecture"]) != ("linux", "amd64")):
-        raise ValueError("Chocolatey SDK does not match its immutable manifest and config")
+    ensure_sdk(record("inputs.json")["sdk"], offline=offline, timeout=timeout)
     metrics["sdkImageSeconds"] = round(time.monotonic() - started, 3)
-    from foundations.mono.source_xdt import build_chain
 
     work = stage / "source-xdt"
     output = build_chain(stage / "dependencies", shim, work, owner=stage, timeout=timeout, probes=True)
