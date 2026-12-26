@@ -95,7 +95,8 @@ combining GPU and All Devices. A required missing grant blocks launch.
   access and opt into verification via this variable.
 - Rootless local Podman maps readable and writable DRM render nodes only.
   Managed bubblewrap binds those nodes individually. Both omit the nodes
-  in software mode. Host ACLs, supplementary groups and security policy
+  in software mode unless the recipe independently requires the device.
+  Host ACLs, supplementary groups and security policy
   still apply. Flatpak uses native DRI, which may expose more devices.
   Software selection leaves that permission intact. Test native denial with
   `flatpak run --nodevice=dri APP_ID`. Cage never edits native overrides.

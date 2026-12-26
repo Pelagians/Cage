@@ -124,6 +124,15 @@ def test_managed_permissions_and_software_override(monkeypatch, tmp_path):
             assert not any("source=/dev," in x or "--privileged" in x for x in args)
             for node in NODES:
                 assert ((f"--device={node}:{node}:rw" if kind == "oci" else node) in args) == (mode != "software")
+        assert effective["graphics"]["CAGE_GPU_ALLOWED"] == "0"
+        required = graphical("software")
+        required["permissions"]["requests"][-1]["required"] = True
+        effective = dict(capabilities=compile_capabilities(required, kind))
+        managed_launch.prepare_graphics(effective, kind)
+        assert effective["renderNodes"] == NODES
+        monkeypatch.setattr(launcher, "render_nodes", lambda: [])
+        with pytest.raises(releases.ReleaseError, match="required"):
+            managed_launch.prepare_graphics(effective, kind)
         monkeypatch.setenv("CAGE_RENDERER", "hardware")
         denied = compile_capabilities(raw,kind,decisions={"render":"deny"})
         with pytest.raises(releases.ReleaseError):
@@ -179,6 +188,10 @@ def test_missing_loader_and_timeout(monkeypatch):
         with pytest.raises(desktop.GraphicsError, match="LLVMpipe"):
             desktop.select_renderer({"DISPLAY":":2"},"auto",False)
         assert run.call_count == 1 and run.call_args.kwargs["timeout"] == 10
+        run.reset_mock()
+        run.side_effect = [error, subprocess.CompletedProcess([], 0, json.dumps(SOFT).encode())]
+        observed, reason = desktop.select_renderer({"DISPLAY":":2"}, "auto", True)
+        assert observed == SOFT and "failed" in reason and run.call_count == 2
 
 
 def test_standalone_appimage_and_legacy_launch(monkeypatch):

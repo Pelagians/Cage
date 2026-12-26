@@ -146,8 +146,7 @@ def _wine_graphics_names(wine):
     for dll in wine.glob("*-windows/wine-*.dll"):
         name = dll.name.removeprefix("wine-")
         if name.startswith("d3d") or name == "dxgi.dll":
-            with dll.open("rb") as source, dll.with_name(name).open("xb") as dest:
-                shutil.copyfileobj(source, dest)
+            copy_file(dll, dll.with_name(name))
 
 
 def eager_target(manifest, format, *, mono=False, locked_dependencies=False):

@@ -398,8 +398,9 @@ def prepare_graphics(effective, kind):
     if kind == 'flatpak':
         devices = effective['native']['policy'].get('Context', {}).get('devices', '')
         allowed = allowed and 'dri' in devices.split(';')
-    elif allowed and mode != 'software':
-        effective['renderNodes'] = render_nodes()
+    else:
+        # A required device is a separate contract even for software GL.
+        effective['renderNodes'] = render_nodes() if gpu and (gpu['required'] or mode != 'software') else []
         allowed = bool(effective['renderNodes'])
     if gpu and gpu['required'] and not allowed:
         raise r.ReleaseError('required GPU grant unavailable')
