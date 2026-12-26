@@ -61,7 +61,7 @@ def editor_trial(root, parent, prefix, pending, inventory, folder, *, check, pri
             workspace.verify(root, prefix, folder)
             files = workspace.recover_documents(cage._real_path(old, workspace.DOCUMENTS), folder, check=check)
     retirement.record_runner_files(prefix, current, inventory, prior, files)
-    construction._sync_directory(prefix.parent)
+    cage._sync_directory(prefix.parent)
     if folder is not None:
         workspace.verify(root, prefix, folder)
 

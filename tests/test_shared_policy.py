@@ -205,7 +205,7 @@ def test_denial_while_flushing_trial_retains_active_pointer(tmp_path, approve):
     assert json.loads(path.read_bytes()) == {"sentinel": "kept"}
 
 
-def test_machine_and_archive_change(tmp_path, monkeypatch):
+def test_machine_and_archive_change(tmp_path, monkeypatch, approve):
     raw, payload = recipe()
     archive = tmp_path / "payload.zip"
     archive.write_bytes(payload)
@@ -214,7 +214,7 @@ def test_machine_and_archive_change(tmp_path, monkeypatch):
           patch.object(first_launch, "admit_construction"),
           patch("compat.static_analysis.pe_file_machine", return_value=0x14c),
           pytest.raises(desktop.DesktopError, match="unsupported portable")):
-        with first_launch.prepared_seed(archive, manifest, plan, script, 1, owner=tmp_path):
+        with first_launch.prepared_seed(archive, manifest, plan, script, 1, owner=tmp_path, check=approve(decision())):
             pytest.fail("not an x64 application")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     assert launch.select_input(manifest) == archive
@@ -372,13 +372,13 @@ def installed(tmp_path, monkeypatch, request):
     return root, run
 
 
-@pytest.mark.parametrize("cut", ["intent", "partial", "promoted", "state", "receipt"])
+@pytest.mark.parametrize("cut", ["intent", "empty", "partial", "promoted", "state", "receipt"])
 def test_replacement_after_interrupted_first_construction(installed, cut):
     root, run = installed
     write = desktop._write_state_record
     # Simulate a power loss without letting initialize_state clean up the partial.
     def interrupt(path, value):
-        if cut == "promoted" and path.name == "state.json":
+        if (cut, path.name) in (("empty", "partial.json"), ("promoted", "state.json")):
             raise InterruptedError
         write(path, value)
         if path.name == dict(intent="origin.pending", partial="partial.json",
@@ -403,12 +403,14 @@ def test_replacement_after_interrupted_first_construction(installed, cut):
         with pytest.raises(desktop.DesktopError):
             run("4"*64, replacement, *history, policy_value=approved)
         assert pending.read_bytes() == original
+        if cut == "empty":
+            assert (root / "prefix.partial").is_dir()
     with pytest.raises(policy.Refusal):
         run("1"*64, COMMIT, policy_value=approved)
     run("4"*64, replacement, (old, "1"*64), policy_value=approved)
     assert not pending.exists() and not (root / "prefix.partial").exists()
     entries = desktop._read_generations(root)["generations"]
-    if cut in ("intent", "partial"):
+    if cut in ("intent", "empty", "partial"):
         assert len(entries) == 1 and storage.read_json(root / "origin.json")["appCommit"] == "4"*64
     else:
         assert len(entries) == 2 and entries[-1]["appCommit"] == "4"*64

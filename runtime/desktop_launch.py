@@ -391,6 +391,15 @@ def windows_path(prefix, value):
     return path
 
 
+def _sync_directory(path, *, follow_symlinks=False):
+    flags = os.O_RDONLY | os.O_DIRECTORY
+    fd = os.open(path, flags if follow_symlinks else flags | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _write_state_record(path, identity):
     temporary = None
     try:
@@ -400,11 +409,7 @@ def _write_state_record(path, identity):
             handle.flush()
             os.fsync(handle.fileno())
         temporary.replace(path)
-        descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        _sync_directory(path.parent, follow_symlinks=True)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -977,11 +982,7 @@ def commit_generation(root, record, *, before_commit=None):
             or json.loads(_real_path(prefix, ".cage-state.json").read_bytes()) != entry["identity"]):
         raise DesktopError("candidate changed during launch; previous state retained")
     _flush_tree(prefix)
-    descriptor = os.open(prefix.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    _sync_directory(prefix.parent)
     def publish():
         _write_state_record(root / "state.json", record)
 

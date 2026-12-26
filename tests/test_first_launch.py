@@ -19,6 +19,11 @@ EXE = "C:/Program Files/Portable/app.exe"
 PIN = hashlib.sha256(b"application").hexdigest()
 
 
+def allow(operation=None):
+    if operation:
+        return operation()
+
+
 def recipe():
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as archive:
@@ -262,7 +267,7 @@ def test_seed_is_private_until_migration_and_removed_on_interruption(tmp_path):
 
         with patch.object(pilot.subprocess, "Popen", side_effect=build), pytest.raises(InterruptedError), \
                 patch("compat.static_analysis.pe_file_machine", return_value=0x8664):
-            with pilot.prepared_seed(local, manifest, plan, script, 1, owner=tmp_path) as (seed, inventory):
+            with pilot.prepared_seed(local, manifest, plan, script, 1, owner=tmp_path, check=allow) as (seed, inventory):
                 pilot.desktop.verify_inventory(seed, inventory)
                 assert (seed / "drive_c/file").read_bytes() == b"seed"
                 assert not (seed / ".cage-state.json").exists()
@@ -271,7 +276,7 @@ def test_seed_is_private_until_migration_and_removed_on_interruption(tmp_path):
         assert local.read_bytes() == payload
         scratch.mkdir()
         (scratch / "keep").write_text("untouched")
-        with pytest.raises(DesktopError, match="existing construction"), pilot.prepared_seed(local, manifest, plan, script, 1, owner=tmp_path):
+        with pytest.raises(DesktopError, match="existing construction"), pilot.prepared_seed(local, manifest, plan, script, 1, owner=tmp_path, check=allow):
             pytest.fail("existing scratch directory was reused")
         assert (scratch / "keep").read_text() == "untouched"
 
@@ -304,7 +309,7 @@ def test_first_launch_rejects_staging_drift(tmp_path, monkeypatch, file, after):
             patch.object(pilot, "verify_staging", inspect):
         child.return_value.__enter__.return_value.wait.return_value = 0
         with pytest.raises(DesktopError, match="changed|inventory mismatch"), \
-                pilot.prepared_seed(local, manifest, plan, script, 1, owner=tmp_path):
+                pilot.prepared_seed(local, manifest, plan, script, 1, owner=tmp_path, check=allow):
             pytest.fail("changed staging was accepted")
         assert child.call_count == int(after)
     assert not scratch.exists() and local.read_bytes() == data
@@ -367,7 +372,7 @@ def test_desktop_crash_after_promotion_checks_exact_unlaunched_seed(tmp_path, cr
             pilot, "prepared_seed", return_value=nullcontext((seed, inv))):
         with patch.object(pilot.desktop, "_write_state_record", side_effect=fail), pytest.raises(InterruptedError):
             pilot.construct(None, None, None, None, tmp_path, launch, 1,
-                            check=lambda operation: operation(), app_commit=COMMIT)
+                            check=allow, app_commit=COMMIT)
         prefix = tmp_path / "prefix"
         inode = prefix.stat().st_ino
         if crash == "changed":
@@ -494,7 +499,7 @@ def publish_trial(root, prefix, pending, inventory, folder=None):
     parent = dict(active=pending["previous"], generations=pending["generations"][:-1])
     prior = editor.retirement.interrupted_trial(root, parent)
     editor.editor_trial(root, parent, prefix, pending, inventory, folder, prior=prior,
-                        check=lambda operation=None: operation and operation())
+                        check=allow)
 
 
 @pytest.mark.parametrize("fault", ["cancel", "identity", "edge", "traversal", "source-link",
@@ -512,7 +517,7 @@ def test_interrupted_editor_documents(tmp_path, monkeypatch, fault):
     dest = tmp_path / "doc/grant/Work"
     dest.mkdir(parents=True)
     monkeypatch.setattr(editor.workspace, "select_directory", lambda: dest)
-    editor.workspace.bind(tmp_path, "prefix")
+    editor.workspace.bind(tmp_path, "prefix", check=allow)
     alias = tmp_path / new / docs
     alias.parent.mkdir(parents=True)
     alias.symlink_to(dest)
@@ -596,7 +601,7 @@ def test_opaque_recovery_preserves_both_versions(tmp_path, extension):
     (source / name).write_bytes(payload)
     (dest / name.upper()).write_bytes(b"original")
     with patch.object(editor.subprocess, "call", return_value=0):
-        entries = editor.workspace.recover_documents(source, dest)
+        entries = editor.workspace.recover_documents(source, dest, check=allow)
     target = "test (recovered 1)." + extension
     assert entries == [dict(source=name, target=target, sha256=hashlib.sha256(payload).hexdigest())]
     assert (dest / name.upper()).read_bytes() == b"original"
@@ -615,6 +620,8 @@ def test_partial_requires_matching_intent_and_inode(tmp_path):
         with pytest.raises(DesktopError, match="Unknown partial"):
             pilot.recover_construction(tmp_path, launch, None, app_commit=COMMIT)
         write(tmp_path / "origin.pending", dict(constructionDigest=launch["constructionDigest"], identity=identity, appCommit=COMMIT))
+        with pytest.raises(DesktopError, match="Unknown partial"):
+            pilot.recover_construction(tmp_path, launch, None, app_commit=COMMIT)
         write(tmp_path / "partial.json", dict(inode=0, identity=identity))
         with pytest.raises(DesktopError, match="Unknown partial"):
             pilot.recover_construction(tmp_path, launch, None, app_commit=COMMIT)
@@ -624,12 +631,26 @@ def test_partial_requires_matching_intent_and_inode(tmp_path):
         assert not partial.exists() and not (tmp_path / "partial.json").exists()
 
 
+def test_retry_before_partial_receipt(tmp_path):
+    partial = tmp_path / "prefix.partial"
+    partial.mkdir(mode=0o700)
+    inode = partial.stat().st_ino
+    launch = dict(constructionDigest="d"*64, target={}, seedDigest="b"*64)
+    intent = dict(constructionDigest=launch["constructionDigest"],
+                  identity=pilot.desktop.plan_identity(launch), appCommit=COMMIT)
+    pilot.desktop._write_state_record(tmp_path / "origin.pending", intent)
+    with patch.object(pilot, "SCRATCH", tmp_path / "scratch"):
+        pilot.recover_construction(tmp_path, launch, None, app_commit=COMMIT)
+    assert not partial.exists() and not (tmp_path / "origin.pending").exists()
+    assert any(path.stat().st_ino == inode for path in tmp_path.iterdir())
+
+
 def test_storage_admission_precedes_staging(tmp_path):
     with patch.object(pilot, "SCRATCH", tmp_path / "scratch"), patch.object(pilot, "stage") as stage, \
             patch.object(pilot.shutil, "disk_usage") as space:
         space.return_value.free = 3968 * 1024**2 - 1
         with pilot.desktop.lifecycle_lock(tmp_path) as fd, pytest.raises(DesktopError, match="Insufficient"):
-            with pilot.prepared_seed(None, None, None, None, fd, owner=tmp_path):
+            with pilot.prepared_seed(None, None, None, None, fd, owner=tmp_path, check=allow):
                 pytest.fail("unexpected construction")
         stage.assert_not_called()
         assert not pilot.SCRATCH.exists() and not (tmp_path / "work.json").exists()

@@ -144,7 +144,9 @@ With `documents=[]`, each Wine prefix keeps its own files. After an update or ro
 If initial construction stops before its receipt is committed, retry the same
 deployment or install an approved replacement with a signed direct transition
 from that exact build. Cage preserves a promoted prefix and its original
-construction identity. It stops on conflicting evidence or a missing route.
+construction identity. A private, empty partial directory left before its
+ownership receipt was written is moved aside after authorization. Cage stops
+on an unclaimed nonempty directory, conflicting evidence or a missing route.
 
 The last committed generation supplies settings and determines which signed successor is eligible. An uncommitted editor trial supplies recovery data only. With A committed and an interrupted B, retry approved B or install a separately authorized A to D replacement. No B program runs to recover D. Restore a disconnected grant first. Existing mapped documents stay in place. An exceptional local Documents folder requires consent to import saved files. Conflicts receive numbered names. Program files, ambiguous links and inconsistent receipts require manual review. Keep the entire app data directory and workspace, including the interrupted prefix, while restoring evidence or contacting support.
 

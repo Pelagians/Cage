@@ -8,6 +8,7 @@ import pytest
 from artifact import storage
 from runtime import desktop_launch as cage
 from runtime.shared_flatpak import workspace as ws
+from tests.test_first_launch import allow
 
 
 @pytest.fixture
@@ -27,7 +28,7 @@ def grant(tmp_path, monkeypatch):
 @pytest.mark.parametrize("fault", ["revoked", "detached", "replaced", "link", "marker", "receipt", "parent"])
 def test_no_fallback(grant, monkeypatch, fault):
     root, docs, folder = grant
-    assert ws.bind(root, "prefix") == folder
+    assert ws.bind(root, "prefix", check=allow) == folder
     (docs / "original").write_bytes(b"original")
     if fault == "revoked":
         monkeypatch.setattr(os, "access", lambda *_: False)
@@ -46,7 +47,7 @@ def test_no_fallback(grant, monkeypatch, fault):
     else:
         (root / "workspace.json").unlink()
     with pytest.raises((storage.StorageError, cage.DesktopError)):
-        ws.bind(root, "prefix")
+        ws.bind(root, "prefix", check=allow)
     assert next(folder.parent.glob("*/original")).read_bytes() == b"original"
 
 
@@ -81,17 +82,17 @@ def test_interrupted_import_retries_in_same_workspace(grant, monkeypatch, fault)
                 publish(fd, temp, name)
             patch.setattr(ws, "publish", concurrent)
         if fault == "case":
-            ws.bind(root, "prefix")
+            ws.bind(root, "prefix", check=allow)
         else:
             with pytest.raises((OSError, storage.StorageError, cage.DesktopError)):
-                ws.bind(root, "prefix")
+                ws.bind(root, "prefix", check=allow)
     if fault in {"cancel", "copy", "swap"}:
         assert not (folder / "story").exists()
     if fault == "swap":
         folder.rmdir()
         folder.with_name("original").rename(folder)
     for _ in range(2):
-        assert ws.bind(root, "prefix") == folder
+        assert ws.bind(root, "prefix", check=allow) == folder
         assert docs.is_symlink()
     assert (root / "previous-documents/story").read_bytes() == b"private"
     if fault in {"case", "race"}:
@@ -104,7 +105,7 @@ def test_interrupted_import_retries_in_same_workspace(grant, monkeypatch, fault)
 
 def test_atomic_save_and_generation_replacement(grant):
     root, docs, folder = grant
-    ws.bind(root, "prefix")
+    ws.bind(root, "prefix", check=allow)
     (folder / "file").write_bytes(b"old")
     new = root / "new"
     for src, dest in [(root / "prefix", new), (new, root / "rollback")]:
@@ -130,7 +131,7 @@ def test_trial_keeps_previous_receipt_on_lost_grant(grant, monkeypatch, fault):
     from tests.test_first_launch import publish_trial
 
     root, docs, folder = grant
-    ws.bind(root, "prefix")
+    ws.bind(root, "prefix", check=allow)
     launch = dict(state={"managerVersion": 1}, seedDigest=cage.digest_json([]), target={"version": "B"},
                   desktop={"updates": {"documents": ["drive_c/users/*/Documents"]}})
     identity = cage.plan_identity(launch)
@@ -199,7 +200,7 @@ def test_rollback_predating_grant_never_copies_legacy_documents(grant, monkeypat
     name = "generations/" + "a" * 32
     current = root / name
     (current / ws.DOCUMENTS).mkdir(parents=True)
-    ws.bind(root, name)
+    ws.bind(root, name, check=allow)
     (folder / "new").write_bytes(b"today")
     policy = dict(profile="editor/v1", settings=[], documents=["drive_c/users/*/Documents"])
     plan = dict(state={"managerVersion": 1}, desktop={"updates": policy}, target={"version": "A"},

@@ -16,8 +16,9 @@ import zipfile
 
 from artifact.bundle import create_bundle
 from artifact.desktop import desktop_target, normalize_seed, validate_desktop_recipe
+from artifact.storage import directory_fd
 from core.capabilities import TARGET_FIELDS
-from runtime.shared_flatpak import REF, WINE_VERSION
+from runtime.shared_flatpak import REF, WINE_VERSION, workspace
 from runtime.shared_flatpak.extra_data import EXTRA, check_mount, https, verify_file
 from builder.desktop_construction import preflight_sources, verify_staging
 from builder.pipeline import compile_build_script
@@ -27,7 +28,7 @@ from core.media import _safe_stage_name, stage_media
 from core.sources import sha256_file
 from core.windows_paths import split_path
 from runtime import desktop_launch as desktop
-from runtime.desktop_launch import DesktopError, digest_json
+from runtime.desktop_launch import DesktopError, _sync_directory, digest_json
 
 RUNTIME = Path("/usr/cage")
 DELIVERY = Path("/app/share/cage/plan.json")
@@ -360,7 +361,7 @@ def share_wine_files(seed, runtime):
 
 
 @contextmanager
-def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check=None):
+def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check):
     """Keep the verified scratch seed alive only for the state transaction."""
     admit_construction(owner)
     # Publish the private work directory only after its matching receipt.
@@ -410,19 +411,11 @@ def _build_portable(payload, manifest, plan, script, lock_fd, check):
         return subprocess.Popen(["/usr/bin/bash", run], cwd=SCRATCH, env=env,
                                 stdin=subprocess.DEVNULL, stdout=2, pass_fds=(lock_fd,))
 
-    with (check(operation=start) if check else start()) as child:
+    with check(operation=start) as child:
         if child.wait():
             raise DesktopError("construction failed")
     verify_staging(bundle, plan, inputs, inventory)
     return bundle / "prefix"
-
-
-def _sync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def _discard_work(work, *, confirm=None):
@@ -497,13 +490,9 @@ def recover_construction(root, launch, confirm, *, app_commit, routes=()):
     prefix = desktop._real_path(root, "prefix")
     receipt = desktop._real_path(root, "origin.json")
     partial = desktop._real_path(root, "prefix.partial")
-    if partial.exists():
-        receipt_path = desktop._real_path(root, "partial.json")
-        if (not pending.is_file() or not receipt_path.is_file()
-                or json.loads(receipt_path.read_bytes()) != dict(inode=partial.stat().st_ino,
-                                                                identity=json.loads(pending.read_bytes())["identity"])):
-            raise DesktopError("Unknown partial construction retained")
     if not pending.exists():
+        if partial.exists():
+            raise DesktopError("Unknown partial construction retained")
         return
     intent = json.loads(pending.read_bytes())
     # A replacement must explicitly accept this exact origin. A longer path
@@ -535,7 +524,17 @@ def recover_construction(root, launch, confirm, *, app_commit, routes=()):
                 or commit != app_commit and not any(not r["ancestors"] for r in routes)):
             raise DesktopError("incomplete application state retained")
         if partial.exists():
-            shutil.rmtree(partial)
+            proof = desktop._real_path(root, "partial.json")
+            info = partial.lstat()
+            if proof.is_file() and json.loads(proof.read_bytes()) == dict(inode=info.st_ino, identity=identity):
+                shutil.rmtree(partial)
+            elif (not os.path.lexists(proof) and stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                  and stat.S_IMODE(info.st_mode) == 0o700 and not any(partial.iterdir())):
+                # Interrupted between mkdir and the ownership receipt. Preserve the unproven inode.
+                with directory_fd(root) as fd:
+                    workspace.publish(fd, partial.name, ".initial-" + os.urandom(16).hex())
+            else:
+                raise DesktopError("Unknown partial construction retained")
         _sync_directory(root)
     (root / "partial.json").unlink(missing_ok=True)
     pending.unlink()

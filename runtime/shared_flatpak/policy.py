@@ -80,7 +80,7 @@ def _record(root, policy, *, learn, operation=None):
             if not learn:
                 raise desktop.DesktopError("runtime authorization changed during launch")
             desktop._write_state_record(path, dict(authority=authority, policy=policy))
-            construction._sync_directory(root.parent)
+            desktop._sync_directory(root.parent)
         if operation:
             return operation()
     finally:
