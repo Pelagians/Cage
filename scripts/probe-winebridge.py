@@ -39,17 +39,47 @@ def missing(read, request):
         raise RuntimeError("deleted item readable")
 
 
+def check_job(rpc):
+    def processes():
+        return {p.pid: p.name.lower() for p in rpc.ListProcesses(Empty(), timeout=5).processes}
+
+    # The API has no parent ID. Observe both members of a known process tree.
+    job = pb.LaunchProcessRequest(id="probe", executable=r"C:\windows\system32\cmd.exe",
+                                  arguments=["/d", "/c", "notepad.exe"])
+    previous = processes()
+    pid = rpc.LaunchProcess(job, timeout=10).pid
+    for _ in range(100):
+        current = processes()
+        children = {p for p in current.keys() - previous.keys() if current[p] == "notepad.exe"}
+        if current.get(pid) == "cmd.exe" and children:
+            break
+        sleep(.1)
+    else:
+        raise RuntimeError("job did not start both processes")
+    rpc.KillProcess(pb.KillProcessRequest(id=job.id), timeout=5)
+    for _ in range(50):
+        if (children | {pid}).isdisjoint(processes()):
+            return
+        sleep(.1)
+    raise RuntimeError("job member still visible")
+
+
+def registry_values(rpc, tree):
+    return {entry.name: entry.value for entry in rpc.GetRegistryKey(tree, timeout=5).values}
+
+
 def exercise(rpc):
     key = dict(hive=pb.REGISTRY_HIVE_CURRENT_USER, subkey=r"Software\CageProbe")
     tree = pb.RegistryKeyRequest(**key)
-    assert len(rpc.GetRegistryKey(tree, timeout=5).values) == 100
+    expanded = pb.RegistryValue(expand_string=r"%TEMP%\probe")
+    assert registry_values(rpc, tree) == {f"bulk{i}": expanded for i in range(100)}
     rpc.DeleteRegistryTree(tree, timeout=5)
+    missing(rpc.GetRegistryKey, tree)
     rpc.CreateRegistryKey(tree, timeout=5)
-    values = [dict(string="日本語"), dict(dword=0xffffffff), dict(qword=2**60),
-              dict(binary=b"\x00\xff"), dict(expand_string=r"%TEMP%\probe")]
-    for index, fields in enumerate(values):
-        request = pb.RegistryValueRequest(**key, name=str(index) if index else "")
-        value = pb.RegistryValue(**fields)
+    expected = {"": pb.RegistryValue(string="日本語"), "1": pb.RegistryValue(dword=0xffffffff),
+                "2": pb.RegistryValue(qword=2**60), "3": pb.RegistryValue(binary=b"\x00\xff"), "4": expanded}
+    for name, value in expected.items():
+        request = pb.RegistryValueRequest(**key, name=name)
         write = pb.SetRegistryValueRequest(**key, name=request.name, value=value)
         rpc.SetRegistryValue(write, timeout=5)
         assert rpc.GetRegistryValue(request, timeout=5) == value
@@ -63,12 +93,11 @@ def exercise(rpc):
         rpc.SetRegistryValue(write, timeout=5)
     report("100 writes", start)
     sample("after writes")
+    request.name = "bulk0"
     rpc.DeleteRegistryValue(request, timeout=5)
     missing(rpc.GetRegistryValue, request)
-    rpc.DeleteRegistryTree(tree, timeout=5)
-    missing(rpc.GetRegistryKey, tree)
-    rpc.CreateRegistryKey(tree, timeout=5)
-    rpc.SetRegistryValue(write, timeout=5)
+    expected.update({f"bulk{i}": expanded for i in range(1, 100)})
+    assert registry_values(rpc, tree) == expected
     # The released x64 bridge has no view selector. Seed a separate PE32
     # value through Wine and verify both views again after full shutdown.
     view = dict(hive=pb.REGISTRY_HIVE_LOCAL_MACHINE, subkey=r"Software\CageView", name="bits")
@@ -84,21 +113,13 @@ def exercise(rpc):
     rpc.DeleteDllOverride(dll, timeout=5)
     print("services", len(rpc.ListServices(Empty(), timeout=10).services))
     assert any(d.letter.startswith("C") for d in rpc.ListDrives(Empty(), timeout=10).drives)
-    job = pb.LaunchProcessRequest(id="probe", executable=r"C:\windows\system32\notepad.exe")
-    pid = rpc.LaunchProcess(job, timeout=10).pid
-    assert pid in {p.pid for p in rpc.ListProcesses(Empty(), timeout=5).processes}
-    rpc.KillProcess(pb.KillProcessRequest(id=job.id), timeout=5)
-    for _ in range(50):
-        if pid not in {p.pid for p in rpc.ListProcesses(Empty(), timeout=5).processes}:
-            break
-        sleep(.1)
-    else:
-        raise RuntimeError("job still visible")
-    print("registry, DLL and process checks passed")
+    check_job(rpc)
+    print("registry, DLL and parent/child job checks passed")
+    return tree, expected
 
 
 def benchmark():
-    if (Path("/proc/self/ns/net").stat().st_ino == int(sys.argv[1]) or Path("/work/other-prefix").exists()
+    if (not __debug__ or Path("/proc/self/ns/net").stat().st_ino == int(sys.argv[1]) or Path("/work/other-prefix").exists()
             or not Path("/run/.containerenv").exists() or os.getenv("WINEPREFIX") != "/work/home/prefix"
             or Path("/work/home/prefix").exists() or set(os.listdir("/sys/class/net")) != {"lo"}):
         raise RuntimeError("requires a fresh network-isolated producer")
@@ -120,11 +141,9 @@ def benchmark():
     report("warm regedit 100 writes", start)
     run("wineserver", "-w")
     port = Path("/work/home/prefix/drive_c/bridge.port")
-    session(port)
+    persisted = session(port)
     run("wineserver", "-w")
     sample("quiescent")
-    run("wine", "reg", "query", r"HKCU\Software\CageProbe", "/v", "bulk99")
-    run("wineserver", "-w")
     for bits, marker in (("32", b"PE32"), ("64", b"AMD64")):
         result = subprocess.check_output(["wine", "reg", "query", r"HKLM\Software\CageView",
                                           "/v", "bits", "/reg:" + bits], timeout=30)
@@ -132,7 +151,7 @@ def benchmark():
             raise RuntimeError("registry view mismatch after restart")
     print("separate PE32 / AMD64 registry views persisted")
     run("wineserver", "-w")
-    session(port, interrupt=True)
+    session(port, interrupt_after_check=persisted)
     run("wineserver", "-w")
     if not port.is_file():
         raise RuntimeError("expected stale discovery after forced interruption")
@@ -144,7 +163,7 @@ def benchmark():
         raise RuntimeError("reused stale endpoint")
 
 
-def session(port, interrupt=False):
+def session(port, interrupt_after_check=None):
     if os.path.lexists(port):
         raise FileExistsError(port)
     start = monotonic()
@@ -161,13 +180,17 @@ def session(port, interrupt=False):
         with grpc.insecure_channel(f"127.0.0.1:{number}", options=[("grpc.enable_http_proxy", 0)]) as channel:
             rpc = WineBridgeStub(channel)
             rpc.ListProcesses(Empty(), timeout=10, wait_for_ready=True)
-            if interrupt:
+            if interrupt_after_check:
+                tree, expected = interrupt_after_check
+                assert registry_values(rpc, tree) == expected
+                print("typed registry values persisted after shutdown")
                 return
             report("cold bridge and first list", start)
             sample("bridge")
-            exercise(rpc)
+            persisted = exercise(rpc)
             rpc.Shutdown(Empty(), timeout=5)
         assert agent.wait(timeout=15) == 0 and not port.exists()
+        return persisted
     finally:
         if agent.poll() is None:
             agent.kill()

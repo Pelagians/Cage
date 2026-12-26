@@ -39,7 +39,9 @@ are part of signed desktop operations even when the rendered shell matches.
 
 The bridge probe also writes different HKLM values through Wine's PE32 view
 and the bridge's default AMD64 view. It checks both after Wine restarts.
-The released API cannot request a specific view.
+The released API cannot request a specific view. The probe compares all
+imported values, checks the remaining typed values after Wine restarts,
+and confirms that killing a known job removes both cmd and its Notepad child.
 
 The [Rust executable release](https://github.com/bottlesdevs/bottles-next/releases/tag/winebridge-v0.0.0)
 belongs to workspace `809d65e854cd49e56b84a81e8098b06c4a305692`.
@@ -105,6 +107,32 @@ Both wrappers and direct PowerShell passed profile, argument and exit
 checks. The bridge read the 100 imported values, exercised typed writes,
 deletion, a DLL override, service and drive queries and a disposable job,
 then stopped. Forced interruption left discovery data that the probe refused.
-These measurements do not qualify native desktop PowerShell, a private
-managed rebuild or ARM execution. Re-run the protected foundation lifecycles
-on authorized inputs before promoting changed construction identities.
+Re-run protected foundation lifecycles with approved inputs before promoting
+changed construction identities.
+
+### Local ARM64 comparison
+
+Fedora Asahi on M1, 16 KiB pages, enforcing SELinux, Wine 11.20 Staging
+with FEX 2610, Flatpak 1.18.6 and a private Xvfb desktop. Both builds used
+the same pinned Notepad++ x64 ZIP, runtime and test ID. One observation
+per build. The baseline used producer umask `022`. The corrected exporter
+used `077` to exercise the mode mismatch that previously stopped first launch.
+
+| Signed local Flatpak | Baseline 0eaac24 | Corrected export |
+| --- | ---: | ---: |
+| Build including Wine prefix, s | 44.40 | 39.40 |
+| Desktop launch to editor focus including first copy, s | 28.25 | 30.76 |
+| Relaunch to editor focus after shutdown, s | 2.70 | 2.19 |
+| Seed / installed app data after two saves, KiB | 2384616 / 2387888 | 2384616 / 2387888 |
+
+Both saved and reopened a Unicode path and retained settings. AppImage
+extraction, relocation and uninstall with retained data also passed.
+The samples use different masks and do not establish a speedup.
+These were direct desktop-entry tests, outside the Current stores.
+
+In an isolated local producer, direct PowerShell and both Synchro binaries
+passed the profile, argument and exit probes under FEX. This used explicit
+wrapper paths. The x86-64 lock installer still requires AMD64 System32.
+A second network namespace could not reach the live Rust bridge. The first
+client successfully listed processes before and after that attempt.
+This leaves same-instance authentication unresolved.
