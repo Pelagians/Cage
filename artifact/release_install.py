@@ -68,8 +68,10 @@ def _selected(root, record, key, kind, *, previous=False):
     if record.get('schemaVersion')=='cage.release-installation/v2':
         from artifact.release_v2 import selected
         return selected(root,record,key,kind,previous=previous)
-    baseline=retained(root,record['baseline'],key,kind)
     history=[retained(root,digest,key,kind) for digest in record['releases']]
+    baselines=[rel for rel in history if rel['digest']==record['baseline']]
+    if len(baselines)!=1:raise r.ReleaseError('expected one trusted baseline in retained history')
+    baseline=baselines[0]
     if kind=='flatpak':
         commit=_flatpak_commit(baseline)
         deployed = next((rel for rel in history if rel['entry']['flatpakCommit'] == commit), None)

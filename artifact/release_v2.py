@@ -25,8 +25,7 @@ def selected(root, record, key, kind, *, previous=False, verify_state=True):
     if digest not in record['releases']:raise r.ReleaseError('selected release is outside retained authorization')
     release=legacy.retained(root,digest,key,kind)
     binding=record.get('releaseBindings',{}).get(digest)
-    expected={'schemaVersion':'cage.release-state-binding/v1','applicationId':record['applicationId'],
-              'publisherKeySha256':record['publisherKeySha256'],'identity':release['entry']['identity']}
+    expected=r.state_binding(record['applicationId'], record['publisherKeySha256'], release['entry']['identity'])
     if binding!=expected:raise r.ReleaseError('signed release/state binding differs; all state retained')
     if not previous and verify_state:
         state=legacy._state(record,release)
@@ -36,8 +35,8 @@ def selected(root, record, key, kind, *, previous=False, verify_state=True):
 
 
 def _binding(release):
-    return {'schemaVersion':'cage.release-state-binding/v1','applicationId':release['manifest']['application']['id'],
-            'publisherKeySha256':release['manifest']['publisherKeySha256'],'identity':release['entry']['identity']}
+    manifest = release['manifest']
+    return r.state_binding(manifest['application']['id'], manifest['publisherKeySha256'], release['entry']['identity'])
 
 
 def _accept(release, contract):

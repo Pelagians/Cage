@@ -41,7 +41,9 @@ option. Doctor checks ledger structure and reports pending recovery. Use
 
 Both apps commands return one `cage.apps/v1` JSON document. `applications`
 contains each matching installation, architecture and branch. Duplicate IDs
-require a selector for inspect. `retained` contains recognizable user state
+require a selector for inspect. For a named system installation displayed by
+Flatpak as `system (private)`, use `--installation private`.
+`retained` contains recognizable user state
 without an installed ref. State belongs to the user and app ID across scopes.
 An absent state directory looks the same as a never-initialized application.
 A busy lock can indicate launch or recovery. An interrupted transaction can

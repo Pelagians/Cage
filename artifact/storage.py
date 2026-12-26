@@ -453,6 +453,35 @@ def inspect_state(path, *, measure=True, receipts=None):
     return result
 
 
+def _check_release_history(record, releases):
+    """Check local structure only, without resolving a key or opening any release assets."""
+    from artifact.releases import state_binding
+
+    def digest(value):
+        return isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value)
+
+    publisher = record.get('publisherKeySha256')
+    if (not all(map(digest, releases)) or len(set(releases)) != len(releases)
+            or record.get('baseline') not in releases or not digest(publisher)
+            or any(record.get(k) is not None and record[k] not in releases
+                   for k in ('activeReleaseDigest', 'previousReleaseDigest'))
+            or type(record['highWater']) is not int or record['highWater'] < 1):
+        raise StorageError('invalid retained release history, baseline or publisher pin')
+    if record['schemaVersion'] == 'cage.release-installation/v1':
+        return
+    bindings = record.get('releaseBindings')
+    if (record.get('activeReleaseDigest') is None or 'previousReleaseDigest' not in record
+            or not isinstance(bindings, dict) or bindings.keys() != set(releases)):
+        raise StorageError('missing or inconsistent retained release pointers or bindings')
+    for binding in bindings.values():
+        identity = binding.get('identity') if isinstance(binding, dict) else None
+        if (binding != state_binding(record['applicationId'], publisher, identity)
+                or not isinstance(identity, dict) or identity.get('schemaVersion') != 'cage.desktop-state/v2'
+                or set(identity) != {'schemaVersion', 'seedDigest', 'runtimeDigest', 'contractDigest'}
+                or not all(digest(identity.get(k)) for k in ('seedDigest', 'runtimeDigest', 'contractDigest'))):
+            raise StorageError('invalid retained release state binding')
+
+
 def inspect_release_cache(path):
     from artifact import releases as release
     result = {'path': str(path), 'category': 'trusted-release-cache', 'protected': True,
@@ -476,11 +505,7 @@ def inspect_release_cache(path):
                 if receipt.parent.name != kind or receipt.parent.parent.name != app:
                     raise StorageError('installation identity does not match ledger location')
                 releases = record.get('releases', [])
-                if (not isinstance(releases, list)
-                        or any(not re.fullmatch('[0-9a-f]{64}', digest) for digest in releases)
-                        or any(record.get(field) is not None and record[field] not in releases
-                               for field in ('activeReleaseDigest', 'previousReleaseDigest', 'baseline'))
-                        or 'highWater' in record and (type(record['highWater']) is not int or record['highWater'] < 1)):
+                if not isinstance(releases, list):
                     raise StorageError('invalid retained release history; inspect installation ledger')
                 if any(record.get(key) is not None and (not isinstance(record[key], str)
                        or not Path(record[key]).is_absolute() or '\0' in record[key])
@@ -495,6 +520,8 @@ def inspect_release_cache(path):
                 entry['retainedReleaseCount'] = len(releases)
                 if not releases or 'highWater' not in record:
                     entry['error'] = f'{receipt}: incomplete release history; retain installation ledger'
+                else:
+                    _check_release_history(record, releases)
                 if record.get('pending'):
                     entry['recoveryHint'] = 'cage release recover ' + app + ' --format ' + kind + ' --key TRUSTED_PUBLIC_KEY --cache-dir ' + str(path)
                 result['installations'].append(entry)
@@ -603,7 +630,7 @@ def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_d
         if base.is_dir():
             ids.update(p.name for p in base.iterdir() if p.is_dir() and not p.is_symlink())
     for app_id in ids:
-        if not re.fullmatch(r'[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+', app_id):
+        if not isinstance(app_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+', app_id):
             issues.append('invalid application ID in receipt/index; no path followed')
             continue
         for path in (home_path(Path.home()) / '.var/app' / app_id / 'data' / app_id,

@@ -52,9 +52,16 @@ def installed(tmp_path, monkeypatch):
         calls.append(command)
         table = runtimes if "--runtime" in command or command[-1].startswith("runtime/") else apps
         if command[1] == "list":
-            text = "".join(f"{ref}\telsewhere\t{scope}\n" for scope, ref in table)
+            text = ""
+            for scope, ref in table:
+                if "--system" in command and scope != "system":
+                    continue
+                if scope not in ("user", "system"):
+                    scope = f"system ({scope})"
+                text += f"{ref}\telsewhere\t{scope}\n"
         else:
-            scope = "user" if "--user" in command else "system"
+            scope = next((arg.split("=", 1)[1] for arg in command if arg.startswith("--installation=")),
+                         "user" if "--user" in command else "system")
             path = table[scope, command[-1].split("/", 1)[1]]
             text = f"{path.name} {path}\n"
         return subprocess.CompletedProcess(command, 0, stdout=text)
@@ -102,6 +109,22 @@ def test_native_inventory_and_diagnostics(installed, tmp_path, capsys):
     (apps["user", REF] / "metadata").write_text("[Environment]\nsecret malformed line\n")
     assert "secret" not in json.dumps(cli(capsys, "apps", "list", status=15))
     assert cli(capsys, "apps", "inspect", APP, "--installation", "system")["applications"][0]["installation"] == "system"
+
+
+@pytest.mark.parametrize("clean", [False, True])
+def test_named_system_installation(installed, tmp_path, capsys, clean, monkeypatch):
+    deploy, _, runtimes, calls = installed
+    deploy(scope="private")
+    runtimes["private", RUNTIME] = tmp_path / "private/runtime" / RUNTIME / ("d"*64)
+    user = tmp_path / "absent"
+    if clean:
+        monkeypatch.setenv("FLATPAK_USER_DIR", str(user))
+    for args in (["list"], ["inspect", APP, "--installation", "private"]):
+        app, = cli(capsys, "apps", *args)["applications"]
+        runtime, = app["runtime"]["deployments"]
+        assert app["installation"] == runtime["installation"] == "private"
+    assert all("--installation=private" in cmd for cmd in calls if cmd[1] == "info")
+    assert not user.exists()
 
 
 def test_busy_pending_and_retained(installed, tmp_path, capsys):

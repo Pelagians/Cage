@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from tempfile import TemporaryDirectory
 
 from artifact import authority, storage
 from core.manifest.desktop import APP_ID
@@ -18,6 +19,23 @@ from runtime.shared_flatpak.first_launch import SCHEMA
 
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, configparser.Error,
           DesktopError, storage.StorageError, subprocess.CalledProcessError)
+
+
+def _refs(kind, user):
+    # --system excludes named installations. An unrestricted list can create
+    # the missing per-user repo, so redirect only that empty scope to scratch.
+    if storage.real_path(user / "repo/config").is_file():
+        rows = authority.native_refs(kind)
+    else:
+        with TemporaryDirectory() as empty:
+            rows = authority.native_refs(kind, user_dir=empty)
+    for row in rows:
+        match = re.fullmatch(r"system \(([^()]+)\)", row["installation"])
+        if match:
+            if match[1] in ("system", "user", "default"):
+                raise ValueError("ambiguous Flatpak installation name")
+            row["installation"] = match[1]
+    return sorted(rows, key=lambda r: (r["ref"], r["installation"]))
 
 
 def _deployment(kind, row):
@@ -181,9 +199,7 @@ def discover(app_id=None, *, installation=None, arch=None, branch=None, states=N
     try:
         data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
         user = storage.real_path(storage.home_path(os.environ.get("FLATPAK_USER_DIR", data / "flatpak")))
-        # A default list on a clean home would initialize the user repository.
-        system_only = not storage.real_path(user / "repo/config").is_file()
-        rows = authority.native_refs("app", system_only=system_only)
+        rows = _refs("app", user)
         base = storage.real_path(storage.home_path(Path.home()) / ".var/app")
         folders = []
         if base.is_dir() and not (installation or arch or branch):
@@ -192,7 +208,7 @@ def discover(app_id=None, *, installation=None, arch=None, branch=None, states=N
         issues.append(f"Flatpak discovery unavailable: {exc}")
         return result
     ids, refs = set(), {}
-    for row in sorted(rows, key=lambda r: (r["ref"], r["installation"])):
+    for row in rows:
         app = row["ref"].split("/")[0]
         if not APP_ID.fullmatch(app) or app_id and app != app_id:
             continue
@@ -213,11 +229,11 @@ def discover(app_id=None, *, installation=None, arch=None, branch=None, states=N
                               for ref, users in refs.items()}
     if refs:
         try:
-            runtimes = authority.native_refs("runtime", system_only=system_only)
+            runtimes = _refs("runtime", user)
         except ERRORS as exc:
             issues.append(f"runtime enumeration unavailable: {exc}")
             runtimes = []
-        for row in sorted(runtimes, key=lambda r: (r["ref"], r["installation"])):
+        for row in runtimes:
             users = refs.get("runtime/" + row["ref"])
             if not users:
                 continue

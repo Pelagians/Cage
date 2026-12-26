@@ -254,6 +254,17 @@ class TrustedReleaseTests(unittest.TestCase):
         delivery.deploy(self.old,self.key,'appimage',cache=self.cache)
         delivery.operate('org.example.Proof',self.key,'appimage',cache=self.cache)
 
+    def test_selected_verifies_baseline_once_per_read(self):
+        self.fake_runtime()
+        self.install_run()
+        folder = delivery.installation(self.cache, "org.example.Proof", "appimage")
+        record = delivery._read(folder)
+        with patch.object(r, "cached_release", wraps=r.cached_release) as verify:
+            delivery._selected(self.cache, record, self.key, "appimage")
+            verify.assert_called_once()
+            delivery._selected(self.cache, record, self.key, "appimage")
+            self.assertEqual(verify.call_count, 2)
+
     def test_signed_install_update_rollback_relaunch_keeps_high_water(self):
         self.fake_runtime();self.install_run()
         delivery.deploy(self.new,self.key,'appimage',action='update',cache=self.cache)

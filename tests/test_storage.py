@@ -359,6 +359,18 @@ if __name__ == '__main__':
     unittest.main()
 
 
+def test_doctor_non_string_desktop_id(tmp_path, monkeypatch, capsys):
+    from cage.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    Path("dist").mkdir()
+    Path("dist/foo.flatpak.json").write_text(json.dumps({"plan": {"desktop": {"id": 1234}}}))
+    assert main(["doctor", "--required-free-mib", "0"]) == 15
+    assert any("invalid application ID" in msg for msg in json.loads(capsys.readouterr().out)["problems"])
+
+
 def test_doctor_release_caches_and_provider_json(tmp_path, monkeypatch, capsys):
     from cage.cli import main
 
@@ -375,12 +387,22 @@ def test_doctor_release_caches_and_provider_json(tmp_path, monkeypatch, capsys):
     custom = tmp_path / "external"
     receipt = custom / "installed" / app / "flatpak/installation.json"
     receipt.parent.mkdir(parents=True)
+    digest, publisher = "b"*64, "a"*64
+    binding = dict(schemaVersion="cage.release-state-binding/v1", applicationId=app,
+                   publisherKeySha256=publisher, identity=dict(schemaVersion="cage.desktop-state/v2",
+                   seedDigest="1"*64, runtimeDigest="2"*64, contractDigest="3"*64))
     record = dict(schemaVersion="cage.release-installation/v2", applicationId=app, format="flatpak",
-                  highWater=1, releases=["b"*64])
+                  highWater=1, releases=[digest], baseline=digest, publisherKeySha256=publisher,
+                  activeReleaseDigest=digest, previousReleaseDigest=None, releaseBindings={digest: binding})
     receipt.write_text(json.dumps(record))
     args.extend(["--package-dir", str(custom)])
     assert main(args) == 0
     assert json.loads(capsys.readouterr().out)["healthy"]
+    for field in ("activeReleaseDigest", "publisherKeySha256", "baseline", "releaseBindings"):
+        receipt.write_text(json.dumps({k:v for k,v in record.items() if k != field}))
+        assert main(args) == 15
+        assert str(receipt) in str(json.loads(capsys.readouterr().out)["problems"])
+    receipt.write_text(json.dumps(record))
     import fcntl
     with (receipt.parent / "launch.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
