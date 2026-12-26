@@ -40,9 +40,11 @@ class OCIExportError(RuntimeError):
     '''Raised when a bundle cannot be exported as an OCI application image.'''
 
 
-def _managed_image_seed(seed: Path, *, stage: bool = False) -> str:
+def _image_seed_inventory(seed: Path, *, stage: bool = False, source_digest=None) -> list:
     """Bind the modes the non-root launcher will read from the image."""
     inventory = inventory_tree(seed)
+    if source_digest is not None and digest_json(inventory) != source_digest:
+        raise OCIExportError("native OCI seed changed after planning")
     for entry in inventory:
         if entry['type'] == 'symlink':
             continue
@@ -53,7 +55,7 @@ def _managed_image_seed(seed: Path, *, stage: bool = False) -> str:
         entry['mode'] = mode
     if stage:
         seed.chmod(stat.S_IMODE(seed.stat().st_mode) | 0o555)
-    return digest_json(inventory)
+    return inventory
 
 
 def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str = 'headless') -> dict[str, Any]:
@@ -120,7 +122,7 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
     if not native and (manifest.get('desktop', {}).get('updates') or manifest.get('schemaVersion') == 'cage.app/v1'):
         from runtime.container_state import managed_plan
         managed_state = managed_plan(bundle, derived_image or base_image)
-        managed_state['seedDigest'] = _managed_image_seed(bundle / 'prefix')
+        managed_state['seedDigest'] = digest_json(_image_seed_inventory(bundle / 'prefix'))
         if managed_state['state'].get('managerVersion') == 2 and graphics != 'desktop':
             raise OCIExportError('managed v1 OCI requires the qualified local desktop path')
     labels = _oci_labels(application, runtime, base_image)
@@ -141,6 +143,7 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
 
     return {
         **({'managedState': managed_state} if managed_state else {}),
+        **({'nativeLaunch': _load_json(bundle, 'metadata/native-launch.json')} if native else {}),
         'schemaVersion': OCI_EXPORT_PLAN_SCHEMA_VERSION,
         'imageType': 'runnable-application-image',
         'graphics': graphics,
@@ -214,8 +217,7 @@ def prepare_oci_build_context(
     containerfile = context / plan['containerfile']['path']
     containerfile.write_text(plan['containerfile']['content'], encoding='utf-8')
 
-    if plan.get('managedState'):
-        from runtime import desktop_launch, container_state
+    if plan.get('managedState') or plan.get('nativeLaunch'):
         # OCI COPY makes the seed root-owned; any admitted non-root runtime
         # UID needs read access. Keep the original bundle and symlinks intact.
         for directory in (staged_bundle, staged_bundle / 'metadata'):
@@ -223,12 +225,31 @@ def prepare_oci_build_context(
             if not stat.S_ISDIR(mode):
                 raise OCIExportError('managed OCI bundle metadata path must be a directory')
             directory.chmod(stat.S_IMODE(mode) | 0o111)
+    if plan.get('nativeLaunch'):
+        native = plan['nativeLaunch']
+        metadata = staged_bundle / 'metadata'
+        required = ['native-launch.json', 'seed-inventory.json']
+        if native.get('launcherSha256'):
+            required.append('cage-desktop-launch.py')
+        for name in required:
+            path = metadata / name
+            mode = path.lstat().st_mode
+            if not stat.S_ISREG(mode):
+                raise OCIExportError(f'native OCI metadata must be a regular file: {name}')
+            path.chmod(stat.S_IMODE(mode) | 0o444)
+        inventory = _image_seed_inventory(staged_bundle / 'prefix', stage=True, source_digest=native['seedDigest'])
+        _write_json(metadata / 'seed-inventory.json', inventory)
+        _write_json(metadata / 'native-launch.json', {**native, 'seedDigest': digest_json(inventory)})
+        from runtime.arm64ec import native_launch_script
+        native_launch_script(staged_bundle, [])
+    if plan.get('managedState'):
+        from runtime import desktop_launch, container_state
         graph = staged_bundle / 'metadata/graph.json'
         mode = graph.lstat().st_mode
         if not stat.S_ISREG(mode):
             raise OCIExportError('managed OCI graph must be a regular file')
         graph.chmod(stat.S_IMODE(mode) | 0o444)
-        if _managed_image_seed(staged_bundle / 'prefix', stage=True) != plan['managedState']['seedDigest']:
+        if digest_json(_image_seed_inventory(staged_bundle / 'prefix', stage=True)) != plan['managedState']['seedDigest']:
             raise OCIExportError('managed OCI seed changed after planning')
         lifecycle = context / 'lifecycle'
         lifecycle.mkdir()

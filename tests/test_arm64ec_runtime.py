@@ -227,6 +227,34 @@ class ARMRuntimeTests(unittest.TestCase):
             graph_path.write_text(json.dumps(graph))
             self.assertFalse(verify_bundle(bundle)["valid"])
 
+    def test_native_oci_copy_reseals_private_files_for_nonroot_wine(self):
+        from artifact.oci import create_oci_export_plan, prepare_oci_build_context, OCIExportError
+        from runtime.arm64ec import seal_native_bundle, native_launch_script
+        manifest = self.recipe()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle = create_bundle(manifest, root, dry_run=True)
+            materialize_runnable_prefix(bundle, entrypoint=manifest.launch.entrypoint)
+            (bundle / "prefix/dosdevices").mkdir()
+            (bundle / "prefix/dosdevices/c:").symlink_to("../drive_c")
+            from core.windows_paths import prefix_target
+            program = prefix_target(bundle / "prefix", manifest.launch.entrypoint)
+            program.chmod(0o700)
+            seal_native_bundle(bundle, manifest, build_execution_graph(manifest)["runnerRuntime"]["image"])
+            metadata = bundle / "metadata/native-launch.json"
+            metadata.chmod(0o600)
+            original = metadata.read_bytes()
+            plan = create_oci_export_plan(bundle, tag="local:test", graphics="desktop")
+            staged = prepare_oci_build_context(bundle, plan, root / "context") / "bundle"
+            self.assertEqual(program.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(metadata.read_bytes(), original)
+            self.assertEqual((staged / program.relative_to(bundle)).stat().st_mode & 0o777, 0o744)
+            self.assertEqual((staged / "metadata/native-launch.json").stat().st_mode & 0o777, 0o644)
+            native_launch_script(staged, [])
+            program.write_bytes(b"changed")
+            with self.assertRaisesRegex(OCIExportError, "seed changed"):
+                prepare_oci_build_context(bundle, plan, root / "changed")
+
     def test_x86_foundation_cannot_be_rebound_to_arm(self):
         from dataclasses import replace
         manifest = load_manifest(ROOT / "recipes/7zip.cage.yaml")
