@@ -25,13 +25,17 @@ run `python scripts/qualify-management.py wine bridge` or replace `bridge`
 with `powershell`. Repeat for `wine-staging` and `soda`. No protected worker
 or user prefix is needed. Only run the outer script.
 
-The optional matrix also runs `python scripts/qualify-management.py wine mono`.
-This builds the source-XDT package and the Stable Mono producer from pinned
-public originals in an empty directory. Acquisition ends before the offline
+The optional matrix runs `python scripts/qualify-management.py wine mono`
+for OCI and `dbus-run-session -- xvfb-run -a python scripts/qualify-management.py wine native-mono`
+for the pinned Flatpak SDK. Each builds the source-XDT package and the
+Stable Mono producer from public originals in an empty directory. Acquisition ends before the offline
 producer runs. Its own probes cover PE32 and AMD64, Chocolatey install,
 upgrade and uninstall, failed scripts, external PowerShell, shim cleanup,
 source XDT and Wine shutdown. The job exports no prefix or vendor inputs.
-Protected builds, retained seals and native Framework media stay separate.
+Neither run transfers a private seed or exercises a graphical software
+center. Protected builds, retained seals and native Framework media stay
+separate. Keep the four Chocolatey template files byte-stable. Their hashes
+are part of signed desktop operations even when the rendered shell matches.
 
 The bridge probe also writes different HKLM values through Wine's PE32 view
 and the bridge's default AMD64 view. It checks both after Wine restarts.

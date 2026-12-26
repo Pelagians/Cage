@@ -93,7 +93,7 @@ timeout 60 wineserver -w
           target["image"], "bash", "-euc", probes + '\necho "PowerShell probes passed"', timeout=300))
 
 
-def mono(root, plan):
+def mono(root, plan, *, native):
     """Use public originals only. No private worker, prefix transfer or export."""
     from foundations.mono import prepare_inputs, producer as managed, source_xdt
 
@@ -123,13 +123,27 @@ def mono(root, plan):
     package.rename(vendor / package.name)
 
     stage = root / "producer"
-    stage.mkdir(mode=0o700)
-    start = monotonic()
-    _, proofs, metrics = managed.build(stage, definition, inputs=vendor, offline=True, timeout=900)
+    if native:
+        from artifact.desktop import desktop_target
+        from builder.flatpak import ensure_target
+        from foundations.desktop_mono import construct
+
+        store = root / "flatpak"
+        ensure_target(desktop_target(), store)
+        start = monotonic()
+        receipt = construct(root / "desktop", store, vendor, offline=True, timeout=900)
+        stage = root / "desktop/producer"
+        proofs, metrics = receipt["proofs"], receipt["metrics"]
+        construction = receipt["constructionSha256"]
+    else:
+        stage.mkdir(mode=0o700)
+        start = monotonic()
+        _, proofs, metrics = managed.build(stage, definition, inputs=vendor, offline=True, timeout=900)
+        construction = definition["constructionSha256"]
     if proofs != dict.fromkeys(definition["requiredProofs"], True) or metrics["downloadedBytes"]:
         raise ValueError("incomplete offline Mono qualification")
     print("Offline Mono build and lifecycle seconds", round(monotonic() - start, 2))
-    print(definition["constructionSha256"], proofs)
+    print(construction, proofs)
     for directory in (vendor, stage / "prefix", root.parent):
         subprocess.run(["du", "-sk", directory], check=True)
 
@@ -137,7 +151,7 @@ def mono(root, plan):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("family", choices=["wine", "wine-staging", "soda"])
-    parser.add_argument("probe", choices=["bridge", "powershell", "mono"])
+    parser.add_argument("probe", choices=["bridge", "powershell", "mono", "native-mono"])
     args = parser.parse_args()
     plans = identity.definitions()
     if args.family == "soda":
@@ -148,9 +162,12 @@ def main():
     with TemporaryDirectory() as temporary:
         root = Path(temporary) / "stage"
         root.mkdir()
-        producer.ensure_runner_image(target, offline=False)
-        if args.probe == "mono":
-            mono(root, plan)
+        if args.probe == "native-mono" and args.family != "wine":
+            parser.error("the native producer requires the pinned Stable Flatpak")
+        if args.probe != "native-mono":
+            producer.ensure_runner_image(target, offline=False)
+        if args.probe in ("mono", "native-mono"):
+            mono(root, plan, native=args.probe == "native-mono")
             return
         options, _ = producer.runner_preflight(root, plan)
         if args.probe == "powershell":

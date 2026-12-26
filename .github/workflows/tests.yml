@@ -89,6 +89,7 @@ jobs:
         probe: [bridge, powershell]
         include:
           - {family: wine, probe: mono}
+          - {family: wine, probe: native-mono}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -96,5 +97,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - if: matrix.probe == 'native-mono'
+        run: bash .github/ci/prepare-parity.sh "$RUNNER_TEMP/native"
       - run: python -m pip install . grpcio-tools==1.78.0
-      - run: python scripts/qualify-management.py ${{ matrix.family }} ${{ matrix.probe }}
+      - if: matrix.probe == 'native-mono'
+        run: dbus-run-session -- xvfb-run -a python scripts/qualify-management.py wine native-mono
+      - if: matrix.probe != 'native-mono'
+        run: python scripts/qualify-management.py ${{ matrix.family }} ${{ matrix.probe }}
