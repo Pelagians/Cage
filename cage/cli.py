@@ -618,6 +618,7 @@ def cmd_run(args):
     plan = build_run_plan(
         bundle,
         graphics=args.graphics,
+        renderer=args.renderer, allow_gpu=args.allow_gpu,
         engine=args.engine,
         selkies_port=args.selkies_port,
         container_name=args.name,
@@ -865,11 +866,11 @@ def cmd_export_flatpak(args):
     from artifact.flatpak import create_flatpak_export_plan, export_flatpak
     bundle = resolve_bundle_reference(args.bundle, index_path=args.artifact_index)
     if args.dry_run:
-        result = create_flatpak_export_plan(bundle)
+        result = create_flatpak_export_plan(bundle, allow_gpu=args.allow_gpu)
     else:
         if not args.output:
             raise DesktopError("--output is required unless --dry-run")
-        result = export_flatpak(bundle, output=args.output, store=args.flatpak_store,
+        result = export_flatpak(bundle, output=args.output, store=args.flatpak_store, allow_gpu=args.allow_gpu,
                                 context_dir=args.context_dir, timeout=args.timeout)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
@@ -1144,6 +1145,8 @@ def build_parser():
     p.add_argument("bundle", help="Path to Cage bundle directory or app name from artifact index")
     p.add_argument("--artifact-index", default=None,
                    help="Artifact index path for resolving app names (default: dist/.cage/artifacts.json)")
+    p.add_argument("--renderer", choices=["auto", "hardware", "software"], help="Verify Mesa OpenGL before desktop launch")
+    p.add_argument("--allow-gpu", action="store_true", help="Grant local Podman access to usable DRM render nodes")
     p.add_argument("--graphics", choices=["headless", "selkies", "desktop"],
                    help="Graphics mode; defaults to metadata/graph.json defaultMode")
     p.add_argument("--engine", default=None,
@@ -1416,6 +1419,7 @@ def build_parser():
     ep.add_argument("bundle", help="Desktop-target bundle path")
     ep.add_argument("--artifact-index", default=None)
     ep.add_argument("--output", help="Output .flatpak file")
+    ep.add_argument("--allow-gpu", action="store_true", help="Declare native DRI in a standalone v0 Flatpak")
     ep.add_argument("--context-dir", help="New staging directory retained for inspection")
     ep.add_argument("--flatpak-store", default=".cage/flatpak", help="Isolated build-time Flatpak store")
     ep.add_argument("--timeout", type=int, default=900)

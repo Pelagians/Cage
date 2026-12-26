@@ -119,6 +119,8 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
         verify_file(portable, manifest.sources[0].sha256)
     downloads = plan.get("mono", plan).get("downloads", [])
     extra = ["--extra-data={name}:{sha256}:{size}:{size}:{url}".format(**row) for row in downloads]
+    if plan.get("gpu"):
+        extra.append("--device=dri")
     if "multiarchFor" in plan:
         extra.append("--allow=multiarch")
     if manifest.desktop.get("updates", updates) != updates:

@@ -142,6 +142,13 @@ def initialize_flatpak(build_dir, app_id, target, store):
             shutil.rmtree(path)
 
 
+def _wine_graphics_names(wine):
+    for dll in wine.glob("*-windows/wine-*.dll"):
+        name = dll.name.removeprefix("wine-")
+        if name.startswith("d3d") or name == "dxgi.dll":
+            copy_file(dll, dll.with_name(name))
+
+
 def eager_target(manifest, format, *, mono=False, locked_dependencies=False):
     """Check managed intent before touching inputs. Shared builds have a separate compiler."""
     if manifest.schema_version == "cage.app/v1":
@@ -202,6 +209,10 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         if deferred is not None:
             input_inventory = inventory_tree(inputs)
         initialize_flatpak(build_dir, manifest.desktop["id"], target, store)
+        if target.get("payload") == "rpm":
+            # The extracted RPM lacks the alternatives links set up by RPM
+            # installation. Let wineboot seed Wine's own DLLs under both names.
+            _wine_graphics_names(build_dir / "files/lib64/wine-wow64/wine")
         if target['graphics'] == 'wayland':
             from runtime.desktop_launch import verify_wayland_driver
             verify_wayland_driver(build_dir/'files/bin/wine', target)

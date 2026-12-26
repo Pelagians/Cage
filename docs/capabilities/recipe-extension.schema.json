@@ -18,6 +18,7 @@
     "execution": {
       "type": "object",
       "properties": {
+        "renderer": {"enum": ["auto", "hardware", "software"]},
         "environment": {
           "enum": [
             "local-desktop",

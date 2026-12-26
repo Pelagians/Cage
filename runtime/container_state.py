@@ -63,6 +63,10 @@ def managed_plan(bundle, image=None):
             raise state.DesktopError('managed v1 OCI initially requires native x86_64 Wine 11.0')
         if any(k.startswith('CAGE_') or k in {'DISPLAY','WAYLAND_DISPLAY','WAYLAND_SOCKET','XAUTHORITY'} for k in environment):raise state.DesktopError('reserved managed environment variable')
         capabilities = compile_capabilities(manifest,'oci');require_supported(capabilities)
+        if 'renderer' in manifest['execution']:
+            from core.capabilities import check_graphics_environment
+            check_graphics_environment({**(runtime.get('environment') or {}), **environment,
+                                        **graph.get('compatibility', {}).get('requestedPolicy', {}).get('env', {})})
         if manifest['runtime'].get('wineGraphics') == 'wayland':
             display=[r for r in manifest['permissions']['requests'] if r['kind']=='display']
             if len(display)!=1 or display[0]['backend']!='wayland' or not display[0]['required']:
@@ -104,6 +108,7 @@ def run(plan, script, arguments):
         inventory = state.inventory_tree(seed)
         if state.digest_json(inventory) != plan['seedDigest']:
             raise state.DesktopError('container seed changed after planning')
+        state.desktop_renderer(plan, os.environ)
         state.assert_quiescent(root, 'wineserver', os.environ)
         prefix, pending = state.prepare_generation(seed, inventory, root, identity, plan, action)
         drives = state._real_path(prefix, 'dosdevices')

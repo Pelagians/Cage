@@ -28,6 +28,37 @@ class ContainerUpdateTests(unittest.TestCase):
         materialize_runnable_prefix(bundle, entrypoint=manifest.launch.entrypoint)
         return bundle
 
+    def test_renderer_does_not_change_managed_plan_or_relaunch_on_failure(self):
+        import subprocess
+        with (tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'DISPLAY': ':91'}, clear=True),
+              patch('runtime.launcher.render_nodes', return_value=['/dev/dri/renderD130']) as discover,
+              patch('os.getuid', return_value=1000)):
+            bundle = self.bundle(td)
+            def plan(**options):
+                return build_run_plan(bundle, engine='podman', graphics='desktop', state_dir=Path(td)/'state', **options)
+            software = plan(renderer='software', allow_gpu=True)
+            self.assertNotIn('--device', str(software['container']['argv']))
+            self.assertNotIn('--device', str(plan(renderer='auto')['container']['argv']))
+            with self.assertRaisesRegex(RunError, 'allow-gpu'):
+                plan(renderer='hardware')
+            discover.assert_not_called()
+            accelerated = plan(allow_gpu=True)
+            self.assertIn('--device=/dev/dri/renderD130:/dev/dri/renderD130:rw', accelerated['container']['argv'])
+            self.assertEqual(accelerated['runtime'], software['runtime'])
+            for item in (accelerated, software):
+                self.assertIn(plan()['container']['script'], item['container']['script'])
+            with patch('runtime.launcher.subprocess.run', return_value=subprocess.CompletedProcess([], 125, '', 'failure')) as run:
+                self.assertEqual(execute_run_plan(accelerated)['exitCode'],125)
+                run.assert_called_once()
+                discover.return_value = []
+                with self.assertRaisesRegex(RunError, 'changed'):
+                    execute_run_plan(accelerated)
+                with self.assertRaisesRegex(RunError, 'accessible'):
+                    plan(allow_gpu=True, renderer='hardware')
+                run.assert_called_once()
+            with self.assertRaisesRegex(RunError, 'desktop'):
+                build_run_plan(bundle, engine='podman', graphics='headless', allow_gpu=True)
+
     def test_legacy_container_state_is_opt_in_and_dry_plan_does_not_write_state(self):
         with tempfile.TemporaryDirectory() as td:
             bundle = self.bundle(td)

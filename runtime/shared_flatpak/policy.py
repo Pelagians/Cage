@@ -90,7 +90,11 @@ def _record(root, policy, *, learn, operation=None):
 def authorize(root, parser):
     """Authenticate first, persist even a denial, then check actual mounts."""
     instance = parser["Instance"]
-    if not re.fullmatch(re.escape(EXTENSION) + "=[0-9a-f]{64};?", instance.get("runtime-extensions", "")):
+    mounts = instance.get("runtime-extensions", "").removesuffix(";").split(";")
+    if (sum(m.startswith(EXTENSION + "=") for m in mounts) != 1
+            or any(not re.fullmatch(r"(?:" + re.escape(EXTENSION) +
+                                    r"|org\.freedesktop\.Platform\.GL\.[A-Za-z0-9_-]+)=[0-9a-f]{64}", m)
+                   for m in mounts)):
         raise Refusal("Runtime authorization is missing or invalid. Open Software Updates to continue.")
     raw = construction._signed_bytes(POLICY)
     policy = json.loads(raw)

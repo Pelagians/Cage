@@ -9,7 +9,7 @@ capabilities must be granted for export and launch. See the
 
 - Strict v1 parsing and semantic normalization, preserving v0 parsing and launch
   paths. The supported subset is local desktop, filesystem folders, shared
-  networking, X11 and All Devices. Known advanced capabilities report
+  networking, X11, startup GPU access and All Devices. Known advanced capabilities report
   unsupported; malformed/unknown/removed fields reject. Required unsupported or
   denied capabilities block export/launch.
 - `cage permissions plan RECIPE --format FORMAT`, `inspect APP --format FORMAT`,
@@ -64,6 +64,102 @@ preserves modified/untracked desktop files and keeps the first installed format
 as the desktop default when other formats are added. Other formats remain
 available through `cage release run --format …`. Trust/desktop stores and host
 Cage's installed code are protected from recipe filesystem grants.
+
+## Mesa OpenGL on X11 and XWayland
+
+For new local desktop v1 recipes, add `renderer: auto` under `execution` and
+include this optional request alongside a required X11 display under
+`permissions.requests`.
+
+```yaml
+- id: render
+  kind: device-class
+  class: gpu
+  hotplug: startup-only
+  required: false
+  reason: Accelerate OpenGL drawing
+```
+
+Without an explicit renderer, legacy GPU requests stay unsupported. Changing
+the contract requires fresh review. A mode alone never grants access. Avoid
+combining GPU and All Devices. A required missing grant blocks launch.
+
+- For a v0 bundle with local desktop mode, use
+  `cage run BUNDLE --engine podman --graphics desktop --allow-gpu`.
+  On x86-64 this requires Wine with XWayland and a
+  [desktop update profile](../export-updates.md). ARM64EC already declares desktop mode.
+  Add `--renderer hardware` to require acceleration or `--renderer software`
+  to force LLVMpipe. Without the grant, explicit auto uses software. Legacy
+  launches without either option keep their original behavior.
+- For a new standalone v0 Flatpak, add `--allow-gpu` to `cage export flatpak`.
+  For desktop packages set `CAGE_RENDERER=auto|hardware|software` for one
+  launch. The override takes precedence over an opted-in recipe, subject to
+  the effective grants. Standalone AppImages require existing explicit host
+  access and opt into verification via this variable.
+- Rootless local Podman maps readable and writable DRM render nodes only.
+  Managed bubblewrap binds those nodes individually. Both omit the nodes
+  in software mode unless the recipe independently requires the device.
+  Host ACLs, supplementary groups and security policy
+  still apply. Flatpak uses native DRI, which may expose more devices.
+  Software selection leaves that permission intact. Test native denial with
+  `flatpak run --nodevice=dri APP_ID`. Cage never edits native overrides.
+- Auto tries native selection first when allowed. On failed initialization
+  or software selection it verifies LLVMpipe before starting Wine. Hardware
+  requires a direct accelerated Mesa GLX context. Each attempt has a
+  10-second timeout. A failed application is never retried. Check DISPLAY,
+  render-node permissions and matching Mesa drivers. Inspect the CLI result
+  or set `CAGE_GRAPHICS_DIAGNOSTICS=1` for packaged launches. The observation
+  covers GLX initialization. For application evidence also check WGL, e.g.
+  with [the MinGW pixel test](../../tests/probes/graphics.c).
+
+Physical evidence is limited to Asahi M1 and ARM64EC Wine with XWayland.
+Managed desktop gates still apply. AppImages depend on compatible userspace
+visible to their private loader. Managed AppImages lack a qualified driver
+closure. Native Wayland and proprietary NVIDIA remain unqualified.
+
+### Vulkan, DXVK and VKD3D-Proton
+
+A GPU grant enables device access. The app recipe chooses its Direct3D
+implementation. Cage leaves Wine's defaults in place unless configured.
+For a 64-bit Windows app, use the existing hash-pinned `files` mappings to
+place the required x64 DLLs beside the executable. Select only the DLLs
+you ship under `compatibility.dllPolicy`.
+
+| API | App-local files | Native overrides |
+| --- | --- | --- |
+| Direct3D 11 | DXVK `dxgi.dll`, `d3d11.dll` | `dxgi`, `d3d11` |
+| Direct3D 12 | DXVK `dxgi.dll` plus VKD3D-Proton `d3d12.dll`, `d3d12core.dll` | `dxgi`, `d3d12`, `d3d12core` |
+
+Use a single copy of DXGI for both APIs. The [probe recipe](../../tests/probes/direct3d_recipe.py)
+uses `native` for each override so a missing DLL cannot silently switch
+backends. It checks the [DXVK](https://github.com/doitsujin/dxvk/releases/tag/v3.2.1)
+and [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton/releases/tag/v3.2)
+archives, then pins the individual files. No third-party DLLs are included
+in Cage. Check redistribution terms separately before shipping an app.
+
+New Wine OCI builds request the Vulkan loader and Mesa drivers. Existing
+images retain their original contents. Rebuild the runtime and app bundle
+to pick up missing drivers. Flatpak uses its GL extension and standalone
+AppImages use a compatible host Vulkan stack. With a
+[loader supporting driver filters](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderDriverInterface.md#driver-filtering),
+software mode and software fallback select Mesa's Lavapipe manifests
+(`lvp_icd*`). Hardware mode excludes those manifests. Successful native auto
+keeps the loader's selection. These filters apply only to the launch.
+They do not grant access or verify that the app's Vulkan requirements
+are met. A missing or incompatible driver can still fail at device creation.
+The GLX diagnostic covers OpenGL only.
+
+Use `bash tests/smoke-direct3d.sh [runtime-image]` from an X11 session
+with rootless Podman, x64 MinGW GCC, curl, GNU tar and zstd. The test builds
+a private bundle and runs without a GPU grant. Use its printed work directory
+to repeat with `cage run dist/vulkanproof-1.0 --engine podman --graphics desktop
+--network none --allow-gpu --renderer hardware` or build the same `proof.json`
+for desktop export. [The Windows probe](../../tests/probes/direct3d.c) checks
+loaded DLL paths, reports the DXGI adapter, reads back a red D3D11 pixel
+and a green D3D12 pixel and presents both frames. Require a successful exit,
+the expected adapter and both pixel checks. Lavapipe reports `llvmpipe` here.
+This covers device creation, clears, readback and presentation on the tested
+drivers. It does not establish application compatibility or shader performance.
 
 ## Tests and evidence
 

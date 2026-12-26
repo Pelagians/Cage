@@ -13,6 +13,16 @@ Start from an installed, non-editable Cage wheel. The producer needs Flatpak and
 
 For the two-app smoke test, use an isolated x86-64 Linux builder with unprivileged namespaces, bubblewrap, OSTree, GnuPG, appstreamcli and Xvfb. Flatpak builds that query system services also need dbus-daemon for an isolated test bus. Install pip, setuptools 77 or newer and wheel in the test environment alongside Cage. The full packaging and regression suite also uses pytest, cryptography and jsonschema. After populating the pinned Flatpak store as in desktop CI, run `bash scripts/test-shared-flatpak.sh .cage/flatpak`. The test creates disposable remotes. It uses the signed Wine input's command interpreter, so it needs no application downloads.
 
+### OpenGL
+
+New shared runtimes expose the pinned platform's native GL extension point.
+The current Wine layout uses 64-bit Unix libraries for both PE widths. Keep
+the signed policy extension mounted. A shared v1 app can request
+[optional DRI](capabilities/README.md#mesa-opengl-on-x11-and-xwayland)
+at startup. Removing DRI forces auto to verify software. Close existing
+windows before changing modes or permissions. Offline construction receives
+no GPU devices. The x86-64 shared deployment still needs hardware testing.
+
 ### Portable acquisition
 
 Use one offline x86-64 X11/XWayland recipe with one source, a single `files` mapping into a dedicated directory under `C:/Program Files`, and a final `check.file` for the launch path and exact executable SHA-256.
