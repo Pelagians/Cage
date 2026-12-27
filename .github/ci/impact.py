@@ -12,7 +12,6 @@ INTEGRATION = (
     "updates", "migration", "installed", "arm-wayland",
 )
 LANES = ("fast", *INTEGRATION, "fex-source")
-DESKTOP = ("flatpak", "appimage", "arm", "capability", "updates", "migration", "arm-wayland")
 STATE = ("capability", "updates", "migration", "installed", "arm-wayland")
 
 # Match exact paths, or directory prefixes ending in /. Multiple matches
@@ -32,8 +31,7 @@ DEPENDENCIES = (
       "tests/qualify-mono-lifecycle.sh", "tests/probes/cage-mono-probe.cs",
       "scripts/audit-promoted-mono.py", "scripts/check-mono-worker.sh",
       "tests/test_promoted_mono_audit.py", ".github/workflows/mono-foundations.yml"), ("fast",)),
-    (("foundations/mono/", "foundations/runner_contracts.py", "container/runtimes/wine/mono/",
-      "scripts/audit-promoted-mono.py", "scripts/mono-maintenance-selection.py",
+    (("container/runtimes/wine/mono/", "scripts/mono-maintenance-selection.py",
       "scripts/qualify-ordinary-mono.py", "scripts/prepare-mono-maintenance-cache.py",
       "tests/test_mono_maintenance_selection.py"), ("fast",)),
     (("foundations/desktop_mono.py", "foundations/desktop_cache.py", "builder/desktop_mono.py",
@@ -62,11 +60,9 @@ DEPENDENCIES = (
     (("runtime/wine-arm64ec-11.20-fex-2610.json", "runtime/patches/",
       "runtime/vendor/fex-2610-cage1/", "scripts/rebuild-fex-shutdown.py"), ("arm", "fex-source")),
     (("runtime/desktop-wine-11.0.json", "artifact/desktop.py", "runtime/desktop_launch.py",
-      "runtime/wayland.py", "scripts/test-wayland.py", "tests/test_wayland_permissions.py"),
-     ("oci", *DESKTOP, "installed")),
+      "runtime/wayland.py", "scripts/test-wayland.py", "tests/test_wayland_permissions.py"), INTEGRATION),
     (("core/capabilities.py", "runtime/capability_guard.py", "artifact/capability_runtime.py",
-      "packaging/apparmor/", "scripts/check-capability-contract.py", "scripts/test-capability-runtimes.py"),
-     ("oci", *DESKTOP, "installed")),
+      "packaging/apparmor/", "scripts/check-capability-contract.py", "scripts/test-capability-runtimes.py"), INTEGRATION),
     (("runtime/catalog.json", "runtime/catalog.py", "runtime/providers.py",
       "runtime/ci_selection.py"), INTEGRATION),
     (("container/runtimes/wine/Dockerfile",
@@ -74,8 +70,7 @@ DEPENDENCIES = (
       "container/docker-compose.yml", "tests/smoke-shell-runtime.sh"), INTEGRATION),
     (("artifact/oci.py", "runtime/container_init.py", "runtime/container_state.py"),
      ("oci", *STATE)),
-    (("artifact/storage.py", "artifact/releases.py", "scripts/prepare-runtime-migration.py"),
-     ("oci", *DESKTOP, "installed")),
+    (("artifact/storage.py", "artifact/releases.py", "scripts/prepare-runtime-migration.py"), INTEGRATION),
     ((".github/workflows/capability-parity.yml", ".github/ci/prepare-parity.sh",
       "scripts/probe-capability-fuse.py"), ("capability", "installed")),
     ((".github/workflows/arm64-runtime.yml",), ("arm", "fex-source")),

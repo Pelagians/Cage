@@ -5,6 +5,11 @@ always use the current native_construction().
 """
 
 HISTORICAL_CONSTRUCTIONS = (
+    # 2e0021e, before reusing the native definition during provisioning.
+    "49fffe1e296445b0acccd0e81b1de6dcdc8b4142c8e27e5d1591dd4eb6cb5f0a",
+    "aff6b3c58961d029a121aa091a74bc1852f5edb3aff4f67493ca4d565859ea36",
+    "78fcdf98b455677723351823ad04ef13719c038742e33e8c2561927fce281dd3",
+    "1516dc2f5b4aa1500e54c6025ebf6a47f730a6fe2da9f4b860e9868931ad2f17",
     # 29d87b1, before consolidating Chocolatey source extraction.
     "534abea0d575dd47c9f1203696316a156f913b92632c08988ae81d5ceab20b2a",
     "5d5754a53074a72cf95a46f5027fb1a5483a9ca09b2541267ef52b0e8af4ab34",

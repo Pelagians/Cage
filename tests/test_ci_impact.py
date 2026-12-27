@@ -20,6 +20,9 @@ SPEC.loader.exec_module(impact)
     ("docs/new-schema.json", None),
     ("core/chocolatey/assets/verify-chocolatey.sh", "fast oci flatpak appimage"),
     ("foundations/mono/build-shim.sh", "fast oci flatpak appimage"),
+    ("foundations/runner_contracts.py", "fast oci flatpak appimage"),
+    ("container/runtimes/wine/mono/provision.py", "fast"),
+    ("scripts/audit-promoted-mono.py", "fast"),
     ("artifact/appimage.py", "fast appimage capability updates migration installed arm-wayland"),
     *((path, "fast flatpak") for path in (
         "runtime/shared_flatpak/authorization.py", "runtime/shared_flatpak/first_launch.py",

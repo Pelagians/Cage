@@ -109,6 +109,26 @@ def test_foundation_identity_distinguishes_export_formats():
         native_construction({**target, "sdkCommit": "x"}, "flatpak")
 
 
+def test_producer_uses_the_recorded_native_dependencies(tmp_path, monkeypatch):
+    from foundations import desktop_mono
+
+    monkeypatch.setenv("DISPLAY", ":1")
+    target = desktop_target()
+    work = tmp_path / "work"
+    observation = "\n".join(desktop_mono.approved_observation(target))
+    with (patch.object(desktop_mono, "_components", wraps=desktop_mono._components) as components,
+          patch.object(desktop_mono, "initialize_flatpak"),
+          patch.object(desktop_mono, "run_flatpak", return_value=observation),
+          patch.object(desktop_mono, "acquire", return_value={}) as acquire,
+          patch.object(desktop_mono.producer, "prepare_cli", side_effect=DesktopError("stop before Wine")) as prepare,
+          pytest.raises(DesktopError, match="stop before Wine")):
+        desktop_mono.construct(work, tmp_path, None, offline=True, timeout=30, commits=target_commits(target))
+    components.assert_called_once_with()
+    recorded = json.loads((work / "construction.json").read_text())
+    assert recorded.pop("constructionSha256") == digest_json(recorded)
+    assert acquire.call_args.args[1] == prepare.call_args.args[1] == recorded
+
+
 # Both beta and the pre-renderer PR revisions used this exact builder/desktop_mono.py.
 ORIGINAL_CONSUMER = "8023675dc98282c9c87890dd3c757b06812bfcf1361e631f4d7edb310df20360"
 
@@ -314,6 +334,11 @@ def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
 @pytest.mark.parametrize("format", ["flatpak", "appimage"])
 @pytest.mark.parametrize("wayland", [False, True])
 @pytest.mark.parametrize("source,producer,builder,consumer", [
+    # 2e0021e
+    ("e44b8a7213272d357ea3bc82e5025348543724e217f1a7dd2738ab6273604ecb",
+     "8f8873872c3829d64af5f064b8d45a94e9bdae9a06dec0391db46e07e5b5fdbc",
+     "6c157c72ad772f24ae4e3d6555ef33237d3963026253770b6752e2f4d3fdc6d8",
+     "cdb9f7dc85d422ebfdb0143226a35fc8d405c8d14c0f7b5d140452b23a59d38b"),
     # 29d87b1
     ("46ac674b87f09daaa58f9ca96ba3312764f57c3c3fb446dd603392aeaf8c9161",
      "8f8873872c3829d64af5f064b8d45a94e9bdae9a06dec0391db46e07e5b5fdbc",

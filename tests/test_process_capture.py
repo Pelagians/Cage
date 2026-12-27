@@ -17,6 +17,8 @@ def test_engine_exit_is_independent_of_an_inherited_output_pipe():
     start = time.monotonic()
     result = _run_container_command([sys.executable, "-c", script], timeout=3)
     assert time.monotonic() - start < 3
+    assert isinstance(result, subprocess.CompletedProcess)
+    assert result.args == [sys.executable, "-c", script]
     assert result.returncode == 37
     assert "before launcher exit" in result.stdout
     assert "pipe remained open" in result.stdout

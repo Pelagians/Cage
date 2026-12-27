@@ -94,12 +94,11 @@ def _verify_layout(archive, expected_config, architecture):
         if media_type not in {_LAYER, _LAYER + "+gzip"}:
             raise ValueError("unsupported OCI layer media type")
         member = blob(layer, media_type)
-        with archive.extractfile(member) as stream:
-            if media_type.endswith("+gzip"):
-                with gzip.GzipFile(fileobj=stream) as decoded:
-                    actual_diff = digest(decoded)
-            else:
-                actual_diff = digest(stream)
+        # For plain tar, blob() already hashed the uncompressed bytes.
+        actual_diff = layer["digest"]
+        if media_type.endswith("+gzip"):
+            with archive.extractfile(member) as stream, gzip.GzipFile(fileobj=stream) as decoded:
+                actual_diff = digest(decoded)
         if actual_diff != expected_diff:
             raise ValueError("OCI uncompressed rootfs diff-id mismatch")
         layers.append({"digest": layer["digest"], "diffId": actual_diff, "bytes": member.size})

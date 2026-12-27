@@ -42,9 +42,10 @@ for an existing recipe or reuse its prefix under another architecture.
 
 ## Flatpak
 
-Build on Linux ARM64 with Flatpak, Python/PyYAML and `rpm2cpio`. On Fedora,
-`rpm2cpio` is supplied by `rpm`; on Ubuntu the build package is `rpm2cpio`.
-These are producer dependencies, not installed-application requirements.
+Build on Linux ARM64 with Flatpak and Python/PyYAML. Preparing a new runtime
+base also requires `rpm2cpio` (Fedora package `rpm`, Ubuntu package `rpm2cpio`).
+Reusing a verified base skips RPM acquisition and extraction. Installed
+applications do not need these build tools.
 
 ```bash
 python3 -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable

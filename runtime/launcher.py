@@ -144,9 +144,9 @@ def build_run_plan(
     planned = not verification.get("runnable") and (verification.get("status") or {}).get("state") == "planned"
     pending_linux_outputs = declared_outputs(bundle) if planned else []
     derived_identity = None if planned else linux_state_identity(bundle, base_image)
-    derived_image = (derived_identity + ("-selkies" if (graphics or str((graph.get("graphics") or {}).get("defaultMode") or "headless")) == "selkies" else "-headless")) if derived_identity else None
+    derived_image = derived_identity + ("-selkies" if mode == "selkies" else "-headless") if derived_identity else None
     image = derived_image or base_image
-    launch_command = _launch_command(runtime, launch, [item["winePath"] for item in file_arguments])
+    launch_command = _launch_command(launch, [item["winePath"] for item in file_arguments])
     windows_working_dir = launch.get("workingDirectory") if disposable_wine else None
     if windows_working_dir:
         try:
@@ -196,10 +196,8 @@ def build_run_plan(
         encoded_script = base64.b64encode(script.encode()).decode()
         script = ('exec /usr/bin/python3 -I /opt/cage-lifecycle/container_state.py --plan-b64 '
                   + shlex.quote(encoded_plan) + ' ' + shlex.quote(encoded_script) + '\n')
-        lifecycle_mounts.append(_volume_mount(Path(__file__).parent, "/opt/cage-lifecycle",
-                                            engine=selected_engine, read_only=True))
-    if mode == 'desktop' and session_contract != 'cage.native-wine/v1' and not lifecycle_mounts:
-        lifecycle_mounts.append(_volume_mount(Path(__file__).parent, '/opt/cage-lifecycle',
+    if (state_dir or mode == "desktop") and session_contract != "cage.native-wine/v1":
+        lifecycle_mounts.append(volume_mount(Path(__file__).parent, "/opt/cage-lifecycle",
                                             engine=selected_engine, read_only=True))
     wine_graphics = str(graphics_contract.get("wineGraphics") or "xwayland")
     if mode == "headless" and wine_graphics == "wayland":
@@ -261,27 +259,26 @@ def build_run_plan(
     if receipt_plan or windows_working_dir:
         from core import windows_paths
 
-        mounts.append(_volume_mount(Path(windows_paths.__file__), "/opt/cage-task-helpers/windows_paths.py",
+        mounts.append(volume_mount(Path(windows_paths.__file__), "/opt/cage-task-helpers/windows_paths.py",
                                     engine=selected_engine, read_only=True))
     if receipt_plan:
         from runtime import receipts, task_status
         for helper in (receipts, task_status):
             path = Path(helper.__file__)
-            mounts.append(_volume_mount(path, "/opt/cage-task-helpers/" + path.name,
+            mounts.append(volume_mount(path, "/opt/cage-task-helpers/" + path.name,
                                         engine=selected_engine, read_only=True))
-        mounts.append(_volume_mount(destination, receipts.RECEIPT_MOUNT, engine=selected_engine))
+        mounts.append(volume_mount(destination, receipts.RECEIPT_MOUNT, engine=selected_engine))
     if state_dir:
         state_path = Path(state_dir).absolute()
         if state_path.is_symlink() or (state_path.exists() and not state_path.is_dir()):
             raise RunError("state directory must be a real directory")
         # Planning is read-only; actual execution creates the selected directory.
-        mounts.append(_volume_mount(state_path, "/var/lib/cage/state", engine=selected_engine))
+        mounts.append(volume_mount(state_path, "/var/lib/cage/state", engine=selected_engine))
     argv = _container_argv(
         selected_engine,
         bundle,
         image,
         environment,
-        script,
         graphics=mode,
         selkies_port=selkies_port,
         container_name=container_name,
@@ -345,7 +342,7 @@ def build_run_plan(
         "container": {
             "engine": selected_engine,
             "image": image,
-            "bundleMount": _volume_mount(bundle, BUNDLE_MOUNT, engine=selected_engine, read_only=True),
+            "bundleMount": volume_mount(bundle, BUNDLE_MOUNT, engine=selected_engine, read_only=True),
             "fileMounts": [item["mount"] for item in file_arguments],
             "environment": environment,
             "network": selected_network,
@@ -433,7 +430,7 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
                 status_directory.mkdir(mode=0o700)
                 actual_argv[2:2] = [
                     "--cidfile", str(cidfile),
-                    "-v", _volume_mount(status_directory, STATUS_MOUNT, engine=container["engine"]),
+                    "-v", volume_mount(status_directory, STATUS_MOUNT, engine=container["engine"]),
                 ]
             try:
                 proc = subprocess.run(actual_argv, capture_output=True, text=True, errors="replace",
@@ -520,7 +517,7 @@ def _find_engine() -> str:
     raise RunError("No container engine found. Install Podman or Docker, or use --dry-run.")
 
 
-def _volume_mount(source: Path | str, target: str, *, engine: str, read_only: bool = False) -> str:
+def volume_mount(source: Path | str, target: str, *, engine: str, read_only: bool = False) -> str:
     """Return a Docker/Podman bind mount string.
 
     Rootless Podman on SELinux hosts needs a shared label option for bind
@@ -571,7 +568,6 @@ def _container_argv(
     bundle: Path,
     image: str,
     environment: dict[str, str],
-    script: str,
     *,
     graphics: str,
     selkies_port: int,
@@ -590,7 +586,7 @@ def _container_argv(
         argv.extend(device_args(nodes))
     if container_name:
         argv.extend(["--name", container_name])
-    argv.extend(["-v", _volume_mount(bundle, BUNDLE_MOUNT, engine=engine, read_only=True)])
+    argv.extend(["-v", volume_mount(bundle, BUNDLE_MOUNT, engine=engine, read_only=True)])
     for mount in file_mounts or []:
         argv.extend(["-v", mount])
     for key, value in environment.items():
@@ -806,13 +802,13 @@ def _file_arguments(
             "hostPath": str(host),
             "containerPath": container_path,
             "winePath": wine_path,
-            "mount": (_volume_mount(host.parent, container_dir, engine=engine) if writable else
-                      _volume_mount(host, container_path, engine=engine, read_only=True)),
+            "mount": (volume_mount(host.parent, container_dir, engine=engine) if writable else
+                      volume_mount(host, container_path, engine=engine, read_only=True)),
         })
     return arguments
 
 
-def _launch_command(runtime: dict[str, Any], launch: dict[str, Any], file_args: list[str] | None = None) -> list[str]:
+def _launch_command(launch: dict[str, Any], file_args: list[str] | None = None) -> list[str]:
     entrypoint = launch.get("entrypoint")
     if not isinstance(entrypoint, str) or not entrypoint:
         raise RunError("bundle graph launch.entrypoint must be a non-empty string")
@@ -851,4 +847,4 @@ def _load_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-__all__ = ["RunError", "build_run_plan", "execute_run_plan"]
+__all__ = ["RunError", "build_run_plan", "execute_run_plan", "volume_mount"]

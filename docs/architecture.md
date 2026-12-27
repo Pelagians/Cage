@@ -64,7 +64,11 @@ executes ordered module steps, writes launch metadata, and exports the prefix.
 `cage.compatibility-policy/v0`. The builder applies prefix architecture and
 Windows version; ordered DLL operations can change loader policy during the
 build. The launchers compile the global DLL policy and environment for launch.
-Renderer installation and fallback selection are not implemented.
+Local X11 and XWayland v1 recipes can select `auto`, `hardware` or `software`
+with `execution.renderer`. Hardware requires GPU access and an accelerated
+Mesa GLX context. Auto can fall back to verified LLVMpipe before Wine starts.
+It does not retry a failed application. Recipes install Direct3D translators
+separately through [DXVK and VKD3D-Proton](capabilities/README.md#vulkan-dxvk-and-vkd3d-proton).
 
 This layer intentionally avoids raw loader-order and trace-control schema. Those stay debug/research-only until hard app failures justify them.
 
@@ -74,12 +78,12 @@ This layer intentionally avoids raw loader-order and trace-control schema. Those
 
 `compat/evidence.py` emits `cage.compat-test/v0`: source integrity, bundle creation, bundle verification, run-plan evidence, and optionally real build/run execution evidence. `--mode dry-run` is dependency-light. `--mode build` runs the real container build after source integrity passes. `--mode run` adds bounded app launch evidence. The evidence envelope stays stable as execution depth increases.
 
-`compat/corpus.py` and `compat/corpus/apps.json` provide the packaged `cage.compat-corpus/v0` seed list for app testing. The corpus is a curation/input layer, not an automatic runtime selector.
+`compat/corpus/__init__.py` and `compat/corpus/apps.json` provide the packaged `cage.compat-corpus/v0` seed list for app testing. The corpus is a curation/input layer, not an automatic runtime selector.
 
 
 ### 7. BYO files and suite metadata
 
-`core/manifest.py` now normalizes source declarations with explicit source `type` and legal/source `policy`. This lets recipes distinguish a customer-provided installer, licensed media/ISO, file tree, font pack, or future prefix archive without Cage downloading or redistributing proprietary payloads.
+`core/manifest/` normalizes source declarations with explicit source `type` and legal/source `policy`. This lets recipes distinguish a customer-provided installer, licensed media/ISO, file tree, font pack, or future prefix archive without Cage downloading or redistributing proprietary payloads.
 
 `modules[].mappings[].mode: merge` is a files-module primitive: it layers the contents of a user-provided directory into a Windows target directory, which is the reproducible path for pre-installed app directories such as Office `Program Files` trees. BYO prefix import remains a possible convenience path, but the architectural bias is toward reproducible installers/media/files.
 
@@ -89,7 +93,9 @@ Application recipes and compatibility knowledge may be shared independently of a
 
 Restricted application files, licensed prefixes, credentials and customer-specific material must remain private unless redistribution is authorized.
 
-Recipe profiles are unsupported; recipes declare modules and compatibility policy explicitly.
+### 8. Ordered modules
+
+Recipes declare modules and compatibility policy explicitly. Recipe profiles are unsupported.
 
 `core/modules/` implements ordered application operations. Chocolatey package
 actions use `modules[].packages`. Cage verifies and adopts the applicable
@@ -113,13 +119,22 @@ for plan, Linux image, media and compatibility operations.
 
 ### 12. Run planning and execution
 
-`runtime/launcher.py` implements the current `cage run` path. It consumes verified bundle output, emits `cage.run-plan/v0` for dry runs, and executes the plan with Podman/Docker when not in dry-run mode. Every mode uses the same catalog Selkies image and inherited `/init` lifecycle. Headless mode publishes no host ports. Visible Selkies mode requires `--network bridge` and publishes only the browser HTTPS endpoint on container port `3001` to host loopback. PixelFlux remains loopback-only inside the container. Bundles are mounted read-only and prefixes are copied before launch so runtime mutation affects state, not the sealed artifact.
+`runtime/launcher.py` turns a verified bundle into a `cage.run-plan/v0` dry run
+or executes the plan with Podman or Docker. On the universal Wine image,
+headless and Selkies sessions inherit `/init`. Local desktop sessions run
+`/opt/cage-lifecycle/container_init.py` against the host X display instead.
+The ARM64EC carrier uses its own native entrypoint.
+
+Headless mode publishes no host ports. Visible Selkies mode requires `--network bridge` and publishes only the browser HTTPS endpoint on container port `3001` to host loopback. PixelFlux remains loopback-only inside the container. Bundles are mounted read-only and prefixes are copied before launch so runtime mutation affects state, not the sealed artifact.
 
 ### 13. OCI application export
 
 `artifact/oci.py` implements `cage export oci`. It consumes a verified bundle, emits `cage.oci-export-plan/v0` in dry-run mode, stages a build context with a copied bundle plus `metadata/artifact.json`, generates a runnable app `Containerfile`, and builds with Podman/Docker when not in dry-run mode.
 
-Headless and interactive exports use the same graph-resolved universal Selkies runtime and inherit `/init`. Both embed the bundle at `/opt/cage/bundle`. Runtime state and exports are separate at `/var/lib/cage/state` and `/exports`.
+Exports use the runtime selected by the bundle graph. Headless and Selkies
+exports on the universal image inherit `/init`. Managed desktop exports on
+that image set the Python lifecycle entrypoint explicitly. The bundle lives
+at `/opt/cage/bundle`, runtime state at `/var/lib/cage/state` and exports at `/exports`.
 
 When `--push` is used, export records repo digest identity from image inspection. `cage image verify` then compares OCI labels to embedded `metadata/artifact.json` so registry/scheduler-visible labels cannot silently drift from Cage artifact semantics.
 
