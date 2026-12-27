@@ -71,8 +71,8 @@ def main():
         close(process)
         assert (prefix.parent / "state.json").read_bytes() == identity
         assert ET.parse(config).find(".//GUIConfig[@name='ScintillaPrimaryView']").attrib["zoom"] == zoom
-        from runtime.arm64ec import native_launch_script
-        native_launch_script(bundle, [])  # Verify the immutable source prefix again.
+        from runtime.arm64ec import verified_native_plan
+        verified_native_plan(bundle)  # Verify the immutable source prefix again.
         result = {"schemaVersion": "cage.arm64-container-functional-test/v0", "status": "passed",
                   "architecture": "aarch64", "windowsArchitecture": "x86_64", "kernelPageSize": os.sysconf("SC_PAGE_SIZE"),
                   "runtimeImage": graph["runnerRuntime"]["image"], "seedDigest": plan["seedDigest"],

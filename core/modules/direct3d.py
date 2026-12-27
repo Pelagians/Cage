@@ -65,7 +65,8 @@ class Direct3DModule(ModuleBase):
 
     def payloads(self):
         # VKD3D-Proton shares DXGI with DXVK. The first translator installs it.
-        for project in dict.fromkeys(("dxvk", self.type)):
+        projects = ("dxvk", self.type) if self.include_dxgi and self.type != "dxvk" else (self.type,)
+        for project in projects:
             release = self.release(project)
             for member, sha in release.files.items():
                 arch, name = member.split("/")
@@ -77,13 +78,13 @@ class Direct3DModule(ModuleBase):
                 if self.win32 and arch == "x64":
                     continue
                 target = "system32" if self.win32 or arch == "x64" else "syswow64"
-                yield project, member, dict(source=f"{MOUNT}/{member}", target=target, sha256=sha)
+                yield project, release, member, dict(source=f"{MOUNT}/{member}", target=target, sha256=sha)
 
     def build(self):
         commands, files, archives = [], [], {}
-        for project, member, install in self.payloads():
-            release = self.release(project)
-            archives[project] = dict(version=release.version, url=release.url, size=release.size, sha256=release.sha256)
+        for project, release, member, install in self.payloads():
+            if project not in archives:
+                archives[project] = dict(version=release.version, url=release.url, size=release.size, sha256=release.sha256)
             files.append(dict(project=project, member=member, **install))
             commands.extend(DllModule(install=install).build()[0].commands)
         return [BuildStep(commands, f"Install {self.type} {self.version}", kind="dll-deploy",
@@ -107,7 +108,7 @@ def configure(modules, policy, provider, launch, entrypoints):
         module.dxgi_version = dxgi
         seen.add(module.type)
         module.win32 = policy.get("arch") == "win32"
-        names.update(member.split("/")[1].removesuffix(".dll") for _, member, _ in module.payloads())
+        names.update(member.split("/")[1].removesuffix(".dll") for _, _, member, _ in module.payloads())
     if not seen:
         return
     arch = policy.get("arch", "win64")

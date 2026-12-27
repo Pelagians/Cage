@@ -24,12 +24,6 @@ def store_path(recipe):
     return home_path(root) / (key + ".json")
 
 
-def _inputs(recipe, components):
-    # No build timestamps, prefix churn, local paths to artifacts, or export format.
-    # Include the implicit DXGI supplier, which is absent from a VKD3D-only recipe.
-    return digest_json({"recipe": recipe, "components": components})
-
-
 def _counter(record):
     revision = record["appRevision"]
     if (type(revision) is not int or revision < 1
@@ -38,13 +32,9 @@ def _counter(record):
     return revision
 
 
-def validate_revision(record, recipe, graph):
-    """Bind reporting metadata to the exact inputs and archive hashes used at build."""
-    revision = _counter(record)
-    components = record["components"]
+def _checked_inputs(recipe, components, graph):
+    """Bind the recipe to the actual archives, including an implicit DXGI supplier."""
     check_components(components)
-    if record["inputsSha256"] != _inputs(recipe, components):
-        raise ValueError("revision does not match resolved recipe")
     archives = {}
     for node in graph["nodes"]:
         if node.get("moduleType") in ("dxvk", "vkd3d-proton"):
@@ -54,6 +44,14 @@ def validate_revision(record, recipe, graph):
                     raise ValueError("conflicting Direct3D archives")
     if archives != {name: (item["version"], item["sha256"]) for name, item in components.items()}:
         raise ValueError("revision does not match Direct3D build inputs")
+    return digest_json({"recipe": recipe, "components": components})
+
+
+def validate_revision(record, recipe, graph):
+    revision = _counter(record)
+    components = record["components"]
+    if record["inputsSha256"] != _checked_inputs(recipe, components, graph):
+        raise ValueError("revision does not match resolved recipe")
     return {"appRevision": revision, "components": components}
 
 
@@ -71,7 +69,7 @@ def record_build(bundle, manifest):
                 or status.get("dryRun") or "appBuild" in provenance):
             raise ValueError("expected a new successful build")
         components = resolved_components(manifest)
-        fingerprint = _inputs(recipe, components)
+        fingerprint = _checked_inputs(recipe, components, read_json(bundle / "metadata/graph.json"))
         path = store_path(recipe)
         with build_lock(path, wait_seconds=30):
             revision = 1
@@ -80,26 +78,30 @@ def record_build(bundle, manifest):
                 revision = _counter(last) + (last["inputsSha256"] != fingerprint)
             counter = {"appRevision": revision, "inputsSha256": fingerprint}
             record = {**counter, "components": components}
-            fields = validate_revision(record, recipe, read_json(bundle / "metadata/graph.json"))
             # Advance the durable counter first. An interrupted write may leave a
             # gap, but a later different build cannot reuse an issued revision.
             _write_state_record(path, counter)
             _write_state_record(provenance_path, {**provenance, "appBuild": record})
-        return fields
+        return {"appRevision": revision, "components": components}
     except (AttributeError, KeyError, OSError, StorageError, TypeError, ValueError) as exc:
         raise DesktopError(f"cannot record app revision: {exc}") from exc
 
 
-def build_fields(bundle):
-    """Old exports remain byte-for-byte compatible when no revision was recorded."""
+def read_build(bundle):
+    """Use the same metadata for inspection and revision verification."""
     from artifact.storage import read_json
 
     bundle = Path(bundle)
     try:
         provenance = read_json(bundle / "metadata/provenance.json")
-        if "appBuild" not in provenance:
-            return {}
-        return validate_revision(provenance["appBuild"], read_json(bundle / "manifest.cage.json"),
-                                 read_json(bundle / "metadata/graph.json"))
+        recipe = read_json(bundle / "manifest.cage.json")
+        graph = read_json(bundle / "metadata/graph.json")
+        fields = validate_revision(provenance["appBuild"], recipe, graph) if "appBuild" in provenance else {}
+        return recipe, graph, provenance, fields
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
         raise DesktopError(f"invalid app revision: {exc}") from exc
+
+
+def build_fields(bundle):
+    """Old exports remain byte-for-byte compatible when no revision was recorded."""
+    return read_build(bundle)[-1]

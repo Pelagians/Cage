@@ -229,7 +229,7 @@ class ARMRuntimeTests(unittest.TestCase):
 
     def test_native_oci_copy_reseals_private_files_for_nonroot_wine(self):
         from artifact.oci import create_oci_export_plan, prepare_oci_build_context, OCIExportError
-        from runtime.arm64ec import seal_native_bundle, native_launch_script
+        from runtime.arm64ec import seal_native_bundle, verified_native_plan
         manifest = self.recipe()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -244,13 +244,25 @@ class ARMRuntimeTests(unittest.TestCase):
             metadata = bundle / "metadata/native-launch.json"
             metadata.chmod(0o600)
             original = metadata.read_bytes()
-            plan = create_oci_export_plan(bundle, tag="local:test", graphics="desktop")
-            staged = prepare_oci_build_context(bundle, plan, root / "context") / "bundle"
+            with patch("runtime.arm64ec.verified_native_plan", wraps=verified_native_plan) as verify:
+                plan = create_oci_export_plan(bundle, tag="local:test", graphics="desktop")
+                verify.assert_called_once_with(bundle)
+                verify.reset_mock()
+                staged = prepare_oci_build_context(bundle, plan, root / "context") / "bundle"
+                verify.assert_called_once_with(staged)
+            self.assertEqual(plan["nativeLaunch"], json.loads(original))
+            self.assertIn("/opt/cage/bundle/metadata/cage-desktop-launch.py", (root / "context/cage-app-launch").read_text())
             self.assertEqual(program.stat().st_mode & 0o777, 0o700)
             self.assertEqual(metadata.read_bytes(), original)
             self.assertEqual((staged / program.relative_to(bundle)).stat().st_mode & 0o777, 0o744)
             self.assertEqual((staged / "metadata/native-launch.json").stat().st_mode & 0o777, 0o644)
-            native_launch_script(staged, [])
+            legacy = json.loads(original)
+            del legacy["launcherSha256"]
+            metadata.write_text(json.dumps(legacy))
+            old = create_oci_export_plan(bundle, tag="local:legacy", graphics="desktop")
+            context = prepare_oci_build_context(bundle, old, root / "legacy")
+            self.assertIn("/usr/lib/cage-runtime/runtime/desktop_launch.py", (context / "cage-app-launch").read_text())
+            metadata.write_bytes(original)
             program.write_bytes(b"changed")
             with self.assertRaisesRegex(OCIExportError, "seed changed"):
                 prepare_oci_build_context(bundle, plan, root / "changed")

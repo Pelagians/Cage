@@ -171,7 +171,11 @@ class OCIExportPlanTests(unittest.TestCase):
             receipt.write_text(json.dumps(materialization))
             original = inventory_tree(seed)
 
-            plan = create_oci_export_plan(bundle, tag='localhost/managed:1', graphics='desktop')
+            with patch('artifact.oci.inventory_tree', wraps=inventory_tree) as image_inventory, \
+                 patch('runtime.desktop_launch.inventory_tree', wraps=inventory_tree) as raw_inventory:
+                plan = create_oci_export_plan(bundle, tag='localhost/managed:1', graphics='desktop')
+            image_inventory.assert_called_once_with(seed)
+            raw_inventory.assert_not_called()
             context = prepare_oci_build_context(bundle, plan, Path(tmp) / 'context')
             staged = context / 'bundle/prefix'
             self.assertEqual(digest_json(inventory_tree(staged)), plan['managedState']['seedDigest'])

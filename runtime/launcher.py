@@ -22,7 +22,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
-from artifact.inspection import verify_bundle
+from artifact.inspection import verify_bundle_with_native_plan
 from container.manager import normalize_engine
 from core.compatibility import compatibility_environment
 from core.windows_paths import split_path, validate_component
@@ -68,7 +68,7 @@ def build_run_plan(
     if any((bundle / name).exists() or (bundle / name).is_symlink()
            for name in ("metadata/execution-target.json", "metadata/desktop-build.json")):
         raise RunError("desktop-target bundles require their exported desktop runtime; rebuild normally for container execution")
-    verification = verify_bundle(bundle)
+    verification, native_plan = verify_bundle_with_native_plan(bundle)
     if not verification.get("valid"):
         raise RunError("invalid Cage bundle: " + _verification_error_text(verification))
     from runtime.catalog import execution_error
@@ -179,9 +179,11 @@ def build_run_plan(
         managed_prefix=bool(state_dir and session_contract != "cage.native-wine/v1"),
         windows_working_dir=windows_working_dir,
     )
-    if session_contract == "cage.native-wine/v1" and verification.get("runnable"):
-        from runtime.arm64ec import native_launch_script
-        script = native_launch_script(bundle, [item["containerPath"] for item in file_arguments], state_action=state_action)
+    if verification.get("runnable") and (session_contract == "cage.native-wine/v1") != (native_plan is not None):
+        raise RunError("native runtime changed after bundle verification")
+    if native_plan is not None:
+        from runtime.arm64ec import native_command
+        script = native_command(native_plan, [item["containerPath"] for item in file_arguments], state_action)
     lifecycle_mounts = []
     if state_dir and session_contract != "cage.native-wine/v1":
         from runtime.container_state import managed_plan
@@ -222,8 +224,8 @@ def build_run_plan(
         # Older sealed ARM bundles carry their own launcher. Check GLX after
         # container_init drops privileges, without replacing that launcher.
         if session_contract == "cage.native-wine/v1":
-            if verification.get("runnable"):
-                check_graphics_environment(_load_json(bundle / "metadata/native-launch.json")["environment"])
+            if native_plan is not None:
+                check_graphics_environment(native_plan["environment"])
             helper = Path(__file__).with_name("desktop_launch.py").resolve()
             lifecycle_mounts.append(f"{helper}:/opt/cage-lifecycle/desktop_launch.py:ro")
         preflight = ("import os,sys; sys.path.insert(0,'/opt/cage-lifecycle'); "

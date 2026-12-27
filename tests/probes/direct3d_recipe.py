@@ -10,7 +10,7 @@ def wine_runtime():
     return ("wine-arm64ec", "11.20") if platform.machine() == "aarch64" else ("wine", "11.0")
 
 
-def main():
+def probe_recipe(*, revision_app_id=None):
     digest = hashlib.sha256(Path("direct3d.exe").read_bytes()).hexdigest()
     provider, version = wine_runtime()
     recipe = dict(
@@ -25,15 +25,16 @@ def main():
         compatibility=dict(arch="win64", windowsVersion="win11"),
         launch=dict(entrypoint="C:/Demo/direct3d.exe", workingDirectory="C:/Demo",
                     env=dict(DXVK_LOG_LEVEL="info", VKD3D_DEBUG="info")),
-        desktop=dict(id="local.cage.Direct3DQualification", name="Direct3D Modules", summary="Private graphics check",
+        desktop=dict(id=revision_app_id or "local.cage.Direct3DQualification", name="Direct3D Modules",
+                     summary="Private graphics check",
                      license="GPL-3.0-only", homepage="https://github.com/Pelagians/Cage",
                      categories=["Graphics"], documentsDirectory="CageDirect3DModules"))
-    if provider == "wine":
-        # v0 x86 Wine advertises local desktop mode only for an update profile.
+    if provider == "wine" or revision_app_id:
+        # v0 x86 Wine requires an update profile even for a single desktop run.
         # This disposable probe has no user documents or settings to carry over.
         recipe["desktop"]["updates"] = dict(profile="direct3d/v1", settings=[], documents=[])
-    print(json.dumps(recipe, indent=2))
+    return recipe
 
 
 if __name__ == "__main__":
-    main()
+    print(json.dumps(probe_recipe(), indent=2))

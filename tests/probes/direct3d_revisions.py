@@ -13,6 +13,7 @@ from core.sources import sha256_file
 from core.windows_paths import prefix_target
 from runtime.desktop_launch import _read_generations
 from direct3d_check import check
+from direct3d_recipe import probe_recipe
 
 CAGE = [sys.executable, "-m", "cage"]
 
@@ -54,9 +55,8 @@ def main():
     args = parser.parse_args()
     target = args.target
     work = Path.cwd()
-    recipe = json.loads(Path("proof.json").read_text())
     app = "local.cage.Direct3DRevision" + work.name.split(".")[-1]
-    recipe["desktop"].update(id=app, updates=dict(profile="direct3d/v1", settings=[], documents=[]))
+    recipe = probe_recipe(revision_app_id=app)
     Path("proof.json").write_text(json.dumps(recipe, indent=2))
     old, current = catalogs(args.baseline)
     releases = {1: {p: Release(**rows[-1]) for p, rows in old.items()}, 2: RELEASES}
