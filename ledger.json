@@ -1,0 +1,9 @@
+{
+  "records": {
+    "6050898256f605a7b75798e4262233833540f49d4c05a3aed1beb0ec28dbcfa7": {
+      "appRevision": 1,
+      "inputsSha256": "4b38f11af5cecfbd9524d197b6547ea2f50ee8db0a9fc385555e0825cc730244"
+    }
+  },
+  "schemaVersion": "cage.revision-ledger/v1"
+}
