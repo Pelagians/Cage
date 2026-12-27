@@ -1,4 +1,4 @@
-"""Publisher-local app revisions. A revision describes a build, never an install command."""
+"""App revisions for local builds and Git-backed publishers. A revision describes a build, never an install command."""
 from __future__ import annotations
 
 import os
@@ -20,11 +20,14 @@ def store_path(recipe):
     root = Path(os.environ.get("CAGE_REVISION_DIR") or data / "cage/revisions")
     if not root.is_absolute():
         raise DesktopError("Cage revision directory must be absolute")
-    key = digest_json([app_id(recipe), recipe["version"]])
-    return home_path(root) / (key + ".json")
+    return home_path(root) / (revision_key(recipe) + ".json")
 
 
-def _inputs(recipe, components):
+def revision_key(recipe):
+    return digest_json([app_id(recipe), recipe["version"]])
+
+
+def inputs_digest(recipe, components):
     # No build timestamps, prefix churn, local paths to artifacts, or export format.
     # Include the implicit DXGI supplier, which is absent from a VKD3D-only recipe.
     return digest_json({"recipe": recipe, "components": components})
@@ -38,12 +41,17 @@ def _counter(record):
     return revision
 
 
+def next_counter(last, fingerprint):
+    revision = 1 if last is None else _counter(last) + (last["inputsSha256"] != fingerprint)
+    return dict(appRevision=revision, inputsSha256=fingerprint)
+
+
 def validate_revision(record, recipe, graph):
     """Bind reporting metadata to the exact inputs and archive hashes used at build."""
     revision = _counter(record)
     components = record["components"]
     check_components(components)
-    if record["inputsSha256"] != _inputs(recipe, components):
+    if record["inputsSha256"] != inputs_digest(recipe, components):
         raise ValueError("revision does not match resolved recipe")
     archives = {}
     for node in graph["nodes"]:
@@ -71,20 +79,23 @@ def record_build(bundle, manifest):
                 or status.get("dryRun") or "appBuild" in provenance):
             raise ValueError("expected a new successful build")
         components = resolved_components(manifest)
-        fingerprint = _inputs(recipe, components)
-        path = store_path(recipe)
-        with build_lock(path, wait_seconds=30):
-            revision = 1
-            if path.exists() or path.is_symlink():
-                last = read_json(path)
-                revision = _counter(last) + (last["inputsSha256"] != fingerprint)
-            counter = {"appRevision": revision, "inputsSha256": fingerprint}
-            record = {**counter, "components": components}
-            fields = validate_revision(record, recipe, read_json(bundle / "metadata/graph.json"))
-            # Advance the durable counter first. An interrupted write may leave a
-            # gap, but a later different build cannot reuse an issued revision.
-            _write_state_record(path, counter)
-            _write_state_record(provenance_path, {**provenance, "appBuild": record})
+        fingerprint = inputs_digest(recipe, components)
+        graph = read_json(bundle / "metadata/graph.json")
+        if "CAGE_REVISION_PLAN" in os.environ:
+            from artifact.revision_ledger import planned_counter
+            record = dict(**planned_counter(revision_key(recipe), fingerprint), components=components)
+            fields = validate_revision(record, recipe, graph)
+        else:
+            path = store_path(recipe)
+            with build_lock(path, wait_seconds=30):
+                last = read_json(path) if path.exists() or path.is_symlink() else None
+                counter = next_counter(last, fingerprint)
+                record = dict(**counter, components=components)
+                fields = validate_revision(record, recipe, graph)
+                # Advance first. An interrupted build may leave a gap, but
+                # a later different build cannot reuse an issued revision.
+                _write_state_record(path, counter)
+        _write_state_record(provenance_path, {**provenance, "appBuild": record})
         return fields
     except (AttributeError, KeyError, OSError, StorageError, TypeError, ValueError) as exc:
         raise DesktopError(f"cannot record app revision: {exc}") from exc

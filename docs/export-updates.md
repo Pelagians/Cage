@@ -68,6 +68,64 @@ update, authorize state migration or replace the signed release sequence.
 Use the explicit package update flows below. Applications still need a
 compatible update profile to move existing state to a changed seed.
 
+## Git-backed revisions for ephemeral builders
+
+Use a dedicated Git branch to share revision numbers across independent
+builds. Normal `cage build` remains local. With a Git plan, even the first
+build on an empty runner uses the number chosen by the publisher.
+
+1. In the publisher's checkout, resolve the source recipe once against the
+   qualified catalog and read the branch tip. On the first run only, allow
+   the missing branch with `--initialize`.
+
+   ```sh
+   cage revisions plan app.cage.yaml --initialize > plan.json
+   ```
+
+   On subsequent runs use `cage revisions plan app.cage.yaml > plan.json`.
+   Cage stops if the branch is missing. Planning makes no
+   remote change. Pass the resulting JSON to every build job for this release.
+
+2. Build and test the same recipe with the same Cage version on fresh runners.
+   Set `CAGE_REVISION_PLAN` to the absolute path of the trusted plan in each
+   job. In this example each command runs on a different runner.
+
+   ```sh
+   export CAGE_REVISION_PLAN="$PWD/plan.json"
+   cage build app.cage.yaml --engine podman
+   cage build app.cage.yaml --target flatpak
+   cage build app.cage.yaml --target appimage
+   ```
+
+   Builders require no Git write access. The plan overrides the local counter.
+   Cage checks the normalized recipe and component selection before running
+   installers and checks completed build metadata again. A missing, invalid
+   or mismatched plan stops the build. Use the same effective manifest.
+   Target-specific foundation binding or a dependency lock that rewrites the
+   source recipe can require a separate plan. An unpinned external runtime
+   or a CLI image override alone does not advance the recipe fingerprint.
+
+3. After every required format passes, use the **original plan** in a trusted
+   job with Git write access. Recompute against the same recipe and catalog.
+
+   ```sh
+   cage revisions publish app.cage.yaml plan.json
+   ```
+
+   Publish the packages only after this succeeds. The first successful publish
+   creates the branch. A matching latest fingerprint reuses both the number
+   and commit. A change increments the number once. The Git push checks the
+   expected tip atomically. A conflicting publish requires a fresh plan and
+   matching artifacts. A failed matrix leaves the published counter untouched.
+
+The default remote is `origin` and branch is `cage-revisions`. Use the same
+`--remote NAME` and `--branch cage-revisions-NAME` for both commands to
+isolate another publisher. The branch contains only `ledger.json` with
+hashed app/version keys, counters and input fingerprints. Protect it from
+deletion and history rewrites. Keep bootstrap plans out of repeat jobs.
+Git records the sequence independently of the source checkout, Actions caches
+and installed apps. It does not replace package verification or signing.
+
 ## Shared recipe policy
 
 Both existing Notepad++ recipes now contain:

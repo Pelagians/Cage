@@ -48,6 +48,23 @@ from runtime.desktop_launch import DesktopError
 from artifact.storage import StorageError, storage_status, prune_storage, doctor
 
 
+def cmd_revisions(args):
+    from artifact import revision_ledger, storage
+    manifest = load_manifest(Path(args.manifest))
+    try:
+        if args.operation == "plan":
+            result = revision_ledger.plan(manifest, remote=args.remote, branch=args.branch,
+                                          initialize=args.initialize)
+        else:
+            result = revision_ledger.publish(manifest, storage.read_json(Path(args.plan)),
+                                             remote=args.remote, branch=args.branch)
+    except (ValueError, OSError) as exc:
+        print(f"cage: revision error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
 def cmd_component_check(args):
     from artifact.components import check
     result = check(args.source, kind=args.format, online=args.online, engine=args.engine)
@@ -1018,6 +1035,19 @@ def build_parser():
         description="Package and run Windows applications on Wine.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    from artifact.revision_ledger import DEFAULT_BRANCH
+    revisions = sub.add_parser("revisions", help="Coordinate app builds with a Git-backed revision ledger")
+    actions = revisions.add_subparsers(dest="operation", required=True)
+    proposal = actions.add_parser("plan", help="Read the ledger and propose a shared revision for this recipe")
+    proposal.add_argument("--initialize", action="store_true", help="Allow a new ledger branch if absent")
+    publish = actions.add_parser("publish", help="Record the approved revision after all required builds succeed")
+    for action in (proposal, publish):
+        action.add_argument("manifest", help="Source recipe used by all builds")
+        action.add_argument("--remote", default="origin", help="Configured Git remote (default origin)")
+        action.add_argument("--branch", default=DEFAULT_BRANCH, help="Dedicated ledger branch (default cage-revisions)")
+        action.set_defaults(func=cmd_revisions)
+    publish.add_argument("plan", help="JSON produced by cage revisions plan")
 
     components = sub.add_parser("components", help="Inspect Direct3D component updates without installing")
     check = components.add_subparsers(required=True).add_parser("check", help="Compare a build or installation with qualified versions")
