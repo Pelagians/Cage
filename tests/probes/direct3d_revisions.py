@@ -12,6 +12,7 @@ from core.modules.direct3d import CATALOG, RELEASES, Release
 from core.sources import sha256_file
 from core.windows_paths import prefix_target
 from runtime.desktop_launch import _read_generations
+from runtime.release_candidate import write_json
 from direct3d_check import check
 from direct3d_recipe import probe_recipe
 
@@ -99,7 +100,6 @@ def main():
 
     def build(revision):
         label = f"r{revision}"
-        catalog.write_text(json.dumps(old if revision == 1 else current, sort_keys=True, indent=2) + "\n")
         directory = work / label
         directory.mkdir()
         result = capture(label + "-build", [*CAGE, "build", "proof.json", "--workspace", work,
@@ -141,7 +141,8 @@ def main():
                 capture("install", [package, "--cage-install"], timeout=300)
         assert plan["appRevision"] == revision
         assert plan["components"] == recorded["components"]
-        catalog.write_text(json.dumps(current, sort_keys=True, indent=2) + "\n")
+        if revision == 1:
+            write_json(catalog, current)
         report(label + "-components", [bundle], revision)
         if target == "oci":
             report(label + "-image", [image, "--format", "oci", "--engine", "podman"], revision)
@@ -178,6 +179,7 @@ def main():
         print(f"{target} {label} passed revision {revision} at {prefix}", flush=True)
         return prefix
 
+    write_json(catalog, old)
     baseline = build(1)
     original = launch("baseline", 1, baseline)
     ledger = state / "state.json"

@@ -380,9 +380,11 @@ def verified_native_plan(bundle):
     return plan
 
 
-def native_launcher(plan):
-    return ("/opt/cage/bundle/metadata/cage-desktop-launch.py" if plan.get("launcherSha256")
-            else "/usr/lib/cage-runtime/runtime/desktop_launch.py")
+def native_launch_prefix(plan):
+    helper = ("/opt/cage/bundle/metadata/cage-desktop-launch.py" if plan.get("launcherSha256")
+              else "/usr/lib/cage-runtime/runtime/desktop_launch.py")
+    return ('export XDG_DATA_HOME="${CAGE_STATE:-/var/lib/cage/state}"\n'
+            f'exec /usr/bin/python3 -I {helper} /opt/cage/bundle/metadata/native-launch.json')
 
 
 def native_launch_script(bundle, file_arguments, state_action=None):
@@ -395,12 +397,10 @@ def native_command(plan, file_arguments, state_action=None):
         raise DesktopError("rebuild the bundle to enable safe update/rollback controls")
     if state_action == "state-info" and file_arguments:
         raise DesktopError("state-info does not open application documents")
-    arguments = " ".join(shlex.quote(a) for a in
-                         (["--cage-" + state_action] if state_action else [])
-                         + (["--"] if plan.get("state", {}).get("managerVersion") == 1 and state_action != "state-info" else []) + file_arguments)
-    return ('export XDG_DATA_HOME="${CAGE_STATE:-/var/lib/cage/state}"\n'
-            'exec /usr/bin/python3 -I ' + native_launcher(plan) + ' '
-            '/opt/cage/bundle/metadata/native-launch.json ' + arguments + '\n')
+    arguments = ["--cage-" + state_action] if state_action else []
+    if plan.get("state", {}).get("managerVersion") == 1 and state_action != "state-info":
+        arguments.append("--")
+    return native_launch_prefix(plan) + " " + shlex.join(arguments + file_arguments) + "\n"
 
 
 if __name__ == "__main__":

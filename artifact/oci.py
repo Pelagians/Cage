@@ -60,6 +60,8 @@ def _image_seed_inventory(seed: Path, *, stage: bool = False, source_digest=None
 
 def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str = 'headless') -> dict[str, Any]:
     '''Return a dry-run plan for exporting *bundle_path* as a runnable OCI image.'''
+    from artifact.revisions import app_id, read_build
+
     if any((Path(bundle_path) / name).exists() or (Path(bundle_path) / name).is_symlink()
            for name in ('metadata/execution-target.json', 'metadata/desktop-build.json')):
         raise OCIExportError('desktop-target bundles are not qualified for OCI; rebuild with the existing container target')
@@ -67,7 +69,7 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
     verification, native_plan = verify_bundle_with_native_plan(bundle)
     if not verification.get('valid'):
         raise OCIExportError('invalid Cage bundle: ' + _verification_error_text(verification))
-    graph = _load_json(bundle, 'metadata/graph.json')
+    manifest, graph, _, fields = read_build(bundle)
     runtime = dict(graph.get('runnerRuntime') or {})
     from runtime.catalog import execution_error
 
@@ -83,7 +85,6 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
             + ('; ' + '; '.join(failures) if failures else '')
         )
 
-    manifest = _load_json(bundle, 'manifest.cage.json')
     native = runtime.get('sessionContract') == 'cage.native-wine/v1'
     if native != (native_plan is not None):
         raise OCIExportError('native runtime changed after bundle verification')
@@ -124,8 +125,6 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
                                      seed_inventory=_image_seed_inventory(bundle / 'prefix'))
         if managed_state['state'].get('managerVersion') == 2 and graphics != 'desktop':
             raise OCIExportError('managed v1 OCI requires the qualified local desktop path')
-    from artifact.revisions import app_id, build_fields
-    fields = build_fields(bundle)
     labels = _oci_labels(application, runtime, base_image)
     if fields:
         artifact_metadata.update(fields, appId=app_id(manifest))
@@ -274,11 +273,9 @@ def prepare_oci_build_context(
         (lifecycle / 'legacy.sh').write_text(legacy)
     launcher = context / plan['launcher']['path']
     if plan['runtime'].get('provider') == 'wine-arm64ec':
-        from runtime.arm64ec import native_launcher, verified_native_plan
-        native_helper = native_launcher(verified_native_plan(staged_bundle))
-        launcher.write_text('#!/bin/sh\nexport XDG_DATA_HOME="${CAGE_STATE:-/var/lib/cage/state}"\n'
-                            'exec /usr/bin/python3 -I ' + native_helper + ' '
-                            '/opt/cage/bundle/metadata/native-launch.json "$@"\n', encoding='utf-8')
+        from runtime.arm64ec import native_launch_prefix, verified_native_plan
+        prefix = native_launch_prefix(verified_native_plan(staged_bundle))
+        launcher.write_text('#!/bin/sh\n' + prefix + ' "$@"\n', encoding='utf-8')
     elif plan.get('managedState'):
         launcher.write_text('#!/bin/sh\nexec /usr/bin/python3 -I /opt/cage-lifecycle/container_state.py '
                             '/opt/cage-lifecycle/plan.json /opt/cage-lifecycle/legacy.sh "$@"\n')
@@ -943,10 +940,6 @@ def _verification_error_text(verification: dict[str, Any]) -> str:
 
 def _docker_quote(value: str) -> str:
     return '"' + str(value).replace('\\', '\\\\').replace('"', '\\"') + '"'
-
-
-def _load_json(bundle: Path, rel: str) -> dict[str, Any]:
-    return json.loads((bundle / rel).read_text(encoding='utf-8'))
 
 
 def _write_json(path: Path, payload: object) -> None:

@@ -161,9 +161,10 @@ def test_native_override(monkeypatch):
     snapshot = {"policy":{"Context":context}}
     monkeypatch.setattr(host,"native_snapshot",lambda release:snapshot)
     host.native_policy({},caps,[])
-    context["devices"] = "all;"
-    with pytest.raises(releases.ReleaseError):
-        host.native_policy({},caps,[])
+    for devices in ("all;", "dri;shm;"):
+        context["devices"] = devices
+        with pytest.raises(releases.ReleaseError, match="device/shared-memory"):
+            host.native_policy({},caps,[])
     context["devices"] = ""
     host.native_policy({},caps,[])
     effective = dict(capabilities=caps,native=snapshot)

@@ -3,6 +3,7 @@ import io
 import hashlib
 import json
 import os
+import shlex
 from tests.bundle_fixtures import synthetic_foundation_profile
 
 from pathlib import Path
@@ -203,13 +204,15 @@ class ARMRuntimeTests(unittest.TestCase):
             seal_native_bundle(bundle, manifest, build_execution_graph(manifest)["runnerRuntime"]["image"])
             self.assertTrue(verify_bundle(bundle)["valid"])
             from runtime.launcher import build_run_plan
-            document = Path(td) / "document.txt"
+            document = Path(td) / "reader's notes.txt"
             document.write_text("document")
             state = Path(td) / "new-state"
             run = build_run_plan(bundle, engine="podman", files=[document], state_dir=state,
                                  writable_files=True)
             self.assertFalse(state.exists(), "planning must not initialize persistent state")
             self.assertNotIn(":ro", run["fileArguments"][0]["mount"])
+            self.assertEqual(shlex.split(run["container"]["script"])[-2:],
+                             ["--", run["fileArguments"][0]["containerPath"]])
             info = build_run_plan(bundle, engine="podman", state_dir=state, state_action="state-info")
             self.assertTrue(info["container"]["script"].endswith("native-launch.json --cage-state-info\n"))
             import os, sys
@@ -251,7 +254,9 @@ class ARMRuntimeTests(unittest.TestCase):
                 staged = prepare_oci_build_context(bundle, plan, root / "context") / "bundle"
                 verify.assert_called_once_with(staged)
             self.assertEqual(plan["nativeLaunch"], json.loads(original))
-            self.assertIn("/opt/cage/bundle/metadata/cage-desktop-launch.py", (root / "context/cage-app-launch").read_text())
+            script = (root / "context/cage-app-launch").read_text()
+            self.assertIn("/opt/cage/bundle/metadata/cage-desktop-launch.py", script)
+            self.assertTrue(script.endswith('native-launch.json "$@"\n'))
             self.assertEqual(program.stat().st_mode & 0o777, 0o700)
             self.assertEqual(metadata.read_bytes(), original)
             self.assertEqual((staged / program.relative_to(bundle)).stat().st_mode & 0o777, 0o744)

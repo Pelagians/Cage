@@ -124,6 +124,7 @@ def verify_install(manifest, prefix):
     if manifest.launch:
         executables.append(manifest.launch.entrypoint)
     app_dirs = {path.replace("\\", "/").rsplit("/", 1)[0] for path in executables if path[:2].lower() == "c:"}
+    checked_local = set()
     for module in manifest.modules:
         if not isinstance(module, Direct3DModule):
             continue
@@ -132,6 +133,9 @@ def verify_install(manifest, prefix):
             target = prefix_target(prefix, f"C:/windows/{spec['target']}/{name}")
             if not target.is_file() or sha256_file(target) != spec["sha256"]:
                 raise ValueError(f"missing or changed Direct3D DLL: {target}")
+            if name in checked_local:
+                continue
+            checked_local.add(name)
             for directory in app_dirs:
                 local = prefix_target(prefix, f"{directory}/{name}")
                 if local.exists() and directory.lower() not in {"c:/windows/system32", "c:/windows/syswow64"}:

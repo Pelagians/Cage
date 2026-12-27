@@ -141,10 +141,11 @@ def native_policy(release, capabilities, paths, root=None):
     devices = set(context.get('devices', '').split(';')) - {''}
     sockets = set(context.get('sockets', '').split(';')) - {''}
     gpu = gpu_grant(capabilities)
-    allowed_devices = {'all'} if all_devices(capabilities) else {'dri'} if gpu else set()
+    allow_all = all_devices(capabilities)
+    allowed_devices = {'all'} if allow_all else {'dri'} if gpu else set()
     if gpu and gpu['required'] and 'dri' not in devices:
         raise r.ReleaseError('required native DRI permission is absent')
-    if 'ipc' in shared or 'shm' in devices or not devices <= allowed_devices:
+    if 'ipc' in shared or not devices <= allowed_devices:
         raise r.ReleaseError('native device/shared-memory policy violates the requested v1 boundary')
     if ('network' in shared) != bool(grants(capabilities, 'network')):
         raise r.ReleaseError('effective native network permission differs; change it through Flatseal/native CLI')
@@ -152,7 +153,7 @@ def native_policy(release, capabilities, paths, root=None):
     allowed = {'wayland'} if backend == 'wayland' else {'x11','fallback-x11'} if backend else set()
     if not sockets <= allowed:
         raise r.ReleaseError('native socket grant exceeds the supported v1 combination')
-    if all_devices(capabilities) and 'all' not in devices:
+    if allow_all and 'all' not in devices:
         raise r.ReleaseError('required native All Devices permission is absent')
     if backend and not sockets & allowed:
         raise r.ReleaseError('required native '+backend+' permission is absent')

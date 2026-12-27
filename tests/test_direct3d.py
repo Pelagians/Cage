@@ -5,6 +5,7 @@ import io
 import json
 import struct
 import tarfile
+from unittest.mock import patch
 
 import pytest
 
@@ -223,8 +224,25 @@ def test_cache_reuse_and_sealed_prefix(tmp_path, monkeypatch):
     dll.write_bytes(pe)
     local = tmp_path / "drive_c" / manifest.launch.entrypoint.replace("\\", "/")[3:]
     local.parent.mkdir(parents=True, exist_ok=True)
-    local.with_name("dxgi.dll").write_bytes(b"shadow")
+    local.with_name("DxGi.dll").write_bytes(b"shadow")
     with pytest.raises(ValueError, match="app-local"):
+        direct3d.verify_install(manifest, tmp_path)
+
+
+def test_both_system_dlls_checked_with_one_app_local_lookup(tmp_path, monkeypatch):
+    release, pe, _ = fixture(monkeypatch)
+    monkeypatch.setitem(release.files, "x32/dxgi.dll", digest(b"32-bit"))
+    manifest = recipe(DXVK, arch="win64")
+    windows = tmp_path / "drive_c/Windows"
+    for folder, data in (("System32", pe), ("SysWOW64", b"32-bit")):
+        (windows / folder).mkdir(parents=True)
+        (windows / folder / "dxgi.dll").write_bytes(data)
+    with patch.object(direct3d, "prefix_target", wraps=direct3d.prefix_target) as resolve:
+        direct3d.verify_install(manifest, tmp_path)
+    local = manifest.launch.entrypoint.rsplit("/", 1)[0] + "/dxgi.dll"
+    assert [call.args[1] for call in resolve.call_args_list].count(local) == 1
+    (windows / "SysWOW64/dxgi.dll").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="changed"):
         direct3d.verify_install(manifest, tmp_path)
 
 

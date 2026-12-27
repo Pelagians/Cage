@@ -9,7 +9,7 @@ from pathlib import Path
 from core.build_step import BuildStep
 from core.compatibility import CompatibilityPolicyError, SCHEMA_VERSION
 from .base import ModuleBase, ModuleError
-from .dll import DllModule
+from .dll import deploy_commands
 
 MOUNT = "/work/cage-direct3d"
 
@@ -86,7 +86,7 @@ class Direct3DModule(ModuleBase):
             if project not in archives:
                 archives[project] = dict(version=release.version, url=release.url, size=release.size, sha256=release.sha256)
             files.append(dict(project=project, member=member, **install))
-            commands.extend(DllModule(install=install).build()[0].commands)
+            commands.extend(deploy_commands(install))
         return [BuildStep(commands, f"Install {self.type} {self.version}", kind="dll-deploy",
                           metadata=dict(archives=archives, files=files))]
 
