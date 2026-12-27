@@ -1149,7 +1149,7 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
     if not zdrive.exists() and not zdrive.is_symlink():
         zdrive.symlink_to("/")
     if workspace is not None:
-        configure_managed_drives(prefix, {'CAGE_WINE_DRIVES': json.dumps({'D': str(folder)})})
+        _configure_drives(prefix, {'D': str(folder)})
     elif plan.get('state', {}).get('managerVersion') == 2:
         configure_managed_drives(prefix, environment)
     arguments = document_arguments(files)
@@ -1177,14 +1177,22 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
 
 
 def configure_managed_drives(prefix, environment):
+    _configure_drives(prefix, json.loads(environment.get('CAGE_WINE_DRIVES', '{}')))
+
+
+def _configure_drives(prefix, drives):
     """Aliases reflect current grants; actual namespace mounts enforce access."""
-    import re
-    drives = json.loads(environment.get('CAGE_WINE_DRIVES', '{}'))
-    if not isinstance(drives, dict) or any(not re.fullmatch('[A-BD-Y]', k) or not isinstance(v,str) or not v.startswith('/') for k,v in drives.items()):
+    def valid(mapping):
+        return isinstance(mapping, dict) and all(
+            isinstance(name, str) and re.fullmatch('[A-BD-Y]', name)
+            and isinstance(target, str) and target.startswith('/')
+            for name, target in mapping.items())
+
+    if not valid(drives):
         raise DesktopError('invalid host-resolved Wine drive receipt')
     marker = _real_path(Path(prefix), '.cage-capability-drives.json')
     previous = json.loads(marker.read_text()) if marker.is_file() and not marker.is_symlink() else {}
-    if not isinstance(previous,dict) or any(not isinstance(k,str) or not re.fullmatch('[A-BD-Y]',k) or not isinstance(v,str) or not v.startswith('/') for k,v in previous.items()):
+    if not valid(previous):
         raise DesktopError('invalid retained Wine drive receipt; aliases retained')
     directory = _real_path(Path(prefix), 'dosdevices')
     directory.mkdir(exist_ok=True)

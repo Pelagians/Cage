@@ -314,6 +314,11 @@ def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
 @pytest.mark.parametrize("format", ["flatpak", "appimage"])
 @pytest.mark.parametrize("wayland", [False, True])
 @pytest.mark.parametrize("source,producer,builder,consumer", [
+    # 29d87b1
+    ("46ac674b87f09daaa58f9ca96ba3312764f57c3c3fb446dd603392aeaf8c9161",
+     "8f8873872c3829d64af5f064b8d45a94e9bdae9a06dec0391db46e07e5b5fdbc",
+     "6d63107f52a139fb60ca0cf26584b1782f69e51a13cb207e01ec605f1f6ad192",
+     "cdb9f7dc85d422ebfdb0143226a35fc8d405c8d14c0f7b5d140452b23a59d38b"),
     # 6fd67a4
     ("86f555dfb83b65cefdc5e7627c46281357d94e5716710537033f8bd79c2374ac",
      "ebef7927fd64734589a048569263a9f16dcfeadfcc87368ad2a8c0765cc6493b",

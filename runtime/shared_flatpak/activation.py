@@ -121,9 +121,7 @@ def session(root, release, args, folder, verify):
                 primary = children[0]
                 while children:
                     ready, _, _ = select.select([listener], [], [], .15)
-                    for proc in children.copy():
-                        if proc.poll() is not None:
-                            children.remove(proc)
+                    children[:] = [proc for proc in children if proc.poll() is None]
                     if listener in ready and children:
                         with listener.accept()[0] as client:
                             client.settimeout(.5)

@@ -1034,8 +1034,8 @@ def _shared(item, grant=False):
     app = item["desktop"]["id"]
     item.update(schemaVersion="cage.app/v1", id=app,
                 execution=dict(environment="local-desktop", targets=["flatpak"], runtimeTargets=[
-                    {k: desktop_target(provider)[k] for k in TARGET_FIELDS}
-                    for provider in ("wine", "wine-arm64ec")]),
+                    {k: target[k] for k in TARGET_FIELDS}
+                    for target in (desktop_target(), desktop_target("wine-arm64ec"))]),
                 permissions=dict(requests=[dict(id="display", kind="display", backend="x11",
                                                 required=True, reason="Display application windows")]))
     del item["runtime"]["network"]

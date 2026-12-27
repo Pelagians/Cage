@@ -140,14 +140,14 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
                        windowsArchitecture=target["windowsArchitecture"], prefixArchitecture=target["prefixArchitecture"]),
         "platform": {"ref": f'{target["platform"]}/{target["architecture"]}/{target["branch"]}',
                      "commit": platform_commit, "inventorySha256": platform_digest},
-        "wine": {"source": wine_source, "version": wine_version, "inventorySha256": wine_digest,
-                 "stagedInventorySha256": digest_json(runner)},
+        "wine": {"source": wine_source, "version": wine_version, "inventorySha256": wine_digest},
     }
     if mono is not None:
         if wine_version != target["version"]:
             raise DesktopError("unqualified Wine version for the local Mono runtime")
         sources["mono"], sources["monoConstructionSha256"] = _stage_mono(files, *mono, platform_digest, wine_digest)
-        sources["wine"]["stagedInventorySha256"] = digest_json(inventory_tree(files / "cage"))
+        runner = inventory_tree(files / "cage")
+    sources["wine"]["stagedInventorySha256"] = digest_json(runner)
     (share / "component-sources.json").write_text(json.dumps(sources, indent=2) + "\n")
     (output / "export").mkdir()
     # Write the descriptor last. Only a fully verified context is exportable.

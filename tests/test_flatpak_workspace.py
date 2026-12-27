@@ -108,6 +108,22 @@ def test_interrupted_import_retries_in_same_workspace(grant, monkeypatch, fault)
         assert (docs / "story").read_bytes() == b"private"
 
 
+@pytest.mark.parametrize("invalid", [[], {"C": "/reserved"}, {"Z": "/reserved"}, {"D": "relative"}, {"D": None}])
+def test_invalid_drive_receipts_preserve_existing_alias(grant, invalid):
+    root, _, folder = grant
+    prefix = root / "prefix"
+    cage.configure_managed_drives(prefix, {"CAGE_WINE_DRIVES": json.dumps({"D": str(folder)})})
+    receipt = prefix / ".cage-capability-drives.json"
+    with pytest.raises(cage.DesktopError, match="invalid host-resolved"):
+        cage.configure_managed_drives(prefix, {"CAGE_WINE_DRIVES": json.dumps(invalid)})
+    assert json.loads(receipt.read_text()) == {"D": str(folder)}
+    receipt.write_text(json.dumps(invalid))
+    with pytest.raises(cage.DesktopError, match="invalid retained"):
+        cage._configure_drives(prefix, {})
+    assert json.loads(receipt.read_text()) == invalid
+    assert (prefix / "dosdevices/d:").readlink() == folder
+
+
 def test_atomic_save_and_generation_replacement(grant):
     root, docs, folder = grant
     ws.bind(root, "prefix", check=allow)
@@ -117,7 +133,7 @@ def test_atomic_save_and_generation_replacement(grant):
         cage._migrate_paths(src, dest, ["drive_c/users/*/Documents"], replace_missing=True,
                             external_documents=True, workspace=folder)
         ws.verify(root, dest, folder)
-        cage.configure_managed_drives(dest, {"CAGE_WINE_DRIVES": json.dumps({"D": str(folder)})})
+        cage._configure_drives(dest, {"D": str(folder)})
         drive = dest / "dosdevices/d:"
         assert drive.readlink() == folder
         with (src / ws.DOCUMENTS / "file").open("rb") as reader:

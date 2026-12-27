@@ -64,21 +64,27 @@ class ActivationTest(unittest.TestCase):
                 trial.request(args)
 
     @contextlib.contextmanager
-    def owner(self):
+    def owner(self, *, expected_status=0):
         root = self.root
+        children = []
         program = root / "child.py"
         program.write_text("""
 from pathlib import Path
+import sys
 import time
 with Path('received').open('a') as log:
     log.write('started\\n')
 while not Path('stop').exists():
+    if len(sys.argv) == 1 and Path('close-primary').exists():
+        raise SystemExit(7)
     time.sleep(.02)
 """)
         def validate(prefix, operation):
             if (root / "broken").exists():
                 raise storage.StorageError("bad record")
-            return operation()
+            child = operation()
+            children.append(child)
+            return child
         def run():
             with cage.lifecycle_lock(root) as fd:
                 session = trial.session(root, self.release, ["editor"], self.folder, validate)
@@ -93,11 +99,30 @@ while not Path('stop').exists():
                     break
                 time.sleep(.01)
             self.assertTrue((root / "received").exists())
-            yield
+            yield children
         finally:
             (root / "stop").touch()
             thread.join(timeout=4)
-            self.assertEqual(result, [0])
+            self.assertEqual(result, [expected_status])
+
+    def test_secondary_keeps_session_alive_and_primary_exit_status(self):
+        document = self.folder / "note.txt"
+        document.touch()
+
+        def open_document():
+            return trial.forward(self.endpoint, self.release, ["editor", str(document)],
+                                 check=lambda existing, operation: operation())
+
+        with self.owner(expected_status=7) as children:
+            self.assertEqual(open_document(), 0)
+            primary, secondary = children
+            (self.root / "close-primary").touch()
+            self.assertEqual(primary.wait(timeout=3), 7)
+            self.assertIsNone(secondary.poll())
+            # The secondary window still owns a live session until the final close.
+            self.assertEqual(open_document(), 0)
+        self.assertEqual(secondary.returncode, 0)
+        self.assertFalse(self.endpoint.exists())
 
     def test_stale_socket_busy_clients_and_bad_inputs(self):
         with trial.connection() as stale:

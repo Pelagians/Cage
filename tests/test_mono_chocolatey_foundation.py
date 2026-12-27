@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import tarfile
+from zipfile import ZipFile
 
 import pytest
 
@@ -203,9 +204,38 @@ def test_shared_cli_preparation_preserves_offline_and_stages_wrappers(tmp_path, 
     monkeypatch.setattr(producer, "build_cli", compile_cli)
     metrics = {}
     producer.prepare_cli(tmp_path, plan(definitions()[0]), offline=True, timeout=60, metrics=metrics)
-    assert metrics["compileSeconds"] >= 0
+    assert not (tmp_path / "source").exists()
+    assert all(metrics[key] >= 0 for key in ("inputExtractionSeconds", "shimConstructionSeconds", "compileSeconds"))
     assert (tmp_path / "synchro.py").is_file()
     assert (tmp_path / "cli/tools/shimgen.exe").read_bytes() == b"probe"
+
+
+def test_cli_rejects_shimgen_in_vendor_helpers(tmp_path):
+    from foundations.mono import producer
+
+    definition = plan(definitions()[0])
+    inputs = tmp_path / "dependencies"
+    inputs.mkdir()
+    for key, member in (("powershell", "pwsh.exe"), ("chocolatey", "tools/nested/ShimGen.EXE")):
+        with ZipFile(inputs / definition["dependencies"][key]["filename"], "w") as archive:
+            archive.writestr(member, b"fixture")
+    with pytest.raises(ValueError, match="vendor-chocolatey contains an excluded ShimGen payload"):
+        producer.prepare_cli(tmp_path, definition, offline=True, timeout=60, metrics={})
+
+
+@pytest.mark.parametrize("member", ["ShimGen.Exe", "SHIMGEN.License.txt"])
+def test_source_xdt_rejects_shimgen_before_patching(tmp_path, member):
+    from foundations.mono import source_xdt
+
+    lock = record("source-xdt-chain-lock.json")
+    for name, path in (("nuget", "client/NuGet.sln"), ("chocolatey", f"src/tools/{member}")):
+        spec = lock["sources"][name]
+        source = tmp_path / spec["file"]
+        with ZipFile(source, "w") as archive:
+            archive.writestr(path, b"fixture")
+        spec["sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="chocolatey contains an excluded ShimGen payload"):
+        source_xdt.prepare(tmp_path, tmp_path / "work", lock, tmp_path / "shim")
 
 
 def test_source_sdk_requires_exact_rootless_image_and_never_pulls_offline(monkeypatch):

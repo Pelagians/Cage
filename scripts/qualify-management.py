@@ -1,5 +1,6 @@
 """Disposable amd64 qualification. No listening service or credentials on the host."""
 import argparse
+import hashlib
 import json
 import runpy
 from pathlib import Path
@@ -18,8 +19,7 @@ from foundations.runner_contracts import promoted_definitions
 def powershell(root, target, options):
     workspace = root / "dependencies"
     catalog = prepare(root)
-    catalog_path = root / "catalog.json"
-    catalog_path.write_bytes(identity.canonical(catalog))
+    catalog_sha256 = hashlib.sha256(identity.canonical(catalog)).hexdigest()
     recipe = dict(schemaVersion="cage.app/v0", name="pwsh-probe", version="1",
                   runtime=dict(provider="staging" if target["family"] == "wine-staging" else "wine",
                                version=target["version"], image=target["image"]),
@@ -28,7 +28,7 @@ def powershell(root, target, options):
                   launch=dict(entrypoint=synchro.PWSH.replace("\\", "/")))
     if target["family"] == "soda":
         recipe["runtime"]["channel"] = "soda"
-    lock = compile_lock(recipe, catalog, identity.digest(catalog_path), target["configId"][7:], workspace)
+    lock = compile_lock(recipe, catalog, catalog_sha256, target["configId"][7:], workspace)
     path, approval = root / "lock.json", root / "approval.json"
     path.write_bytes(identity.canonical(lock))
     pin = identity.digest(path)
@@ -96,9 +96,11 @@ def mono(root, plan, *, native):
         from foundations.desktop_mono import construct
 
         store = root / "flatpak"
-        ensure_target(desktop_target(), store)
+        target = desktop_target()
+        commits = ensure_target(target, store)
         start = monotonic()
-        receipt = construct(root / "desktop", store, vendor, offline=True, timeout=900)
+        receipt = construct(root / "desktop", store, vendor, offline=True, timeout=900,
+                            target=target, commits=commits)
         stage = root / "desktop/producer"
         proofs, metrics = receipt["proofs"], receipt["metrics"]
         construction = receipt["constructionSha256"]

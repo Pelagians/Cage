@@ -5,6 +5,11 @@ always use the current native_construction().
 """
 
 HISTORICAL_CONSTRUCTIONS = (
+    # 29d87b1, before consolidating Chocolatey source extraction.
+    "534abea0d575dd47c9f1203696316a156f913b92632c08988ae81d5ceab20b2a",
+    "5d5754a53074a72cf95a46f5027fb1a5483a9ca09b2541267ef52b0e8af4ab34",
+    "42425e19b11706b45a46e321474b46b29a6b5f4ca60febdd7828479f3e69be7c",
+    "8cdd00896a731ae01e79ddbcb05920a6f6ff14bfe81a8f8a4786c6fec7d0a59f",
     # 6fd67a4, before moving historical receipts out of the producer.
     "428b7dc89029b1790df889dc893b8f4038e45d7d2b4132c33ede70d2bf738f7e",
     "fc182d2e84c3de8c817e188ed4dd7374313a8298e424f717b9550d3809b72a27",
