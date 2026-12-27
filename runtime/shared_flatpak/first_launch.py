@@ -412,13 +412,14 @@ def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check):
 def _build_portable(payload, manifest, plan, script, lock_fd, check):
     inputs = stage(payload, manifest, plan, SCRATCH)
     from compat.static_analysis import pe_file_machine
-    for path in desktop._members(inputs):
+    inventory = desktop.inventory_tree(inputs)
+    for item in inventory:
+        path = inputs / item["path"]
         if path.is_file():
             with path.open("rb") as stream:
                 binary = stream.read(2) == b"MZ"
             if (binary or path.suffix.lower() in {".exe", ".dll"}) and pe_file_machine(path) != 0x8664:
                 raise DesktopError("unsupported portable application architecture")
-    inventory = desktop.inventory_tree(inputs)
     bundle = SCRATCH / "bundle"
     create_bundle(manifest, SCRATCH / "output", dry_run=False).rename(bundle)
     run = bundle / "build/run.sh"

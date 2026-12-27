@@ -7,7 +7,6 @@ from importlib import metadata
 from pathlib import Path
 import subprocess
 import tempfile
-from xml.sax.saxutils import quoteattr
 
 from artifact.flatpak import stage_desktop_files
 from runtime.desktop_launch import DesktopError
@@ -139,11 +138,8 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     app = manifest.desktop["id"]
     (output / "metadata").write_text(f"[Application]\nname={app}\nruntime={ref}\nsdk={ref}\n")
     mime = sorted({m for item in manifest.file_associations for m in item["mime"]})
-    meta = stage_desktop_files(files, dict(desktop=manifest.desktop, mimeTypes=mime),
-                               "cage-desktop-launch" + (" %F" if mime else ""))
-    xml = meta.read_text().split("?>", 1)[1].replace(
-        "</component>", f"<releases><release version={quoteattr(manifest.version)} date={quoteattr(release_date.isoformat())}/></releases></component>")
-    meta.write_text(xml)
+    xml = stage_desktop_files(files, dict(desktop=manifest.desktop, mimeTypes=mime),
+                              "cage-desktop-launch" + (" %F" if mime else ""), release=(manifest.version, release_date))
     catalog = files / "share/app-info/xmls" / (app + ".xml.gz")
     catalog.parent.mkdir(parents=True)
     catalog.write_bytes(gzip.compress(("<components>" + xml + "</components>").encode(), mtime=0))

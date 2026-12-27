@@ -314,6 +314,11 @@ def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
 @pytest.mark.parametrize("format", ["flatpak", "appimage"])
 @pytest.mark.parametrize("wayland", [False, True])
 @pytest.mark.parametrize("source,producer,builder,consumer", [
+    # 6fd67a4
+    ("86f555dfb83b65cefdc5e7627c46281357d94e5716710537033f8bd79c2374ac",
+     "ebef7927fd64734589a048569263a9f16dcfeadfcc87368ad2a8c0765cc6493b",
+     "6d63107f52a139fb60ca0cf26584b1782f69e51a13cb207e01ec605f1f6ad192",
+     "cdb9f7dc85d422ebfdb0143226a35fc8d405c8d14c0f7b5d140452b23a59d38b"),
     ("7efeb795b1a33dc01afaa29d602a392d9ce3f5e7acf6799841d7160bb79b0cd1",
      "866961afccc685f240326fb00a96a33d210fe618066437a02e44f4cb675a3dd2",
      "60b9f90ed56dd1095ec6957b51348bb4256fd37cf7b900b736706dce9bcb672b",
@@ -351,4 +356,9 @@ def test_previous_candidate_is_receipt_only(format, wayland, source, producer, b
         nativeBuilderSha256=builder, nativeConsumerSha256=consumer,
     )
     assert old != native_construction(target, format)
-    assert verify_construction(dict(old, constructionSha256=digest_json(old)), target, format) == old
+    record = dict(old, constructionSha256=digest_json(old))
+    assert verify_construction(record, target, format) == old
+    with pytest.raises(DesktopError):
+        verify_construction(record, target, "appimage" if format == "flatpak" else "flatpak")
+    with pytest.raises(DesktopError):
+        verify_construction(dict(record, loaderInventory=[]), target, format)

@@ -245,13 +245,14 @@ def usage(path, *, count_copies=False):
     """Logical and stat-block bytes are NOT exclusive/reclaimable extent counts."""
     path = real_path(path)
     logical = allocated = files = 0
-    seen = set()
+    seen = None if count_copies else set()
     def account(info):
         nonlocal logical, allocated, files
-        key = info.st_dev, info.st_ino
-        if not count_copies and key in seen:
-            return
-        seen.add(key)
+        if seen is not None:
+            key = info.st_dev, info.st_ino
+            if key in seen:
+                return
+            seen.add(key)
         allocated += info.st_blocks * 512
         if stat.S_ISREG(info.st_mode):
             logical += info.st_size

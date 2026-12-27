@@ -21,7 +21,7 @@ from artifact.bundle import create_bundle
 from artifact.inspection import verify_bundle
 from artifact.desktop import (create_desktop_export_plan, desktop_target, seal_desktop_bundle,
                               stored_desktop_target, validate_desktop_recipe)
-from artifact.flatpak import create_flatpak_export_plan, prepare_flatpak_context
+from artifact.flatpak import create_flatpak_export_plan, prepare_flatpak_context, stage_desktop_files
 from artifact.oci import create_oci_export_plan, OCIExportError
 from artifact.kube import create_kube_export_plan, KubeExportError
 from builder.flatpak import build_flatpak_bundle, ensure_flatpak_refs, ensure_target, snapshot_sources
@@ -241,6 +241,37 @@ def bundle_at(directory, machine=b"\x64\x86", *, target=None):
     seal_desktop_bundle(bundle, target, {"wineVersion": "wine-11.0"})
     (bundle / "metadata/execution-target.json").write_text(json.dumps(target))
     return bundle
+
+
+def test_flatpak_metainfo_and_shared_catalog(tmp_path):
+    from datetime import date
+    import gzip
+    from xml.etree import ElementTree
+    from artifact import shared_flatpak as publisher
+    from tests.test_first_launch import APP, COMMIT, REF, recipe
+
+    raw, _ = recipe()
+    raw["desktop"]["name"] = "Editor & Viewer"
+    raw["version"] = '1 & "2"'
+    meta = Path("share/metainfo") / (APP + ".metainfo.xml")
+    eager = tmp_path / "eager"
+    stage_desktop_files(eager, {"desktop": Manifest.from_dict(raw).desktop}, "cage-desktop-launch")
+    plain = (eager / meta).read_bytes()
+    assert plain.startswith(b'<?xml version="1.0" encoding="UTF-8"?>\n<component ')
+    assert b"<releases>" not in plain
+
+    shared = tmp_path / "shared"
+    with (patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
+          patch.object(publisher, "_signed"), patch.object(subprocess, "run")):
+        publisher.stage_application(shared, raw, REF, COMMIT, updates=dict(profile="editor/v1", settings=[], documents=[]),
+                                    reviewer=b"test", sign=None, release_date=date(2026, 12, 27))
+    body = (shared / "files" / meta).read_bytes()
+    assert body.startswith(b"\n<component ")
+    component = ElementTree.fromstring(body)
+    assert component.findtext("name") == raw["desktop"]["name"]
+    assert component.find("releases/release").attrib == {"version": raw["version"], "date": "2026-12-27"}
+    catalog = shared / "files/share/app-info/xmls" / (APP + ".xml.gz")
+    assert catalog.read_bytes() == gzip.compress(b"<components>" + body + b"</components>", mtime=0)
 
 
 @pytest.mark.parametrize("mono", [False, True])

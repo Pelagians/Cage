@@ -462,24 +462,28 @@ def observed_dependencies(bundle, events, lock_sha256, manifest):
                    or type(step.get('moduleIndex')) is not type(phase.get('moduleIndex'))
                    for phase, step in zip(phases, steps))):
         raise ManifestError('no complete observed operations for locked build')
-    restart_expected = {phase['id'] for phase in phases
-                        if phase.get('metadata', {}).get('restart') == 'wine-reboot'}
     dependencies = []
     for event in events:
-        performed = [step for step in steps if isinstance(step.get('moduleIndex'), int)
-                     and event['moduleStart'] < step['moduleIndex'] <= event['moduleEnd']]
-        windows_steps = [step.get('windowsService', {}) for step in performed
-                         if step.get('moduleType') == 'windows-service']
-        if (not performed or any(not isinstance(receipt, dict) or receipt.get('expectedState') is not True
-                       or receipt.get('windowsVersionRestored') is not True
-                       or type(receipt.get('windowsCode')) is not int
-                       or receipt.get('windowsCode') not in (0, 3010)
-                       or receipt.get('restartRequested') is not (receipt.get('windowsCode') == 3010)
-                       for receipt in windows_steps)
-                or any(step['id'] in restart_expected and step.get('windowsService', {}).get('restartRequested')
-                       and step['windowsService'].get('restartCompleted') is not True for step in performed)):
-            raise ManifestError(f'no complete observed operations for {event["dependency"]}')
-        dependencies.append({**event, 'operationIds': [step['id'] for step in performed]})
+        operation_ids = []
+        error = f'no complete observed operations for {event["dependency"]}'
+        for phase, step in zip(phases, steps):
+            index = phase.get('moduleIndex')
+            if not isinstance(index, int) or not event['moduleStart'] < index <= event['moduleEnd']:
+                continue
+            operation_ids.append(step['id'])
+            if phase.get('moduleType') != 'windows-service':
+                continue
+            receipt = step.get('windowsService')
+            reboot = phase.get('metadata', {}).get('restart') == 'wine-reboot'
+            if (not isinstance(receipt, dict) or receipt.get('expectedState') is not True
+                    or receipt.get('windowsVersionRestored') is not True
+                    or type(receipt.get('windowsCode')) is not int or receipt['windowsCode'] not in (0, 3010)
+                    or receipt.get('restartRequested') is not (receipt['windowsCode'] == 3010)
+                    or (reboot and receipt['restartRequested'] and receipt.get('restartCompleted') is not True)):
+                raise ManifestError(error)
+        if not operation_ids:
+            raise ManifestError(error)
+        dependencies.append({**event, 'operationIds': operation_ids})
     return {'schemaVersion': 'cage.dependency-construction/v1', 'lockSha256': lock_sha256,
             'stepEvidenceSha256': evidence_sha256, 'dependencies': dependencies}
 

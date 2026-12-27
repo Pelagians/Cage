@@ -15,6 +15,17 @@ import pytest
 from artifact import storage
 
 
+def test_usage_counts_hard_links_once_unless_budgeting_copies(tmp_path):
+    source = tmp_path / "original"
+    source.write_bytes(b"data")
+    (tmp_path / "link").hardlink_to(source)
+    shared = storage.usage(tmp_path)
+    copied = storage.usage(tmp_path, count_copies=True)
+    assert (shared["files"], shared["logicalBytes"]) == (1, 4)
+    assert (copied["files"], copied["logicalBytes"]) == (2, 8)
+    assert copied["allocatedBytes"] - shared["allocatedBytes"] == source.stat().st_blocks * 512
+
+
 class StorageTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

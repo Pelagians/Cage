@@ -8,7 +8,7 @@ import json
 import re
 from pathlib import Path
 import shutil
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
 from artifact.desktop import create_desktop_export_plan, stage_desktop_fonts, stage_desktop_seed
 from builder.flatpak import ensure_target, initialize_flatpak, run_flatpak
@@ -79,7 +79,8 @@ def prepare_flatpak_context(bundle, plan, context, *, store):
     return build_dir
 
 
-def stage_desktop_files(files, plan, command):
+def stage_desktop_files(files, plan, command, *, release=None):
+    """Write desktop assets and return the AppStream component for catalog embedding."""
     desktop = plan["desktop"]
     entries = files / "share/applications"
     entries.mkdir(parents=True, exist_ok=True)
@@ -90,14 +91,20 @@ def stage_desktop_files(files, plan, command):
     icon.write_text(ICON)
     metadata = files / "share/metainfo" / (desktop["id"] + ".metainfo.xml")
     metadata.parent.mkdir(parents=True, exist_ok=True)
-    metadata.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<component type="desktop-application">'
-                        f'<id>{desktop["id"]}</id><metadata_license>CC0-1.0</metadata_license>'
-                        f'<project_license>{escape(desktop["license"])}</project_license>'
-                        f'<name>{escape(desktop["name"])}</name><summary>{escape(desktop["summary"])}</summary>'
-                        f'<url type="homepage">{escape(desktop["homepage"])}</url>'
-                        f'<launchable type="desktop-id">{desktop["id"]}.desktop</launchable>'
-                        '<description><p>A Windows application packaged with Cage and Wine.</p></description></component>\n')
-    return metadata
+    component = ('\n<component type="desktop-application">'
+                 f'<id>{desktop["id"]}</id><metadata_license>CC0-1.0</metadata_license>'
+                 f'<project_license>{escape(desktop["license"])}</project_license>'
+                 f'<name>{escape(desktop["name"])}</name><summary>{escape(desktop["summary"])}</summary>'
+                 f'<url type="homepage">{escape(desktop["homepage"])}</url>'
+                 f'<launchable type="desktop-id">{desktop["id"]}.desktop</launchable>'
+                 '<description><p>A Windows application packaged with Cage and Wine.</p></description>')
+    if release is not None:
+        version, date = release
+        component += f'<releases><release version={quoteattr(version)} date={quoteattr(date.isoformat())}/></releases>'
+    component += '</component>\n'
+    declaration = '<?xml version="1.0" encoding="UTF-8"?>' if release is None else ''
+    metadata.write_text(declaration + component)
+    return component
 
 
 def export_flatpak(bundle, *, output, store, context_dir=None, timeout=900):
