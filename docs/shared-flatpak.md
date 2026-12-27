@@ -23,7 +23,7 @@ Use one offline x86-64 X11/XWayland recipe with one source, a single `files` map
 | Upstream ZIP | `redistributable` archive, `sources/<name>.zip`, HTTPS URL, `portable=path_to_zip` | Merge `sources/<stage>/media`. Existing top-level exclusions apply. |
 | Upstream executable | `redistributable` files source, `sources/<name>.exe`, HTTPS URL, `portable=path_to_exe` | Copy that exact file to the launch path. The check and source pins must agree. |
 
-Supply the original verified publisher file to `stage_application`. Cage checks the recipe SHA-256 and signs the byte count with the source and construction decision. Flatpak fetches the file as extra-data at install or update. Only acquisition metadata ships in the app ref. URLs must omit credentials, queries and fragments. Review source rights independently. This path never runs an installer or adds a network or multiarch grant.
+Supply the original verified publisher file to `stage_application`. Cage checks the recipe SHA-256 and signs the byte count with the source and construction decision. Flatpak fetches the file as extra-data at install or update. Only acquisition metadata ships in the app ref. URLs must omit credentials, queries and fragments. Review source rights independently. Portable construction runs offline without an installer. Multiarch is off by default and requires both a recipe request and explicit publisher approval.
 
 Before constructing offline, Cage checks the mounted input set, bounds the private copy to 64 MiB, verifies its digest and uses the existing source preflight, safe ZIP extraction and PE checks. Missing or changed inputs stop construction. Automatic acquisition never falls back to the local chooser or Chocolatey. Retain the original input and signed decision for recovery. A fresh installation can still fail if upstream removes the file.
 
@@ -33,7 +33,7 @@ Existing mixed-architecture, foundation, ARM and native Wayland workflows have s
 
 Existing v0 recipes keep their original construction identities and default syscall filter. For `cage.app/v1`, match `id` to `desktop.id`, omit `runtime.network` and require an X11 display. This profile uses the existing X11 and IPC grants and offline sandbox. It has no managed host adapter or permission fallbacks.
 
-This complete example uses the synthetic ZIP in `tests/test_first_launch.py`. The mixed request demonstrates explicit consent.
+This complete example uses the synthetic ZIP in `tests/test_first_launch.py`. The optional mixed request illustrates the signed permission contract. The synthetic ZIP itself needs no mixed-architecture support.
 
 ```yaml
 schemaVersion: cage.app/v1
@@ -92,7 +92,7 @@ permissions:
     - id: mixed
       kind: multiarch
       required: true
-      reason: Run the reviewed PE32 installer
+      reason: Demonstrate explicit multiarch consent in this test recipe
 ```
 
 `architecture` names the Linux host. The Windows machine and prefix are separate constraints. The second row describes the existing ARM64EC/FEX lock. Shared ARM deployments remain disabled. Omitting the list selects only the pinned desktop target. For portable recipes the publisher can select a listed Wine 11.x version with `wine_version`. Mono stays pinned. Each selection needs its own signed construction decision, exact runtime ref and commit, authorization policy and applicable migration history. Listing a row never licenses another deployment or permits cross-provider prefix reuse.
@@ -123,7 +123,7 @@ A running session keeps its open work. No polling or forced exit occurs. An admi
 
 ## State and recovery
 
-The existing per-app launch lock and `state.json` govern prefixes. Only the BYO first launch can use a matching app-private `data/payload.zip` or request a ZIP through the desktop chooser. The verified private snapshot is the only construction input. The Documents profile maps an explicitly granted folder to drive D and Public Documents. A missing or changed grant stops launch. Restore the original grant or arrange manual recovery before using a different portal ID. Retain that folder and the per-app data directory across reinstall. Review conflicts before removing rejected trials.
+The existing per-app launch lock and `state.json` govern prefixes. Only BYO construction (first launch or a full rebuild) can use a matching app-private `data/payload.zip` or request a ZIP through the desktop chooser. The verified private snapshot is the only construction input. The Documents profile maps an explicitly granted folder to drive D and Public Documents. A missing or changed grant stops launch. Restore the original grant or arrange manual recovery before using a different portal ID. Retain that folder and the per-app data directory across reinstall. Review conflicts before removing rejected trials.
 
 ### Deployment changes
 

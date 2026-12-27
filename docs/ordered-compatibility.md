@@ -301,5 +301,5 @@ hash checks. Point scripts needing profile suppression at
 `-NoProfile` and joins trailing `-File` arguments. Pass script arguments directly to pwsh. The prepared Mono and native Framework paths share wrapper
 placement while retaining their own ZIP and MSI policies respectively.
 The shared Flatpak portable consumer does not accept arbitrary dependency
-locks. [Management qualification](windows-management.md) describes the
-separate isolated Windows API experiment.
+locks. See [management qualification](windows-management.md) for the
+PowerShell and Mono checks.
