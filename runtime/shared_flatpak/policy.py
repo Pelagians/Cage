@@ -6,8 +6,7 @@ from pathlib import Path
 import re
 
 from runtime import desktop_launch as desktop
-from runtime.capability_guard import flatpak_instance
-from runtime.shared_flatpak import REF, first_launch as construction
+from runtime.shared_flatpak import REF, first_launch as construction, flatpak_instance
 
 EXTENSION = "io.github.Pelagians.Cage.Policy"
 POLICY = Path("/usr/share/cage/policy/runtime-policy.json")

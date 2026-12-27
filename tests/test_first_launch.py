@@ -10,6 +10,7 @@ import pytest
 
 from builder import pipeline
 from runtime.shared_flatpak import first_launch as pilot
+from runtime.shared_flatpak.chocolatey import acquisition
 from runtime.desktop_launch import DesktopError
 
 APP = "org.example.Cage.Portable"
@@ -472,6 +473,21 @@ def test_unknown_retired_scratch_is_never_pruned(tmp_path, damage):
     assert (retired / "keep").read_text() == "foreign" and work.exists()
 
 
+def pending_trial(root, name, inventory, *, migration=True):
+    cage = pilot.desktop
+    launch = dict(state={"managerVersion": 1}, seedDigest=cage.digest_json(inventory), target={"version": "B"},
+                  desktop={"updates": {"documents": ["drive_c/users/*/Documents"]}})
+    identity = cage.plan_identity(launch)
+    first = cage.plan_identity(dict(launch, target={"version": "A"})) if migration else identity
+    entry = dict(prefix=name, identity=identity, action="update")
+    if migration:
+        entry["runtimeMigration"] = {"from": first, "toRuntimeDigest": identity["runtimeDigest"]}
+    cage._write_state_record(root / name / ".cage-state.json", identity)
+    cage._write_state_record(root / "transaction.json", cage.generation_transaction(entry, "prefix", "preparing"))
+    return dict(schemaVersion="cage.desktop-generations/v1", active=name, previous="prefix",
+                generations=[dict(prefix="prefix", identity=first), entry])
+
+
 def publish_trial(root, prefix, pending, inventory, folder=None):
     from runtime.shared_flatpak import launch as editor
 
@@ -487,9 +503,7 @@ def test_interrupted_editor_documents(tmp_path, monkeypatch, fault):
     from artifact.storage import StorageError
     from runtime.shared_flatpak import launch as editor
 
-    docs = "drive_c/users/Public/Documents"
-    launch = dict(state={"managerVersion": 1}, target={"version": "11.22"}, seedDigest=pilot.desktop.digest_json([]),
-                  desktop={"updates": {"documents": ["drive_c/users/*/Documents"]}})
+    docs = editor.workspace.DOCUMENTS
     old, new = ("generations/" + c * 32 for c in "bc")
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     source = tmp_path / old / docs
@@ -500,20 +514,10 @@ def test_interrupted_editor_documents(tmp_path, monkeypatch, fault):
     alias = tmp_path / new / docs
     alias.parent.mkdir(parents=True)
     alias.symlink_to(dest)
-    identity = pilot.desktop.plan_identity(launch)
-    edge = {"from": {"runtimeDigest": "previous"}, "toRuntimeDigest": identity["runtimeDigest"]}
-
-    def trial(name):
-        pilot.desktop._write_state_record(tmp_path / "transaction.json", dict(
-            status="preparing", action="update", previous="prefix", candidate=name, runtimeMigration=edge))
-        return dict(active=name, previous="prefix",
-                    generations=[dict(prefix="prefix", identity=edge["from"]), dict(prefix=name, identity=identity, runtimeMigration=edge)])
-
-    for name, path in ((old, source), (new, dest)):
-        path.mkdir(parents=True, exist_ok=True)
-        pilot.desktop._write_state_record(tmp_path / name / ".cage-state.json", identity)
+    source.mkdir(parents=True)
+    for path in (source, dest):
         (path / "same.txt").write_text("untouched")
-    publish_trial(tmp_path, tmp_path / old, trial(old), [])
+    publish_trial(tmp_path, tmp_path / old, pending_trial(tmp_path, old, []), [])
     receipt = tmp_path / "editor-trial.json"
     first = json.loads(receipt.read_bytes())
     (source / "story.txt").write_text("edits")
@@ -536,7 +540,7 @@ def test_interrupted_editor_documents(tmp_path, monkeypatch, fault):
     elif fault == "hardlink":
         (source / "link.txt").hardlink_to(source / "story.txt")
     pilot.desktop._write_state_record(receipt, first)
-    next_trial = trial(new)
+    next_trial = pending_trial(tmp_path, new, [])
     with patch.object(editor.subprocess, "call", return_value=int(fault == "cancel")) as ask:
         if fault == "success":
             publish_trial(tmp_path, tmp_path / new, next_trial, [], dest)
@@ -559,7 +563,7 @@ def test_interrupted_editor_documents(tmp_path, monkeypatch, fault):
                 replacement.parent.mkdir(parents=True)
                 replacement.symlink_to(dest)
                 ask.return_value = 0
-                publish_trial(tmp_path, tmp_path / third, trial(third), [], dest)
+                publish_trial(tmp_path, tmp_path / third, pending_trial(tmp_path, third, []), [], dest)
                 assert (replacement / "nested/new.txt").read_text() == "saved"
                 assert (replacement / "story (recovered 2).txt").read_text() == "edits"
                 assert json.loads(receipt.read_bytes())["candidate"] == third
@@ -610,14 +614,18 @@ def test_partial_requires_matching_intent_and_inode(tmp_path):
         assert not partial.exists() and not (tmp_path / "partial.json").exists()
 
 
-def test_retry_before_partial_receipt(tmp_path):
-    partial = tmp_path / "prefix.partial"
-    partial.mkdir(mode=0o700)
-    inode = partial.stat().st_ino
+@pytest.mark.parametrize("retained", ["prefix.partial", "partial.json"])
+def test_retry_with_only_one_half_of_partial_construction(tmp_path, retained):
     launch = dict(constructionDigest="d"*64, target={}, seedDigest="b"*64)
     intent = dict(constructionDigest=launch["constructionDigest"],
                   identity=pilot.desktop.plan_identity(launch), appCommit=COMMIT)
     pilot.desktop._write_state_record(tmp_path / "origin.pending", intent)
+    partial = tmp_path / retained
+    if retained == "prefix.partial":
+        partial.mkdir(mode=0o700)
+    else:
+        pilot.desktop._write_state_record(partial, dict(inode=123, identity=intent["identity"]))
+    inode = partial.stat().st_ino
     with patch.object(pilot, "SCRATCH", tmp_path / "scratch"):
         pilot.recover_construction(tmp_path, launch, None, app_commit=COMMIT)
     assert not partial.exists() and not (tmp_path / "origin.pending").exists()
@@ -652,20 +660,11 @@ def test_retire_only_verified_recovered_runner_files(tmp_path, scenario):
         for name in ("runner.dll", "changed.exe", "linked.sys", "keep.bin"):
             (windows / name).write_bytes(b"seed")
     inventory = cage.inventory_tree(old)
-    launch = dict(state={"managerVersion": 1}, seedDigest=cage.digest_json(inventory), target={"version": "B"},
-                  desktop={"updates": {"documents": ["drive_c/users/*/Documents"]}})
-    identity = cage.plan_identity(launch)
-    first = cage.plan_identity(dict(launch, target={"version": "A"}))
-    edge = {"from": first, "toRuntimeDigest": identity["runtimeDigest"]}
     with cage.lifecycle_lock(root) as fd:
-        cage._write_state_record(origin / ".cage-state.json", first)
         for prefix, name in zip((old, new), names):
-            cage._write_state_record(prefix / ".cage-state.json", identity)
-            record = dict(schemaVersion="cage.desktop-generations/v1", active=name, previous="prefix",
-                          generations=[dict(prefix="prefix", identity=first),
-                                       dict(prefix=name, identity=identity, action="update", runtimeMigration=edge)])
-            cage._write_state_record(root / "transaction.json", dict(
-                candidate=name, previous="prefix", action="update", status="preparing", runtimeMigration=edge))
+            record = pending_trial(root, name, inventory)
+            if prefix == old:
+                cage._write_state_record(origin / ".cage-state.json", record["generations"][0]["identity"])
             publish_trial(root, prefix, record, inventory)
             if scenario == "legacy" and prefix == old:
                 # Older trials bind the whole list, so their marker must stay byte-identical.
@@ -773,8 +772,7 @@ def test_optional_wine_sharing_preserves_private_files(tmp_path):
         ioctl.assert_not_called()
 
 
-def _mono(tmp_path, packages_and_versions=None, dependency="1.3.3"):
-    from runtime.shared_flatpak.chocolatey import acquisition
+def _mono_inputs(tmp_path, packages_and_versions=None, dependency="1.3.3"):
     raw, _ = recipe()
     del raw["sources"]
     packages = []
@@ -787,7 +785,11 @@ def _mono(tmp_path, packages_and_versions=None, dependency="1.3.3"):
         packages.append(dict(id=name, version=version, sha512=hashlib.sha512(pkg.read_bytes()).hexdigest()))
     raw["modules"][0] = dict(type="chocolatey", install=dict(packages=packages))
     binaries = {n: PIN for n in ("choco.exe", "chocolatey.dll", "tools/shimgen.exe")}
-    foundation = dict(seedDigest=PIN, contractSha256=PIN, publication="local-only", chocolateyFiles=binaries)
+    return raw, dict(seedDigest=PIN, contractSha256=PIN, publication="local-only", chocolateyFiles=binaries)
+
+
+def _mono(tmp_path, packages_and_versions=None, dependency="1.3.3"):
+    raw, foundation = _mono_inputs(tmp_path, packages_and_versions, dependency)
     return raw, acquisition(raw, tmp_path, foundation)
 
 
@@ -814,14 +816,13 @@ def test_signed_offline_inputs_and_overlap(tmp_path):
 
 @pytest.mark.parametrize("change", ["pin", "order", "bytes", "source", "missing", "version"])
 def test_offline_closure_refuses_before_signing(tmp_path, change):
-    from runtime.shared_flatpak.chocolatey import acquisition
-    raw, delivery = _mono(tmp_path)
+    raw, foundation = _mono_inputs(tmp_path)
     module = raw["modules"][0]
     packages = module["install"]["packages"]
     if change == "pin":
         del packages[1]["sha512"]
     elif change == "bytes":
-        (tmp_path / delivery["downloads"][1]["name"]).write_bytes(b"changed")
+        next(tmp_path.glob("7zip.install.*.nupkg")).write_bytes(b"changed")
     elif change == "source":
         module["packageSource"] = "https://user:secret@example.org/"
     elif change == "missing":
@@ -831,17 +832,15 @@ def test_offline_closure_refuses_before_signing(tmp_path, change):
     else:
         packages.reverse()
     with pytest.raises(ValueError):
-        acquisition(raw, tmp_path, delivery["foundation"])
+        acquisition(raw, tmp_path, foundation)
 
 
 @pytest.mark.parametrize("suffix", ["?", "#", " bad", "\\x", ":65537"])
 def test_invalid_extra_data_feed(tmp_path, suffix):
-    from runtime.shared_flatpak.chocolatey import acquisition
-
-    raw, delivery = _mono(tmp_path)
+    raw, foundation = _mono_inputs(tmp_path)
     raw["modules"][0]["packageSource"] = "https://feed.example" + suffix
     with pytest.raises(ValueError):
-        acquisition(raw, tmp_path, delivery["foundation"])
+        acquisition(raw, tmp_path, foundation)
 
 
 @pytest.mark.parametrize("dependency", ["1.0.0", "[1.3.3,)", "*", " "])
@@ -864,8 +863,6 @@ def test_compiler_inputs_are_never_recipe_fields(tmp_path, field):
 
 
 def test_scoped_installer_overrides(tmp_path):
-    from runtime.shared_flatpak.chocolatey import acquisition
-
     raw, delivery = _mono(tmp_path, [("jq", "1.8.1"), ("Example.Tool", "2.1.0")], dependency=None)
     _, _, _, ordinary = pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
     assert "ChocolateyUrl" not in ordinary
@@ -897,8 +894,7 @@ def test_scoped_installer_overrides(tmp_path):
 @pytest.mark.parametrize("change", ["unknown", "dependency", "variable", "linked", "bytes", "duplicate",
                                     "escape", "shell", "http", "credentials", "nupkg", "extra"])
 def test_override_refused_before_signing(tmp_path, change):
-    from runtime.shared_flatpak.chocolatey import acquisition
-    raw, delivery = _mono(tmp_path)
+    raw, foundation = _mono_inputs(tmp_path)
     item = _installer(tmp_path, "vendor.exe")
     slots = {"ChocolateyUrlOverride": item}
     package = {"unknown": "absent", "dependency": "7zip.install"}.get(change, "chocolatey-core.extension")
@@ -923,7 +919,7 @@ def test_override_refused_before_signing(tmp_path, change):
     elif change == "extra":
         item["arguments"] = "unsafe"
     with pytest.raises(DesktopError):
-        acquisition(raw, tmp_path, delivery["foundation"])
+        acquisition(raw, tmp_path, foundation)
 
 
 def test_foundation_and_portal_binding(tmp_path):
@@ -1074,16 +1070,20 @@ def test_explicit_execution_targets_and_portable_grant():
         pilot.compile_plan(raw, REF, COMMIT, multiarch_for=APP)
 
 
-@pytest.mark.parametrize("package,version", [("notepadplusplus.install", "8.8.7"), ("Example", "3.4.5")])
-def test_multiarch_requires_explicit_app_and_reviewed_installer(tmp_path, package, version):
+@pytest.fixture
+def publication():
     from datetime import date
+    return dict(updates=dict(profile="editor/v1", settings=[], documents=[]),
+                reviewer=b"test", sign=None, release_date=date.today())
+
+
+@pytest.mark.parametrize("package,version", [("notepadplusplus.install", "8.8.7"), ("Example", "3.4.5")])
+def test_multiarch_requires_explicit_app_and_reviewed_installer(tmp_path, package, version, publication):
     from artifact import shared_flatpak as publisher
 
     raw, delivery = _mono(tmp_path, [(package, version)])
-    kwargs = dict(updates=dict(profile="editor/v1", settings=[], documents=[]),
-                  reviewer=b"test", sign=None, release_date=date.today())
     with pytest.raises(DesktopError, match="multiarch"):
-        publisher.stage_application(tmp_path, recipe()[0], REF, COMMIT, multiarch_for=APP, **kwargs)
+        publisher.stage_application(tmp_path, recipe()[0], REF, COMMIT, multiarch_for=APP, **publication)
     with pytest.raises(DesktopError, match="multiarch"):
         pilot.compile_plan(raw, REF, COMMIT, mono=delivery, multiarch_for=APP)
 
@@ -1095,7 +1095,7 @@ def test_multiarch_requires_explicit_app_and_reviewed_installer(tmp_path, packag
         with (patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
               patch.object(publisher, "_signed") as signed, patch.object(subprocess, "run") as finish):
             publisher.stage_application(tmp_path / str(grant), raw, REF, COMMIT, mono=(tmp_path, delivery["foundation"]),
-                                        multiarch_for=grant, **kwargs)
+                                        multiarch_for=grant, **publication)
         args = finish.call_args.args[0]
         assert ("--allow=multiarch" in args) == bool(grant)
         assert "--unshare=network" in args
@@ -1147,8 +1147,7 @@ def _download(executable=False):
 
 
 @pytest.mark.parametrize("executable", [False, True])
-def test_portable_extra_data(tmp_path, executable):
-    from datetime import date
+def test_portable_extra_data(tmp_path, executable, publication):
     from artifact import shared_flatpak as publisher
     from runtime.shared_flatpak import launch
 
@@ -1161,9 +1160,7 @@ def test_portable_extra_data(tmp_path, executable):
     with (patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
           patch.object(publisher.authorization, "recovery_approval", wraps=publisher.authorization.recovery_approval) as approve,
           patch.object(publisher, "_signed") as signed, patch.object(subprocess, "run") as finish):
-        publisher.stage_application(tmp_path / "app", raw, REF, COMMIT, portable=local,
-                                    updates=dict(profile="editor/v1", settings=[], documents=[]),
-                                    reviewer=b"test", sign=None, release_date=date.today())
+        publisher.stage_application(tmp_path / "app", raw, REF, COMMIT, portable=local, **publication)
     approve.assert_called_once()
     args = finish.call_args.args[0]
     assert f"--extra-data={local.name}:{src['sha256']}:{len(data)}:{len(data)}:{src['url']}" in args
@@ -1237,18 +1234,20 @@ def test_download_rejects_invalid_or_colliding_stage(name):
         pilot.compile_plan(raw, REF, COMMIT, portable_size=len(data))
 
 
-def test_portable_publisher_rejects_substitution_before_signing(tmp_path):
-    from datetime import date
+def test_portable_publisher_rejects_substitution_before_signing(tmp_path, publication):
     from artifact.shared_flatpak import stage_application
-    raw, _ = _download(True)
+    raw, data = _download(True)
     wrong = tmp_path / "other.exe"
-    wrong.write_bytes(b"changed")
+    wrong.write_bytes(bytes(len(data)))
+    valid = tmp_path / "app.exe"
+    valid.write_bytes(data)
     linked = tmp_path / "linked.exe"
-    linked.symlink_to(wrong)
-    for recipe_data, path in [(raw, wrong), (raw, linked), (raw, None), (recipe()[0], wrong)]:
-        with patch("artifact.shared_flatpak._signed") as signer, pytest.raises(DesktopError):
-            stage_application(tmp_path / "app", recipe_data, REF, COMMIT, updates={}, reviewer=b"",
-                              sign=None, release_date=date.today(), portable=path)
+    linked.symlink_to(valid)
+    for recipe_data, path, reason in [(raw, wrong, "incorrect installer input or portable source"),
+                                     (raw, linked, "regular publisher input"), (raw, None, "explicit portable acquisition"),
+                                     (recipe()[0], valid, "invalid extra-data URL")]:
+        with patch("artifact.shared_flatpak._signed") as signer, pytest.raises(DesktopError, match=reason):
+            stage_application(tmp_path / "app", recipe_data, REF, COMMIT, portable=path, **publication)
         signer.assert_not_called()
     assert not (tmp_path / "app").exists()
 
@@ -1284,7 +1283,7 @@ def test_installer_overrides_require_shared_construction(tmp_path, capsys, targe
     from cage.cli import main
     from core.manifest import ManifestError
 
-    raw, _ = _mono(tmp_path, [("jq", "1.8.1")])
+    raw, _ = _mono_inputs(tmp_path, [("jq", "1.8.1")])
     if target == "flatpak":
         _shared(raw)
         del raw["execution"]["runtimeTargets"]

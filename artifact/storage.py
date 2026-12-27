@@ -430,7 +430,7 @@ def inspect_state(path, *, measure=True, receipts=None):
             migration = path / 'appimage-migration.json'
             if migration.exists() and read_json(migration).get('status') == 'prepared':
                 result['recovery'] = 'close the application, then run the migration baseline with --cage-recover-migration'
-            for name in ('prefix.partial', 'work.json', 'origin.pending'):
+            for name in ('prefix.partial', 'partial.json', 'work.json', 'origin.pending'):
                 if real_path(path / name).exists():
                     result['retainedCandidates'].append(name)
             if not record and (path / 'prefix').exists():
@@ -440,7 +440,16 @@ def inspect_state(path, *, measure=True, receipts=None):
                 committed = record and transaction.get('candidate') == record['active']
                 if transaction.get('status') in ('preparing', 'trial') and not committed:
                     result.setdefault('recovery', 'interrupted trial retained; state.json selects the committed generation')
-            if result['retainedCandidates']:
+            unresolved = set(result['retainedCandidates'])
+            if record and real_path(path / 'origin.json').exists():
+                from runtime.shared_flatpak import retirement
+                retirement.interrupted_trial(path, record)
+                if unresolved:
+                    reconciled = unresolved.intersection(retirement.retirement_claims(path, record))
+                    if reconciled:
+                        result['reconciledCandidates'] = sorted(reconciled)
+                        unresolved -= reconciled
+            if unresolved:
                 result.setdefault('recovery', 'uncommitted candidate data retained; inspect saved work before recovery')
             if receipts is not None:
                 for name in ('origin.json', 'runtime-policy.json'):
@@ -482,6 +491,28 @@ def _check_release_history(record, releases):
             raise StorageError('invalid retained release state binding')
 
 
+def _release_ledgers(root, result):
+    """A wildcard search silently skips damaged directory levels."""
+    def directories(parent, branches=()):
+        with directory_fd(parent) as fd:
+            for name in sorted(os.listdir(fd)):
+                if branches and name not in branches:
+                    continue
+                if stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                    yield parent / name
+                else:
+                    result.setdefault('errors', []).append(f'{parent / name}: expected a release cache directory')
+
+    for parent in directories(root, ('installed', 'releases')):
+        for child in directories(parent):
+            if parent.name == 'releases':
+                continue  # Only check the digest directories, never open release assets.
+            for folder in directories(child):
+                receipt = folder / 'installation.json'
+                if os.path.lexists(receipt):
+                    yield receipt
+
+
 def inspect_release_cache(path):
     from artifact import releases as release
     result = {'path': str(path), 'category': 'trusted-release-cache', 'protected': True,
@@ -489,8 +520,10 @@ def inspect_release_cache(path):
               'installations': []}
     try:
         path = real_path(path)
+        if not path.is_dir():
+            raise StorageError('expected a release cache directory')
         result['usage'] = usage(path)
-        for receipt in sorted((path / 'installed').glob('*/*/installation.json')):
+        for receipt in _release_ledgers(path, result):
             try:
                 with _inspection_lock(real_path(receipt.parent)) as lock:
                     if lock == 'busy':
@@ -621,8 +654,8 @@ def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_d
     # A fetched release can precede the first installation. Native package receipts take precedence.
     release_roots = {p for p in package_roots
                      if not any(os.path.lexists(p / name) for name in ('installation.json', 'transaction.json'))
-                     and any(not sub.is_symlink() and sub.is_dir() for sub in (p / 'installed', p / 'releases'))}
-    if (data / 'cage/releases').exists():
+                     and any(os.path.lexists(p / name) for name in ('installed', 'releases'))}
+    if os.path.lexists(data / 'cage/releases'):
         release_roots.add(data / 'cage/releases')
         package_roots.add(data / 'cage/releases')
     release_reports = {p: inspect_release_cache(p) for p in release_roots}

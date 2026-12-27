@@ -8,7 +8,7 @@ import pytest
 from artifact import storage
 from runtime import desktop_launch as cage
 from runtime.shared_flatpak import workspace as ws
-from tests.test_first_launch import allow
+from tests.test_first_launch import allow, pending_trial, publish_trial
 
 
 @pytest.fixture
@@ -51,7 +51,7 @@ def test_no_fallback(grant, monkeypatch, fault):
     assert next(folder.parent.glob("*/original")).read_bytes() == b"original"
 
 
-@pytest.mark.parametrize("fault", ["cancel", "copy", "renamed", "swap", "case", "race"])
+@pytest.mark.parametrize("fault", ["cancel", "copy", "replaced", "renamed", "swap", "case", "race"])
 def test_interrupted_import_retries_in_same_workspace(grant, monkeypatch, fault):
     root, docs, folder = grant
     (docs / "story").write_bytes(b"private")
@@ -66,11 +66,15 @@ def test_interrupted_import_retries_in_same_workspace(grant, monkeypatch, fault)
 
     def interrupt(source, dest):
         dest.write(source.read(1))
+        if fault == "replaced":
+            partial = folder / dest.name
+            partial.unlink()
+            partial.write_bytes(b"other")
         raise OSError("full")
 
     with monkeypatch.context() as patch:
         patch.setattr(ws.subprocess, "call", confirm)
-        if fault == "copy":
+        if fault in {"copy", "replaced"}:
             patch.setattr(ws.shutil, "copyfileobj", interrupt)
         elif fault == "renamed":
             patch.setattr(Path, "symlink_to", lambda *_: (_ for _ in ()).throw(OSError("cut")))
@@ -86,8 +90,9 @@ def test_interrupted_import_retries_in_same_workspace(grant, monkeypatch, fault)
         else:
             with pytest.raises((OSError, storage.StorageError, cage.DesktopError)):
                 ws.bind(root, "prefix", check=allow)
-    if fault in {"cancel", "copy", "swap"}:
+    if fault in {"cancel", "copy", "replaced", "swap"}:
         assert not (folder / "story").exists()
+    assert [p.read_bytes() for p in folder.glob(".cage-partial-*")] == ([b"other"] if fault == "replaced" else [])
     if fault == "swap":
         folder.rmdir()
         folder.with_name("original").rename(folder)
@@ -128,26 +133,14 @@ def test_atomic_save_and_generation_replacement(grant):
 
 @pytest.mark.parametrize("fault", ["detached", "replaced", "during-copy"])
 def test_trial_keeps_previous_receipt_on_lost_grant(grant, monkeypatch, fault):
-    from tests.test_first_launch import publish_trial
-
     root, docs, folder = grant
     ws.bind(root, "prefix", check=allow)
-    launch = dict(state={"managerVersion": 1}, seedDigest=cage.digest_json([]), target={"version": "B"},
-                  desktop={"updates": {"documents": ["drive_c/users/*/Documents"]}})
-    identity = cage.plan_identity(launch)
     old, new = ("generations/" + c * 32 for c in "bc")
-
-    def pending(name):
-        cage._write_state_record(root / "transaction.json", dict(
-            status="preparing", action="update", previous="prefix", candidate=name))
-        return dict(active=name, previous="prefix", generations=[dict(prefix="prefix", identity=identity),
-                    dict(prefix=name, identity=identity)])
 
     local = root / old / ws.DOCUMENTS
     local.mkdir(parents=True)
     (local / "story").write_bytes(b"private")
-    cage._write_state_record(root / old / ".cage-state.json", identity)
-    publish_trial(root, root / old, pending(old), [])
+    publish_trial(root, root / old, pending_trial(root, old, [], migration=False), [])
     receipt = root / "editor-trial.json"
     prior = receipt.read_bytes()
     alias = root / new / ws.DOCUMENTS
@@ -169,8 +162,9 @@ def test_trial_keeps_previous_receipt_on_lost_grant(grant, monkeypatch, fault):
         monkeypatch.setattr(ws, "publish", interrupt)
     else:
         detach()
+    pending = pending_trial(root, new, [], migration=False)
     with pytest.raises(cage.DesktopError):
-        publish_trial(root, root / new, pending(new), [], folder=folder)
+        publish_trial(root, root / new, pending, [], folder=folder)
     assert receipt.read_bytes() == prior
     assert (local / "story").read_bytes() == b"private"
     assert not (folder / "story").exists()

@@ -129,21 +129,8 @@ def interrupted_trial(root, record):
     return source
 
 
-def retire_runner_files(root, record, lock_fd):
-    """Called by the verified, quiescent editor under launch.lock. Never scan for orphans."""
-    root = real_path(root)
-    if not os.path.samestat(os.fstat(lock_fd), real_path(root / 'launch.lock').stat()):
-        raise StorageError('wrong lifecycle lock')
-    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    active = desktop._generation(record, record['active'])
-    if (record != desktop._read_generations(root)
-            or any(real_path(root / p).exists() for p in ('work.json', 'origin.pending', 'prefix.partial'))
-            or read_json(root / 'transaction.json') not in (dict(active=record['active'], status='committed'),
-                                                           desktop.generation_transaction(active, record['previous'], 'trial'))):
-        raise StorageError('incomplete or changed transaction')
-    trial = read_json(root / 'editor-trial.json')
-    if trial != trial_receipt(active, record['previous']):
-        raise StorageError('recovery still pending')
+def retirement_claims(root, record):
+    """Read only obsolete generations and recovered trials bound to committed state."""
     # All logical parents can still be selected by consecutive rollback.
     protected = {g['prefix'] for g in auth.lineage(record)} | {record['previous'], 'prefix'}
     known = {g['prefix'] for g in record['generations']}
@@ -162,8 +149,26 @@ def retire_runner_files(root, record, lock_fd):
                 raise StorageError('ambiguous recovery reference')
             claim = runner_claim(root, source, allow_retired=True)
             eligible[name] = claim
+    return eligible
+
+
+def retire_runner_files(root, record, lock_fd):
+    """Called by the verified, quiescent editor under launch.lock. Never scan for orphans."""
+    root = real_path(root)
+    if not os.path.samestat(os.fstat(lock_fd), real_path(root / 'launch.lock').stat()):
+        raise StorageError('wrong lifecycle lock')
+    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    active = desktop._generation(record, record['active'])
+    if (record != desktop._read_generations(root)
+            or any(real_path(root / p).exists() for p in ('work.json', 'origin.pending', 'prefix.partial'))
+            or read_json(root / 'transaction.json') not in (dict(active=record['active'], status='committed'),
+                                                           desktop.generation_transaction(active, record['previous'], 'trial'))):
+        raise StorageError('incomplete or changed transaction')
+    trial = read_json(root / 'editor-trial.json')
+    if trial != trial_receipt(active, record['previous']):
+        raise StorageError('recovery still pending')
     removed = 0
-    for name, claim in eligible.items():
+    for name, claim in retirement_claims(root, record).items():
         prefix = root / name
         if 'files' not in claim or os.path.lexists(prefix / '.cage-keep'):
             continue

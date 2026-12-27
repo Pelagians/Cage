@@ -1,7 +1,6 @@
 """Compile and verify a portable payload before constructing a private seed."""
 from __future__ import annotations
 
-from runtime.capability_guard import flatpak_instance
 from contextlib import contextmanager
 import hashlib
 import json
@@ -16,9 +15,9 @@ import zipfile
 
 from artifact.bundle import create_bundle
 from artifact.desktop import desktop_target, normalize_seed, validate_desktop_recipe
-from artifact.storage import directory_fd
+from artifact.storage import directory_fd, read_json
 from core.capabilities import TARGET_FIELDS
-from runtime.shared_flatpak import REF, WINE_VERSION, workspace
+from runtime.shared_flatpak import REF, WINE_VERSION, flatpak_instance, workspace
 from runtime.shared_flatpak.extra_data import EXTRA, check_mount, https, verify_file
 from builder.desktop_construction import preflight_sources, verify_staging
 from builder.pipeline import compile_build_script
@@ -505,6 +504,29 @@ def _discard_work(work, *, confirm=None):
     _sync_directory(work.parent)
 
 
+def _partial_proof(root, tree, identity):
+    """The same inode moves from prefix.partial to prefix before the ledger commits."""
+    proof = desktop._real_path(root, "partial.json")
+    if proof.exists():
+        record = read_json(proof)
+        if (type(record.get("inode")) is not int or record["inode"] <= 0
+                or record != dict(inode=record["inode"], identity=identity)
+                or tree.exists() and record["inode"] != tree.lstat().st_ino):
+            raise DesktopError("Unknown partial construction retained")
+        return record
+
+
+def _finish_construction(root, intent, proof):
+    # Flushing a promoted prefix or removing a partial can take time.
+    pending = root / "origin.pending"
+    if read_json(pending) != intent or _partial_proof(root, root / "prefix", intent["identity"]) != proof:
+        raise DesktopError("Changed construction receipts retained")
+    if proof:
+        (root / "partial.json").unlink()
+    pending.unlink()
+    _sync_directory(root)
+
+
 def recover_construction(root, launch, confirm, *, app_commit, routes=()):
     """Under the lifecycle lock, reconcile an unlaunched seed without running its builder."""
     _discard_work(desktop._real_path(root, "work.json"), confirm=confirm)
@@ -513,10 +535,10 @@ def recover_construction(root, launch, confirm, *, app_commit, routes=()):
     receipt = desktop._real_path(root, "origin.json")
     partial = desktop._real_path(root, "prefix.partial")
     if not pending.exists():
-        if partial.exists():
+        if partial.exists() or os.path.lexists(root / "partial.json"):
             raise DesktopError("Unknown partial construction retained")
         return
-    intent = json.loads(pending.read_bytes())
+    intent = read_json(pending)
     # A replacement must explicitly accept this exact origin. A longer path
     # cannot authorize skipping its mandatory intermediate.
     origins = [(launch, app_commit)]
@@ -531,6 +553,7 @@ def recover_construction(root, launch, confirm, *, app_commit, routes=()):
     if (any(os.path.lexists(root / name) for name in ("generations", "transaction.json", "editor-trial.json"))
             or prefix.exists() and partial.exists()):
         raise DesktopError("Ambiguous partial construction retained")
+    proof = _partial_proof(root, prefix if prefix.exists() else partial, identity)
     if prefix.exists():
         # The prefix may have been promoted before either external record was durable.
         marker = desktop._real_path(prefix, ".cage-state.json")
@@ -545,12 +568,17 @@ def recover_construction(root, launch, confirm, *, app_commit, routes=()):
         if (receipt.exists() or os.path.lexists(root / "state.json")
                 or commit != app_commit and not any(not r["ancestors"] for r in routes)):
             raise DesktopError("incomplete application state retained")
-        if partial.exists():
-            proof = desktop._real_path(root, "partial.json")
+        if proof and not partial.exists():
+            # An interrupted cleanup can leave only the receipt. Keep it
+            # as evidence since its inode can no longer be verified.
+            with directory_fd(root) as fd:
+                workspace.publish(fd, "partial.json", ".initial-" + os.urandom(16).hex())
+            proof = None
+        elif partial.exists():
             info = partial.lstat()
-            if proof.is_file() and json.loads(proof.read_bytes()) == dict(inode=info.st_ino, identity=identity):
+            if proof:
                 shutil.rmtree(partial)
-            elif (not os.path.lexists(proof) and stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            elif (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
                   and stat.S_IMODE(info.st_mode) == 0o700 and not any(partial.iterdir())):
                 # Interrupted between mkdir and the ownership receipt. Preserve the unproven inode.
                 with directory_fd(root) as fd:
@@ -558,9 +586,7 @@ def recover_construction(root, launch, confirm, *, app_commit, routes=()):
             else:
                 raise DesktopError("Unknown partial construction retained")
         _sync_directory(root)
-    (root / "partial.json").unlink(missing_ok=True)
-    pending.unlink()
-    _sync_directory(root)
+    _finish_construction(root, intent, proof)
 
 
 def construct(payload, manifest, plan, script, root, launch, lock_fd, *, check, app_commit):
@@ -570,7 +596,6 @@ def construct(payload, manifest, plan, script, root, launch, lock_fd, *, check, 
         intent = dict(constructionDigest=launch["constructionDigest"], identity=identity, appCommit=app_commit)
         check(operation=lambda: desktop._write_state_record(root / "origin.pending", intent))
         desktop.initialize_state(seed, inventory, root, identity, durable=True, authorize=check)
+        proof = _partial_proof(root, root / "prefix", identity)
         desktop._write_state_record(root / "origin.json", intent)
-        (root / "partial.json").unlink(missing_ok=True)
-        (root / "origin.pending").unlink()
-        _sync_directory(root)
+        _finish_construction(root, intent, proof)

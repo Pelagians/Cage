@@ -1,4 +1,5 @@
 """Opt-in editor workspace. Called only with the lifecycle lock and Wine stopped."""
+from contextlib import suppress
 import ctypes
 import os
 from pathlib import Path
@@ -178,14 +179,28 @@ def recover_documents(source, destination, *, check):
                     info = os.fstat(raw)
                     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                         raise cage.DesktopError("Document changed. Originals retained.")
-                    temporary = ".cage-partial-" + os.urandom(16).hex()
-                    with open(temporary, "xb", opener=lambda n, flags: os.open(n, flags, 0o600, dir_fd=fd)) as new:
-                        shutil.copyfileobj(old, new)
-                        new.flush()
-                        os.fsync(new.fileno())
-                if storage._entry(fd, temporary)["sha256"] != digest:
-                    raise cage.DesktopError("Recovered document changed. Originals retained.")
-                publish(fd, temporary, target.name)
+                    _copy_document(old, fd, target.name, digest)
         recovered.append(dict(source=str(src.relative_to(source)), target=str(target.relative_to(destination)),
                                   sha256=digest))
     return recovered
+
+
+def _copy_document(source, fd, name, digest):
+    temporary = ".cage-partial-" + os.urandom(16).hex()
+    with open(temporary, "xb", opener=lambda n, flags: os.open(n, flags, 0o600, dir_fd=fd)) as new:
+        owned = os.fstat(new.fileno())
+        try:
+            shutil.copyfileobj(source, new)
+            new.flush()
+            os.fsync(new.fileno())
+            entry = storage._entry(fd, temporary)
+            if entry["stat"][:2] != [owned.st_dev, owned.st_ino] or entry.get("sha256") != digest:
+                raise cage.DesktopError("Recovered document changed. Originals retained.")
+            publish(fd, temporary, name)
+        except BaseException:
+            # Keep the original descriptor open so its inode cannot be reused.
+            with suppress(FileNotFoundError):
+                current = os.stat(temporary, dir_fd=fd, follow_symlinks=False)
+                if os.path.samestat(owned, current) and current.st_nlink == 1:
+                    os.unlink(temporary, dir_fd=fd)
+            raise

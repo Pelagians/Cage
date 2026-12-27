@@ -162,18 +162,25 @@ def test_busy_pending_and_retained(installed, tmp_path, capsys):
     receipt = root / "runtime-policy.json"
     evidence = dict(policy=runtime_policy(1, [], approved={"b"*64: RUNTIME}, retired={}), authority="e"*64)
     receipt.write_text(json.dumps(evidence))
-    work = root / "work.json"
-    work.write_text("{}")
-    assert cli(capsys, "apps", "list")["applications"][0]["state"]["status"] == "recovery"
-    assert cli(capsys, "doctor", "--installed", "--required-free-mib", "0", status=15)["problems"]
-    work.unlink()
+    for work in (root / "work.json", root / "partial.json"):
+        work.write_text("{}")
+        assert cli(capsys, "apps", "list")["applications"][0]["state"]["status"] == "recovery"
+        assert cli(capsys, "doctor", "--installed", "--required-free-mib", "0", status=15)["problems"]
+        work.unlink()
     (root / "prefix/drive_c").mkdir(parents=True)
     identity = dict(schemaVersion="cage.desktop-state/v1", runtimeDigest="c"*64, seedDigest="b"*64)
     for path in (root/"state.json", root/"prefix/.cage-state.json"):
         path.write_text(json.dumps(identity))
     assert cli(capsys, "apps", "list", status=15)["applications"][0]["state"]["status"] == "inconsistent"
     (root/"origin.json").write_text(json.dumps(dict(identity=identity, appCommit=COMMIT, constructionDigest="c"*64)))
-    (root/"transaction.json").write_text(json.dumps(dict(status="trial", candidate="generations/"+"b"*32)))
+    tx = root / "transaction.json"
+    pending = dict(status="trial", action="update", previous="prefix", candidate="generations/"+"b"*32)
+    tx.write_text(json.dumps(pending))
+    broken = cli(capsys, "apps", "inspect", APP, status=15)["applications"][0]["state"]
+    assert broken["status"] == "inconsistent" and "missing interrupted trial" in broken["error"]
+    assert "missing interrupted trial" in str(cli(capsys, "doctor", "--installed", "--required-free-mib",
+                                                 "0", status=15)["problems"])
+    tx.write_text(json.dumps(dict(pending, status="preparing")))
     assert cli(capsys, "apps", "inspect", APP)["applications"][0]["state"]["status"] == "recovery"
     for invalid in (None, {}):
         if invalid is None:
@@ -207,8 +214,8 @@ def test_bad_deployments(installed, tmp_path, capsys, damage):
 def test_unavailable_and_invalid(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PATH", "")
-    for args in (["list"], ["inspect", "../unsafe"]):
-        assert cli(capsys, "apps", *args, status=15)["issues"]
+    assert "Flatpak discovery unavailable" in cli(capsys, "apps", "list", status=15)["issues"][0]
+    assert cli(capsys, "apps", "inspect", "../unsafe", status=15)["issues"] == ["invalid Cage application ID"]
     assert not list(tmp_path.iterdir())
 
 

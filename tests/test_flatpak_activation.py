@@ -59,8 +59,7 @@ class ActivationTest(unittest.TestCase):
         for args in ([], ["editor", "--help"], ["companion", "/a", "/b"], ["launch", "/bin/sh"],
                      ["editor", "/a/../b"], ["editor", "/" + "x" * trial.LIMIT],
                      ["editor", "/a\0b"], ["editor"] + ["/a"] * 33,
-                     ["companion"], ["callback", "cage19://return/" + "f"*32], ["callback"], ["callback", "wrong"], ["callback", "cage19://return/" + "f"*31],
-                     ["callback", "cage19://return/" + "f"*32 + "?more"], ["rollback"], ["update"]):
+                     ["companion"], ["callback", "cage19://return/" + "f"*32], ["rollback"], ["update"]):
             with self.assertRaises(cage.DesktopError):
                 trial.request(args)
 
@@ -111,13 +110,13 @@ while not Path('stop').exists():
                     self.fail("second owner")
             with trial.connection() as dropped:
                 dropped.connect(str(self.endpoint))
-            with trial.connection() as malformed:
-                malformed.connect(str(self.endpoint))
-                self.assertEqual(malformed.recv(64), self.release)
-                malformed.send(b"editor\0\xff")
-                self.assertFalse(malformed.recv(1))
-            for release, args in ((b"b"*64, ["editor"]), (self.release, ["editor", "/etc/passwd"]),
-                                  (self.release, ["callback", "cage19://return/"+"0"*32])):
+            for raw in (b"editor\0\xff", b"callback\0cage19://return/" + b"0"*32):
+                with trial.connection() as malformed:
+                    malformed.connect(str(self.endpoint))
+                    self.assertEqual(malformed.recv(64), self.release)
+                    malformed.send(raw)
+                    self.assertFalse(malformed.recv(1))
+            for release, args in ((b"b"*64, ["editor"]), (self.release, ["editor", "/etc/passwd"])):
                 with self.assertRaises(cage.DesktopError):
                     send(release, args)
             (self.root / "broken").touch()

@@ -11,7 +11,7 @@ from artifact.desktop import validate_desktop_recipe
 from builder import desktop_mono
 from core.manifest import Manifest
 from core.sources import sha256_file
-from runtime.capability_guard import flatpak_instance
+from runtime.shared_flatpak import flatpak_instance
 from runtime.container_init import _read_display
 from runtime.desktop_launch import DesktopError, _real_path, digest_json, inventory_tree
 from runtime.shared_flatpak.extra_data import EXTRA, check_mount, https, verify_file

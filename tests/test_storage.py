@@ -405,6 +405,26 @@ def test_doctor_oci_ledger_requires_container_fields(tmp_path, monkeypatch, vers
     assert not healthy(dict(record, engine="other"))
 
 
+@pytest.mark.parametrize("component", [".", "installed", "installed/org.example.Proof",
+                                       "installed/org.example.Proof/flatpak", "releases", "releases/" + "a"*64])
+@pytest.mark.parametrize("linked", [False, True])
+def test_doctor_release_cache_structure(tmp_path, monkeypatch, component, linked):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for cache in (tmp_path / "external", tmp_path / "cage/releases"):
+        path = cache / component
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if linked:
+            path.symlink_to(tmp_path / "missing")
+        else:
+            path.touch()
+        inode = path.lstat().st_ino
+        report = storage.doctor(output_dir=tmp_path / "dist", required_free_mib=0,
+                                package_dirs=[cache] if cache.name == "external" else [])
+        assert not report["healthy"] and str(path) in str(report["problems"])
+        assert path.lstat().st_ino == inode
+
+
 def test_doctor_release_caches_and_provider_json(tmp_path, monkeypatch, capsys):
     from cage.cli import main
 
@@ -432,6 +452,11 @@ def test_doctor_release_caches_and_provider_json(tmp_path, monkeypatch, capsys):
     args.extend(["--package-dir", str(custom)])
     assert main(args) == 0
     assert json.loads(capsys.readouterr().out)["healthy"]
+    broken = custom / "installed" / "another.app"
+    broken.symlink_to(receipt.parents[1])
+    damaged = storage.inspect_release_cache(custom)
+    assert str(broken) in damaged["errors"][0] and len(damaged["installations"]) == 1
+    broken.unlink()
     for field in ("activeReleaseDigest", "publisherKeySha256", "baseline", "releaseBindings"):
         receipt.write_text(json.dumps({k:v for k,v in record.items() if k != field}))
         assert main(args) == 15

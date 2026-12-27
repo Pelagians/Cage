@@ -228,10 +228,13 @@ def inside(files, *, rollback=False):
             authorize(lambda: cage.prepare_generation(None, None, root, current["identity"], bound, "launch"))
             record = cage._read_generations(root)
             current = cage._generation(record, record["active"])
-        cage.assert_quiescent(root, "/usr/cage/bin/wineserver", {"PATH": "/usr/bin"}, authorize=authorize)
-        folder = None
-        if "drive_c/users/*/Documents" in bound["desktop"]["updates"]["documents"]:
-            folder = workspace.bind(root, current["prefix"], check=authorize)
+        documents = "drive_c/users/*/Documents" in bound["desktop"]["updates"]["documents"]
+        retire = action == "launch" and "storageDigest" in current
+        # Only preparation needs an early probe. _launch_locked always
+        # checks again under current authorization immediately before use.
+        if documents or retire or action == "update":
+            cage.assert_quiescent(root, "/usr/cage/bin/wineserver", {"PATH": "/usr/bin"}, authorize=authorize)
+        folder = workspace.bind(root, current["prefix"], check=authorize) if documents else None
 
         def validate_workspace(candidate):
             workspace.verify(root, candidate, folder)
@@ -264,7 +267,7 @@ def inside(files, *, rollback=False):
                 construction.prepared_seed(payload, manifest, plan, script, fd, owner=root, check=check))
             bound["seedDigest"] = cage.digest_json(inventory)
 
-        elif action == "launch" and "storageDigest" in current:
+        elif retire:
             try:
                 authorize(lambda: retirement.retire_runner_files(root, record, fd))
             except (storage.StorageError, cage.DesktopError, OSError, KeyError, ValueError, TypeError):

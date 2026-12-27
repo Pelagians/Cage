@@ -407,6 +407,19 @@ def test_replacement_after_interrupted_first_construction(installed, cut):
             assert (root / "prefix.partial").is_dir()
     with pytest.raises(policy.Refusal):
         run("1"*64, COMMIT, policy_value=approved)
+    proof = root / "partial.json"
+    if proof.exists():
+        saved = proof.read_bytes()
+        tree = root / ("prefix.partial" if cut == "partial" else "prefix")
+        inode = tree.stat().st_ino
+        for change in (dict(inode=inode + 1), dict(identity={})):
+            conflict = dict(json.loads(saved), **change)
+            write(proof, conflict)
+            with pytest.raises(desktop.DesktopError, match="partial"):
+                run("4"*64, replacement, (old, "1"*64), policy_value=approved)
+            assert storage.read_json(proof) == conflict and pending.read_bytes() == original
+            assert tree.stat().st_ino == inode
+        proof.write_bytes(saved)
     run("4"*64, replacement, (old, "1"*64), policy_value=approved)
     assert not pending.exists() and not (root / "prefix.partial").exists()
     entries = desktop._read_generations(root)["generations"]
@@ -415,6 +428,19 @@ def test_replacement_after_interrupted_first_construction(installed, cut):
     else:
         assert len(entries) == 2 and entries[-1]["appCommit"] == "4"*64
         assert (root / "origin.json").read_bytes() == original
+
+
+def test_idle_and_reused_prefix_only_need_dispatch_probe(installed):
+    _, run = installed
+    policy.flatpak_instance.cache_clear()
+    first = run("1" * 64, COMMIT)
+    assert policy.flatpak_instance.cache_info().misses == 1
+    with patch.object(desktop, "assert_quiescent") as probe:
+        run("1" * 64, COMMIT)
+        run("2" * 64, "b" * 64, first, reuse=COMMIT)
+        assert probe.call_count == 2
+        assert all(call.kwargs["authorize"] for call in probe.call_args_list)
+    assert policy.flatpak_instance.cache_info().misses == 2
 
 
 @pytest.mark.parametrize("start", ["fresh", "update", "reuse", "retire"])
@@ -620,6 +646,8 @@ def test_reuse_requires_a_complete_signed_path(installed):
 
 
 def test_repeated_interrupted_replacements_retire_only_verified_runner_files(installed):
+    from artifact.installed import _state
+
     root, run = installed
     first = run("1"*64, COMMIT)
     prior = []
@@ -633,7 +661,20 @@ def test_repeated_interrupted_replacements_retire_only_verified_runner_files(ins
     # Power loss after publishing state but before updating advisory transaction status.
     desktop._write_state_record(root / "transaction.json", desktop.generation_transaction(
         active["generations"][-1], active["previous"], "trial"))
+    assert _state(root, True, None)["status"] == "initialized"
     run("5"*64, "d"*64, first)
+    states = {}
+    assert _state(root, True, states)["status"] == "initialized"
+    assert states[root]["reconciledCandidates"] == sorted(str(p.relative_to(root)) for p in prior)
+    for file, error in (("transaction.json", "missing trial transaction"), ("editor-trial.json", "missing editor receipt")):
+        path = root / file
+        saved = path.rename(root / "saved")
+        observation = _state(root, True, None)
+        assert observation["status"] == "inconsistent" and error in observation["error"]
+        assert not path.exists()
+        saved.rename(path)
+    (root / "generations" / ("f"*32)).mkdir()
+    assert _state(root, True, None)["status"] == "recovery"
     for trial in prior:
         assert (trial / "draft").read_bytes() == b"saved\0work"
         assert not (trial / "drive_c/windows/core.dll").exists()
@@ -644,7 +685,10 @@ def test_repeated_interrupted_replacements_retire_only_verified_runner_files(ins
 
 @pytest.mark.parametrize("damage", ["missing", "corrupt", "marker", "transaction", "lost-transaction", "ownership"])
 def test_replacement_never_overwrites_ambiguous_recovery_evidence(failed_trial, damage):
+    from artifact.installed import _state
+
     root, run, first, _ = failed_trial
+    assert _state(root, True, None)["status"] == "recovery"
     receipt = root / "editor-trial.json"
     old = root / storage.read_json(receipt)["candidate"]
     tx = root / "transaction.json"
@@ -661,6 +705,7 @@ def test_replacement_never_overwrites_ambiguous_recovery_evidence(failed_trial, 
     if damage == "ownership":
         (old / storage.MARKER).write_text("{}")
     before = desktop.inventory_tree(root, state_snapshot=True)
+    assert _state(root, True, None)["status"] == "inconsistent"
     with pytest.raises(policy.Refusal, match="Restore the interrupted"):
         run("4"*64, "d"*64, first)
     assert desktop.inventory_tree(root, state_snapshot=True) == before
