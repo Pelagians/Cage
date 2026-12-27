@@ -130,6 +130,14 @@ def physical(contract, generation):
                 constructionDigest=saved["builtDigest"])
 
 
+def validate_origin(receipt, record):
+    if (not receipt or set(receipt) != {"identity", "constructionDigest", "appCommit"}
+            or receipt["identity"] != record["generations"][0]["identity"]
+            or not all(isinstance(receipt[k], str) and re.fullmatch("[a-f0-9]{64}", receipt[k])
+                       for k in ("constructionDigest", "appCommit"))):
+        raise cage.DesktopError("missing or inconsistent construction origin")
+
+
 def _verify_origin(first, receipt, record, start):
     origin = record["generations"][0]
     if receipt.get("identity") != origin["identity"] or set(receipt) != {"identity", "constructionDigest"}:

@@ -81,7 +81,8 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
     if (not check or check.get("path") != manifest.launch.entrypoint or not check.get("exists", True)
             or not SHA256.fullmatch(check.get("sha256") or "")):
         raise DesktopError("construction requires a pinned launch executable")
-    if any(token in json.dumps(manifest.to_dict()) for token in ("/opt/cage", "/workspace")):
+    normalized = canonical(manifest.to_dict())
+    if b"/opt/cage" in normalized or b"/workspace" in normalized:
         raise DesktopError("reserved construction path in recipe")
     if mono is not None:
         from runtime.shared_flatpak.chocolatey import compile_mono
@@ -103,7 +104,8 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
     _authorize(manifest, target, multiarch_for)
     approval = {"multiarchFor": multiarch_for} if multiarch_for is not None else {}
     plan.update(approval)
-    plan.update(schemaVersion=SCHEMA, target=dict(target, runtime=ref, commit=commit),
+    plan.update(schemaVersion=SCHEMA, manifestDigest=hashlib.sha256(normalized).hexdigest(),
+                target=dict(target, runtime=ref, commit=commit),
                 buildScriptSha256=hashlib.sha256(script.encode()).hexdigest())
     envelope = dict(schemaVersion=SCHEMA, recipe=recipe, runtime=ref, commit=commit,
                     constructionDigest=digest_json(plan), **approval)
@@ -129,7 +131,7 @@ def _portable(manifest, size):
     if (source.source or not source.path or "source" not in mapping or not SHA256.fullmatch(source.sha256 or "")
             or mapping.get("sha256") not in (None, source.sha256)):
         raise DesktopError("expected a single checksum-pinned portable input")
-    plan = dict(target=target, inputs={mapping["source"]: source.id}, manifestDigest=digest_json(manifest.to_dict()))
+    plan = dict(target=target, inputs={mapping["source"]: source.id})
     if size is None:
         if (source.policy != "bring-your-own-files" or source.url or not archive
                 or source.path != "sources/payload.zip" or mapping["source"] != "sources/local/media"
@@ -577,6 +579,10 @@ def recover_construction(root, launch, confirm, *, app_commit, routes=()):
         elif partial.exists():
             info = partial.lstat()
             if proof:
+                # The marker appears after the seed copy and before the durable rename.
+                marker = desktop._real_path(partial, ".cage-state.json")
+                if marker.exists() and read_json(marker) != identity:
+                    raise DesktopError("Conflicting partial construction retained")
                 shutil.rmtree(partial)
             elif (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
                   and stat.S_IMODE(info.st_mode) == 0o700 and not any(partial.iterdir())):

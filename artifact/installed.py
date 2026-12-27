@@ -146,10 +146,8 @@ def _observations(result, info, receipts, shared):
     origin = receipts.get("origin.json")
     if "runtime-policy.json" in receipts:
         receipt = receipts["runtime-policy.json"]
-        observed = receipt["policy"]
+        observed = policy.recorded_policy(receipt)
         policy.accept_runtime_policy(observed, None)
-        if not policy.COMMIT.fullmatch(receipt["authority"]):
-            raise ValueError("invalid local policy authority")
         result["localPolicy"] = dict(sequence=observed["sequence"], authority=receipt["authority"],
                                      revoked=observed["revoked"])
     elif origin is not None or shared and (record or info["retainedCandidates"]):
@@ -162,8 +160,7 @@ def _observations(result, info, receipts, shared):
     deployment = authorization.deployed(active)
     commit = None
     if shared or receipts:
-        if not origin or origin["identity"] != record["generations"][0]["identity"]:
-            raise ValueError("missing or inconsistent construction origin")
+        authorization.validate_origin(origin, record)
         authorization.deployment_path(record, origin=origin)
         commit = (origin if active["prefix"] == "prefix" and deployment is active else deployment)["appCommit"]
         if not policy.COMMIT.fullmatch(commit):
@@ -252,7 +249,7 @@ def discover(app_id=None, *, installation=None, arch=None, branch=None, states=N
             except ERRORS as exc:
                 observed[app] = dict(status="inconsistent", error=str(exc))
             if "error" in observed[app]:
-                issues.append(f"{app}: {observed[app]['error']}")
+                issues.append(f"{observed[app].get('path', app)}: {observed[app]['error']}")
         item["state"] = observed[app]
     for folder in folders:
         app = folder.name
@@ -264,7 +261,7 @@ def discover(app_id=None, *, installation=None, arch=None, branch=None, states=N
                 state = _state(path, False, states)
                 retained.append(dict(applicationId=app, state=state))
                 if "error" in state:
-                    issues.append(f"{app}: {state['error']}")
+                    issues.append(f"{state['path']}: {state['error']}")
         except ERRORS as exc:
             issues.append(f"{app}: {exc}")
     if app_id and len(apps) > 1:

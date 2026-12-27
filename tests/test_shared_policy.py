@@ -430,6 +430,29 @@ def test_replacement_after_interrupted_first_construction(installed, cut):
         assert (root / "origin.json").read_bytes() == original
 
 
+@pytest.mark.parametrize("damage", ["different", "malformed", "link"])
+def test_conflicting_unpromoted_marker_is_retained(installed, damage):
+    root, run = installed
+    with (patch.object(desktop, "_flush_tree", side_effect=InterruptedError),
+          patch.object(desktop.shutil, "rmtree"), pytest.raises(InterruptedError)):
+        run("1"*64, COMMIT)
+    marker = root / "prefix.partial/.cage-state.json"
+    original = marker.read_bytes()
+    if damage == "link":
+        marker.rename(root / "saved")
+        marker.symlink_to(root / "saved")
+    else:
+        marker.write_text("{" if damage == "malformed" else "{}")
+    before = desktop.inventory_tree(root, state_snapshot=True)
+    with pytest.raises((desktop.DesktopError, storage.StorageError, json.JSONDecodeError)):
+        run("1"*64, COMMIT)
+    assert desktop.inventory_tree(root, state_snapshot=True) == before
+    marker.unlink()
+    marker.write_bytes(original)
+    run("1"*64, COMMIT)
+    assert not marker.parent.exists()
+
+
 def test_idle_and_reused_prefix_only_need_dispatch_probe(installed):
     _, run = installed
     policy.flatpak_instance.cache_clear()
@@ -441,6 +464,42 @@ def test_idle_and_reused_prefix_only_need_dispatch_probe(installed):
         assert probe.call_count == 2
         assert all(call.kwargs["authorize"] for call in probe.call_args_list)
     assert policy.flatpak_instance.cache_info().misses == 2
+
+
+def test_post_update_idle_checks_once_and_retires_after_rollback(installed):
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    run("2"*64, "b"*64, first, status=1)
+    failed = root / storage.read_json(root / "editor-trial.json")["candidate"]
+    dll = "drive_c/windows/core.dll"
+    (failed / "saved").write_bytes(b"draft")
+    run("4"*64, "d"*64, first)
+    run("1"*64, COMMIT, rollback=True)
+    record = desktop._read_generations(root)
+    assert (failed / dll).exists()
+    with patch.object(desktop, "assert_quiescent", side_effect=desktop.DesktopError("busy")), pytest.raises(
+            desktop.DesktopError, match="busy"):
+        run("1"*64, COMMIT)
+    assert (failed / dll).exists()
+    with patch.object(desktop, "assert_quiescent") as probe:
+        run("1"*64, COMMIT)
+        probe.assert_called_once()
+    assert not (failed / dll).exists()
+    assert (failed / "saved").read_bytes() == b"draft"
+    assert all((root / g["prefix"] / dll).exists() for g in record["generations"])
+
+
+def test_idle_update_still_rechecks_live_policy(installed):
+    _, run = installed
+    first = run("1"*64, COMMIT)
+    run("2"*64, "b"*64, first)
+    with (patch.object(desktop, "assert_quiescent") as probe,
+          patch.object(first_launch, "sha256_file", wraps=first_launch.sha256_file) as sha,
+          patch.object(policy, "_record", wraps=policy._record) as record):
+        run("2"*64, "b"*64, first)
+    probe.assert_called_once()
+    assert sum(c.args[0].name == "reviewer.gpg" for c in sha.call_args_list) == 1
+    assert record.call_count > 1
 
 
 @pytest.mark.parametrize("start", ["fresh", "update", "reuse", "retire"])
@@ -778,7 +837,8 @@ def test_stale_committed_receipt_after_next_update_is_not_a_recovery_source(inst
 
 
 @pytest.mark.parametrize("installed", [["drive_c/users/*/Documents"]], indirect=True)
-def test_interrupted_replacements_share_workspace_and_import_conflict_once(installed, monkeypatch):
+@pytest.mark.parametrize("account", ["Public", "owner"])
+def test_interrupted_replacements_share_workspace_and_import_conflict_once(installed, monkeypatch, account):
     root, run = installed
     folder = root.parent / "doc/grant/work"
     folder.mkdir(parents=True)
@@ -789,12 +849,20 @@ def test_interrupted_replacements_share_workspace_and_import_conflict_once(insta
     original = folder / "draft.bin"
     original.write_bytes(b"original")
     inode = original.stat().st_ino
+    relative = f"drive_c/users/{account}/Documents"
+    if account != "Public":
+        committed = root / "prefix" / relative
+        committed.mkdir(parents=True)
+        (committed / original.name).write_bytes(b"original")
     run("2"*64, "b"*64, first, status=1)
     trial = root / storage.read_json(root / "editor-trial.json")["candidate"]
-    local = trial / launch.workspace.DOCUMENTS
-    assert local.readlink() == folder
-    local.unlink()
-    local.mkdir()
+    local = trial / relative
+    if account == "Public":
+        assert local.readlink() == folder
+        local.unlink()
+        local.mkdir()
+    else:
+        assert (local / original.name).read_bytes() == b"original"
     (local / original.name).write_bytes(b"other\0draft")
     (trial / "private.ini").write_bytes(b"old settings")
     value = decision(2, revoked=["b"*64], approved={COMMIT: REF, "d"*64: REF})
@@ -803,7 +871,10 @@ def test_interrupted_replacements_share_workspace_and_import_conflict_once(insta
         new = root / storage.read_json(root / "editor-trial.json")["candidate"]
         assert (new / launch.workspace.DOCUMENTS).readlink() == folder
         assert not (new / "private.ini").exists()
-        assert storage.read_json(new / storage.MARKER)["recovered"]["prefix"] == str(trial.relative_to(root))
+        claim = storage.read_json(new / storage.MARKER)
+        assert claim["recovered"]["prefix"] == str(trial.relative_to(root))
+        if result == 1:
+            assert claim["documents"][0]["source"] == f"{relative}/{original.name}"
         assert original.stat().st_ino == inode and original.read_bytes() == b"original"
         assert sorted(p.read_bytes() for p in folder.glob("*.bin")) == [b"original", b"other\0draft"]
         assert (local / original.name).read_bytes() == b"other\0draft"

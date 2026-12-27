@@ -70,7 +70,7 @@ def _inputs(manifest, supplied, feed):
                     or dependency["versionRange"] not in (pin, f"[{pin}]")):
                 raise DesktopError("expected a dependency pinned earlier in the offline feed")
         installed[name.casefold()] = version
-        path = feed / item["filename"]
+        path = (feed or supplied) / item["filename"]
         downloads.append(dict(name=path.name, size=path.stat().st_size, sha256=sha256_file(path),
                               url=f"{source}/package/{name}/{version}"))
     for package, _, item in _installers(module, packages):
@@ -116,7 +116,7 @@ def compile_mono(manifest, delivery):
         native = replace(manifest, modules=[bound, manifest.modules[1]])
     ops = desktop_mono.native_plan(native, files=foundation["chocolateyFiles"], seed=MONO / "seed", feed=EXTRA)
     script = desktop_mono.render(ops)
-    return dict(target=target, manifestDigest=digest_json(manifest.to_dict()), mono=delivery,
+    return dict(target=target, mono=delivery,
                 payloadSha256=digest_json([requests, installers]), operationsDigest=digest_json(ops)), script
 
 
@@ -189,8 +189,8 @@ def build(manifest, plan, scratch, lock_fd, check):
     from artifact.desktop import normalize_seed
 
     delivery = plan["mono"]
-    downloads, verified = _inputs(manifest, EXTRA, scratch / "feed")
-    check_mount(EXTRA, downloads)
+    check_mount(EXTRA, delivery["downloads"])
+    downloads, verified = _inputs(manifest, EXTRA, feed=None)
     if (downloads != delivery["downloads"]
             or digest_json(inventory_tree(MONO / "seed")) != delivery["foundation"]["seedDigest"]):
         raise DesktopError("incorrect installed inputs or Mono seed")

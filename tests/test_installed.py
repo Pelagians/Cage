@@ -178,8 +178,8 @@ def test_busy_pending_and_retained(installed, tmp_path, capsys):
     tx.write_text(json.dumps(pending))
     broken = cli(capsys, "apps", "inspect", APP, status=15)["applications"][0]["state"]
     assert broken["status"] == "inconsistent" and "missing interrupted trial" in broken["error"]
-    assert "missing interrupted trial" in str(cli(capsys, "doctor", "--installed", "--required-free-mib",
-                                                 "0", status=15)["problems"])
+    problems = cli(capsys, "doctor", "--installed", "--required-free-mib", "0", status=15)["problems"]
+    assert sum("missing interrupted trial" in p for p in problems) == 1
     tx.write_text(json.dumps(dict(pending, status="preparing")))
     assert cli(capsys, "apps", "inspect", APP)["applications"][0]["state"]["status"] == "recovery"
     for invalid in (None, {}):
@@ -194,6 +194,31 @@ def test_busy_pending_and_retained(installed, tmp_path, capsys):
     retained = cli(capsys, "apps", "list")
     assert not retained["applications"] and retained["retained"][0]["applicationId"] == APP
     assert (root/"transaction.json").exists()
+
+
+@pytest.mark.parametrize("damage", ["digest", "scope", "policy"])
+def test_damaged_local_receipt_blocks_healthy_report(installed, tmp_path, capsys, monkeypatch, damage):
+    from types import SimpleNamespace
+    from tests.test_shared_policy import installed as lifecycle, APP as app
+
+    installed[0](app + "/x86_64/beta")
+    data = tmp_path / ".var/app" / app / "data"
+    data.mkdir(parents=True)
+    with monkeypatch.context() as env:
+        root, run = lifecycle.__wrapped__(data, env, SimpleNamespace())
+        run("1"*64, COMMIT)
+    path = root / ("runtime-policy.json" if damage == "policy" else "origin.json")
+    receipt = json.loads(path.read_bytes())
+    if damage == "digest":
+        del receipt["constructionDigest"]
+    else:
+        receipt["extra"] = False
+    path.write_text(json.dumps(receipt))
+    before = path.read_bytes()
+    result = cli(capsys, "doctor", "--installed", "--required-free-mib", "0", status=15)
+    assert not result["healthy"] and len(result["problems"]) == 1
+    assert result["storage"]["installed"]["applications"][0]["state"]["status"] == "inconsistent"
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("damage", ["missing", "link", "malformed", "mismatch"])

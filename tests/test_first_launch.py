@@ -946,7 +946,7 @@ def test_foundation_and_portal_binding(tmp_path):
             choco._isolated(info, expected, tmp_path)
 
 
-@pytest.mark.parametrize("damage", ["none", "installed", "report", "documents", "entrypoint"])
+@pytest.mark.parametrize("damage", ["none", "installed", "report", "documents", "entrypoint", "linked", "pin"])
 def test_installer_cannot_supply_parent_evidence(tmp_path, damage):
     from runtime.shared_flatpak import chocolatey as choco
     from pathlib import Path
@@ -959,6 +959,13 @@ def test_installer_cannot_supply_parent_evidence(tmp_path, damage):
     extra.mkdir()
     for file in tmp_path.glob("*.nupkg"):
         file.rename(extra / file.name)
+    mounted_package = extra / delivery["downloads"][0]["name"]
+    if damage == "linked":
+        original_package = mounted_package.rename(tmp_path / "outside")
+        mounted_package.symlink_to(original_package)
+    elif damage == "pin":
+        raw["modules"][0]["install"]["packages"][0]["sha512"] = "f" * 128
+    original_ctime = mounted_package.stat().st_ctime_ns
     (tmp_path / "seed").mkdir()
     delivery["foundation"]["seedDigest"] = pilot.digest_json([])
     _, manifest, plan, _ = pilot.compile_plan(raw, REF, COMMIT, mono=delivery)
@@ -968,6 +975,9 @@ def test_installer_cannot_supply_parent_evidence(tmp_path, damage):
     aggregate = out / "metadata/chocolatey-package-evidence.json"
 
     def child(argv, **kwargs):
+        assert damage not in {"linked", "pin"}
+        assert list(scratch.iterdir()) == [out]
+        assert mounted_package.stat().st_ctime_ns == original_ctime
         assert "--sandbox" in argv and "--no-network" in argv and "--clear-env" in argv
         assert [v for v in argv if v.startswith("--sandbox-expose")] == [f"--sandbox-expose-path={out}"]
         assert not any("--forward-fd" in v for v in argv)

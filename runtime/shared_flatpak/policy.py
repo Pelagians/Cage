@@ -55,7 +55,14 @@ def require_runtime(policy, ref, commit, *, existing=False):
         raise Refusal("This application requires a compatibility runtime update. Open Software Updates to continue.")
 
 
-def _record(root, policy, *, learn, operation=None):
+def recorded_policy(receipt):
+    if (set(receipt) != {"authority", "policy"} or receipt["policy"] is None
+            or not isinstance(receipt["authority"], str) or not COMMIT.fullmatch(receipt["authority"])):
+        raise desktop.DesktopError("invalid local runtime policy receipt")
+    return receipt["policy"]
+
+
+def _record(root, policy, authority, *, learn, operation=None):
     # Independent of the long-lived launch lock so a refused secondary
     # activation can durably inform an already-running owner. Never replace
     # the lock inode with the atomic receipt.
@@ -65,11 +72,10 @@ def _record(root, policy, *, learn, operation=None):
         fcntl.flock(fd, fcntl.LOCK_EX)
         path = desktop._real_path(root, "runtime-policy.json")
         previous = None
-        authority = construction.sha256_file(construction.DELIVERY.with_name("reviewer.gpg"))
         if path.exists():
             receipt = json.loads(path.read_bytes())
-            previous = receipt["policy"]
-            if previous is None or receipt != dict(authority=authority, policy=previous):
+            previous = recorded_policy(receipt)
+            if receipt["authority"] != authority:
                 raise desktop.DesktopError("policy authority changed")
         elif any((root / name).exists() for name in
                  ("state.json", "prefix", "work.json", "origin.pending", "origin.json", "generations")):
@@ -95,7 +101,8 @@ def authorize(root, parser):
     policy = json.loads(raw)
     if raw != construction.canonical(policy):
         raise desktop.DesktopError("noncanonical runtime policy")
-    _record(root, policy, learn=True)
+    authority = construction.sha256_file(construction.DELIVERY.with_name("reviewer.gpg"))
+    _record(root, policy, authority, learn=True)
     runtime = parser["Application"]["runtime"]
     ref = runtime.removeprefix("runtime/")
     match = REF.fullmatch(ref)
@@ -108,6 +115,6 @@ def authorize(root, parser):
 
     def check(*, existing=False, operation=None):
         require_runtime(policy, ref, commit, existing=existing)
-        return _record(root, policy, learn=False, operation=operation)
+        return _record(root, policy, authority, learn=False, operation=operation)
 
     return instance, policy, check

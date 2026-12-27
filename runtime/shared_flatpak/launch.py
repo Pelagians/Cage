@@ -42,9 +42,13 @@ def editor_trial(root, parent, prefix, pending, inventory, folder, *, check, pri
     files = []
     if prior and folder is not None:
         old = cage._real_path(root, prior["prefix"])
-        if not cage._migration_path(old, workspace.DOCUMENTS, True, folder).is_symlink():
+        for name in cage._wine_accounts(old):
+            local = cage._migration_path(old, f"drive_c/users/{name}/Documents", True, folder)
+            if local.is_symlink() or not local.exists():
+                continue
             workspace.verify(root, prefix, folder)
-            files = workspace.recover_documents(cage._real_path(old, workspace.DOCUMENTS), folder, check=check)
+            for item in workspace.recover_documents(local, folder, check=check):
+                files.append(dict(item, source=str(local.relative_to(old) / item["source"])))
     retirement.record_runner_files(prefix, current, inventory, prior, files)
     cage._sync_directory(prefix.parent)
     if folder is not None:
@@ -169,6 +173,8 @@ def inside(files, *, rollback=False):
         record = cage._read_generations(root)
         receipt = cage._real_path(root, "origin.json")
         origin = storage.read_json(receipt) if record else None
+        if record:
+            auth.validate_origin(origin, record)
         if not record and (receipt.exists() or (root / "prefix").exists() or (root / "generations").exists()):
             raise cage.DesktopError("incomplete application state retained")
         if compatible:
@@ -229,10 +235,9 @@ def inside(files, *, rollback=False):
             record = cage._read_generations(root)
             current = cage._generation(record, record["active"])
         documents = "drive_c/users/*/Documents" in bound["desktop"]["updates"]["documents"]
-        retire = action == "launch" and "storageDigest" in current
         # Only preparation needs an early probe. _launch_locked always
         # checks again under current authorization immediately before use.
-        if documents or retire or action == "update":
+        if documents or action == "update":
             cage.assert_quiescent(root, "/usr/cage/bin/wineserver", {"PATH": "/usr/bin"}, authorize=authorize)
         folder = workspace.bind(root, current["prefix"], check=authorize) if documents else None
 
@@ -267,7 +272,7 @@ def inside(files, *, rollback=False):
                 construction.prepared_seed(payload, manifest, plan, script, fd, owner=root, check=check))
             bound["seedDigest"] = cage.digest_json(inventory)
 
-        elif retire:
+        def retire():
             try:
                 authorize(lambda: retirement.retire_runner_files(root, record, fd))
             except (storage.StorageError, cage.DesktopError, OSError, KeyError, ValueError, TypeError):
@@ -306,6 +311,7 @@ def inside(files, *, rollback=False):
             construction.DELIVERY, [], bound, inventory, root, identity, seed, action, fd,
             migration_from=current["deployment"]["identity"] if action == "update" and "deployment" in current else None,
             rollback_source=source["prefix"] if rollback else None, before_trial=before_trial, authorize=authorize,
+            after_quiescent=retire if action == "launch" and record["previous"] and prior is None else None,
             workspace=validate_workspace if folder else None,
             session=activation.session(root, release, args, folder, verify), before_commit=verify)
         if action == "reuse" and result == 0:

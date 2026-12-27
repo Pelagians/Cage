@@ -435,6 +435,7 @@ def inspect_state(path, *, measure=True, receipts=None):
                     result['retainedCandidates'].append(name)
             if not record and (path / 'prefix').exists():
                 result['retainedCandidates'].append('prefix')
+            transaction = None
             if real_path(path / 'transaction.json').exists():
                 transaction = read_json(path / 'transaction.json')
                 committed = record and transaction.get('candidate') == record['active']
@@ -443,7 +444,7 @@ def inspect_state(path, *, measure=True, receipts=None):
             unresolved = set(result['retainedCandidates'])
             if record and real_path(path / 'origin.json').exists():
                 from runtime.shared_flatpak import retirement
-                retirement.interrupted_trial(path, record)
+                retirement.validate_trial(path, record, transaction)
                 if unresolved:
                     reconciled = unresolved.intersection(retirement.retirement_claims(path, record))
                     if reconciled:
@@ -806,7 +807,7 @@ def doctor(*, required_free_mib=1024, bundle=None, **options):
                         problems.append('host kernel page size is unsupported by the selected runtime')
         except (OSError, ValueError, TypeError, KeyError, AttributeError, StorageError, ArtifactIndexError) as exc:
             problems.append('selected bundle: ' + str(exc))
-    return {'schemaVersion': 'cage.diagnostics/v1', 'healthy': not problems, 'problems': problems,
+    return {'schemaVersion': 'cage.diagnostics/v1', 'healthy': not problems, 'problems': list(dict.fromkeys(problems)),
             'host': {'os': platform.system(), 'architecture': platform.machine(), 'pageSize': os.sysconf('SC_PAGE_SIZE')},
             'tools': {name: shutil.which(name) for name in ('flatpak', 'podman', 'docker', 'mksquashfs', 'readelf')},
             'storage': status, 'bundleVerification': bundle_result,

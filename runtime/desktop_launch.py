@@ -710,19 +710,24 @@ def _migration_path(root, relative, external_documents, workspace=None):
     return path
 
 
-def _migrate_paths(source, destination, patterns, *, replace_missing=False, external_documents=False, workspace=None):
+def _wine_accounts(source, destination=None):
     users = _real_path(source, "drive_c/users")
     accounts = {p.name for p in users.iterdir()} if users.exists() else set()
-    if replace_missing:
+    if destination is not None:
         target_users = _real_path(destination, "drive_c/users")
         if target_users.exists():
             accounts.update(p.name for p in target_users.iterdir())
-    for name in accounts:
+    for name in sorted(accounts):
         account = users / name
         if account.is_symlink() or (account.exists() and not account.is_dir()):
             raise DesktopError("linked or invalid Wine user; migration refused")
+        yield name
+
+
+def _migrate_paths(source, destination, patterns, *, replace_missing=False, external_documents=False, workspace=None):
+    for name in _wine_accounts(source, destination if replace_missing else None):
         for pattern in patterns:
-            relative = pattern.replace("/users/*/", "/users/" + account.name + "/", 1)
+            relative = pattern.replace("/users/*/", "/users/" + name + "/", 1)
             src = _migration_path(source, relative, external_documents, workspace)
             dst = _migration_path(destination, relative, external_documents, workspace)
             mapped = workspace is not None and relative == "drive_c/users/Public/Documents"
@@ -1078,7 +1083,7 @@ def launch(metadata_path, files):
 
 def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, seed, action, lock_fd, *,
                    rollback_source=None, before_trial=None, workspace=None, session=None, before_commit=None,
-                   authorize=None, migration_from=None):
+                   authorize=None, migration_from=None, after_quiescent=None):
     runtime_root = Path(plan["layout"]["runtime"])
     if plan.get("format") == "appimage" and not plan.get('managedNamespace'):
         # AppImage mounts and extracted AppDirs relocate between launches.
@@ -1123,6 +1128,8 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
         if not environment.get('WAYLAND_DISPLAY') or not environment.get('XDG_RUNTIME_DIR'):
             raise DesktopError('native Wayland requires its granted compositor socket')
     assert_quiescent(state_root, server, environment, authorize=authorize)
+    if after_quiescent:
+        after_quiescent()
     folder = workspace(_real_path(state_root, _read_generations(state_root)["active"])) if workspace else None
 
     def prepare():
