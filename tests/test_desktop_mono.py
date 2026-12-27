@@ -48,6 +48,40 @@ def test_native_mono_opt_in_compiles_no_oci_seed_operation():
     subprocess.run(["bash", "-n"], input=script, text=True, check=True)
 
 
+@pytest.mark.parametrize("early", [True, False])
+def test_native_bundle_records_only_the_rendered_plan(tmp_path, early):
+    from artifact.inspection import inspect_bundle
+    from builder.flatpak import build_flatpak_bundle
+
+    manifest = Manifest.from_dict(desktop_mono_recipe())
+    foundation = dict(constructionSha256="a" * 64, seedDigest="b" * 64)
+    stop = DesktopError("stopped before Wine")
+    with (patch("builder.flatpak.ensure_target", return_value={}),
+          patch("builder.flatpak.initialize_flatpak", side_effect=stop if early else None),
+          patch("builder.desktop_mono.stage_feed", return_value={}),
+          patch("foundations.desktop_cache.ensure", return_value=(tmp_path, foundation, {})),
+          patch("builder.desktop_mono.stage_seed", return_value={"choco.exe": "0" * 64}),
+          patch("core.modules.chocolatey._record_command", return_value="true") as oci,
+          patch("builder.flatpak.run_flatpak", side_effect=stop),
+          pytest.raises(DesktopError, match="stopped before Wine")):
+        build_flatpak_bundle(manifest, tmp_path / "out", workspace=tmp_path, store=tmp_path, mono_inputs={})
+    bundle, = (tmp_path / "out").iterdir()
+    metadata = bundle / "metadata"
+    status = inspect_bundle(bundle)["build"]["status"]
+    assert status["state"] == "build-failed" and status["error"] == str(stop)
+    assert (metadata / "execution-target.json").exists()
+    oci.assert_not_called()
+    if early:
+        assert json.loads((metadata / "step-evidence.json").read_text())["steps"] == []
+        return
+    plan = json.loads((bundle / "build/build-plan.json").read_text())["phases"]
+    assert (bundle / "build/run.sh").read_text() == render(plan)
+    operations = json.loads((metadata / "provenance.json").read_text())["operations"]
+    assert [op["id"] for op in operations] == [op["id"] for op in plan]
+    phases = json.loads((metadata / "graph.json").read_text())["nodes"]
+    assert [n["id"] for n in phases if n["kind"] == "build-phase"] == ["phase:" + op["id"] for op in plan]
+
+
 def test_offline_feed_rejects_missing_or_changed_packages(tmp_path):
     supplied = tmp_path / "supplied"
     supplied.mkdir()
@@ -280,6 +314,10 @@ def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
 @pytest.mark.parametrize("format", ["flatpak", "appimage"])
 @pytest.mark.parametrize("wayland", [False, True])
 @pytest.mark.parametrize("source,producer,builder,consumer", [
+    ("7efeb795b1a33dc01afaa29d602a392d9ce3f5e7acf6799841d7160bb79b0cd1",
+     "866961afccc685f240326fb00a96a33d210fe618066437a02e44f4cb675a3dd2",
+     "60b9f90ed56dd1095ec6957b51348bb4256fd37cf7b900b736706dce9bcb672b",
+     "083d59462cad1fdd477121efe65980861cfa26977939d78f065fd87995f6de76"),
     ("760e4095797b099a9a25589a04ea440887216582a1138984d96b3ff52c8cdc93",
      "d0e2e1fdeab9e8d2c43a9147e49b5884a0cba4beea12aa2870b445507e4365b3",
      "60b9f90ed56dd1095ec6957b51348bb4256fd37cf7b900b736706dce9bcb672b",

@@ -84,6 +84,11 @@ def verify_construction(record, target, format):
     # always require the current definition from native_construction().
     definition = {key: value for key, value in record.items() if key != "constructionSha256"}
     if (record.get("constructionSha256") in (
+            # 2f03f10, before native plan and feed consolidation.
+            "866c33acf1b42fccb75a58fdbb13b999c9c743080cb9098022660614bb8f3cbd",
+            "7dcf89307fbcac1190b8a738e048403ab6d6cb258ca40d32d14176cdeab0eeb5",
+            "a9a234e5960779da893e2748e5ebb5379439dc33efb401177a812b16a36fd733",
+            "ab52ae5ebde04c53c47c6709f1c4e31858fb49d502645155eb8d54ec69af4690",
             # ccb70c8, before sharing native readiness and operation compilation.
             "634b112a31411cd85ac8af741195ffce46a69751e8e7a7880dbb32b440bc5350",
             "c4addb94e93b9b84dce8a89e39674089df4745ac703db8b495c13276f80934dd",

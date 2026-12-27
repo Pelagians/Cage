@@ -29,6 +29,13 @@ def bundle_path_for(manifest: Manifest, output_dir: Path) -> Path:
 
 def create_bundle(manifest: Manifest, output_dir: Path, *,
                   dry_run: bool) -> Path:
+    bundle, runtime = begin_bundle(manifest, output_dir, dry_run=dry_run)
+    record_bundle_plan(bundle, manifest, runtime, build_plan(manifest), dry_run=dry_run)
+    return bundle
+
+
+def begin_bundle(manifest: Manifest, output_dir: Path, *, dry_run: bool):
+    """Reserve the bundle before target-specific preparation can fail."""
     bundle_path = bundle_path_for(manifest, output_dir)
     if bundle_path.exists():
         raise FileExistsError(bundle_path)
@@ -52,31 +59,25 @@ def create_bundle(manifest: Manifest, output_dir: Path, *,
         source = Path(helper.__file__)
         shutil.copyfile(source, bundle_path / "build" / source.name)
 
-    runtime = resolve_manifest_runtime(manifest)
+    runtime = resolve_manifest_runtime(manifest).to_dict()
     _write_json(bundle_path / "manifest.cage.json",
                 manifest.to_dict())
-    _write_json(bundle_path / "runtime/runtime.json",
-                runtime.to_dict())
+    _write_json(bundle_path / "runtime/runtime.json", runtime)
     launch_payload = manifest.launch.to_dict() if manifest.launch else {"hasDefaultLaunch": False}
     if manifest.launch:
         launch_payload["hasDefaultLaunch"] = True
     _write_json(bundle_path / "launch/entrypoint.json",
                 launch_payload)
-    plan = build_plan(manifest)
-    _write_json(bundle_path / "build/build-plan.json",
-                {"phases": plan})
+    _write_status(bundle_path, state="planned" if dry_run else "build-running",
+                  dry_run=dry_run, runnable=False, has_default_launch=manifest.launch is not None)
+    return bundle_path, runtime
+
+
+def record_bundle_plan(bundle_path, manifest, runtime, plan, *, dry_run):
+    """Derive all operation evidence from the plan used by the renderer."""
+    _write_json(bundle_path / "build/build-plan.json", {"phases": plan})
     graph = build_execution_graph(manifest, phase_plan=plan)
     _write_json(bundle_path / "metadata/graph.json", graph)
-
-    initial_status = "planned" if dry_run else "build-running"
-    _write_status(
-        bundle_path,
-        state=initial_status,
-        dry_run=dry_run,
-        runnable=False,
-        materialized_prefix=False,
-        has_default_launch=manifest.launch is not None,
-    )
     _write_step_evidence(
         bundle_path,
         plan,
@@ -107,30 +108,28 @@ def create_bundle(manifest: Manifest, output_dir: Path, *,
             "[cage] Build starting — container execution in progress.\n",
             encoding="utf-8")
 
-    _write_json(
-        bundle_path / "metadata/provenance.json",
-        {
-            "schemaVersion": "cage.bundle/v0",
-            "createdAt": datetime.now(timezone.utc).isoformat(),
-            "dryRun": dry_run,
-            "builder": "cage-scaffold",
-            "manifest": {
-                "name": manifest.name,
-                "version": manifest.version,
-            },
-            "runtime": runtime.to_dict(),
-            "build": manifest.build.to_dict(),
-            "compatibility": manifest.compatibility,
-            "declaredProvenance": manifest.provenance,
-            "operations": [{"id": op["id"], "moduleIndex": op.get("moduleIndex"),
-                            "moduleType": op.get("moduleType"), "kind": op["kind"],
-                            "metadata": op.get("metadata", {}), "unsafe": op["unsafe"]}
-                           for op in plan],
-            "modules": graph["modules"],
-            "notes": notes,
-        })
-
-    return bundle_path
+    provenance = {
+        "schemaVersion": "cage.bundle/v0",
+        "createdAt": datetime.now(timezone.utc).isoformat(),
+        "dryRun": dry_run,
+        "builder": "cage-scaffold",
+        "manifest": {
+            "name": manifest.name,
+            "version": manifest.version,
+        },
+        "runtime": runtime,
+        "build": manifest.build.to_dict(),
+        "compatibility": manifest.compatibility,
+        "declaredProvenance": manifest.provenance,
+        "operations": [{"id": op["id"], "moduleIndex": op.get("moduleIndex"),
+                        "moduleType": op.get("moduleType"), "kind": op["kind"],
+                        "metadata": op.get("metadata", {}), "unsafe": op["unsafe"]}
+                       for op in plan],
+        "modules": graph["modules"],
+        "notes": notes,
+    }
+    _write_json(bundle_path / "metadata/provenance.json", provenance)
+    return provenance
 
 
 def update_bundle_execution_metadata(
@@ -147,8 +146,7 @@ def update_bundle_execution_metadata(
 ) -> None:
     """Update status and coarse step evidence after container execution."""
     plan_path = bundle_path / "build" / "build-plan.json"
-    plan_payload = json.loads(plan_path.read_text(encoding="utf-8"))
-    phases = plan_payload.get("phases", [])
+    phases = json.loads(plan_path.read_text(encoding="utf-8")).get("phases", [])
     current_status_path = bundle_path / "metadata" / "status.json"
     current_status = (
         json.loads(current_status_path.read_text(encoding="utf-8"))

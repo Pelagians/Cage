@@ -84,6 +84,41 @@ def test_bad_graph_or_operations_are_refused(tmp_path, reason):
         compile_lock(raw, catalog(**entries), CATALOG_HASH, CONFIG, tmp_path)
 
 
+def test_each_source_is_hashed_once_per_lock_pass(tmp_path):
+    from core import sources
+
+    source = tmp_path / 'input.txt'
+    source.write_bytes(b'input')
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    ref = 'local@1/neutral'
+    entry = definition('input')
+    entry['sources'] = [dict(id='fixture', type='files', path=source.name, sha256=digest, policy='synthetic-fixture')]
+    mapping = entry['operations'][0]['mappings'][0]
+    del mapping['content']
+    mapping.update(source=source.name, sha256=digest)
+    with patch.object(sources, 'sha256_file', wraps=sources.sha256_file) as hashed:
+        lock = compile_lock(recipe(ref), catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
+        hashed.assert_called_once_with(source)
+        path = tmp_path / 'lock.json'
+        path.write_text(json.dumps(lock))
+        hashed.reset_mock()
+        read_lock(path, hashlib.sha256(path.read_bytes()).hexdigest(), tmp_path, None)
+        hashed.assert_called_once_with(source)
+
+    def changed_after_first_read(path):
+        observed = hashlib.sha256(path.read_bytes()).hexdigest()
+        path.write_bytes(b'changed')
+        return observed
+
+    with (patch.object(sources, 'sha256_file', changed_after_first_read),
+          pytest.raises(ManifestError, match='sha256 mismatch')):
+        compile_lock(recipe(ref), catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
+    source.write_bytes(b'input')
+    mapping['sha256'] = '0' * 64
+    with pytest.raises(ManifestError, match='sha256 mismatch'):
+        compile_lock(recipe(ref), catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
+
+
 def test_exact_inputs_and_authorized_staging(tmp_path):
     exe = tmp_path/'fixture.exe'
     data = bytearray(96)
@@ -112,7 +147,14 @@ def test_exact_inputs_and_authorized_staging(tmp_path):
     with staged_inputs(tmp_path, inputs) as workspace:
         assert [p.name for p in workspace.iterdir()] == [exe.name]
         assert (workspace/exe.name).read_bytes() == data
-    exe.write_bytes(b'changed')
+
+    def change_during_probe(path):
+        path.write_bytes(b'changed')
+        return 'x86'
+
+    with (patch('builder.dependency_lock._file_machine', change_during_probe),
+          pytest.raises(ManifestError, match='verification failed')):
+        compile_lock(recipe(ref), catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
     with pytest.raises(ManifestError, match='verification failed'):
         read_lock(lock, key, tmp_path, grant)
     with pytest.raises(ManifestError, match='changed while staging'):

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 import subprocess
+from typing import BinaryIO
 from urllib.parse import quote, urlsplit
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
@@ -34,7 +35,7 @@ def requests_for(manifest):
     return source, public, requests
 
 
-def _nuspec(path: Path, package: str, version: str) -> list[dict]:
+def _nuspec(path: Path | BinaryIO, package: str, version: str) -> list[dict]:
     def local_name(element):
         return element.tag.rsplit("}", 1)[-1]
 

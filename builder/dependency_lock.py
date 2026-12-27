@@ -13,7 +13,7 @@ import stat
 import subprocess
 import tempfile
 
-from builder.compatibility_history import plan_contract
+from builder.compatibility_history import _plan_contract
 from builder.pipeline import build_plan
 from core.manifest import Manifest, ManifestError
 from core.manifest.helpers import _load_strict_yaml
@@ -211,7 +211,7 @@ def _closure(manifest, workspace):
             raise ManifestError('locked installers must use original, explicitly pinned local workspace files')
         if module.type == 'files' and any('source' in row and row.get('mode') == 'merge' for row in module.mappings):
             raise ManifestError('locked file inputs must use individual files')
-    return [declarations[key] for key in sorted(declarations)]
+    return [declarations[key] for key in sorted(declarations)], report
 
 
 def _verify_architecture(operations, expected, workspace, prefix_arch):
@@ -387,7 +387,7 @@ def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace, *, targ
     raw['modules'] = modules
     manifest = _manifest(raw, target=target)
     desktop = _desktop_contract(manifest, target)
-    closure = _closure(manifest, workspace)
+    closure, report = _closure(manifest, workspace)
     if desktop and any(row['policy'] in RESTRICTED for row in closure):
         raise ManifestError('native dependency qualification currently admits cleared local inputs only')
     for event in events:
@@ -396,11 +396,14 @@ def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace, *, targ
     for op in modules:
         if op['type'] == 'windows-service':
             _verify_architecture([op], op['architecture'], workspace, architecture)
+    # PE and MSI inspection reads mutable workspace files. Recheck after those probes.
+    if any(op['type'] in {'install', 'windows-service', 'dll'} for op in modules):
+        report = verify_manifest_sources(manifest, workspace=workspace)
     binding = {'desktopConstruction': desktop} if desktop else {'runnerConfigSha256': config_sha256}
     return {'schemaVersion': LOCK, 'catalogSha256': catalog_sha256,
             **binding, 'manifest': manifest.to_dict(),
             'dependencyEvents': events, 'inputs': closure,
-            **plan_contract(manifest, manifest.runtime.image, None, workspace, desktop=desktop)}
+            **_plan_contract(manifest, manifest.runtime.image, None, report, desktop=desktop)}
 
 
 def read_lock(path, digest, workspace, authorization, *, target='container'):
@@ -414,8 +417,8 @@ def read_lock(path, digest, workspace, authorization, *, target='container'):
                                     or 'desktopConstruction' in value))
             or (desktop and (desktop != value.get('desktopConstruction') or config is not None))):
         raise ManifestError('lock runtime or desktop format differs from the requested construction')
-    current = _closure(manifest, workspace)
-    plan = plan_contract(manifest, manifest.runtime.image, None, workspace, desktop=desktop)
+    current, report = _closure(manifest, workspace)
+    plan = _plan_contract(manifest, manifest.runtime.image, None, report, desktop=desktop)
     if current != value.get('inputs') or any(value.get(key) != expected for key, expected in plan.items()):
         raise ManifestError('locked dependency input or operation contract changed')
     events = value.get('dependencyEvents')

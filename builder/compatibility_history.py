@@ -16,14 +16,14 @@ def _digest(record):
 
 
 def plan_history(manifest, image, foundation, workspace, *, desktop=None):
-    return plan_contract(manifest, image, foundation, workspace, desktop=desktop)['history']
+    sources = verify_manifest_sources(manifest, workspace=workspace)
+    return _plan_contract(manifest, image, foundation, sources, desktop=desktop)['history']
 
 
-def plan_contract(manifest, image, foundation, workspace, *, desktop=None):
-    """Bind the ordered history and operation digest to the same fresh compilation."""
+def _plan_contract(manifest, image, foundation, sources, *, desktop=None):
+    """Bind history and operations to the caller's fresh source verification pass."""
     if desktop is None and (not image or not re.fullmatch(r'[^@\s]+@sha256:[a-f0-9]{64}', image)):
         raise ManifestError('ordered history requires an exact OCI manifest digest')
-    sources = verify_manifest_sources(manifest, workspace=workspace)
     if not sources['valid']:
         raise ManifestError('ordered history source verification failed: ' + '; '.join(sources['errors']))
     if foundation is None:

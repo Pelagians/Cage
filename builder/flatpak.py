@@ -12,10 +12,10 @@ import hashlib
 import shutil
 import tempfile
 
-from artifact.bundle import create_bundle, update_bundle_execution_metadata
+from artifact.bundle import begin_bundle, record_bundle_plan, update_bundle_execution_metadata
 from artifact.desktop import seal_desktop_bundle, validate_desktop_recipe
 from artifact.inspection import verify_bundle
-from builder.pipeline import generate_build_script
+from builder.pipeline import compile_build_script
 from builder.desktop_construction import preflight_sources, snapshot_sources
 from runtime.desktop_launch import DesktopError, copy_file
 
@@ -171,12 +171,15 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
     mono = mono_inputs is not None
     integrity, policy = preflight_sources(manifest, workspace, mono=mono)
     commits = ensure_target(target, store, offline=mono or bool(dependency_lock))
-    bundle = create_bundle(manifest, Path(output), dry_run=False)
+    bundle, runtime = begin_bundle(manifest, Path(output), dry_run=False)
     # A build marker is written before execution so container paths fail closed,
     # including after failed/partial desktop builds.
     (bundle / "metadata/execution-target.json").write_text(json.dumps(target, indent=2) + "\n")
     build_dir = private / "application" if private is not None else bundle / "build/flatpak"
+    provenance = None
     try:
+        if not mono:
+            plan, script = compile_build_script(manifest, settle_prefix=True)
         inputs = bundle / "build/inputs"
         if dependency_lock:
             from builder.dependency_lock import staged_inputs
@@ -192,23 +195,17 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         if target['graphics'] == 'wayland':
             from runtime.desktop_launch import verify_wayland_driver
             verify_wayland_driver(build_dir/'files/bin/wine', target)
-    except (DesktopError, OSError, ValueError) as exc:
-        update_bundle_execution_metadata(bundle, state="build-failed", runnable=False,
-                                         has_default_launch=True, error=str(exc), log_excerpt=str(exc))
-        raise
-    for name, payload in (("source-integrity", integrity), ("source-policy", policy)):
-        (bundle / f"metadata/{name}.json").write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-    script = generate_build_script(manifest, settle_prefix=True) if not mono else None
-    # Same operations, same /opt/cage and /workspace contract; only execution adapts.
-    args = ["build", "--die-with-parent", "--unshare=network", "--share=ipc", "--socket=x11", "--env=WINEARCH=win64",
-            "--env=WINEPREFIX=/tmp/cage-build-prefix",
-            "--env=WINEDEBUG=-all", f"--bind-mount=/opt/cage={bundle}",
-            f"--bind-mount=/workspace={inputs}"]
-    if dependency_lock:
-        # Installers may write the disposable prefix and logs, but not the
-        # copy of the admitted runtime under /app.
-        args.append("--readonly")
-    try:
+        for name, payload in (("source-integrity", integrity), ("source-policy", policy)):
+            (bundle / f"metadata/{name}.json").write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        # Same operations, same /opt/cage and /workspace contract; only execution adapts.
+        args = ["build", "--die-with-parent", "--unshare=network", "--share=ipc", "--socket=x11", "--env=WINEARCH=win64",
+                "--env=WINEPREFIX=/tmp/cage-build-prefix",
+                "--env=WINEDEBUG=-all", f"--bind-mount=/opt/cage={bundle}",
+                f"--bind-mount=/workspace={inputs}"]
+        if dependency_lock:
+            # Installers may write the disposable prefix and logs, but not the
+            # copy of the admitted runtime under /app.
+            args.append("--readonly")
         evidence = {"commits": commits}
         if mono:
             from builder.desktop_mono import native_plan, render, stage_feed, stage_seed
@@ -224,11 +221,6 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
             plan = native_plan(manifest, files=files, seed="/app/share/cage-build-inputs/seed",
                                feed="/app/share/cage-build-inputs/feed")
             script = render(plan)
-            (bundle / "build/build-plan.json").write_text(json.dumps({"phases": plan}, indent=2) + "\n")
-            from artifact.graph import build_execution_graph
-            (bundle / "metadata/graph.json").write_text(
-                json.dumps(build_execution_graph(manifest, phase_plan=plan), indent=2) + "\n"
-            )
             feed_receipt = bundle / "metadata/chocolatey-verified-inputs.json"
             feed_receipt.write_text(json.dumps(verified, indent=2) + "\n")
             seed_receipt = bundle / "metadata/native-mono-seed.json"
@@ -241,6 +233,7 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
                 "feedSha256": hashlib.sha256(feed_receipt.read_bytes()).hexdigest(),
             }
             args.extend(["--readonly", "--env=PATH=/app/bin:/usr/bin"])
+        provenance = record_bundle_plan(bundle, manifest, runtime, plan, dry_run=False)
         args.append(str(build_dir))
         (bundle / "build/run.sh").write_text(script)
         version = run_flatpak([*args, "/app/bin/wine", "--version"], store=store)
@@ -274,9 +267,8 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         seal_desktop_bundle(bundle, target, {**evidence, "wineVersion": version})
         update_bundle_execution_metadata(bundle, state="runnable", runnable=True, materialized_prefix=True,
                                          has_default_launch=True, exit_code=0, log_excerpt=log[-4000:])
-        provenance = json.loads((bundle / "metadata/provenance.json").read_text())
         provenance.update(builder="cage-flatpak-target", executionTarget=target,
-                          recipeRuntime=provenance.get("runtime"),
+                          recipeRuntime=runtime,
                           runtime=json.loads((bundle / "runtime/runtime.json").read_text()),
                           notes=["Built by the existing ordered pipeline under the pinned desktop target; OCI binding describes recipe intent only."])
         (bundle / "metadata/provenance.json").write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
@@ -284,6 +276,9 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         if not verification["valid"] or (mono and not verification["runnable"]):
             raise DesktopError("desktop build failed existing bundle verification")
     except (DesktopError, OSError, ValueError) as exc:
+        if provenance is None:
+            # Preparation failed before any executable plan was recorded.
+            record_bundle_plan(bundle, manifest, runtime, [], dry_run=False)
         (bundle / "logs/build.log").write_text(str(exc) + "\n")
         update_bundle_execution_metadata(bundle, state="build-failed", runnable=False,
                                          has_default_launch=True, error=str(exc), log_excerpt=str(exc))
