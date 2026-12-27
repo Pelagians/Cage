@@ -51,6 +51,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  direct3d:
+    if: github.event_name == 'schedule' || inputs.qualify_upstream
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/direct3d.yml
+    with:
+      upstream: true
+
+  propose-direct3d:
+    needs: direct3d
+    if: >-
+      github.event_name == 'schedule' && github.repository == 'Pelagians/Cage' &&
+      github.ref == 'refs/heads/main' && needs.direct3d.result == 'success' &&
+      needs.direct3d.outputs.qualified != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recheck release metadata and propose the qualified catalog change
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIRECT3D_PAIR: ${{ needs.direct3d.outputs.pair }}
+          DIRECT3D_ID: ${{ needs.direct3d.outputs.qualified }}
+        run: python3 -m runtime.direct3d_updates propose
+
   discover:
     if: github.event_name == 'schedule' || inputs.qualify_upstream
     runs-on: ubuntu-latest

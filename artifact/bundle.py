@@ -34,11 +34,35 @@ def create_bundle(manifest: Manifest, output_dir: Path, *,
     return bundle
 
 
+def next_build_path(manifest: Manifest, output_dir: Path) -> Path:
+    """Preserve prior builds. The directory suffix is independent of the revision."""
+    from artifact.storage import StorageError, read_json
+    from artifact.revisions import app_id
+
+    original = bundle_path_for(manifest, output_dir)
+    if original.is_symlink() or not original.is_dir():
+        return original
+    try:
+        previous = read_json(original / "manifest.cage.json")
+        status = read_json(original / "metadata/status.json")
+        if (previous["name"] != manifest.name or previous["version"] != manifest.version
+                or app_id(previous) != app_id(manifest.to_dict())
+                or status["state"] not in ("build-passed", "runnable", "run-passed")):
+            return original
+    except (AttributeError, OSError, KeyError, StorageError, TypeError, ValueError):
+        return original
+    number = 2
+    candidate = original.with_name(f"{original.name}-build{number}")
+    while candidate.exists() or candidate.is_symlink():
+        number += 1
+        candidate = original.with_name(f"{original.name}-build{number}")
+    return candidate
+
+
 def begin_bundle(manifest: Manifest, output_dir: Path, *, dry_run: bool):
     """Reserve the bundle before target-specific preparation can fail."""
-    bundle_path = bundle_path_for(manifest, output_dir)
-    if bundle_path.exists():
-        raise FileExistsError(bundle_path)
+    bundle_path = (bundle_path_for if dry_run else next_build_path)(manifest, output_dir)
+    bundle_path.mkdir(parents=True, exist_ok=False)
     for rel in ("prefix/drive_c", "runtime", "launch", "metadata",
                 "build", "logs", "linux-root"):
         (bundle_path / rel).mkdir(parents=True, exist_ok=False)

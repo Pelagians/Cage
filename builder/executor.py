@@ -667,11 +667,14 @@ def execute_inside_container(
             image.get('Os'), image.get('Architecture')) != (img.split('@')[1], locked_image_config, 'linux', 'amd64'):
             raise ManifestError('local runner manifest, config or architecture differs from the dependency lock')
 
+    from core.modules import direct3d
+    translators = direct3d.requested(manifest)
     if manifest.runtime.provider == "wine-arm64ec":
         from runtime.arm64ec import verify_container_runtime
         verify_container_runtime(engine, img)
-        if any(module.type not in {"files", "registry", "check"} for module in manifest.modules):
-            raise RuntimeError("ARM64EC initial container support qualifies files, registry and check modules only")
+        if any(module.type not in {"files", "registry", "check"} and not isinstance(module, direct3d.Direct3DModule)
+               for module in manifest.modules):
+            raise RuntimeError("ARM64EC initial container support qualifies files, registry, Direct3D and check modules only")
 
     root_build = requires_root_build(manifest)
     if root_build:
@@ -706,7 +709,8 @@ def execute_inside_container(
         provenance_path.write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     # ---- Resolve optional module payload cache ----
-    module_cache = _prepare_module_cache(module_cache_dir, engine=engine)
+    # Translator archives stay on the host. Only selected DLLs enter the sandbox.
+    module_cache = None if translators else _prepare_module_cache(module_cache_dir, engine=engine)
 
     # ---- Write the build script into the bundle ----
     script_path = bundle_path / "build" / "run.sh"
@@ -805,6 +809,14 @@ def execute_inside_container(
         with tempfile.TemporaryDirectory(prefix="cage-build-") as temporary:
             cidfile = Path(temporary) / "container-id"
             build_cmd = cmd[:-1]
+            if translators:
+                from builder.direct3d import stage, verify_install
+                directory = Path(temporary) / "direct3d"
+                try:
+                    stage(manifest, directory, module_cache_dir)
+                except (OSError, ValueError) as exc:
+                    raise RuntimeError(f"Direct3D preparation failed: {exc}") from exc
+                build_cmd.extend(["-v", _volume_mount(directory, direct3d.MOUNT, engine=engine, read_only=True)])
             if verified_chocolatey_inputs:
                 from builder.chocolatey_inputs import MOUNT, acquire
 
@@ -837,6 +849,11 @@ def execute_inside_container(
         except (OSError, ValueError):
             task_exit_code = None
         exit_code = result.returncode or (1 if task_exit_code is None else task_exit_code)
+        if exit_code == 0 and translators:
+            try:
+                verify_install(manifest, bundle_path / "prefix")
+            except (OSError, ValueError) as exc:
+                raise RuntimeError(f"Direct3D verification failed: {exc}") from exc
         if exit_code == 0 and manifest.runtime.provider == "wine-arm64ec":
             from runtime.arm64ec import seal_native_bundle
             seal_native_bundle(bundle_path, manifest, img)

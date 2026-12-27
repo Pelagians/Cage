@@ -62,6 +62,8 @@ MODULE_FIELDS: dict[str, set[str]] = {
     "windows-service": {"type", "defaults", "action", "architecture", "source", "sha256", "payload",
                         "payloadSha256", "productCode", "windowsVersion", "args", "restart", "restartProof", "timeout"},
     "check": {"type", "defaults", "file", "command"},
+    "dxvk": {"type", "version"},
+    "vkd3d-proton": {"type", "version"},
     "dll": {"type", "defaults", "install", "overrides", "evidence"},
     "iso": {"type", "defaults", "action", "id", "source", "drive", "backend", "mountPath", "sha256"},
     "winetricks": {"type", "defaults", "verbs"},
@@ -367,7 +369,7 @@ def _validate_common_module_data(module_type: str, data: dict[str, Any], index: 
 
 
 
-def parse_module(data: dict[str, Any], index: int = 0) -> ModuleBase:
+def parse_module(data: dict[str, Any], index: int = 0, *, stored: bool = False) -> ModuleBase:
     """Parse a module definition from a dict.
     
     This function takes a dictionary representing a module definition
@@ -376,6 +378,7 @@ def parse_module(data: dict[str, Any], index: int = 0) -> ModuleBase:
     Args:
         data: Module definition dict with 'type' field
         index: Module index for error messages
+        stored: Require resolved versions when reading an existing build.
     
     Returns:
         Appropriate ModuleBase subclass instance
@@ -393,6 +396,7 @@ def parse_module(data: dict[str, Any], index: int = 0) -> ModuleBase:
     from .extract import ExtractModule
     from .check import CheckModule
     from .dll import DllModule
+    from .direct3d import Direct3DModule, RELEASES
 
     if not isinstance(data, dict):
         raise ModuleError(f"modules[{index}] must be an object")
@@ -412,6 +416,13 @@ def parse_module(data: dict[str, Any], index: int = 0) -> ModuleBase:
         raise ModuleError(f"modules[{index}] unknown module type: {module_type}")
     _validate_common_module_data(module_type, merged_data, index)
     
+    if module_type in RELEASES:
+        # Resolve once from Cage's qualified releases, including in offline plans.
+        version = RELEASES[module_type].version
+        if stored or "version" in data:
+            version = _required_str(data, "version", f"modules[{index}]")
+        return Direct3DModule(type=module_type, version=version, pinned=None if stored else "version" in data)
+
     # Parse based on module type
     if module_type == "chocolatey":
         module = ChocolateyModule(

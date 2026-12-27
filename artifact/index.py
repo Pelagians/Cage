@@ -85,6 +85,8 @@ def register_bundle(
             "warnings": verification.get("warnings", []),
         },
     }
+    if "appRevision" in summary:
+        entry.update(appRevision=summary["appRevision"], components=summary["components"])
     from artifact.storage import StorageError, build_lock
 
     try:

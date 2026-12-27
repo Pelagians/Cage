@@ -41,6 +41,30 @@ class InstalledProbeEvidenceTests(unittest.TestCase):
                     installed.proof(self, release, {}, sessions, output)
                 self.assertFalse(output.exists())
 
+    def test_policy_copy_issues_a_revision_and_verifies_without_changing_original(self):
+        import os
+        import shutil
+        from unittest.mock import patch
+        from artifact.bundle import create_bundle
+        from artifact.inspection import verify_bundle
+        from artifact.revisions import build_fields, record_build
+        from core.manifest import Manifest
+        from tests.bundle_fixtures import materialize_runnable_prefix
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'CAGE_REVISION_DIR': tmp}):
+            root = Path(tmp)
+            manifest = Manifest.from_dict(plan()['recipe'])
+            source = create_bundle(manifest, root, dry_run=False)
+            materialize_runnable_prefix(source, entrypoint=manifest.launch.entrypoint)
+            record_build(source, manifest)
+            before = installed.bundle_inputs(source)
+            bundle = shutil.copytree(source, root/'copy')
+            installed.revise_fixture_policy(self, bundle)
+            self.assertEqual(build_fields(source)['appRevision'], 1)
+            self.assertEqual(build_fields(bundle)['appRevision'], 2)
+            self.assertEqual(installed.bundle_inputs(source), before)
+            self.assertTrue(verify_bundle(bundle)['runnable'])
+
     def test_bundle_snapshot_excludes_sdk_staging_but_seals_prefix_and_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

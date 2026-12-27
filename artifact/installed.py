@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from artifact import authority, storage
 from core.manifest.desktop import APP_ID
 from runtime.capability_guard import parse_policy, policy_sections
-from runtime.desktop_launch import DesktopError, _generation
+from runtime.desktop_launch import DesktopError, _generation, plan_identity
 from runtime.shared_flatpak import authorization, policy
 from runtime.shared_flatpak.first_launch import SCHEMA
 
@@ -111,6 +111,11 @@ def _application(row, user, overrides):
     system = storage.home_path(os.environ.get("FLATPAK_SYSTEM_DIR", "/var/lib/flatpak"))
     if row["installation"] != "user":
         system = location.parents[4]
+    if not is_shared and "appRevision" in plan:
+        from core.component_updates import check_components
+        native.update(appRevision=plan["appRevision"], components=plan["components"],
+                      recipeName=plan["application"]["name"], packageIdentity=plan_identity(plan))
+        native["componentUpdates"] = check_components(plan["components"])
     return dict(native, applicationId=app, name=recipe["desktop"]["name"], version=recipe["version"],
                 format="flatpak", architecture=arch, branch=branch,
                 constructionProfile="shared" if is_shared else "eager",

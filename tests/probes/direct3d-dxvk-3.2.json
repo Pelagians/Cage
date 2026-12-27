@@ -1,0 +1,20 @@
+{
+  "files": {
+    "x32/d3d10core.dll": "1eaf57a8f2de100dcda7a16d59f554f6fdb25b7ffd25264671aee192d787369a",
+    "x32/d3d11.dll": "7d2aa2eb70b8a2a1c2db4a35a70e7163394199309345d311ec9998684d726ce6",
+    "x32/d3d8.dll": "d9ebec4e1d97fb2904ce62be65d819f048d3cc7e3e92bfc6097a5d07cd5ab776",
+    "x32/d3d9.dll": "6db168cd45c664e8143d69936f5f70bbb7e1f51e806537e1b95f21843bf2edfb",
+    "x32/dxgi.dll": "a5ab119da3b7c5d4e1be82d15b08dfed42df3d3a42568f6047821e1b7096e440",
+    "x64/d3d10core.dll": "a68e803f820b0df2ca92411eecce65bb3a86a4d0ba8dd3124979a70c8342989f",
+    "x64/d3d11.dll": "9e521b5bf5d65f1873b3163bca8002cf0c9c50ab44477e9627c5dcb6a36ab2ba",
+    "x64/d3d8.dll": "c9ae2d1787025c65e0015124265feb4a8f6aca413789fdf56a24915d92bf99c5",
+    "x64/d3d9.dll": "d96bbb820d63b6a6eda58631136f16165776b2d2d6271da3f519825b27130b9d",
+    "x64/dxgi.dll": "c9d8198e15ce6415901868fc1a6ba301ffd2ceea328d2367686253895ef9836c"
+  },
+  "revision": "1011dd97474a1c8c2608f3466429e4df45b36b7c",
+  "sha256": "17449ed21602377971289eb2984750699825ac1bac3bbfa2426b2bba0f355692",
+  "size": 18662088,
+  "tag_object": "fe14e89a64884b0006d1dff6d32ef05cf7b3e68e",
+  "url": "https://github.com/doitsujin/dxvk/releases/download/v3.2/dxvk-3.2.tar.gz",
+  "version": "3.2"
+}

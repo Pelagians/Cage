@@ -146,7 +146,10 @@ def main():
     reasons = plan(paths, full=args.full)
     if args.source_only and not args.full:
         reasons = {lane: matched if lane == "fast" else [] for lane, matched in reasons.items()}
+    direct3d = not args.source_only and (args.full or not paths or any(
+        "direct3d" in path or path == ".github/workflows/containers.yml" for path in paths))
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as outputs:
+        print(f"direct3d={str(direct3d).lower()}", file=outputs)
         print(f"base={base if re.fullmatch(r'[0-9a-f]{40}', base) else ''}", file=outputs)
         for lane, matched in reasons.items():
             print(f"{lane}={'true' if matched else 'false'}", file=outputs)

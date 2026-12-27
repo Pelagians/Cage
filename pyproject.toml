@@ -54,6 +54,7 @@ exclude = ["tests*", "docs*", "examples*", "cmd*"]
 namespaces = false
 
 [tool.setuptools.package-data]
+"core.modules" = ["direct3d.json"]
 core = ["third_party/*.c", "third_party/GPL-3.0.txt"]
 "compat.corpus" = ["*.json"]
 foundations = ["runners.json"]

@@ -11,6 +11,17 @@ from core.windows_paths import build_resolve
 from .base import ModuleBase
 
 
+def deploy_commands(install: dict[str, str]) -> list[str]:
+    source = container_source_path(install["source"])
+    name = install["source"].replace("\\", "/").rsplit("/", 1)[-1]
+    return [
+        f"echo {shlex.quote(install['sha256'].lower() + '  ' + source)} | sha256sum -c -",
+        build_resolve(f"C:/windows/{install['target']}/{name}"),
+        'test ! -d "$cage_windows_path"',
+        f'install -D -m 0644 -- {shlex.quote(source)} "$cage_windows_path"',
+    ]
+
+
 @dataclass
 class DllModule(ModuleBase):
     type: str = "dll"
@@ -21,15 +32,9 @@ class DllModule(ModuleBase):
     def build(self) -> list[BuildStep]:
         steps: list[BuildStep] = []
         if self.install:
-            source = container_source_path(self.install["source"])
             target = self.install["target"]
-            name = self.install["source"].replace("\\", "/").rsplit("/", 1)[-1]
-            steps.append(BuildStep([
-                f"echo {shlex.quote(self.install['sha256'].lower() + '  ' + source)} | sha256sum -c -",
-                build_resolve(f"C:/windows/{target}/{name}"),
-                'test ! -d "$cage_windows_path"',
-                f'install -D -m 0644 -- {shlex.quote(source)} "$cage_windows_path"',
-            ], f"Deploy verified DLL to {target}", kind="dll-deploy",
+            steps.append(BuildStep(
+                deploy_commands(self.install), f"Deploy verified DLL to {target}", kind="dll-deploy",
                 metadata={"source": self.install["source"], "sha256": self.install["sha256"],
                           "target": target, "evidence": self.evidence}))
         if self.overrides:

@@ -20,7 +20,7 @@ except ImportError:
     import desktop_launch as state
 
 
-def managed_plan(bundle, image=None):
+def managed_plan(bundle, image=None, *, seed_inventory=None):
     bundle = Path(bundle)
     manifest = json.loads((bundle / 'manifest.cage.json').read_text())
     graph = json.loads((bundle / 'metadata/graph.json').read_text())
@@ -48,14 +48,15 @@ def managed_plan(bundle, image=None):
     import re
     if not re.search(r'(?:@|^)sha256:[a-f0-9]{64}$', selected_image):
         raise state.DesktopError('managed updates require a digest-pinned container image')
-    inventory = state.inventory_tree(bundle / 'prefix')
+    if seed_inventory is None:
+        seed_inventory = state.inventory_tree(bundle / 'prefix')
     plan = {'schemaVersion': 'cage.desktop-export-plan/v0', 'desktop': desktop,
             'state': {'managerVersion': 1,
                       'launcherSha256': hashlib.sha256(Path(state.__file__).read_bytes()).hexdigest(),
                       'initSha256': hashlib.sha256(Path(__file__).with_name('container_init.py').read_bytes()).hexdigest(),
                       'adapterSha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()},
             'application': graph.get('application', {}), 'launch': graph['launch'],
-            'seedDigest': state.digest_json(inventory),
+            'seedDigest': state.digest_json(seed_inventory),
             'target': {'runtime': runtime, 'image': image or runtime['image']}}
     if managed_v1:
         from core.capabilities import compile_capabilities, require_supported
@@ -63,6 +64,10 @@ def managed_plan(bundle, image=None):
             raise state.DesktopError('managed v1 OCI initially requires native x86_64 Wine 11.0')
         if any(k.startswith('CAGE_') or k in {'DISPLAY','WAYLAND_DISPLAY','WAYLAND_SOCKET','XAUTHORITY'} for k in environment):raise state.DesktopError('reserved managed environment variable')
         capabilities = compile_capabilities(manifest,'oci');require_supported(capabilities)
+        if 'renderer' in manifest['execution']:
+            from core.capabilities import check_graphics_environment
+            check_graphics_environment({**(runtime.get('environment') or {}), **environment,
+                                        **graph.get('compatibility', {}).get('requestedPolicy', {}).get('env', {})})
         if manifest['runtime'].get('wineGraphics') == 'wayland':
             display=[r for r in manifest['permissions']['requests'] if r['kind']=='display']
             if len(display)!=1 or display[0]['backend']!='wayland' or not display[0]['required']:
@@ -104,6 +109,7 @@ def run(plan, script, arguments):
         inventory = state.inventory_tree(seed)
         if state.digest_json(inventory) != plan['seedDigest']:
             raise state.DesktopError('container seed changed after planning')
+        state.desktop_renderer(plan, os.environ)
         state.assert_quiescent(root, 'wineserver', os.environ)
         prefix, pending = state.prepare_generation(seed, inventory, root, identity, plan, action)
         drives = state._real_path(prefix, 'dosdevices')

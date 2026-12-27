@@ -14,6 +14,60 @@ qualification](runtime-migrations.md). Managed v2 source-XDT uses the
 [separate exact-generation contract](managed-mono-qualification.md), with
 the prior package and prior writable generation restored as a pair.
 
+## App revisions and component checks
+
+Keep the upstream app version unchanged when rebuilding with a newer DXVK or
+VKD3D-Proton. Cage assigns `appRevision` 1 on the first successful build for
+an application ID and version. For example, rebuilding app 1.0 with DXVK
+3.2.1 after 3.2 produces app 1.0 revision 2. Repeating the same resolved
+recipe across OCI, Flatpak and AppImage reuses that revision. The comparison
+includes archive hashes, explicit pin choices and the implicit DXVK used for
+DXGI by a VKD3D-Proton-only recipe. A changed recipe also advances the number.
+Use pinned sources. Unrecorded changes to local files, build tools or the
+host environment may change the output without changing the revision.
+
+Cage uses the recipe ID, then the desktop ID, then the recipe name. It locks
+one counter per ID and version under `$XDG_DATA_HOME/cage/revisions` (by
+default `~/.local/share/cage/revisions`). Set `CAGE_REVISION_DIR` to an
+absolute persistent directory shared by your publisher's builders if they
+need one sequence. Back it up with release data. Independent or reset stores
+can issue the same number, and an interrupted build can leave a gap.
+A repeat build in the same output directory preserves the original bundle
+and allocates `-build2`, `-build3` and so on. Those suffixes count directories.
+Use the revision in build output, bundle provenance or the export plan.
+
+```sh
+cage components check dist/example-1.0
+cage components check dist/example.AppImage
+cage components check org.example.App --format flatpak
+cage components check org.example.App --format appimage
+cage components check localhost/example:1.0-r2 --format oci --engine podman
+cage components check dist/example-1.0 --online
+```
+
+Checks are read-only and offline by default. They report enabled components,
+their recorded and latest qualified versions, and whether to rebuild or
+review a pin. `--online` reads only Cage's catalog on `main` for this query.
+It rejects a changed or truncated release history. Update Cage before
+rebuilding if the local defaults are behind. The check never fetches DLLs,
+changes build defaults, launches the app or edits a prefix.
+
+For a local Flatpak or AppImage file, keep its matching `.json` export
+receipt beside it. An installed AppImage check follows the active generation
+after `--cage-install`, including rollback. A Flatpak check reports the
+deployed app and whether it matches initialized state. `cage apps list`
+also reports component updates for these eager Flatpaks. Check a local OCI
+image by its tag or digest. Older packages without this metadata may require
+the original build bundle, where pin intent may be unknown. These reports
+describe package metadata and cannot authenticate a publisher or detect
+manual edits inside Wine.
+
+Publish a fresh OCI digest, Flatpak commit or AppImage file and retain the
+previous package for rollback. The revision does not publish or install an
+update, authorize state migration or replace the signed release sequence.
+Use the explicit package update flows below. Applications still need a
+compatible update profile to move existing state to a changed seed.
+
 ## Shared recipe policy
 
 Both existing Notepad++ recipes now contain:

@@ -48,6 +48,13 @@ from runtime.desktop_launch import DesktopError
 from artifact.storage import StorageError, storage_status, prune_storage, doctor
 
 
+def cmd_component_check(args):
+    from artifact.components import check
+    result = check(args.source, kind=args.format, online=args.online, engine=args.engine)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
 def cmd_apps(args):
     from artifact.installed import discover
     result = discover(getattr(args, 'app_id', None), installation=getattr(args, 'installation', None),
@@ -362,6 +369,7 @@ def cmd_build(args):
     verified_inputs = getattr(args, "verified_chocolatey_inputs", False)
     if getattr(args, "target", "container") in {"flatpak", "appimage"}:
         from builder.flatpak import build_flatpak_bundle, eager_target
+        from core.modules import direct3d
         runtime = manifest.runtime
         chocolatey = [module for module in manifest.modules if module.type == "chocolatey"]
         native_default = (
@@ -375,10 +383,13 @@ def cmd_build(args):
             manifest = replace(manifest, runtime=replace(runtime, foundation="mono-chocolatey"))
         mono = args.mono_foundation or manifest.runtime.foundation == "mono-chocolatey"
         if any(getattr(args, name, None) for name in (
-            "engine", "runtime_image", "image_tag", "module_cache_dir",
+            "engine", "runtime_image", "image_tag",
             "local_foundation", "foundation_authorization",
         )):
             raise DesktopError("container runtime/cache options do not apply to desktop build targets")
+        module_cache_dir = getattr(args, "module_cache_dir", None)
+        if module_cache_dir and not direct3d.requested(manifest):
+            raise DesktopError("desktop --module-cache-dir requires dxvk or vkd3d-proton")
         if mono:
             if not verified_inputs or not args.foundation_offline:
                 raise DesktopError("native Mono requires --verified-chocolatey-inputs and --foundation-offline")
@@ -400,12 +411,11 @@ def cmd_build(args):
                     "constructionSha256": digest_json(native_construction(target, args.target)),
                 }
         else:
-            lock_options = {'dependency_lock': desktop_lock} if desktop_lock is not None else {}
             result = build_flatpak_bundle(manifest, Path(args.output),
                         workspace=Path(args.workspace or Path.cwd()), store=args.flatpak_store,
                         timeout=min(args.build_timeout, 900), mono_inputs=args.foundation_inputs,
                         mono_feed=args.chocolatey_feed_dir, format=args.target, foundation_cache=args.foundation_cache_dir,
-                        **lock_options)
+                        dependency_lock=desktop_lock, module_cache_dir=module_cache_dir)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     if args.chocolatey_feed_dir:
@@ -434,10 +444,10 @@ def cmd_build(args):
                               **({"verifiedChocolateyInputs": True} if verified_inputs else {}),
                               "applicationBuild": "after foundation verification"}, indent=2, sort_keys=True))
             return 0
-        from artifact.bundle import bundle_path_for
+        from artifact.bundle import next_build_path
 
-        destination = bundle_path_for(manifest, Path(args.output))
-        if destination.exists():
+        destination = next_build_path(manifest, Path(args.output))
+        if destination.exists() or destination.is_symlink():
             raise FileExistsError(destination)
         manifest, foundation_metrics = bind(
             manifest, construction, root=getattr(args, "foundation_cache_dir", None),
@@ -571,12 +581,19 @@ def cmd_build(args):
         base_image = build_result.image_ref
     oci = build_oci_image(bundle_path, base_image,
                           output_tag=args.image_tag)
+    from artifact.revisions import record_build
+    try:
+        revision = record_build(bundle_path, manifest) if build_result.success else {}
+    except DesktopError as exc:
+        update_bundle_execution_metadata(bundle_path, state="verification-failed", runnable=False, error=str(exc))
+        raise
     artifact_entry = register_bundle(
         bundle_path,
         index_path=default_index_path(Path(args.output)),
     ) if build_result.success else None
 
     result = {
+        **revision,
         "bundle": str(bundle_path),
         "graph": str(bundle_path / "metadata" / "graph.json"),
         "artifactIndex": artifact_entry["indexPath"] if artifact_entry else str(default_index_path(Path(args.output))),
@@ -620,6 +637,7 @@ def cmd_run(args):
     plan = build_run_plan(
         bundle,
         graphics=args.graphics,
+        renderer=args.renderer, allow_gpu=args.allow_gpu,
         engine=args.engine,
         selkies_port=args.selkies_port,
         container_name=args.name,
@@ -867,11 +885,11 @@ def cmd_export_flatpak(args):
     from artifact.flatpak import create_flatpak_export_plan, export_flatpak
     bundle = resolve_bundle_reference(args.bundle, index_path=args.artifact_index)
     if args.dry_run:
-        result = create_flatpak_export_plan(bundle)
+        result = create_flatpak_export_plan(bundle, allow_gpu=args.allow_gpu)
     else:
         if not args.output:
             raise DesktopError("--output is required unless --dry-run")
-        result = export_flatpak(bundle, output=args.output, store=args.flatpak_store,
+        result = export_flatpak(bundle, output=args.output, store=args.flatpak_store, allow_gpu=args.allow_gpu,
                                 context_dir=args.context_dir, timeout=args.timeout)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
@@ -998,6 +1016,14 @@ def build_parser():
         description="Package and run Windows applications on Wine.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    components = sub.add_parser("components", help="Inspect Direct3D component updates without installing")
+    check = components.add_subparsers(required=True).add_parser("check", help="Compare a build or installation with qualified versions")
+    check.add_argument("source", help="Bundle directory, package with receipt, installed app ID or local OCI image")
+    check.add_argument("--format", choices=["flatpak", "appimage", "oci"], help="Inspect an installed app ID or local OCI image")
+    check.add_argument("--online", action="store_true", help="Read Cage's qualified catalog on main for this check only")
+    check.add_argument("--engine", choices=["podman", "docker"], help="Local OCI inspection engine")
+    check.set_defaults(func=cmd_component_check)
 
     apps = sub.add_parser('apps', help='Inspect native Cage Flatpaks and retained data without launching')
     commands = apps.add_subparsers(required=True)
@@ -1146,6 +1172,8 @@ def build_parser():
     p.add_argument("bundle", help="Path to Cage bundle directory or app name from artifact index")
     p.add_argument("--artifact-index", default=None,
                    help="Artifact index path for resolving app names (default: dist/.cage/artifacts.json)")
+    p.add_argument("--renderer", choices=["auto", "hardware", "software"], help="Verify Mesa OpenGL before desktop launch")
+    p.add_argument("--allow-gpu", action="store_true", help="Grant local Podman access to usable DRM render nodes")
     p.add_argument("--graphics", choices=["headless", "selkies", "desktop"],
                    help="Graphics mode; defaults to metadata/graph.json defaultMode")
     p.add_argument("--engine", default=None,
@@ -1418,6 +1446,7 @@ def build_parser():
     ep.add_argument("bundle", help="Desktop-target bundle path")
     ep.add_argument("--artifact-index", default=None)
     ep.add_argument("--output", help="Output .flatpak file")
+    ep.add_argument("--allow-gpu", action="store_true", help="Declare native DRI in a standalone v0 Flatpak")
     ep.add_argument("--context-dir", help="New staging directory retained for inspection")
     ep.add_argument("--flatpak-store", default=".cage/flatpak", help="Isolated build-time Flatpak store")
     ep.add_argument("--timeout", type=int, default=900)

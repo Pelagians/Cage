@@ -3,7 +3,8 @@ FROM registry.fedoraproject.org/fedora@sha256:d458dbabce9d9400db66c046ec07bec6b7
 ARG WINE_VERSION=11.20
 ARG RUNTIME_LOCK_SHA256
 RUN test "$(uname -m)" = aarch64 && test "$WINE_VERSION" = 11.20 && \
-    dnf -y --setopt=install_weak_deps=False install python3 xorg-x11-server-Xvfb shadow-utils findutils procps-ng dejavu-sans-fonts && \
+    dnf -y --setopt=install_weak_deps=False install python3 xorg-x11-server-Xvfb shadow-utils findutils procps-ng dejavu-sans-fonts \
+        vulkan-loader mesa-vulkan-drivers && \
     dnf clean all
 COPY runtime/__init__.py runtime/arm64ec.py runtime/desktop_launch.py runtime/wine-arm64ec-11.20-fex-2610.json /usr/lib/cage-runtime/runtime/
 COPY runtime/vendor/fex-2610-cage1 /usr/lib/cage-runtime/runtime/vendor/fex-2610-cage1

@@ -99,7 +99,10 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
         if not association.get('mime') or any(not re.fullmatch(r'[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*', mime)
                                                for mime in association['mime']):
             raise DesktopError("desktop associations require explicit valid MIME types")
+    from core.modules.direct3d import Direct3DModule
     for module in manifest.modules:
+        if isinstance(module, Direct3DModule) and not (mono or locked_dependencies):
+            continue
         if module.type == "chocolatey" and mono and target["architecture"] == "x86_64":
             continue
         if (locked_dependencies and not mono and target["architecture"] == "x86_64"
@@ -241,13 +244,14 @@ def stage_desktop_seed(bundle, destination, plan):
 
 
 def create_desktop_export_plan(bundle, *, format=None):
+    from artifact.revisions import read_build
+
     bundle = Path(bundle).resolve()
     verification = verify_bundle(bundle)
     if not verification.get("valid") or not verification.get("runnable"):
         raise DesktopError("desktop export requires a verified, materialized application bundle: "
                            + "; ".join(verification.get("errors", [])))
-    payload = json.loads((bundle / "manifest.cage.json").read_text())
-    parse_payload = {**payload}
+    parse_payload, graph, _, fields = read_build(bundle)
     if "compatibility" in parse_payload:
         parse_payload["compatibility"] = {k: v for k, v in parse_payload["compatibility"].items() if k != "schemaVersion"}
     manifest = Manifest.from_dict(parse_payload, stored=True)
@@ -288,7 +292,6 @@ def create_desktop_export_plan(bundle, *, format=None):
     target_path = bundle / "metadata/execution-target.json"
     if target_path.is_symlink() or not target_path.is_file() or json.loads(target_path.read_text()) != target:
         raise DesktopError("desktop execution target receipt is missing or inconsistent")
-    graph = json.loads((bundle / "metadata/graph.json").read_text())
     if graph.get("schemaVersion") != DESKTOP_SCHEMA_VERSION or graph.get("executionTarget") != target:
         raise DesktopError("graph does not identify the actual desktop execution target")
     if receipt.get("schemaVersion") != "cage.desktop-build/v0" or receipt.get("target") != target:
@@ -321,7 +324,7 @@ def create_desktop_export_plan(bundle, *, format=None):
         overrides = _source_xdt_dll_overrides(manifest)
         if overrides:
             environment["WINEDLLOVERRIDES"] = overrides
-    plan = {"schemaVersion": "cage.desktop-export-plan/v0", "application": {"name": manifest.name, "version": manifest.version},
+    plan = {**fields, "schemaVersion": "cage.desktop-export-plan/v0", "application": {"name": manifest.name, "version": manifest.version},
             "desktop": manifest.desktop, "launch": manifest.launch.to_dict(),
             "mimeTypes": sorted({mime for item in manifest.file_associations for mime in item.get('mime', [])}),
             "display": {"policy": "xft-dpi", "fallbackDpi": 96, "fonts": "freedesktop-desktop/v1"},

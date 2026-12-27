@@ -111,3 +111,53 @@ bash container/runtimes/candidate/qualify.sh ./candidate
 Select `soda` or the explicitly opt-in `soda-experimental` to qualify those carriers.
 Keep candidate workers separate from registry credentials and
 unrelated application state.
+
+## Direct3D releases
+
+The Wine schedule also checks DXVK and VKD3D-Proton daily at 05:47 UTC.
+Like [Bottles’ component workflow](https://github.com/bottlesdevs/components/blob/main/.github/workflows/pull-components.yml),
+Cage reads upstream GitHub releases and proposes a generated metadata change.
+It uses each publisher's latest stable release. A numeric `vMAJOR.MINOR` or
+`vMAJOR.MINOR.PATCH` tag, the exact uploaded archive, its size and GitHub
+SHA-256 are required. Cage checks the tag object and peeled revision, then
+hashes the expected 32-bit and 64-bit Windows DLLs after checking their PE
+headers. Downgrades, same-version replacements and missing DLLs stop the run.
+
+When either project changes, the [qualification workflow](../.github/workflows/direct3d.yml)
+tests the new pair together. Read-only jobs build the version-free example
+on x86-64 Wine and ARM64EC Wine with FEX. Each architecture gets its own
+rootless OCI run, installed Flatpak and extracted AppImage. All six must
+show the expected system DLLs, translator versions and software Vulkan
+adapter, pass both pixel readbacks and presents, and exit successfully.
+Each job builds the same 1.0 app with the previous and proposed catalogs.
+A no-change rehearsal uses the preceding DXVK release from history or a
+checksummed test fixture. It checks revision and component reports, including
+the exported OCI image labels or desktop package receipt. It verifies that
+building revision 2 leaves revision 1's selected prefix and DLLs untouched,
+then tests the explicit update and rollback. Each launch must pass the
+graphics checks and match the expected DLL hashes.
+The final job checks recipe resolution using the same release identity.
+This covers the x64 probe on Lavapipe. Physical GPUs, other applications
+and arbitrary combinations of older pins need separate testing.
+
+Only the scheduled run on `Pelagians/Cage` main can open an update PR.
+The writer checks the base revision and upstream metadata again and adds
+rows to [one catalog](../core/modules/direct3d.json). It receives no built
+binaries, credentials from probe jobs or modified checkout. Existing PRs
+for the same pair, including closed ones, suppress duplicates. A changed
+branch is never overwritten. Review the release links and checksums before
+merging. Cage never automatically approves or merges these PRs. A merged
+catalog reaches users when they update Cage and rebuild.
+
+Dispatch **Direct3D qualification** for a read-only upstream rehearsal even
+if both versions are current. PR verification tests the checked-in catalog.
+To repeat a desktop lane locally, run `bash tests/smoke-direct3d.sh --target flatpak`
+or `--target appimage` from a disposable X11 session with the workflow's
+build tools. AppImage runs with host access. These tests retain their work
+directory and download the pinned desktop runtime. The Flatpak uses its own
+store and application ID.
+
+The writer uses the built-in GitHub token with repository contents and
+pull-request write permissions. Organization and repository settings must
+allow Actions to create pull requests. If GitHub holds the generated PR's
+own checks for approval, a maintainer can release those checks separately.

@@ -3,6 +3,7 @@ import io
 import hashlib
 import json
 import os
+import shlex
 from tests.bundle_fixtures import synthetic_foundation_profile
 
 from pathlib import Path
@@ -203,13 +204,15 @@ class ARMRuntimeTests(unittest.TestCase):
             seal_native_bundle(bundle, manifest, build_execution_graph(manifest)["runnerRuntime"]["image"])
             self.assertTrue(verify_bundle(bundle)["valid"])
             from runtime.launcher import build_run_plan
-            document = Path(td) / "document.txt"
+            document = Path(td) / "reader's notes.txt"
             document.write_text("document")
             state = Path(td) / "new-state"
             run = build_run_plan(bundle, engine="podman", files=[document], state_dir=state,
                                  writable_files=True)
             self.assertFalse(state.exists(), "planning must not initialize persistent state")
             self.assertNotIn(":ro", run["fileArguments"][0]["mount"])
+            self.assertEqual(shlex.split(run["container"]["script"])[-2:],
+                             ["--", run["fileArguments"][0]["containerPath"]])
             info = build_run_plan(bundle, engine="podman", state_dir=state, state_action="state-info")
             self.assertTrue(info["container"]["script"].endswith("native-launch.json --cage-state-info\n"))
             import os, sys
@@ -226,6 +229,48 @@ class ARMRuntimeTests(unittest.TestCase):
             graph["runnerRuntime"]["executionTarget"]["translation"]["version"] = "other"
             graph_path.write_text(json.dumps(graph))
             self.assertFalse(verify_bundle(bundle)["valid"])
+
+    def test_native_oci_copy_reseals_private_files_for_nonroot_wine(self):
+        from artifact.oci import create_oci_export_plan, prepare_oci_build_context, OCIExportError
+        from runtime.arm64ec import seal_native_bundle, verified_native_plan
+        manifest = self.recipe()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle = create_bundle(manifest, root, dry_run=True)
+            materialize_runnable_prefix(bundle, entrypoint=manifest.launch.entrypoint)
+            (bundle / "prefix/dosdevices").mkdir()
+            (bundle / "prefix/dosdevices/c:").symlink_to("../drive_c")
+            from core.windows_paths import prefix_target
+            program = prefix_target(bundle / "prefix", manifest.launch.entrypoint)
+            program.chmod(0o700)
+            seal_native_bundle(bundle, manifest, build_execution_graph(manifest)["runnerRuntime"]["image"])
+            metadata = bundle / "metadata/native-launch.json"
+            metadata.chmod(0o600)
+            original = metadata.read_bytes()
+            with patch("runtime.arm64ec.verified_native_plan", wraps=verified_native_plan) as verify:
+                plan = create_oci_export_plan(bundle, tag="local:test", graphics="desktop")
+                verify.assert_called_once_with(bundle)
+                verify.reset_mock()
+                staged = prepare_oci_build_context(bundle, plan, root / "context") / "bundle"
+                verify.assert_called_once_with(staged)
+            self.assertEqual(plan["nativeLaunch"], json.loads(original))
+            script = (root / "context/cage-app-launch").read_text()
+            self.assertIn("/opt/cage/bundle/metadata/cage-desktop-launch.py", script)
+            self.assertTrue(script.endswith('native-launch.json "$@"\n'))
+            self.assertEqual(program.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(metadata.read_bytes(), original)
+            self.assertEqual((staged / program.relative_to(bundle)).stat().st_mode & 0o777, 0o744)
+            self.assertEqual((staged / "metadata/native-launch.json").stat().st_mode & 0o777, 0o644)
+            legacy = json.loads(original)
+            del legacy["launcherSha256"]
+            metadata.write_text(json.dumps(legacy))
+            old = create_oci_export_plan(bundle, tag="local:legacy", graphics="desktop")
+            context = prepare_oci_build_context(bundle, old, root / "legacy")
+            self.assertIn("/usr/lib/cage-runtime/runtime/desktop_launch.py", (context / "cage-app-launch").read_text())
+            metadata.write_bytes(original)
+            program.write_bytes(b"changed")
+            with self.assertRaisesRegex(OCIExportError, "seed changed"):
+                prepare_oci_build_context(bundle, plan, root / "changed")
 
     def test_x86_foundation_cannot_be_rebound_to_arm(self):
         from dataclasses import replace

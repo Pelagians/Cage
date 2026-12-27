@@ -145,7 +145,10 @@ def inside(files, *, rollback=False):
     instance, decision, check = policy.authorize(root, mounted)
     manifest, plan, script, compatible, launch, routes = _delivery(info)
     tip = instance["app-commit"]
-    release = cage.digest_json([tip, plan, decision]).encode()
+    # Never forward a restricted launch to an owner using a different GPU grant.
+    devices = mounted.get("Context", "devices", fallback="").split(";")
+    release = cage.digest_json([tip, plan, decision, "dri" in devices,
+                                os.environ.get("CAGE_RENDERER", launch.get("renderer"))]).encode()
     args = ["editor", *files]
     activation.request(args)
     if files and not manifest.file_associations:
@@ -332,7 +335,7 @@ def main():
         args = sys.argv[1:]
         rollback = args == ["--cage-rollback"]
         return inside([] if rollback else args, rollback=rollback)
-    except policy.Refusal as exc:
+    except (policy.Refusal, cage.GraphicsError) as exc:
         message = str(exc)
     except (ValueError, OSError, KeyError, TypeError, AttributeError, IndexError,
             RuntimeError, subprocess.SubprocessError, storage.StorageError, configparser.Error):

@@ -46,11 +46,14 @@ def canonical(value):
 def _authorize(manifest, target, multiarch_for):
     execution = manifest.execution
     requests = manifest.permissions.get("requests", [])
+    gpu = next((r for r in requests if r.get("class") == "gpu"), None)
     if execution:
+        required = [r for r in requests if r is not gpu]
         if (execution["targets"] != ["flatpak"] or execution["environment"] != "local-desktop"
                 or execution["fallbacks"] or manifest.runtime.wine_graphics != "xwayland"
-                or {r["kind"] for r in requests} - {"multiarch"} != {"display"}
-                or any(not r["required"] or r.get("backend", "x11") != "x11" for r in requests)):
+                or (gpu and ("renderer" not in execution or gpu["hotplug"] != "startup-only"))
+                or {r["kind"] for r in required} - {"multiarch"} != {"display"}
+                or any(not r["required"] or r.get("backend", "x11") != "x11" for r in required)):
             raise DesktopError("shared construction requires local Flatpak X11 and only required capabilities")
         rows = execution.get("runtimeTargets", [])
         for row in rows:
@@ -65,6 +68,7 @@ def _authorize(manifest, target, multiarch_for):
     requested = any(r["kind"] == "multiarch" for r in requests)
     if multiarch_for != (manifest.desktop["id"] if requested else None):
         raise DesktopError("multiarch needs both a recipe request and matching publisher approval")
+    return gpu
 
 
 def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch_for=None, portable_size=None):
@@ -101,8 +105,10 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
         raise DesktopError("runtime target does not match the qualified Flatpak architecture")
     if manifest.execution:
         target.update({k: plan["target"][k] for k in TARGET_FIELDS - target.keys()})
-    _authorize(manifest, target, multiarch_for)
+    gpu = _authorize(manifest, target, multiarch_for)
     approval = {"multiarchFor": multiarch_for} if multiarch_for is not None else {}
+    if gpu:
+        plan["gpu"] = gpu
     plan.update(approval)
     plan.update(schemaVersion=SCHEMA, manifestDigest=hashlib.sha256(normalized).hexdigest(),
                 target=dict(target, runtime=ref, commit=commit),
@@ -177,7 +183,11 @@ def launch_plan(recipe, plan, updates):
         target.update({k: lock[k] for k in TARGET_FIELDS - target.keys()})
     target["flatpakRef"] = target.pop("runtime")
     environment = {"WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=b;mshtml="} if "mono" in plan else {}
-    return dict(format="flatpak", layout={"runtime": "/usr/cage"}, environment=environment,
+    graphics = {}
+    if "renderer" in recipe.get("execution", {}):
+        graphics = dict(permissions=["--device=dri"] if plan.get("gpu") else [],
+                        renderer=recipe["execution"]["renderer"])
+    return dict(**graphics, format="flatpak", layout={"runtime": "/usr/cage"}, environment=environment,
                 payloadSha256=plan.get("payloadSha256") or recipe["sources"][0]["sha256"],
                 target=target, launch=recipe["launch"], constructionDigest=digest_json(plan),
                 state={"managerVersion": 1}, desktop=dict(id=recipe["desktop"]["id"], updates=updates),
@@ -226,6 +236,10 @@ def verify_delivery(payload, info, approval=None):
     expected = {"multiarch"} if "multiarchFor" in plan else set()
     if granted != expected or "network" in mounted.get("Context", "shared", fallback="").split(";"):
         raise DesktopError("mounted multiarch or network permissions differ from signed plan")
+    devices = {d for d in mounted.get("Context", "devices", fallback="").split(";") if d and not d.startswith("!")}
+    gpu = None if mounted.getboolean("Instance", "sandbox", fallback=False) else plan.get("gpu")
+    if devices - ({"dri"} if gpu else set()) or (gpu and gpu["required"] and not devices):
+        raise DesktopError("mounted device permissions differ from signed plan")
     app = mounted["Application"]
     instance = mounted["Instance"]
     commit = instance["runtime-commit"]

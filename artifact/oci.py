@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from artifact.storage import build_lock, record_export
-from artifact.inspection import verify_bundle
+from artifact.inspection import verify_bundle_with_native_plan
 from artifact.linux_state import declared_outputs, linux_state_identity
 from core.compatibility import compatibility_environment
 from runtime.desktop_launch import digest_json, inventory_tree
@@ -40,9 +40,11 @@ class OCIExportError(RuntimeError):
     '''Raised when a bundle cannot be exported as an OCI application image.'''
 
 
-def _managed_image_seed(seed: Path, *, stage: bool = False) -> str:
+def _image_seed_inventory(seed: Path, *, stage: bool = False, source_digest=None) -> list:
     """Bind the modes the non-root launcher will read from the image."""
     inventory = inventory_tree(seed)
+    if source_digest is not None and digest_json(inventory) != source_digest:
+        raise OCIExportError("native OCI seed changed after planning")
     for entry in inventory:
         if entry['type'] == 'symlink':
             continue
@@ -53,19 +55,21 @@ def _managed_image_seed(seed: Path, *, stage: bool = False) -> str:
         entry['mode'] = mode
     if stage:
         seed.chmod(stat.S_IMODE(seed.stat().st_mode) | 0o555)
-    return digest_json(inventory)
+    return inventory
 
 
 def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str = 'headless') -> dict[str, Any]:
     '''Return a dry-run plan for exporting *bundle_path* as a runnable OCI image.'''
+    from artifact.revisions import app_id, read_build
+
     if any((Path(bundle_path) / name).exists() or (Path(bundle_path) / name).is_symlink()
            for name in ('metadata/execution-target.json', 'metadata/desktop-build.json')):
         raise OCIExportError('desktop-target bundles are not qualified for OCI; rebuild with the existing container target')
     bundle = Path(bundle_path)
-    verification = verify_bundle(bundle)
+    verification, native_plan = verify_bundle_with_native_plan(bundle)
     if not verification.get('valid'):
         raise OCIExportError('invalid Cage bundle: ' + _verification_error_text(verification))
-    graph = _load_json(bundle, 'metadata/graph.json')
+    manifest, graph, _, fields = read_build(bundle)
     runtime = dict(graph.get('runnerRuntime') or {})
     from runtime.catalog import execution_error
 
@@ -81,11 +85,9 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
             + ('; ' + '; '.join(failures) if failures else '')
         )
 
-    manifest = _load_json(bundle, 'manifest.cage.json')
     native = runtime.get('sessionContract') == 'cage.native-wine/v1'
-    if native:
-        from runtime.arm64ec import native_launch_script
-        native_launch_script(bundle, [])  # Verify the same seed/runtime seal.
+    if native != (native_plan is not None):
+        raise OCIExportError('native runtime changed after bundle verification')
     managed_desktop = ((manifest.get('desktop', {}).get('updates') or manifest.get('schemaVersion') == 'cage.app/v1') and runtime.get('launcher') == 'wine'
                        and 'desktop' in graph.get('graphics', {}).get('supportedModes', []))
     allowed = {'headless', 'desktop'} if native else {'headless', 'selkies'} | ({'desktop'} if managed_desktop else set())
@@ -119,11 +121,18 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
     managed_state = None
     if not native and (manifest.get('desktop', {}).get('updates') or manifest.get('schemaVersion') == 'cage.app/v1'):
         from runtime.container_state import managed_plan
-        managed_state = managed_plan(bundle, derived_image or base_image)
-        managed_state['seedDigest'] = _managed_image_seed(bundle / 'prefix')
+        managed_state = managed_plan(bundle, derived_image or base_image,
+                                     seed_inventory=_image_seed_inventory(bundle / 'prefix'))
         if managed_state['state'].get('managerVersion') == 2 and graphics != 'desktop':
             raise OCIExportError('managed v1 OCI requires the qualified local desktop path')
     labels = _oci_labels(application, runtime, base_image)
+    if fields:
+        artifact_metadata.update(fields, appId=app_id(manifest))
+        if managed_state:
+            managed_state.update(fields)
+        labels["io.cage.app.id"] = app_id(manifest)
+        labels["io.cage.app.revision"] = str(fields["appRevision"])
+        labels["io.cage.components"] = json.dumps(fields["components"], sort_keys=True, separators=(",", ":"))
     labels['io.cage.graphics'] = graphics
     if derived_image:
         labels['io.cage.linux-state'] = derived_image
@@ -141,6 +150,8 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
 
     return {
         **({'managedState': managed_state} if managed_state else {}),
+        **fields,
+        **({'nativeLaunch': {**native_plan, **fields}} if native else {}),
         'schemaVersion': OCI_EXPORT_PLAN_SCHEMA_VERSION,
         'imageType': 'runnable-application-image',
         'graphics': graphics,
@@ -214,8 +225,7 @@ def prepare_oci_build_context(
     containerfile = context / plan['containerfile']['path']
     containerfile.write_text(plan['containerfile']['content'], encoding='utf-8')
 
-    if plan.get('managedState'):
-        from runtime import desktop_launch, container_state
+    if plan.get('managedState') or plan.get('nativeLaunch'):
         # OCI COPY makes the seed root-owned; any admitted non-root runtime
         # UID needs read access. Keep the original bundle and symlinks intact.
         for directory in (staged_bundle, staged_bundle / 'metadata'):
@@ -223,12 +233,29 @@ def prepare_oci_build_context(
             if not stat.S_ISDIR(mode):
                 raise OCIExportError('managed OCI bundle metadata path must be a directory')
             directory.chmod(stat.S_IMODE(mode) | 0o111)
+    if plan.get('nativeLaunch'):
+        native = plan['nativeLaunch']
+        metadata = staged_bundle / 'metadata'
+        required = ['native-launch.json', 'seed-inventory.json']
+        if native.get('launcherSha256'):
+            required.append('cage-desktop-launch.py')
+        for name in required:
+            path = metadata / name
+            mode = path.lstat().st_mode
+            if not stat.S_ISREG(mode):
+                raise OCIExportError(f'native OCI metadata must be a regular file: {name}')
+            path.chmod(stat.S_IMODE(mode) | 0o444)
+        inventory = _image_seed_inventory(staged_bundle / 'prefix', stage=True, source_digest=native['seedDigest'])
+        _write_json(metadata / 'seed-inventory.json', inventory)
+        _write_json(metadata / 'native-launch.json', {**native, 'seedDigest': digest_json(inventory)})
+    if plan.get('managedState'):
+        from runtime import desktop_launch, container_state
         graph = staged_bundle / 'metadata/graph.json'
         mode = graph.lstat().st_mode
         if not stat.S_ISREG(mode):
             raise OCIExportError('managed OCI graph must be a regular file')
         graph.chmod(stat.S_IMODE(mode) | 0o444)
-        if _managed_image_seed(staged_bundle / 'prefix', stage=True) != plan['managedState']['seedDigest']:
+        if digest_json(_image_seed_inventory(staged_bundle / 'prefix', stage=True)) != plan['managedState']['seedDigest']:
             raise OCIExportError('managed OCI seed changed after planning')
         lifecycle = context / 'lifecycle'
         lifecycle.mkdir()
@@ -246,10 +273,9 @@ def prepare_oci_build_context(
         (lifecycle / 'legacy.sh').write_text(legacy)
     launcher = context / plan['launcher']['path']
     if plan['runtime'].get('provider') == 'wine-arm64ec':
-        native_helper = '/opt/cage/bundle/metadata/cage-desktop-launch.py' if json.loads((bundle / 'metadata/native-launch.json').read_text()).get('launcherSha256') else '/usr/lib/cage-runtime/runtime/desktop_launch.py'
-        launcher.write_text('#!/bin/sh\nexport XDG_DATA_HOME="${CAGE_STATE:-/var/lib/cage/state}"\n'
-                            'exec /usr/bin/python3 -I ' + native_helper + ' '
-                            '/opt/cage/bundle/metadata/native-launch.json "$@"\n', encoding='utf-8')
+        from runtime.arm64ec import native_launch_prefix, verified_native_plan
+        prefix = native_launch_prefix(verified_native_plan(staged_bundle))
+        launcher.write_text('#!/bin/sh\n' + prefix + ' "$@"\n', encoding='utf-8')
     elif plan.get('managedState'):
         launcher.write_text('#!/bin/sh\nexec /usr/bin/python3 -I /opt/cage-lifecycle/container_state.py '
                             '/opt/cage-lifecycle/plan.json /opt/cage-lifecycle/legacy.sh "$@"\n')
@@ -588,6 +614,11 @@ def verify_oci_image_metadata(
     add_check('graphics', 'io.cage.graphics', artifact.get('imageGraphics'))
     add_check('app-name', 'io.cage.app.name', application.get('name'))
     add_check('app-version', 'io.cage.app.version', application.get('version'))
+    if 'appRevision' in artifact:
+        add_check('app-id', 'io.cage.app.id', artifact.get('appId'))
+        add_check('app-revision', 'io.cage.app.revision', str(artifact['appRevision']))
+        add_check('components', 'io.cage.components',
+                  json.dumps(artifact['components'], sort_keys=True, separators=(',', ':')))
     add_check('runtime-provider', 'io.cage.runtime.provider', runtime.get('provider'))
     add_check('runtime-requested-version', 'io.cage.runtime.requestedVersion', runtime.get('requestedVersion'))
     add_check('runtime-resolved-version', 'io.cage.runtime.resolvedVersion', runtime.get('resolvedVersion'))
@@ -909,10 +940,6 @@ def _verification_error_text(verification: dict[str, Any]) -> str:
 
 def _docker_quote(value: str) -> str:
     return '"' + str(value).replace('\\', '\\\\').replace('"', '\\"') + '"'
-
-
-def _load_json(bundle: Path, rel: str) -> dict[str, Any]:
-    return json.loads((bundle / rel).read_text(encoding='utf-8'))
 
 
 def _write_json(path: Path, payload: object) -> None:

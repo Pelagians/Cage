@@ -1,6 +1,7 @@
 """Flatpak target adapter for the existing ordered Cage build pipeline."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -142,6 +143,13 @@ def initialize_flatpak(build_dir, app_id, target, store):
             shutil.rmtree(path)
 
 
+def _wine_graphics_names(wine):
+    for dll in wine.glob("*-windows/wine-*.dll"):
+        name = dll.name.removeprefix("wine-")
+        if name.startswith("d3d") or name == "dxgi.dll":
+            copy_file(dll, dll.with_name(name))
+
+
 def eager_target(manifest, format, *, mono=False, locked_dependencies=False):
     """Check managed intent before touching inputs. Shared builds have a separate compiler."""
     manifest.require_standard_installers()
@@ -152,11 +160,11 @@ def eager_target(manifest, format, *, mono=False, locked_dependencies=False):
 
 
 def build_flatpak_bundle(manifest, output, *, workspace, store, timeout=900, mono_inputs=None,
-                         mono_feed=None, format="flatpak", foundation_cache=None, dependency_lock=None):
+                         mono_feed=None, format="flatpak", foundation_cache=None, dependency_lock=None, module_cache_dir=None):
     target = eager_target(manifest, format, mono=mono_inputs is not None, locked_dependencies=dependency_lock is not None)
     options = dict(target=target, workspace=workspace, store=store, timeout=timeout, mono_inputs=mono_inputs,
                    mono_feed=mono_feed, format=format, foundation_cache=foundation_cache,
-                   dependency_lock=dependency_lock)
+                   dependency_lock=dependency_lock, module_cache_dir=module_cache_dir)
     if mono_inputs is None:
         return _build_flatpak_bundle(manifest, output, **options)
     output = Path(output).resolve()
@@ -167,7 +175,7 @@ def build_flatpak_bundle(manifest, output, *, workspace, store, timeout=900, mon
 
 
 def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_inputs, mono_feed,
-                          format, foundation_cache, target, private=None, dependency_lock=None):
+                          format, foundation_cache, target, private=None, dependency_lock=None, module_cache_dir=None):
     mono = mono_inputs is not None
     integrity, policy = preflight_sources(manifest, workspace, mono=mono)
     commits = ensure_target(target, store, offline=mono or bool(dependency_lock))
@@ -192,6 +200,10 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         else:
             snapshot_sources(manifest, workspace, inputs)
         initialize_flatpak(build_dir, manifest.desktop["id"], target, store)
+        if target.get("payload") == "rpm":
+            # The extracted RPM lacks the alternatives links set up by RPM
+            # installation. Let wineboot seed Wine's own DLLs under both names.
+            _wine_graphics_names(build_dir / "files/lib64/wine-wow64/wine")
         if target['graphics'] == 'wayland':
             from runtime.desktop_launch import verify_wayland_driver
             verify_wayland_driver(build_dir/'files/bin/wine', target)
@@ -242,7 +254,17 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         if version != target["wineVersionOutput"]:
             raise DesktopError(f"Wine version mismatch: {version}")
         wrapper = "trap 'wineserver -k || true' EXIT; bash /opt/cage/build/run.sh"
-        log = run_flatpak([*args, "bash", "-c", wrapper], store=store, timeout=timeout)
+        from core.modules import direct3d
+        translators = direct3d.requested(manifest)
+        with ExitStack() as stack:
+            if translators:
+                from builder.direct3d import stage, verify_install
+                stage_dir = stack.enter_context(tempfile.TemporaryDirectory(prefix="cage-direct3d-"))
+                stage(manifest, Path(stage_dir), module_cache_dir)
+                args.insert(-1, f"--bind-mount={direct3d.MOUNT}={stage_dir}")
+            log = run_flatpak([*args, "bash", "-c", wrapper], store=store, timeout=timeout)
+        if translators:
+            verify_install(manifest, bundle / "prefix")
         if mono:
             from builder.executor import _write_host_chocolatey_package_evidence
             if not _write_host_chocolatey_package_evidence(manifest, bundle, verified):
@@ -275,6 +297,8 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         verification = verify_bundle(bundle)
         if not verification["valid"] or (mono and not verification["runnable"]):
             raise DesktopError("desktop build failed existing bundle verification")
+        from artifact.revisions import record_build
+        revision = record_build(bundle, manifest)
     except (DesktopError, OSError, ValueError) as exc:
         if provenance is None:
             # Preparation failed before any executable plan was recorded.
@@ -283,7 +307,7 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         update_bundle_execution_metadata(bundle, state="build-failed", runnable=False,
                                          has_default_launch=True, error=str(exc), log_excerpt=str(exc))
         raise
-    result = {"schemaVersion": "cage.desktop-build-result/v0", "success": True, "bundle": str(bundle), "target": target}
+    result = {**revision, "schemaVersion": "cage.desktop-build-result/v0", "success": True, "bundle": str(bundle), "target": target}
     if mono:
         result["foundation"] = cache_metrics
     return result

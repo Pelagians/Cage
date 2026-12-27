@@ -188,7 +188,8 @@ def app():
 
 
 @pytest.mark.parametrize("drift", [False, True])
-def test_desktop_build_checks_snapshot_and_runtime_before_sealing(tmp_path, drift):
+def test_desktop_build_checks_snapshot_and_runtime_before_sealing(tmp_path, drift, monkeypatch):
+    monkeypatch.setenv("CAGE_REVISION_DIR", str(tmp_path / "ledger"))
     raw = app()
     exe = raw["launch"]["entrypoint"]
     source = tmp_path / "app.exe"

@@ -14,6 +14,7 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import tempfile
 import uuid
@@ -21,7 +22,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
-from artifact.inspection import verify_bundle
+from artifact.inspection import verify_bundle_with_native_plan
 from container.manager import normalize_engine
 from core.compatibility import compatibility_environment
 from core.windows_paths import split_path, validate_component
@@ -45,6 +46,8 @@ def build_run_plan(
     bundle_path: Path | str,
     *,
     graphics: str | None = None,
+    renderer: str | None = None,
+    allow_gpu: bool = False,
     engine: str | None = None,
     selkies_port: int = 3001,
     container_name: str | None = None,
@@ -65,7 +68,7 @@ def build_run_plan(
     if any((bundle / name).exists() or (bundle / name).is_symlink()
            for name in ("metadata/execution-target.json", "metadata/desktop-build.json")):
         raise RunError("desktop-target bundles require their exported desktop runtime; rebuild normally for container execution")
-    verification = verify_bundle(bundle)
+    verification, native_plan = verify_bundle_with_native_plan(bundle)
     if not verification.get("valid"):
         raise RunError("invalid Cage bundle: " + _verification_error_text(verification))
     from runtime.catalog import execution_error
@@ -176,9 +179,11 @@ def build_run_plan(
         managed_prefix=bool(state_dir and session_contract != "cage.native-wine/v1"),
         windows_working_dir=windows_working_dir,
     )
-    if session_contract == "cage.native-wine/v1" and verification.get("runnable"):
-        from runtime.arm64ec import native_launch_script
-        script = native_launch_script(bundle, [item["containerPath"] for item in file_arguments], state_action=state_action)
+    if verification.get("runnable") and (session_contract == "cage.native-wine/v1") != (native_plan is not None):
+        raise RunError("native runtime changed after bundle verification")
+    if native_plan is not None:
+        from runtime.arm64ec import native_command
+        script = native_command(native_plan, [item["containerPath"] for item in file_arguments], state_action)
     lifecycle_mounts = []
     if state_dir and session_contract != "cage.native-wine/v1":
         from runtime.container_state import managed_plan
@@ -199,7 +204,40 @@ def build_run_plan(
     wine_graphics = str(graphics_contract.get("wineGraphics") or "xwayland")
     if mode == "headless" and wine_graphics == "wayland":
         raise RunError("native Wine Wayland requires graphics selkies")
+    nodes = []
+    if allow_gpu or renderer is not None:
+        from runtime.desktop_launch import renderer_mode
+        if mode != "desktop" or state_action == "state-info" or type(allow_gpu) is not bool:
+            raise RunError("renderer selection requires a local desktop launch")
+        if allow_gpu and (selected_engine != "podman" or os.environ.get("CONTAINER_HOST")
+                          or os.environ.get("CONTAINER_CONNECTION") or os.getuid() == 0):
+            raise RunError("GPU access requires local rootless Podman")
+        renderer = renderer_mode("auto" if renderer is None else renderer)
+        if renderer == "hardware" and not allow_gpu:
+            raise RunError("hardware rendering requires --allow-gpu")
+        from core.capabilities import check_graphics_environment
+        check_graphics_environment({**(runtime.get("environment") or {}), **compatibility_env, **launch.get("env", {})})
+        if allow_gpu and renderer != "software":
+            nodes = render_nodes()
+            if not nodes and renderer == "hardware":
+                raise RunError("no accessible DRM render node; check device access")
+        # Older sealed ARM bundles carry their own launcher. Check GLX after
+        # container_init drops privileges, without replacing that launcher.
+        if session_contract == "cage.native-wine/v1":
+            if native_plan is not None:
+                check_graphics_environment(native_plan["environment"])
+            helper = Path(__file__).with_name("desktop_launch.py").resolve()
+            lifecycle_mounts.append(f"{helper}:/opt/cage-lifecycle/desktop_launch.py:ro")
+        preflight = ("import os,sys; sys.path.insert(0,'/opt/cage-lifecycle'); "
+                     "from desktop_launch import configure_renderer; "
+                     f"configure_renderer(os.environ,{renderer!r},{bool(nodes)!r}); "
+                     "os.execv('/bin/bash',['bash','-c',sys.argv[1]])")
+        script = "exec " + shlex.join(["/usr/bin/python3", "-I", "-c", preflight, script])
     environment = _container_environment(mode, wine_graphics, script)
+    if renderer:
+        environment["CAGE_GRAPHICS_DIAGNOSTICS"] = "1"
+        if "DRI_PRIME" in os.environ and nodes:
+            environment["DRI_PRIME"] = os.environ["DRI_PRIME"]
     if bounded or receipt_plan:
         if mode == "desktop" or session_contract != "cage.selkies-wayland/v1":
             raise RunError("explicit bounded tasks require a universal headless or Selkies runtime")
@@ -249,6 +287,7 @@ def build_run_plan(
         container_name=container_name,
         network=selected_network,
         file_mounts=mounts,
+        nodes=nodes,
         desktop_init=mode == 'desktop' and session_contract != 'cage.native-wine/v1',
     )
 
@@ -287,6 +326,7 @@ def build_run_plan(
         },
         "graphics": {
             "mode": mode,
+            **({"renderer": renderer, "gpuAllowed": allow_gpu, "renderNodes": nodes} if renderer else {}),
             "supportedModes": supported_modes,
             "httpsPort": selkies_port if mode == "selkies" else None,
             "sessionBackend": graphics_contract.get("sessionBackend", "wayland"),
@@ -326,6 +366,11 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
     argv = plan.get("container", {}).get("argv")
     if not isinstance(argv, list) or not all(isinstance(item, str) for item in argv):
         raise RunError("run plan container.argv must be a list of strings")
+    planned = plan.get("graphics", {}).get("renderNodes")
+    if planned:
+        available = render_nodes()
+        if not set(planned).issubset(available):
+            raise RunError("DRM render node changed before launch; replan or select software")
     if plan.get("runtime", {}).get("provider") == "wine-arm64ec":
         from runtime.arm64ec import verify_container_runtime
         verify_container_runtime(plan["container"]["engine"], plan["runtime"]["baseImage"],
@@ -416,6 +461,16 @@ def execute_run_plan(plan: dict[str, Any], *, timeout: int | None = None) -> dic
             "stdout": proc.stdout,
             "stderr": proc.stderr,
         }
+        if plan.get("graphics", {}).get("renderer"):
+            for line in proc.stderr.splitlines():
+                if line.startswith("Cage graphics "):
+                    try:
+                        observation = json.loads(line.removeprefix("Cage graphics "))
+                    except ValueError:
+                        continue
+                    if isinstance(observation, dict):
+                        result["renderer"] = observation
+                        break
         if execution_id:
             result.update(executionId=execution_id, containerExitCode=proc.returncode,
                           taskExitCode=task_code, success=(proc.returncode == task_code == 0),
@@ -480,6 +535,37 @@ def _volume_mount(source: Path | str, target: str, *, engine: str, read_only: bo
     return f"{Path(source).resolve()}:{target}{suffix}"
 
 
+def is_render_node_path(path: str) -> bool:
+    return re.fullmatch(r"/dev/dri/renderD[0-9]+", path) is not None
+
+
+def render_nodes():
+    """Discover usable DRM render minors, never accepting a user path."""
+    directory = Path("/dev/dri")
+    if directory.is_symlink():
+        return []
+    nodes = []
+    for path in sorted(directory.glob("renderD*")):
+        if not is_render_node_path(str(path)):
+            continue
+        try:
+            info = path.lstat()
+            if not stat.S_ISCHR(info.st_mode) or not os.access(path, os.R_OK | os.W_OK):
+                continue
+            device = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+            if (Path("/sys/class/drm") / path.name / "dev").read_text().strip() == device:
+                nodes.append(str(path))
+        except OSError:
+            continue
+    return nodes
+
+
+def device_args(nodes):
+    if not all(is_render_node_path(node) for node in nodes):
+        raise RunError("invalid render node")
+    return [f"--device={node}:{node}:rw" for node in nodes]
+
+
 def _container_argv(
     engine: str,
     bundle: Path,
@@ -493,11 +579,15 @@ def _container_argv(
     network: str,
     file_mounts: list[str] | None = None,
     desktop_init: bool = False,
+    nodes=(),
 ) -> list[str]:
     argv = [engine, "run", "--rm"]
     if engine == "podman":
         argv.extend(["--userns=keep-id", "--user", "0:0"])
     argv.extend(["--net", network])
+    if nodes:
+        argv.insert(1, "--remote=false")
+        argv.extend(device_args(nodes))
     if container_name:
         argv.extend(["--name", container_name])
     argv.extend(["-v", _volume_mount(bundle, BUNDLE_MOUNT, engine=engine, read_only=True)])
