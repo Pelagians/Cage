@@ -28,7 +28,9 @@ import time
 import zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT))
+# The native consumer uses python -I outside the checkout to exercise the wheel.
+if not sys.flags.isolated:
+    sys.path.insert(0, str(ROOT))
 from artifact import managed_launch as managed, permissions, releases
 from artifact.flatpak import export_flatpak
 from artifact.appimage import export_appimage
@@ -37,6 +39,9 @@ from builder.flatpak import run_flatpak
 from core.capabilities import compile_capabilities
 from core.media import stage_media
 from runtime.desktop_launch import _write_state_record, inventory_tree, digest_json, plan_identity, _read_generations
+
+if sys.flags.isolated and Path(managed.__file__).resolve().is_relative_to(ROOT / "artifact"):
+    raise RuntimeError("native consumer loaded Cage from the checkout")
 
 
 def write(path,value):

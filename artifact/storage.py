@@ -36,6 +36,16 @@ class StorageError(RuntimeError):
     pass
 
 
+def home_path(data):
+    # On ostree desktops Flatpak creates /home -> var/home. Normalize only
+    # this namespace alias, never resolve links inside the application tree.
+    data = Path(data)
+    home = Path("/home")
+    if data.is_relative_to(home) and home.is_symlink() and home.readlink() in (Path("var/home"), Path("/var/home")):
+        data = Path("/var/home") / data.relative_to(home)
+    return data
+
+
 def real_path(value):
     """Reject links in every component, including a supplied directory's parents."""
     path = Path(os.path.abspath(value))
@@ -46,14 +56,25 @@ def real_path(value):
 
 
 @contextmanager
-def directory_fd(path):
+def directory_fd(path, *, create_under=None, expected=None):
     path = Path(os.path.abspath(path))
     fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
     try:
-        for part in path.parts[1:]:
+        for i, part in enumerate(path.parts[1:], 1):
+            if create_under is not None and i >= len(create_under.parts):
+                if i == len(create_under.parts) and (not path.is_relative_to(create_under)
+                        or not os.path.samestat(expected, os.fstat(fd))):
+                    raise StorageError("document destination changed")
+                try:
+                    os.mkdir(part, dir_fd=fd)
+                    os.fsync(fd)
+                except FileExistsError:
+                    pass
             child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             os.close(fd)
             fd = child
+        if create_under == path and not os.path.samestat(expected, os.fstat(fd)):
+            raise StorageError("document destination changed")
         yield fd
     finally:
         os.close(fd)
@@ -90,14 +111,18 @@ def build_lock(path, *, create=True, wait_seconds=0):
         os.close(fd)
 
 
-def read_json(path):
+def read_text(path):
     path = real_path(path)
     with directory_fd(path.parent) as parent:
         file = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     with os.fdopen(file) as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise StorageError('metadata is not a regular file: ' + str(path))
-        value = json.load(handle)
+        return handle.read()
+
+
+def read_json(path):
+    value = json.loads(read_text(path))
     if not isinstance(value, dict):
         raise StorageError('JSON object required: ' + str(path))
     return value
@@ -216,17 +241,18 @@ def _verify_artifact(artifact, context, *, sync=False):
         raise StorageError('unknown retained artifact; staging retained')
 
 
-def usage(path):
+def usage(path, *, count_copies=False):
     """Logical and stat-block bytes are NOT exclusive/reclaimable extent counts."""
     path = real_path(path)
     logical = allocated = files = 0
-    seen = set()
+    seen = None if count_copies else set()
     def account(info):
         nonlocal logical, allocated, files
-        key = info.st_dev, info.st_ino
-        if key in seen:
-            return
-        seen.add(key)
+        if seen is not None:
+            key = info.st_dev, info.st_ino
+            if key in seen:
+                return
+            seen.add(key)
         allocated += info.st_blocks * 512
         if stat.S_ISREG(info.st_mode):
             logical += info.st_size
@@ -234,8 +260,11 @@ def usage(path):
     info = path.lstat()
     account(info)
     if stat.S_ISDIR(info.st_mode):
+        def fail(error):
+            raise error
+
         with directory_fd(path) as root:
-            for _, dirs, names, fd in os.fwalk('.', dir_fd=root, follow_symlinks=False):
+            for _, dirs, names, fd in os.fwalk('.', dir_fd=root, follow_symlinks=False, onerror=fail):
                 for name in dirs + names:
                     child = os.stat(name, dir_fd=fd, follow_symlinks=False)
                     if child.st_dev != info.st_dev:
@@ -354,83 +383,188 @@ def prune_tools(cache, *, min_age_hours=24, apply=False):
     return result
 
 
-def inspect_state(path):
+@contextmanager
+def _inspection_lock(path):
+    """Observe an existing lifecycle lock without creating it or waiting."""
+    with directory_fd(path) as fd:
+        try:
+            file = os.open('launch.lock', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        except FileNotFoundError:
+            file = None
+    if file is None:
+        yield 'not-present'
+        return
+    with os.fdopen(file) as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise StorageError('application lock is not a regular file; state retained')
+        try:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield 'busy'
+        else:
+            yield 'idle'
+
+
+def inspect_state(path, *, measure=True, receipts=None):
     result = {'path': str(path), 'category': 'application-state', 'protected': True}
     try:
         path = real_path(path)
-        result['usage'] = usage(path)
-        lock = path / 'launch.lock'
-        result['lock'] = 'not-present'
-        if lock.exists() or lock.is_symlink():
-            with directory_fd(path) as fd:
-                file = os.open('launch.lock', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-            try:
-                if not stat.S_ISREG(os.fstat(file).st_mode):
-                    raise StorageError('application lock is not a regular file; state retained')
-                try:
-                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    result['lock'] = 'idle'
-                except BlockingIOError:
-                    result['lock'] = 'busy'
-                    result['reason'] = 'application or recovery task is running; state retained'
-                    return result
-                info = state_info(path, {})
-            finally:
-                os.close(file)
-        else:
+        with _inspection_lock(path) as lock:
+            result['lock'] = lock
+            if lock == 'busy':
+                result['reason'] = 'application or recovery task is running; state retained'
+                return result
             info = state_info(path, {})
-        record = info['state']
-        if record and record.get('previous') and record['previous'] not in {g['prefix'] for g in record['generations']}:
-            raise StorageError('previous generation is missing; restore state before rollback')
-        result.update(state=record, retainedCandidates=info['retainedCandidates'])
-        snapshots = path / 'legacy-snapshots'
-        if snapshots.exists():
-            snapshots = real_path(snapshots)
-            result['legacySnapshots'] = []
-            for backup in sorted(snapshots.iterdir()):
-                backup = real_path(backup)
-                receipt = backup / 'snapshot.json'
-                result['legacySnapshots'].append({'path': str(backup), 'protected': True,
-                                                  'complete': receipt.is_file() and not receipt.is_symlink()})
-        migration = path / 'appimage-migration.json'
-        if migration.exists() and read_json(migration).get('status') == 'prepared':
-            result['recovery'] = 'close the application, then run the migration baseline with --cage-recover-migration'
-        for name in ('prefix.partial',):
-            if (path / name).exists():
-                result['retainedCandidates'].append(name)
-        if not record and (path / 'prefix').exists():
-            result['retainedCandidates'].append('prefix')
-        if (path / 'transaction.json').exists():
-            transaction = read_json(path / 'transaction.json')
-            committed = record and transaction.get('candidate') == record['active']
-            if transaction.get('status') == 'preparing' and not committed:
-                result.setdefault('recovery', 'interrupted trial retained; state.json selects the committed generation')
-        if result['retainedCandidates']:
-            result.setdefault('recovery', 'uncommitted candidate data retained; inspect saved work before recovery')
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, DesktopError, StorageError) as exc:
+            record = info['state']
+            if record and record.get('previous') and record['previous'] not in {g['prefix'] for g in record['generations']}:
+                raise StorageError('previous generation is missing; restore state before rollback')
+            result.update(state=record, retainedCandidates=info['retainedCandidates'])
+            snapshots = path / 'legacy-snapshots'
+            if snapshots.exists():
+                snapshots = real_path(snapshots)
+                result['legacySnapshots'] = []
+                for backup in sorted(snapshots.iterdir()):
+                    backup = real_path(backup)
+                    receipt = backup / 'snapshot.json'
+                    result['legacySnapshots'].append({'path': str(backup), 'protected': True,
+                                                      'complete': receipt.is_file() and not receipt.is_symlink()})
+            migration = path / 'appimage-migration.json'
+            if migration.exists() and read_json(migration).get('status') == 'prepared':
+                result['recovery'] = 'close the application, then run the migration baseline with --cage-recover-migration'
+            for name in ('prefix.partial', 'partial.json', 'work.json', 'origin.pending'):
+                if real_path(path / name).exists():
+                    result['retainedCandidates'].append(name)
+            if not record and (path / 'prefix').exists():
+                result['retainedCandidates'].append('prefix')
+            transaction = None
+            if real_path(path / 'transaction.json').exists():
+                transaction = read_json(path / 'transaction.json')
+                committed = record and transaction.get('candidate') == record['active']
+                if transaction.get('status') in ('preparing', 'trial') and not committed:
+                    result.setdefault('recovery', 'interrupted trial retained; state.json selects the committed generation')
+            unresolved = set(result['retainedCandidates'])
+            if record and real_path(path / 'origin.json').exists():
+                from runtime.shared_flatpak import retirement
+                retirement.validate_trial(path, record, transaction)
+                if unresolved:
+                    reconciled = unresolved.intersection(retirement.retirement_claims(path, record))
+                    if reconciled:
+                        result['reconciledCandidates'] = sorted(reconciled)
+                        unresolved -= reconciled
+            if unresolved:
+                result.setdefault('recovery', 'uncommitted candidate data retained; inspect saved work before recovery')
+            if receipts is not None:
+                for name in ('origin.json', 'runtime-policy.json'):
+                    if real_path(path / name).exists():
+                        receipts[name] = read_json(path / name)
+        if measure:
+            result['usage'] = usage(path)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, DesktopError, StorageError) as exc:
         result['error'] = str(exc)
     return result
 
 
+def _check_release_history(record, releases):
+    """Check local structure only, without resolving a key or opening any release assets."""
+    from artifact.releases import state_binding
+
+    def digest(value):
+        return isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value)
+
+    publisher = record.get('publisherKeySha256')
+    if (not all(map(digest, releases)) or len(set(releases)) != len(releases)
+            or record.get('baseline') not in releases or not digest(publisher)
+            or any(record.get(k) is not None and record[k] not in releases
+                   for k in ('activeReleaseDigest', 'previousReleaseDigest'))
+            or type(record['highWater']) is not int or record['highWater'] < 1):
+        raise StorageError('invalid retained release history, baseline or publisher pin')
+    if record['schemaVersion'] == 'cage.release-installation/v1':
+        return
+    bindings = record.get('releaseBindings')
+    if (record.get('activeReleaseDigest') is None or 'previousReleaseDigest' not in record
+            or not isinstance(bindings, dict) or bindings.keys() != set(releases)):
+        raise StorageError('missing or inconsistent retained release pointers or bindings')
+    for binding in bindings.values():
+        identity = binding.get('identity') if isinstance(binding, dict) else None
+        if (binding != state_binding(record['applicationId'], publisher, identity)
+                or not isinstance(identity, dict) or identity.get('schemaVersion') != 'cage.desktop-state/v2'
+                or set(identity) != {'schemaVersion', 'seedDigest', 'runtimeDigest', 'contractDigest'}
+                or not all(digest(identity.get(k)) for k in ('seedDigest', 'runtimeDigest', 'contractDigest'))):
+            raise StorageError('invalid retained release state binding')
+
+
+def _release_ledgers(root, result):
+    """A wildcard search silently skips damaged directory levels."""
+    def directories(parent, branches=()):
+        with directory_fd(parent) as fd:
+            for name in sorted(os.listdir(fd)):
+                if branches and name not in branches:
+                    continue
+                if stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                    yield parent / name
+                else:
+                    result.setdefault('errors', []).append(f'{parent / name}: expected a release cache directory')
+
+    for parent in directories(root, ('installed', 'releases')):
+        for child in directories(parent):
+            if parent.name == 'releases':
+                continue  # Only check the digest directories, never open release assets.
+            for folder in directories(child):
+                receipt = folder / 'installation.json'
+                if os.path.lexists(receipt):
+                    yield receipt
+
+
 def inspect_release_cache(path):
+    from artifact import releases as release
     result = {'path': str(path), 'category': 'trusted-release-cache', 'protected': True,
               'signatureVerification': 'not-checked; use cage release info with the trusted public key',
               'installations': []}
     try:
         path = real_path(path)
+        if not path.is_dir():
+            raise StorageError('expected a release cache directory')
         result['usage'] = usage(path)
-        for receipt in sorted((path / 'installed').glob('*/*/installation.json')):
-            record = read_json(real_path(receipt))
-            if record.get('schemaVersion') != 'cage.release-installation/v1':
-                raise StorageError('unknown trusted installation ledger; retained')
-            app, kind = record['applicationId'], record['format']
-            if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_.-]{2,180}', app) or kind not in {'flatpak','appimage','oci'}:
-                raise StorageError('invalid trusted installation identity; retained')
-            entry = {key: record.get(key) for key in ('applicationId','format','highWater','pending','stateDirectory','exportsDirectory')}
-            entry['retainedReleaseCount'] = len(record.get('releases', []))
-            if record.get('pending'):
-                entry['recoveryHint'] = 'cage release recover ' + app + ' --format ' + kind + ' --key TRUSTED_PUBLIC_KEY --cache-dir ' + str(path)
-            result['installations'].append(entry)
+        for receipt in _release_ledgers(path, result):
+            try:
+                with _inspection_lock(real_path(receipt.parent)) as lock:
+                    if lock == 'busy':
+                        result['installations'].append({'path': str(receipt), 'lock': lock})
+                        continue
+                    record = release.parse(read_text(receipt))
+                if record.get('schemaVersion') not in ('cage.release-installation/v1', 'cage.release-installation/v2'):
+                    raise StorageError('unknown trusted installation ledger; retained')
+                app, kind = record['applicationId'], record['format']
+                if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_.-]{2,180}', app) or kind not in release.FORMATS:
+                    raise StorageError('invalid trusted installation identity; retained')
+                if receipt.parent.name != kind or receipt.parent.parent.name != app:
+                    raise StorageError('installation identity does not match ledger location')
+                releases = record.get('releases', [])
+                if not isinstance(releases, list):
+                    raise StorageError('invalid retained release history; inspect installation ledger')
+                if kind == 'oci' and (record.get('engine') != 'podman' or record.get('stateDirectory') is None
+                        or record['schemaVersion'] == 'cage.release-installation/v1' and record.get('exportsDirectory') is None):
+                    raise StorageError('missing OCI state, exports or required Podman engine; retain installation ledger')
+                if any(record.get(key) is not None and (not isinstance(record[key], str)
+                       or not Path(record[key]).is_absolute() or '\0' in record[key])
+                       for key in ('stateDirectory', 'exportsDirectory')):
+                    raise StorageError('invalid ledger directories; no path followed')
+                pending = record.get('pending')
+                if pending is not None and (not isinstance(pending, dict) or pending.get('action') not in
+                                            ('install', 'update', 'rollback', 'rollback-repair')
+                                            or pending.get('target') not in releases):
+                    raise StorageError('invalid pending deployment; retain cache for recovery')
+                entry = {key: record.get(key) for key in ('applicationId','format','highWater','pending','stateDirectory','exportsDirectory')}
+                entry['retainedReleaseCount'] = len(releases)
+                if not releases or 'highWater' not in record:
+                    entry['error'] = f'{receipt}: incomplete release history; retain installation ledger'
+                else:
+                    _check_release_history(record, releases)
+                if record.get('pending'):
+                    entry['recoveryHint'] = 'cage release recover ' + app + ' --format ' + kind + ' --key TRUSTED_PUBLIC_KEY --cache-dir ' + str(path)
+                result['installations'].append(entry)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, release.ReleaseError, StorageError) as exc:
+                result.setdefault('errors', []).append(f"{receipt}: {exc}")
     except (OSError, ValueError, KeyError, TypeError, StorageError) as exc:
         result['error'] = str(exc)
     return result
@@ -464,10 +598,25 @@ def inspect_packages(path):
     return result
 
 
-def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_dirs=(), package_dirs=(), tool_cache=None):
+def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_dirs=(), package_dirs=(),
+                   tool_cache=None, installed=False):
     output = real_path(output_dir)
     states = {Path(os.path.abspath(p)) for p in state_dirs}
     bundles, issues, ids = [], [], set()
+
+    def add_id(app_id):
+        if isinstance(app_id, str) and re.fullmatch(r'[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+', app_id):
+            ids.add(app_id)
+        else:
+            issues.append('invalid application ID in receipt/index; no path followed')
+
+    def add_desktop(plan):
+        desktop = plan.get('desktop', {})
+        if not isinstance(desktop, dict):
+            issues.append('invalid application ID metadata; expected a desktop object')
+        elif 'id' in desktop:
+            add_id(desktop['id'])
+
     try:
         index_file = real_path(index_path or output / '.cage/artifacts.json')
         index = read_json(index_file) if index_file.exists() else empty_index()
@@ -476,18 +625,13 @@ def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_d
         for versions in index['artifacts'].values():
             for entry in versions.values():
                 path = real_path(entry['bundle'])
-                if not path.is_absolute():
-                    path = real_path(path)
                 bundle = {'path': str(path), 'application': entry.get('application'),
                           'category': 'source-bundle', 'protected': True}
                 bundles.append(bundle)
                 try:
                     bundle['usage'] = usage(path)
-                    manifest = read_json(path / 'manifest.cage.json')
-                    app_id = manifest.get('desktop', {}).get('id')
-                    if app_id:
-                        ids.add(app_id)
-                except (OSError, ValueError, StorageError) as exc:
+                    add_desktop(read_json(path / 'manifest.cage.json'))
+                except (OSError, ValueError, AttributeError, TypeError, StorageError) as exc:
                     bundle['error'] = str(exc)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, StorageError, RuntimeError) as exc:
         issues.append('artifact index: ' + str(exc))
@@ -498,9 +642,7 @@ def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_d
         for receipt in [*output.glob('*.AppImage.json'), *output.glob('*.flatpak.json')]:
             try:
                 value = read_json(receipt)
-                app_id = value.get('plan', {}).get('desktop', {}).get('id')
-                if app_id:
-                    ids.add(app_id)
+                add_desktop(value.get('plan', {}))
                 package = real_path(str(receipt)[:-5])
                 if value.get('schemaVersion') in {'cage.appimage-export-result/v0', 'cage.flatpak-export-result/v0'}:
                     exports.append({'path': str(package), 'category': 'exported-package', 'protected': True,
@@ -509,16 +651,21 @@ def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_d
                                     'usage': usage(package) if package.exists() else None})
             except (OSError, ValueError, KeyError, TypeError, AttributeError, StorageError) as exc:
                 issues.append(str(receipt) + ': ' + str(exc))
-    data = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share')))
+    data = home_path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
     package_roots = {Path(os.path.abspath(p)) for p in package_dirs}
-    release_roots = {p for p in package_roots if (p / 'installed').is_dir() and (p / 'releases').is_dir()}
-    if (data / 'cage/releases').exists():
+    # A fetched release can precede the first installation. Native package receipts take precedence.
+    release_roots = {p for p in package_roots
+                     if not any(os.path.lexists(p / name) for name in ('installation.json', 'transaction.json'))
+                     and any(os.path.lexists(p / name) for name in ('installed', 'releases'))}
+    if os.path.lexists(data / 'cage/releases'):
         release_roots.add(data / 'cage/releases')
         package_roots.add(data / 'cage/releases')
     release_reports = {p: inspect_release_cache(p) for p in release_roots}
     for report in release_reports.values():
         for entry in report['installations']:
-            ids.add(entry['applicationId'])
+            if entry.get('lock') == 'busy':
+                continue
+            add_id(entry['applicationId'])
             if entry['format'] == 'oci' and isinstance(entry.get('stateDirectory'), str):
                 state = Path(entry['stateDirectory']) / entry['applicationId']
                 if state.is_absolute() and (state.exists() or state.is_symlink()):
@@ -530,12 +677,11 @@ def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_d
             issues.append(str(exc))
             continue
         if base.is_dir():
-            ids.update(p.name for p in base.iterdir() if p.is_dir() and not p.is_symlink())
+            for path in base.iterdir():
+                if path.is_dir() and not path.is_symlink():
+                    add_id(path.name)
     for app_id in ids:
-        if not re.fullmatch(r'[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+', app_id):
-            issues.append('invalid application ID in receipt/index; no path followed')
-            continue
-        for path in (Path.home() / '.var/app' / app_id / 'data' / app_id,
+        for path in (home_path(Path.home()) / '.var/app' / app_id / 'data' / app_id,
                      data / 'cage/appimage' / app_id):
             if path.exists() or path.is_symlink():
                 states.add(path)
@@ -550,7 +696,13 @@ def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_d
             contexts_out.append(inspect_context(context, protected=protected))
         except (OSError, StorageError) as exc:
             contexts_out.append({'path': str(context), 'eligible': False, 'reason': str(exc)})
-    state_results = [inspect_state(p) for p in sorted(states)]
+    extra = {}
+    observed = {}
+    if installed:
+        from artifact.installed import discover
+        extra['installed'] = discover(states=observed)
+        issues.extend(extra['installed']['issues'])
+    state_results = [observed.get(p) or inspect_state(p) for p in sorted(states | observed.keys())]
     disk_path = output
     while not disk_path.exists():
         disk_path = disk_path.parent
@@ -565,7 +717,7 @@ def storage_status(*, output_dir='dist', index_path=None, build_dirs=(), state_d
         except (OSError, StorageError) as exc:
             cache_info['error'] = str(exc)
             issues.append(str(exc))
-    return {'schemaVersion': 'cage.storage-status/v1', 'outputDirectory': str(output),
+    return {**extra, 'schemaVersion': 'cage.storage-status/v1', 'outputDirectory': str(output),
             'disk': {'path': str(disk_path), 'totalBytes': disk.total, 'freeBytes': disk.free},
             'bundles': bundles, 'states': state_results, 'packages': packages, 'builds': contexts_out,
             'toolCache': cache_info, 'issues': issues,
@@ -609,7 +761,7 @@ def doctor(*, required_free_mib=1024, bundle=None, **options):
     problems = list(status['issues'])
     if status['disk']['freeBytes'] < required_free_mib * 1024**2:
         problems.append('insufficient free space for requested reserve; preview cage storage prune before rebuilding')
-    for item in status['states']:
+    for item in status['bundles'] + status['states']:
         if item.get('error'):
             problems.append(item['path'] + ': ' + item['error'])
         if item.get('recovery'):
@@ -617,6 +769,14 @@ def doctor(*, required_free_mib=1024, bundle=None, **options):
     for item in status['packages']:
         if item.get('error') or item.get('recovery'):
             problems.append(item['path'] + ': ' + item.get('error', item.get('recovery', '')))
+        if item['category'] == 'trusted-release-cache':
+            problems.extend(item.get('errors', []))
+            for entry in item['installations']:
+                if 'error' in entry:
+                    problems.append(entry['error'])
+                if 'recoveryHint' in entry:
+                    problems.append('unfinished deployment; run ' + entry['recoveryHint'])
+            continue
         for package in item['files']:
             try:
                 path = real_path(package['path'])
@@ -648,7 +808,7 @@ def doctor(*, required_free_mib=1024, bundle=None, **options):
                         problems.append('host kernel page size is unsupported by the selected runtime')
         except (OSError, ValueError, TypeError, KeyError, AttributeError, StorageError, ArtifactIndexError) as exc:
             problems.append('selected bundle: ' + str(exc))
-    return {'schemaVersion': 'cage.diagnostics/v1', 'healthy': not problems, 'problems': problems,
+    return {'schemaVersion': 'cage.diagnostics/v1', 'healthy': not problems, 'problems': list(dict.fromkeys(problems)),
             'host': {'os': platform.system(), 'architecture': platform.machine(), 'pageSize': os.sysconf('SC_PAGE_SIZE')},
             'tools': {name: shutil.which(name) for name in ('flatpak', 'podman', 'docker', 'mksquashfs', 'readelf')},
             'storage': status, 'bundleVerification': bundle_result,

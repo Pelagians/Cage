@@ -148,22 +148,15 @@ class ContainerManagerTests(unittest.TestCase):
 
 
 class RuntimeCatalogTests(unittest.TestCase):
-    def test_runtime_matrix_is_universal_selkies_matrix(self):
-        from runtime.catalog import ci_matrix
-
-        rows = ci_matrix()["include"]
-        self.assertEqual(len(rows), 6)
-        self.assertEqual(
-            {row["provider"] for row in rows}, {"wine", "staging"}
-        )
-        self.assertTrue(all("desktop_dockerfile" not in row for row in rows))
-        self.assertTrue(all(Path(row["dockerfile"]).is_file() for row in rows))
-
     def test_catalog_ci_matrix_contains_build_entries(self):
         from runtime.catalog import ci_matrix
 
         matrix = ci_matrix()
         self.assertIn("include", matrix)
+        self.assertEqual(len(matrix["include"]), 6)
+        for row in matrix["include"]:
+            self.assertNotIn("desktop_dockerfile", row)
+            self.assertTrue(Path(row["dockerfile"]).is_file())
         providers = {entry["provider"] for entry in matrix["include"]}
         self.assertEqual(providers, {"wine", "staging"})
         for entry in matrix["include"]:

@@ -261,3 +261,34 @@ def test_producer_checks_private_x11_before_running_its_command(tmp_path, monkey
     producer._run_owned(tmp_path, (), "image", *command)
     assert output.read_text() == "exact argument"
     assert not (tmp_path / "producer-container").exists()
+
+
+def test_synchro_inputs_and_wow64_placement(tmp_path):
+    from foundations import synchro
+    from foundations.mono import producer as mono
+
+    definition = identity.definitions()[0]
+    for plan in (framework_identity.plan(definition), mono.plan(definition)):
+        assert {key: plan["dependencies"][key] for key in synchro.WRAPPERS} == synchro.dependencies()
+    binaries = tmp_path / "dependencies"
+    binaries.mkdir()
+    drive = tmp_path / "prefix/drive_c"
+    for bits, system, machine in [(32, "syswow64", b"\x4c\x01"), (64, "system32", b"\x64\x86")]:
+        cmd = drive / "windows" / system / "cmd.exe"
+        cmd.parent.mkdir(parents=True)
+        header = b"MZ".ljust(60, b"\0") + b"@\0\0\0PE\0\0" + machine
+        cmd.write_bytes(header)
+        (binaries / f"powershell{bits}.exe").write_bytes(header + b"wrapper")
+    alias = drive / "windows/system32/WindowsPowerShell/v1.0/powershell.exe"
+    alias.parent.mkdir(parents=True)
+    sentinel = tmp_path / "sentinel"
+    sentinel.write_bytes(b"keep")
+    alias.symlink_to(sentinel)
+    synchro.install(tmp_path)
+    assert sentinel.read_bytes() == b"keep" and not alias.is_symlink()
+    for system in ("syswow64", "system32"):
+        root = drive / "windows" / system
+        assert (root / "WindowsPowerShell/v1.0/powershell.exe").read_bytes() == (root / "cmd.exe").read_bytes() + b"wrapper"
+    (binaries / "powershell32.exe").write_bytes((binaries / "powershell64.exe").read_bytes())
+    with pytest.raises(ValueError, match="wrong PE machine"):
+        synchro.install(tmp_path)

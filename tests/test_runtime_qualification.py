@@ -53,6 +53,20 @@ def test_soda_uses_its_own_channel_and_numeric_release_order():
     assert resolve_runtime(experimental.runtime).family == "soda-experimental"
 
 
+@pytest.mark.parametrize("family", ["soda", "soda-experimental"])
+def test_soda_locks_wayland_dependencies_for_both_unix_loaders(tmp_path, monkeypatch, family):
+    from runtime import release_candidate
+
+    source = {"family": family, "sourceRevision": REVISION, "version": "11.0-10", "platform": "linux/amd64"}
+    monkeypatch.setattr(release_candidate, "select", lambda *_: (source, "selection-key"))
+    monkeypatch.setattr(release_candidate, "soda_asset", lambda *_: {})
+    monkeypatch.setattr(release_candidate, "fetch", lambda *args, **kwargs: {})
+    destination = tmp_path / "candidate"
+    release_candidate.prepare(tmp_path / "discovery.json", destination, family, REVISION)
+    packages = json.loads((destination / "inputs.json").read_bytes())["debianPackages"]
+    assert {"libxkbregistry0", "libxkbregistry0:i386"} <= set(packages)
+
+
 def test_existing_catalog_alias_does_not_follow_qualified_channels():
     manifest = Manifest.from_dict(recipe(version="latest", image=None, channel=None))
     binding = resolve_runtime(manifest.runtime)

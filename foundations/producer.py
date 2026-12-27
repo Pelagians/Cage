@@ -13,7 +13,26 @@ import uuid
 
 from artifact.storage import real_path
 from core.chocolatey import load_asset
+from foundations import identity
 from foundations.identity import digest
+
+
+RUNNER_OPTIONS = (
+    "--rm", "--pull=never", "--read-only", "--network=none", "--userns=keep-id",
+    "--cap-drop=ALL", "--security-opt=no-new-privileges", "--http-proxy=false", "--image-volume=ignore",
+    "--tmpfs", "/tmp:rw,exec,mode=1777", "--env", "HOME=/work/home", "--workdir", "/work",
+)
+
+
+def runner_preflight(stage, plan, metrics=None):
+    shutil.copyfile(identity.ASSETS / "identity.py", stage / "identity.py")
+    (stage / "home").mkdir(mode=0o700)
+    common = (*RUNNER_OPTIONS, "--volume", f"{stage}:/work:Z")
+    # Verify runner identity and private display access before acquiring Windows inputs.
+    observed = json.loads(_run_owned(stage, common, plan["target"]["image"], "/usr/bin/python3",
+                                     "/work/identity.py", metrics=metrics))
+    identity.verify_observation(plan, observed)
+    return common, observed
 
 
 def acquire(stage: Path, plan: dict, inputs: Path | None, *, offline: bool) -> dict:

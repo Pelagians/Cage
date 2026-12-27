@@ -1,0 +1,14 @@
+{
+  "jq": {
+    "ChocolateyUrlOverride": {
+      "name": "jq-windows-i386.exe",
+      "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-windows-i386.exe",
+      "sha256": "414ec99417830178bd2f6e77fc78b34de3b12fc6b6c3229f07038c5811307124"
+    },
+    "ChocolateyUrl64bitOverride": {
+      "name": "jq-windows-amd64.exe",
+      "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-windows-amd64.exe",
+      "sha256": "23cb60a1354eed6bcc8d9b9735e8c7b388cd1fdcb75726b93bc299ef22dd9334"
+    }
+  }
+}

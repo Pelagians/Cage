@@ -6,6 +6,7 @@ import runpy
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 from artifact.appimage import export_appimage
 from artifact.desktop import desktop_target
@@ -31,6 +32,19 @@ def qualify(evidence, parent, store):
         inputs.mkdir()
         definitions, _ = helper['service_fixtures'](inputs)
         refs = ['msi-fixture@1/x86', 'scope-fixture@1/x86', 'msi-fixture@2/x86']
+        # Exercise the same offline ZIP operation as the PowerShell catalog
+        # without redistributing any upstream component in the export fixture.
+        archive = inputs / "fixture.zip"
+        with ZipFile(archive, "w") as package:
+            package.writestr("member.txt", b"locked")
+        pin = helper["digest"](archive.read_bytes())
+        refs.append("archive@1/amd64")
+        definitions[refs[-1]] = {
+            "sources": [dict(id="archive", type="archive", path=archive.name, sha256=pin, policy="synthetic-fixture")],
+            "operations": [dict(type="extract", source=archive.name, sha256=pin, target="C:/Program Files/Archive")],
+            "verify": [dict(type="check", file=dict(path="C:/Program Files/Archive/member.txt",
+                                                   sha256=helper["digest"](b"locked")))],
+        }
         catalog = helper['write'](inputs / 'catalog.json', {
             'schemaVersion': 'cage.dependency-catalog/v1',
             'dependencies': {ref: definitions[ref] for ref in refs},

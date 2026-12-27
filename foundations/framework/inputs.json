@@ -1,6 +1,6 @@
 {
   "schemaVersion": "cage.framework-inputs/v1",
-  "versions": {"frameworkRelease": 528049, "dotnet": "10.0.11", "powershell": "7.6.5", "synchro": "4.2.0", "chocolatey": "2.7.4"},
+  "versions": {"frameworkRelease": 528049, "dotnet": "10.0.11", "powershell": "7.6.5", "chocolatey": "2.7.4"},
   "inputs": {
     "framework": {
       "filename": "ndp48-x86-x64-allos-enu.exe",
@@ -20,18 +20,6 @@
       "sha256": "04da57a13b191005730dfead6eb0a530616f53ed7011b36885a291e1d94e84b6",
       "origin": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.11/dotnet-runtime-10.0.11-win-x64.zip",
       "license": ".NET runtime distribution, including separate third-party notices"
-    },
-    "synchro32": {
-      "filename": "powershell32.exe",
-      "sha256": "ca76d774273ffa37053545f8e4ad63c8914461828f1d1eef7a1915c9656fed4c",
-      "origin": "https://codeberg.org/Synchro/powershell-wrapper-for-wine/releases/download/v4.2.0/powershell32.exe",
-      "license": "GPL-2.0 (see upstream notices)"
-    },
-    "synchro64": {
-      "filename": "powershell64.exe",
-      "sha256": "b1d594bd44abc01007b9dd2adea5248f09906fa8d4c6cea7f36a4279e2de91e0",
-      "origin": "https://codeberg.org/Synchro/powershell-wrapper-for-wine/releases/download/v4.2.0/powershell64.exe",
-      "license": "GPL-2.0 (see upstream notices)"
     },
     "chocolatey": {
       "filename": "chocolatey.2.7.4.nupkg",

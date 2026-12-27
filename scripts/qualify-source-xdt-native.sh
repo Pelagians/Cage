@@ -57,19 +57,9 @@ for filename, expected in build['assemblies'].items():
 locked = json.loads(lock.read_bytes())
 require(digest(stage / 'cli/Microsoft.Web.XmlTransform.dll') == locked['xdtAssemblySha256'], "source XDT changed")
 require(digest(stage / 'cli/tools/shimgen.exe') == locked['openShimSha256'], "open shim changed")
-for name in ('provision.sh', 'fixture.py'):
+for name in ('provision.sh', 'fixture.py', 'probe-powershell.sh', 'qualify.sh'):
     stage_script(name, (mono / name).read_bytes())
-qualify = (mono / 'qualify.sh').read_text()
-display = 'xset q > /work/proofs/display.log'
-require(qualify.count(display) == 1, "unexpected shared qualification script")
-stage_script('qualify-native-source-xdt.sh', qualify.replace(
-    display, """python3 - <<'X11' > /work/proofs/display.log
-import ctypes
-x11 = ctypes.CDLL('libX11.so.6')
-x11.XOpenDisplay.restype = ctypes.c_void_p
-assert x11.XOpenDisplay(None), 'private X11 display unavailable'
-print('private X11 connected')
-X11""").encode())
+stage_script('synchro.py', (mono.parent / 'synchro.py').read_bytes())
 PY
 if [[ "$mode" == inputs ]]; then
     printf 'Pinned staging inputs verified; no execution credit\n'
@@ -114,7 +104,7 @@ for name, expected in assemblies.items():
 assert list((stage / 'prefix').rglob('Microsoft.Web.XmlTransform.dll')) == [install / 'Microsoft.Web.XmlTransform.dll']
 PY
 if [[ "$mode" != packages ]]; then
-    "${sandbox[@]}" bash /work/qualify-native-source-xdt.sh
+    "${sandbox[@]}" bash /work/qualify.sh
 fi
 
 "${sandbox[@]}" bash -ec '

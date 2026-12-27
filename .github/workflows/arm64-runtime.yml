@@ -62,13 +62,8 @@ jobs:
           python -m cage export flatpak dist/arm-desktop/notepadplusplus-portable-arm64-8.8.8 \
             --flatpak-store .cage/flatpak-arm64 --timeout 1800 \
             --output dist/notepadplusplus-8.8.8-aarch64.flatpak >dist/arm64-evidence/flatpak-export.json
-          export FLATPAK_USER_DIR="$PWD/.cage/consumer-arm64"
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user --noninteractive -y dist/notepadplusplus-8.8.8-aarch64.flatpak
-          ! command -v wine
-          ! command -v cage
-          CAGE_TEST_EVIDENCE="$PWD/dist/arm64-evidence/flatpak" CAGE_TEST_WINE_VERSION='wine-11.20 (Staging)' \
-            python scripts/test-flatpak.py 2>&1 | tee dist/arm64-evidence/flatpak/gui-test.log
+          CAGE_TEST_WINE_VERSION='wine-11.20 (Staging)' bash .github/ci/flatpak-consumer.sh \
+            "$PWD/.cage/consumer-arm64" "$PWD/dist/arm64-evidence/flatpak" dist/notepadplusplus-8.8.8-aarch64.flatpak
           SH
       - name: Retain native package and workflow evidence
         if: always()

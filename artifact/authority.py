@@ -38,24 +38,30 @@ def read_authority(app):
     return value
 
 
-def flatpak_refs(app):
-    """Native CLI metadata only; never execute application code for inspection."""
+def native_refs(kind, *, user_dir=None):
+    """Enumerate native identities. Never derive installation scope from a remote."""
+    args = ['flatpak', 'list', '--' + kind, '--columns=ref,origin,installation']
+    env = dict(os.environ, LC_ALL='C')
+    if user_dir is not None:
+        env['FLATPAK_USER_DIR'] = user_dir
+    result = subprocess.run(args, check=True, capture_output=True, text=True, env=env)
     found = []
+    for line in result.stdout.splitlines():
+        columns = line.split('\t')
+        ref = columns[0].strip().removeprefix(kind + '/')
+        found.append({'ref': ref, 'origin': columns[1] if len(columns)>1 else '',
+                      'installation': columns[2] if len(columns)>2 else ''})
+    return found
+
+
+def flatpak_refs(app):
+    """Authority checks must include unrelated deployments with the same ID."""
     try:
-        result = subprocess.run(['flatpak', 'list', '--app', '--columns=ref,origin,installation'],
-                                check=True, capture_output=True, text=True)
+        return [row for row in native_refs('app') if row['ref'].split('/')[0] == app]
     except FileNotFoundError:
         return []
     except subprocess.CalledProcessError as exc:
         raise r.ReleaseError('cannot inspect native Flatpak installation identities') from exc
-    for line in result.stdout.splitlines():
-        columns = line.split('\t')
-        ref = columns[0].strip()
-        if ref.startswith('app/'): ref = ref[4:]
-        if ref.split('/')[0] == app:
-            found.append({'ref': ref, 'origin': columns[1] if len(columns)>1 else '',
-                          'installation': columns[2] if len(columns)>2 else ''})
-    return found
 
 
 def flatpak_user_directory():

@@ -14,47 +14,7 @@ trap 'wineserver -k || :' EXIT
 # Use a separate prefix so test packages, compiler outputs, receipts, and
 # registry mutations never enter the sealed foundation.
 cp -a --reflink=auto /work/prefix "$WINEPREFIX"
-drive="$WINEPREFIX/drive_c"
-mkdir "$drive/CageLab" /work/proofs
-cd "$drive"
-test -n "$DISPLAY"
-xset q > /work/proofs/display.log
-cat > CageLab/probe.ps1 <<'PS'
-$ErrorActionPreference = 'Stop'
-if ($PSVersionTable.PSVersion.ToString() -ne '7.6.5') { throw 'Unexpected PowerShell runtime' }
-if ([Environment]::ProcessPath -ne 'C:\Program Files\PowerShell\7\pwsh.exe') { throw 'Wrong executable' }
-if ($env:CAGE_MONO_TEST_PROFILE -ne $env:CAGE_MONO_EXPECT_PROFILE) { throw 'Unexpected profile behavior' }
-$output = & "$env:WINDIR\System32\cmd.exe" /d /c 'echo NATIVE&exit /b 59'
-if ($output -ne 'NATIVE' -or $LASTEXITCODE -ne 59) { throw 'Native process contract failed' }
-[IO.File]::WriteAllText('C:\CageLab\pwsh.txt', $env:CAGE_RUN_ID)
-exit 37
-PS
-printf '%s\r\n' '$env:CAGE_MONO_TEST_PROFILE = "profile-loaded"' > 'Program Files/PowerShell/7/profile.ps1'
-for system in syswow64 system32; do
-    status=0
-    failed_probe="/work/proofs/$system.log"
-    # Synchro 4.2.0 deliberately removes -NoProfile. Keep that observation
-    # distinct from PowerShell's own profile flag handling.
-    CAGE_MONO_EXPECT_PROFILE=profile-loaded timeout 65 wineconsole "C:\\windows\\$system\\WindowsPowerShell\\v1.0\\powershell.exe" \
-        -NoProfile -File 'C:\CageLab\probe.ps1' > "$failed_probe" 2>&1 || status=$?
-    [[ "$status" == 37 && "$(cat CageLab/pwsh.txt)" == "$CAGE_RUN_ID" ]]
-    mv CageLab/pwsh.txt "/work/proofs/$system.receipt"
-done
-failed_probe=/work/proofs/profile.log
-status=0
-CAGE_MONO_EXPECT_PROFILE=profile-loaded timeout 65 wineconsole \
-    'C:\Program Files\PowerShell\7\pwsh.exe' -File 'C:\CageLab\probe.ps1' \
-    > /work/proofs/profile.log 2>&1 || status=$?
-[[ "$status" == 37 && "$(cat CageLab/pwsh.txt)" == "$CAGE_RUN_ID" ]]
-mv CageLab/pwsh.txt /work/proofs/profile.receipt
-failed_probe=/work/proofs/no-profile.log
-status=0
-timeout 65 wineconsole 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -File 'C:\CageLab\probe.ps1' \
-    > "$failed_probe" 2>&1 || status=$?
-[[ "$status" == 37 && "$(cat CageLab/pwsh.txt)" == "$CAGE_RUN_ID" ]]
-mv CageLab/pwsh.txt /work/proofs/no-profile.receipt
-unset failed_probe
-rm 'Program Files/PowerShell/7/profile.ps1'
+source /work/probe-powershell.sh
 choco='C:\ProgramData\chocolatey\choco.exe'
 query() { timeout 75 wine "$choco" "$@" --allow-unofficial-build --limit-output; }
 package() { timeout 130 wineconsole "$choco" "$@" -y --allow-unofficial-build --limit-output; }

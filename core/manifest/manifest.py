@@ -43,6 +43,8 @@ def load_manifest(path: Path) -> Manifest:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
         raise ManifestError(f"file not found: {path}") from exc
+    except (OSError, UnicodeError) as exc:
+        raise ManifestError(f"cannot read recipe: {path}") from exc
 
     if suffix in {".yaml", ".yml"}:
         data = _load_strict_yaml(text)
@@ -360,6 +362,17 @@ class Manifest:
     application_id: str | None = None
     execution: dict[str, Any] = field(default_factory=dict)
     permissions: dict[str, Any] = field(default_factory=dict)
+
+    def require_standard_installers(self) -> None:
+        """Only the shared Flatpak compiler binds external installers to exact package calls."""
+        if any(m.type == "chocolatey" and "installerOverrides" in (m.install or {}) for m in self.modules):
+            raise ManifestError("install.installerOverrides requires shared Flatpak construction")
+
+    def require_container_build(self) -> None:
+        self.require_standard_installers()
+        if self.schema_version == "cage.app/v1":
+            from core.capabilities import require_standard_execution
+            require_standard_execution(self.execution, self.permissions)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, stored: bool = False) -> Manifest:

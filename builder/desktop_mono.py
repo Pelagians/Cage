@@ -1,6 +1,7 @@
 """Desktop adapter for the ordered Chocolatey consumer operations."""
+from contextlib import ExitStack
+from dataclasses import replace
 import hashlib
-import json
 import os
 import shlex
 import shutil
@@ -12,7 +13,6 @@ from zipfile import BadZipFile
 from builder.chocolatey_inputs import MAX_NUPKG_BYTES, _nuspec, requests_for
 from builder.pipeline import build_plan
 from core.build_step import BuildStep
-from core.modules.chocolatey import _identity_check
 from runtime.desktop_launch import DesktopError, verify_inventory
 
 
@@ -30,32 +30,38 @@ def validate_requests(manifest):
 
 
 def stage_feed(manifest, supplied, feed):
+    """Snapshot mutable inputs. Only Flatpak's read-only extra-data uses feed=None."""
     source, requests = validate_requests(manifest)
-    feed.mkdir(mode=0o700)
+    if feed is not None:
+        feed.mkdir(mode=0o700)
     packages = {}
     available = {package.casefold() for package, _, _ in requests}
     for package, version, checksum in requests:
         filename = f"{package.casefold()}.{version}.nupkg"
-        destination = feed / filename
         try:
-            fd = os.open(Path(supplied) / filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as stream, destination.open("xb") as output:
+            with ExitStack() as files:
+                fd = os.open(Path(supplied) / filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                stream = files.enter_context(os.fdopen(fd, "rb"))
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_NUPKG_BYTES:
                     raise DesktopError(f"{package}: expected a bounded regular package")
-                shutil.copyfileobj(stream, output)
-            if not 0 < destination.stat().st_size <= MAX_NUPKG_BYTES:
-                raise DesktopError(f"{package}: copied package exceeds the size bound")
-            with destination.open("rb") as stream:
+                if feed is not None:
+                    output = files.enter_context((feed / filename).open("x+b"))
+                    shutil.copyfileobj(stream, output)
+                    output.seek(0)
+                    if not 0 < os.fstat(output.fileno()).st_size <= MAX_NUPKG_BYTES:
+                        raise DesktopError(f"{package}: copied package exceeds the size bound")
+                    stream = output
                 if hashlib.file_digest(stream, "sha512").hexdigest() != checksum:
                     raise DesktopError(f"{package}: offline package SHA-512 mismatch")
-            dependencies = _nuspec(destination, package, version)
+                dependencies = _nuspec(stream, package, version)
+                if feed is not None:
+                    os.fchmod(stream.fileno(), 0o444)
         except (OSError, ValueError, BadZipFile, ParseError, KeyError) as exc:
             raise DesktopError(f"{filename}: {exc}") from exc
         missing = {item["id"] for item in dependencies if item["id"].casefold() not in available}
         if missing:
             raise DesktopError(f"{package}: missing exact offline dependencies: {', '.join(sorted(missing))}")
-        destination.chmod(0o444)
         packages[package] = {
             "authority": "recipe-pinned-sha512",
             "receipt": {"version": version, "packageHashAlgorithm": "SHA512", "packageHash": checksum},
@@ -67,28 +73,22 @@ def stage_feed(manifest, supplied, feed):
 
 def native_plan(manifest, *, files=None, seed=None, feed=None):
     """Use the same readiness, install and export steps as the OCI consumer."""
-    plan = [op for op in build_plan(manifest) if op["phase"] != "prefix-seed"]
-    for op in plan:
-        if op["id"] == "init-prefix":
-            op["description"] = "Adopt verified native Mono prefix once"
-            op["commands"] = [
-                f'cp -a {shlex.quote(str(seed or "/native-seed"))}/. "$WINEPREFIX/"',
-                # The shared smoke step uses winepath to reach its generated
-                # feed. This is the offline sandbox root; export strips Z:.
-                'ln -s / "$WINEPREFIX/dosdevices/z:"',
-                'export CAGE_CHOCOLATEY_PREFIX_PATH="$WINEPREFIX/drive_c/ProgramData/chocolatey/choco.exe"',
-                r"export CAGE_CHOCOLATEY_WINDOWS_PATH='C:\ProgramData\chocolatey\choco.exe'",
-                'export CAGE_CHOCOLATEY_QUERY_LAUNCHER=wine CAGE_CHOCOLATEY_PACKAGE_LAUNCHER=wineconsole',
-                f"export CAGE_CHOCOLATEY_VERIFIED_FEED={shlex.quote(str(feed or '/native-feed'))}",
-                'touch "$WINEPREFIX/.cage-prefix-seeded"',
-            ]
-        if op["phase"] == "foundation-check" or op.get("moduleType") == "chocolatey":
-            op["metadata"] = {key: value for key, value in op["metadata"].items()
-                              if key not in {"runtimeId", "runtimeProvider", "runtimeAvailable"}}
-            if files is not None:
-                op["commands"] = [command.replace("unofficial=()", _identity_check({"chocolateyFiles": files}))
-                                  for command in op["commands"]]
-    return plan
+    if files is not None:
+        manifest = replace(manifest, modules=[
+            replace(m, _native_files=files) if m.type == "chocolatey" else m for m in manifest.modules
+        ])
+    adoption = BuildStep([
+        f'cp -a {shlex.quote(str(seed or "/native-seed"))}/. "$WINEPREFIX/"',
+        # The shared smoke step uses winepath to reach its generated
+        # feed. This is the offline sandbox root; export strips Z:.
+        'ln -s / "$WINEPREFIX/dosdevices/z:"',
+        'export CAGE_CHOCOLATEY_PREFIX_PATH="$WINEPREFIX/drive_c/ProgramData/chocolatey/choco.exe"',
+        r"export CAGE_CHOCOLATEY_WINDOWS_PATH='C:\ProgramData\chocolatey\choco.exe'",
+        'export CAGE_CHOCOLATEY_QUERY_LAUNCHER=wine CAGE_CHOCOLATEY_PACKAGE_LAUNCHER=wineconsole',
+        f"export CAGE_CHOCOLATEY_VERIFIED_FEED={shlex.quote(str(feed or '/native-feed'))}",
+        'touch "$WINEPREFIX/.cage-prefix-seeded"',
+    ], "Adopt verified native Mono prefix once", kind="prefix-adopt")
+    return build_plan(manifest, native_adoption=adoption)
 
 
 def render(plan):

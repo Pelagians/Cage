@@ -98,6 +98,12 @@ class TrustedReleaseTests(unittest.TestCase):
 
     def test_real_signature_and_cached_offline_verification(self):
         value=r.fetch_release(self.old,self.key,'appimage',cache=self.cache)
+        from artifact.storage import doctor
+        with patch.dict(os.environ, HOME=str(self.root), XDG_DATA_HOME=str(self.root)):
+            report = doctor(output_dir=self.root/'dist', package_dirs=[self.cache], required_free_mib=0)
+        self.assertTrue(report['healthy'], report['problems'])
+        self.assertEqual(report['storage']['packages'][0]['installations'], [])
+        self.assertFalse((self.cache/'installed').exists())
         with patch('artifact.releases.build_opener',side_effect=AssertionError('offline')):
             cached=r.cached_release(value['directory'],self.key,'appimage')
         self.assertEqual(cached['digest'],value['digest'])
@@ -253,6 +259,17 @@ class TrustedReleaseTests(unittest.TestCase):
     def install_run(self):
         delivery.deploy(self.old,self.key,'appimage',cache=self.cache)
         delivery.operate('org.example.Proof',self.key,'appimage',cache=self.cache)
+
+    def test_selected_verifies_baseline_once_per_read(self):
+        self.fake_runtime()
+        self.install_run()
+        folder = delivery.installation(self.cache, "org.example.Proof", "appimage")
+        record = delivery._read(folder)
+        with patch.object(r, "cached_release", wraps=r.cached_release) as verify:
+            delivery._selected(self.cache, record, self.key, "appimage")
+            verify.assert_called_once()
+            delivery._selected(self.cache, record, self.key, "appimage")
+            self.assertEqual(verify.call_count, 2)
 
     def test_signed_install_update_rollback_relaunch_keeps_high_water(self):
         self.fake_runtime();self.install_run()
@@ -462,6 +479,31 @@ class TrustedReleaseTests(unittest.TestCase):
         with patch('artifact.release_install._flatpak_commit',return_value='f'*64),patch('artifact.release_install._state') as state:
             with self.assertRaisesRegex(r.ReleaseError,'commit'):delivery.operate('org.example.Proof',self.key,'flatpak',cache=self.cache)
             state.assert_not_called()
+
+    def test_signed_flatpak_recovery_checks_full_receipt_under_lock(self):
+        self.fake_runtime()
+        path = self.release('5', 5, kind='flatpak')
+        delivery.deploy(path, self.key, 'flatpak', cache=self.cache)
+        folder = delivery.installation(self.cache, 'org.example.Proof', 'flatpak')
+        transaction = folder / 'flatpak-transaction'
+        transaction.mkdir()
+        value = r.parse(path.read_bytes())['artifacts'][0]
+        entry = dict(sha256=value['package']['sha256'], identity=value['identity'],
+                     plan=value['plan'], commit=value['flatpakCommit'])
+        def recover(current):
+            (transaction / 'transaction.json').write_text(json.dumps(dict(
+                schemaVersion='cage.flatpak-update/v1', candidate=current, previous=entry)))
+            return delivery.operate('org.example.Proof', self.key, 'flatpak', action='recover', cache=self.cache)
+
+        with patch('artifact.release_install._flatpak_commit', return_value=entry['commit']), \
+                patch('artifact.updates._command', return_value=entry['commit']), \
+                patch('artifact.updates._state', return_value={'state': None}), \
+                patch('artifact.updates._install') as install:
+            with self.assertRaisesRegex(r.ReleaseError, 'unsigned'):
+                recover(dict(entry, commit='e' * 64))
+            install.assert_not_called()
+            self.assertTrue(recover(entry)['recovered'])
+            self.assertEqual(install.call_args.args[1], entry)
 
     def test_flatpak_recovery_refuses_foreign_commit_before_any_helper_runs(self):
         self.fake_runtime();path=self.release('5',5,kind='flatpak')

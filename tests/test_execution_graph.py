@@ -5,6 +5,7 @@ import io
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -142,11 +143,20 @@ class ExecutionGraphTests(unittest.TestCase):
         self.assertIn(("phase:export", "artifact:bundle", "produces"), edges)
 
     def test_bundle_writes_metadata_graph_json(self):
+        check = {"type": "check", "command": {"run": "true"}}
+        manifest = Manifest.from_dict({**VALID, "modules": [*VALID["modules"], check]})
+        last = manifest.modules[-1]
         with tempfile.TemporaryDirectory() as tmp:
-            bundle = create_bundle(Manifest.from_dict(VALID), Path(tmp), dry_run=True)
+            with patch.object(last, "build", wraps=last.build) as build:
+                bundle = create_bundle(manifest, Path(tmp), dry_run=True)
+                build.assert_called_once_with()
             graph_path = bundle / "metadata" / "graph.json"
             self.assertTrue(graph_path.exists())
             graph = json.loads(graph_path.read_text(encoding="utf-8"))
+            provenance = json.loads((bundle / "metadata/provenance.json").read_text())
+            self.assertEqual(graph["modules"], provenance["modules"])
+            self.assertEqual([(m["moduleIndex"], m["unsafe"]) for m in graph["modules"]],
+                             [(0, False), (1, False), (2, True)])
             self.assertEqual(graph["schemaVersion"], "cage.execution-graph/v0")
             self.assertEqual(graph["builderRuntime"]["image"], "ghcr.io/pelagians/cage-wine:9.0")
 

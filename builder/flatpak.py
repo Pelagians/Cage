@@ -12,63 +12,12 @@ import hashlib
 import shutil
 import tempfile
 
-from artifact.bundle import create_bundle, update_bundle_execution_metadata
+from artifact.bundle import begin_bundle, record_bundle_plan, update_bundle_execution_metadata
 from artifact.desktop import seal_desktop_bundle, validate_desktop_recipe
 from artifact.inspection import verify_bundle
-from builder.pipeline import generate_build_script
-from core.sources import verify_manifest_sources, audit_manifest_sources
-from runtime.desktop_launch import DesktopError
-from runtime.desktop_launch import inventory_tree, verify_inventory, copy_file
-from core.media import stage_media
-
-
-def snapshot_sources(manifest, workspace, destination):
-    """Bind copied module inputs to the recipe's pinned files/archives."""
-    workspace, destination = Path(workspace).resolve(), Path(destination)
-    inputs = []
-    destination.mkdir(parents=True, exist_ok=True)
-    for module in manifest.modules:
-        if module.type == "files":
-            inputs.extend((m["source"], m.get("sha256")) for m in module.mappings if "source" in m)
-        elif module.type == "registry" and module.file:
-            inputs.append((module.file, module.sha256))
-    for name, declared_hash in inputs:
-        relative = Path(name)
-        if relative.is_absolute() or ".." in relative.parts:
-            raise DesktopError("desktop inputs must be relative workspace paths")
-        source, copied = workspace / relative, destination / relative
-        if copied.exists():
-            continue
-        if source.is_symlink():
-            raise DesktopError("desktop source cannot be a symlink")
-        copied.parent.mkdir(parents=True, exist_ok=True)
-        if source.is_file():
-            pins = [s.sha256 for s in manifest.sources if s.path == name and s.sha256]
-            expected = declared_hash or (pins[0] if pins else None)
-            if not expected:
-                raise DesktopError(f"desktop file source needs a checksum: {name}")
-            shutil.copyfile(source, copied)
-            if hashlib.sha256(copied.read_bytes()).hexdigest() != expected:
-                raise DesktopError(f"copied desktop source hash mismatch: {name}")
-        elif source.is_dir():
-            receipt_path = source.parent / "metadata/media-stage.json"
-            if receipt_path.is_symlink() or not receipt_path.is_file():
-                raise DesktopError(f"directory input needs Cage media staging from a pinned archive: {name}")
-            receipt = json.loads(receipt_path.read_text())
-            matches = [s for s in manifest.sources if s.sha256 == receipt.get("sourceSha256") and s.path]
-            if len(matches) != 1:
-                raise DesktopError(f"staged directory has no unique pinned archive: {name}")
-            archive = workspace / matches[0].path
-            if archive.is_symlink() or hashlib.sha256(archive.read_bytes()).hexdigest() != matches[0].sha256:
-                raise DesktopError("staged archive hash mismatch")
-            with tempfile.TemporaryDirectory() as td:
-                expected = stage_media(archive, name="verified", workspace=Path(td))
-                inventory = inventory_tree(Path(expected["stagedPath"]))
-                shutil.copytree(source, copied, symlinks=True)
-                verify_inventory(copied, inventory)
-        else:
-            raise DesktopError(f"missing desktop source: {name}")
-    return destination
+from builder.pipeline import compile_build_script
+from builder.desktop_construction import preflight_sources, snapshot_sources
+from runtime.desktop_launch import DesktopError, copy_file
 
 
 def run_flatpak(arguments, *, store, timeout=1200):
@@ -97,7 +46,8 @@ def ensure_target(target, store, *, offline=False):
         raise DesktopError(f"desktop target requires {target['architecture']}; this host is {platform.machine()}; use an appropriate build runner")
     commits = ensure_flatpak_refs(target, store, offline=offline)
     if target.get("base"):
-        actual_runtime = run_flatpak(["info", "--user", "--show-runtime", target["base"]], store=store)
+        base = f"app/{target['base']}/{target['architecture']}/{target['baseBranch']}"
+        actual_runtime = run_flatpak(["info", "--user", "--show-runtime", base], store=store)
         if actual_runtime != f"{target['platform']}/{target['architecture']}/{target['branch']}":
             raise DesktopError("Wine base uses a different Freedesktop platform")
     else:
@@ -106,10 +56,59 @@ def ensure_target(target, store, *, offline=False):
     return commits
 
 
+def _ensure_ref(remote, ref, commit, store, offline):
+    def info(field):
+        return run_flatpak(["info", "--user", "--show-" + field, ref], store=store)
+
+    transport = []
+    try:
+        installed = info("commit")
+    except DesktopError:
+        if offline:
+            raise DesktopError("offline desktop runtime is missing") from None
+        install = ["install", "--user", "--noninteractive", "--assumeyes", "--no-related", remote, ref]
+        try:
+            run_flatpak(install, store=store)
+        except DesktopError as exc:
+            # The ARM SDK static delta can return 503 while signed objects
+            # remain available. Retry only the transport, never the pin.
+            if (remote != "flathub" or ref != "runtime/org.freedesktop.Sdk/aarch64/26.08"
+                    or "Server returned HTTP 503" not in str(exc)):
+                raise
+            print(f"[cage desktop] {exc}\nRetrying the ARM SDK install without static deltas", file=sys.stderr)
+            transport = ["--no-static-deltas"]
+            run_flatpak(["install", *transport, *install[1:]], store=store)
+        installed = info("commit")
+    # A native update uses the installed origin, even when a different remote
+    # supplied the same ref. Verify it before updating and after deployment.
+    if installed != commit:
+        if offline:
+            raise DesktopError(f"offline desktop runtime commit mismatch: found {installed}")
+        if info("origin") != remote:
+            raise DesktopError("refused to update a different Flatpak origin")
+        run_flatpak(["update", *transport, "--user", "--noninteractive", "--assumeyes", "--no-related",
+                     f"--commit={commit}", ref], store=store)
+    origin, installed = info("origin"), info("commit")
+    if origin != remote or installed != commit:
+        raise DesktopError(f"runtime identity mismatch: found origin {origin} at {installed}")
+    return installed
+
+
 def ensure_flatpak_refs(target, store, *, offline=False):
     """Acquire the pinned Flatpak refs without preparing a Wine payload."""
+    remote = target["remote"]
     if not offline:
-        run_flatpak(["remote-add", "--user", "--if-not-exists", target["remote"], target["remoteUrl"]], store=store)
+        run_flatpak(["remote-add", "--user", "--if-not-exists", remote, target["remoteUrl"]], store=store)
+    # --if-not-exists does not validate a preconfigured remote. Leave it
+    # untouched and require both Flatpak signature checks and exact pins.
+    remotes = run_flatpak(["remotes", "--user", "--show-disabled", "--columns=name,url,options"], store=store)
+    rows = (line.split(None, 2) for line in remotes.splitlines())
+    matches = [row for row in rows if row and row[0] == remote]
+    if len(matches) != 1 or len(matches[0]) < 2 or "no-gpg-verify" in matches[0][-1]:
+        raise DesktopError(f"required signed Flatpak remote is missing or unverified: {remote}")
+    url = matches[0][1].rstrip("/")
+    if remote == "flathub" and url not in ("https://dl.flathub.org/repo", "https://flathub.org/repo"):
+        raise DesktopError("unexpected Flathub URL in build store; local remote configuration retained")
     commits = {}
     references = [
         ("runtime", target["platform"], target["branch"], target["platformCommit"]),
@@ -119,36 +118,10 @@ def ensure_flatpak_refs(target, store, *, offline=False):
         references.append(("app", target["base"], target["baseBranch"], target["baseCommit"]))
     for kind, name, branch, commit in references:
         ref = f"{kind}/{name}/{target['architecture']}/{branch}"
-        transport = []
         try:
-            installed = run_flatpak(["info", "--user", "--show-commit", ref], store=store)
-        except DesktopError:
-            if offline:
-                raise DesktopError(f"offline desktop runtime is missing: {ref}@{commit}") from None
-            install = ["install", "--user", "--noninteractive", "--assumeyes", "--no-related", target["remote"], ref]
-            try:
-                run_flatpak(install, store=store)
-            except DesktopError as exc:
-                # Flathub can serve the ARM SDK commit and objects while its
-                # static delta returns 503. Change transport once, then still
-                # enforce the same remote signature and pinned commit below.
-                if (target["remote"] != "flathub"
-                        or ref != "runtime/org.freedesktop.Sdk/aarch64/26.08"
-                        or "Server returned HTTP 503" not in str(exc)):
-                    raise
-                print(f"[cage desktop] {exc}\nRetrying the ARM SDK install without static deltas", file=sys.stderr)
-                transport = ["--no-static-deltas"]
-                run_flatpak(["install", *transport, *install[1:]], store=store)
-            installed = run_flatpak(["info", "--user", "--show-commit", ref], store=store)
-        if installed != commit:
-            if offline:
-                raise DesktopError(f"offline desktop runtime commit mismatch: {ref}@{commit}")
-            run_flatpak(["update", *transport, "--user", "--noninteractive", "--assumeyes", "--no-related",
-                         f"--commit={commit}", ref], store=store)
-        actual = run_flatpak(["info", "--user", "--show-commit", ref], store=store)
-        if actual != commit:
-            raise DesktopError(f"runtime identity mismatch for {ref}")
-        commits[ref] = actual
+            commits[ref] = _ensure_ref(remote, ref, commit, store, offline)
+        except DesktopError as exc:
+            raise DesktopError(f"required Flatpak deployment {remote}:{ref}@{commit}: {exc}") from exc
     return commits
 
 
@@ -169,9 +142,19 @@ def initialize_flatpak(build_dir, app_id, target, store):
             shutil.rmtree(path)
 
 
+def eager_target(manifest, format, *, mono=False, locked_dependencies=False):
+    """Check managed intent before touching inputs. Shared builds have a separate compiler."""
+    manifest.require_standard_installers()
+    if manifest.schema_version == "cage.app/v1":
+        from core.capabilities import compile_capabilities, require_supported
+        require_supported(compile_capabilities(manifest, format))
+    return validate_desktop_recipe(manifest, mono=mono, locked_dependencies=locked_dependencies)
+
+
 def build_flatpak_bundle(manifest, output, *, workspace, store, timeout=900, mono_inputs=None,
                          mono_feed=None, format="flatpak", foundation_cache=None, dependency_lock=None):
-    options = dict(workspace=workspace, store=store, timeout=timeout, mono_inputs=mono_inputs,
+    target = eager_target(manifest, format, mono=mono_inputs is not None, locked_dependencies=dependency_lock is not None)
+    options = dict(target=target, workspace=workspace, store=store, timeout=timeout, mono_inputs=mono_inputs,
                    mono_feed=mono_feed, format=format, foundation_cache=foundation_cache,
                    dependency_lock=dependency_lock)
     if mono_inputs is None:
@@ -184,22 +167,19 @@ def build_flatpak_bundle(manifest, output, *, workspace, store, timeout=900, mon
 
 
 def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_inputs, mono_feed,
-                          format, foundation_cache, private=None, dependency_lock=None):
+                          format, foundation_cache, target, private=None, dependency_lock=None):
     mono = mono_inputs is not None
-    target = validate_desktop_recipe(manifest, mono=mono, locked_dependencies=dependency_lock is not None)
-    integrity = verify_manifest_sources(manifest, workspace=workspace)
-    policy = audit_manifest_sources(manifest, workspace=workspace)
-    if not integrity["valid"] or not policy["valid"]:
-        raise DesktopError("source preflight failed: " + "; ".join([*integrity["errors"], *policy["errors"]]))
-    if (not manifest.sources and not mono) or any(not source.sha256 for source in manifest.sources):
-        raise DesktopError("desktop builds require checksum-pinned source declarations")
-    commits = ensure_target(target, store, offline=True) if mono or dependency_lock else ensure_target(target, store)
-    bundle = create_bundle(manifest, Path(output), dry_run=False)
+    integrity, policy = preflight_sources(manifest, workspace, mono=mono)
+    commits = ensure_target(target, store, offline=mono or bool(dependency_lock))
+    bundle, runtime = begin_bundle(manifest, Path(output), dry_run=False)
     # A build marker is written before execution so container paths fail closed,
     # including after failed/partial desktop builds.
     (bundle / "metadata/execution-target.json").write_text(json.dumps(target, indent=2) + "\n")
-    build_dir = private / "application" if mono else bundle / "build/flatpak"
+    build_dir = private / "application" if private is not None else bundle / "build/flatpak"
+    provenance = None
     try:
+        if not mono:
+            plan, script = compile_build_script(manifest, settle_prefix=True)
         inputs = bundle / "build/inputs"
         if dependency_lock:
             from builder.dependency_lock import staged_inputs
@@ -215,23 +195,17 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         if target['graphics'] == 'wayland':
             from runtime.desktop_launch import verify_wayland_driver
             verify_wayland_driver(build_dir/'files/bin/wine', target)
-    except (DesktopError, OSError, ValueError) as exc:
-        update_bundle_execution_metadata(bundle, state="build-failed", runnable=False,
-                                         has_default_launch=True, error=str(exc), log_excerpt=str(exc))
-        raise
-    for name, payload in (("source-integrity", integrity), ("source-policy", policy)):
-        (bundle / f"metadata/{name}.json").write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-    script = generate_build_script(manifest, settle_prefix=True) if not mono else None
-    # Same operations, same /opt/cage and /workspace contract; only execution adapts.
-    args = ["build", "--die-with-parent", "--unshare=network", "--share=ipc", "--socket=x11", "--env=WINEARCH=win64",
-            "--env=WINEPREFIX=/tmp/cage-build-prefix",
-            "--env=WINEDEBUG=-all", f"--bind-mount=/opt/cage={bundle}",
-            f"--bind-mount=/workspace={inputs}"]
-    if dependency_lock:
-        # Installers may write the disposable prefix and logs, but not the
-        # copy of the admitted runtime under /app.
-        args.append("--readonly")
-    try:
+        for name, payload in (("source-integrity", integrity), ("source-policy", policy)):
+            (bundle / f"metadata/{name}.json").write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        # Same operations, same /opt/cage and /workspace contract; only execution adapts.
+        args = ["build", "--die-with-parent", "--unshare=network", "--share=ipc", "--socket=x11", "--env=WINEARCH=win64",
+                "--env=WINEPREFIX=/tmp/cage-build-prefix",
+                "--env=WINEDEBUG=-all", f"--bind-mount=/opt/cage={bundle}",
+                f"--bind-mount=/workspace={inputs}"]
+        if dependency_lock:
+            # Installers may write the disposable prefix and logs, but not the
+            # copy of the admitted runtime under /app.
+            args.append("--readonly")
         evidence = {"commits": commits}
         if mono:
             from builder.desktop_mono import native_plan, render, stage_feed, stage_seed
@@ -247,11 +221,6 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
             plan = native_plan(manifest, files=files, seed="/app/share/cage-build-inputs/seed",
                                feed="/app/share/cage-build-inputs/feed")
             script = render(plan)
-            (bundle / "build/build-plan.json").write_text(json.dumps({"phases": plan}, indent=2) + "\n")
-            from artifact.graph import build_execution_graph
-            (bundle / "metadata/graph.json").write_text(
-                json.dumps(build_execution_graph(manifest, phase_plan=plan), indent=2) + "\n"
-            )
             feed_receipt = bundle / "metadata/chocolatey-verified-inputs.json"
             feed_receipt.write_text(json.dumps(verified, indent=2) + "\n")
             seed_receipt = bundle / "metadata/native-mono-seed.json"
@@ -264,6 +233,7 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
                 "feedSha256": hashlib.sha256(feed_receipt.read_bytes()).hexdigest(),
             }
             args.extend(["--readonly", "--env=PATH=/app/bin:/usr/bin"])
+        provenance = record_bundle_plan(bundle, manifest, runtime, plan, dry_run=False)
         args.append(str(build_dir))
         (bundle / "build/run.sh").write_text(script)
         version = run_flatpak([*args, "/app/bin/wine", "--version"], store=store)
@@ -280,17 +250,14 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
             evidence["foundation"]["packageEvidenceSha256"] = hashlib.sha256(
                 (bundle / "metadata/chocolatey-package-evidence.json").read_bytes()).hexdigest()
         (bundle / "logs/build.log").write_text(log + "\n")
-        # Confirm the base identity did not change while build-init copied its files.
-        if mono or dependency_lock:
-            if ensure_target(target, store, offline=True) != commits:
-                raise DesktopError("pinned desktop runtime changed during application build")
-        elif target.get("base") and run_flatpak(["info", "--user", "--show-commit", target["base"]], store=store) != target["baseCommit"]:
-            raise DesktopError("Wine base changed during build")
+        # The same platform, SDK and base must still be deployed at sealing.
+        if ensure_target(target, store, offline=True) != commits:
+            raise DesktopError("pinned desktop runtime changed during application build")
         if dependency_lock:
             from builder.dependency_lock import observed_dependencies
             update_bundle_execution_metadata(bundle, state="build-passed", runnable=False, materialized_prefix=True,
                                              has_default_launch=True, exit_code=0, log_excerpt=log[-4000:])
-            receipt = observed_dependencies(bundle, dependency_lock["events"], dependency_lock["lockSha256"])
+            receipt = observed_dependencies(bundle, dependency_lock["events"], dependency_lock["lockSha256"], manifest)
             dependency_receipt = bundle / "metadata/dependency-construction.json"
             dependency_receipt.write_text(json.dumps(receipt, indent=2) + "\n")
             evidence["dependencyLock"] = {
@@ -300,9 +267,8 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         seal_desktop_bundle(bundle, target, {**evidence, "wineVersion": version})
         update_bundle_execution_metadata(bundle, state="runnable", runnable=True, materialized_prefix=True,
                                          has_default_launch=True, exit_code=0, log_excerpt=log[-4000:])
-        provenance = json.loads((bundle / "metadata/provenance.json").read_text())
         provenance.update(builder="cage-flatpak-target", executionTarget=target,
-                          recipeRuntime=provenance.get("runtime"),
+                          recipeRuntime=runtime,
                           runtime=json.loads((bundle / "runtime/runtime.json").read_text()),
                           notes=["Built by the existing ordered pipeline under the pinned desktop target; OCI binding describes recipe intent only."])
         (bundle / "metadata/provenance.json").write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
@@ -310,6 +276,9 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         if not verification["valid"] or (mono and not verification["runnable"]):
             raise DesktopError("desktop build failed existing bundle verification")
     except (DesktopError, OSError, ValueError) as exc:
+        if provenance is None:
+            # Preparation failed before any executable plan was recorded.
+            record_bundle_plan(bundle, manifest, runtime, [], dry_run=False)
         (bundle / "logs/build.log").write_text(str(exc) + "\n")
         update_bundle_execution_metadata(bundle, state="build-failed", runnable=False,
                                          has_default_launch=True, error=str(exc), log_excerpt=str(exc))

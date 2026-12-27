@@ -6,16 +6,17 @@ import os
 from pathlib import Path
 import re
 import shutil
-import struct
 import subprocess
 import uuid
+
+import synchro
 
 
 WORK = Path("/work")
 PREFIX = WORK / "prefix"
 SETUP = r"C:\CageSetup"
 CHOCOLATEY = r"C:\ProgramData\chocolatey\choco.exe"
-POWERSHELL = r"C:\Program Files\PowerShell\7\pwsh.exe"
+POWERSHELL = synchro.PWSH
 REGISTRY = r"HKCU\Software\Wine\DllOverrides"
 APP_REGISTRY = r"HKCU\Software\Wine\AppDefaults\pwsh.exe\DllOverrides"
 
@@ -42,16 +43,6 @@ def registry(key: str, name: str, value: str) -> None:
     require(any(line.split(None, 2) == [name, "REG_SZ", value] or (
         not value and line.split() == [name, "REG_SZ"]
     ) for line in output.splitlines()), f"registry policy did not persist: {name}")
-
-
-def pe_machine(path: Path) -> int:
-    with path.open("rb") as stream:
-        header = stream.read(64)
-        require(header.startswith(b"MZ"), f"missing DOS header in {path.name}")
-        stream.seek(struct.unpack_from("<I", header, 60)[0])
-        signature, machine = struct.unpack("<4sH", stream.read(6))
-        require(signature == b"PE\0\0", f"missing PE signature in {path.name}")
-    return machine
 
 
 def receipt(path: Path, expected: str) -> None:
@@ -88,14 +79,12 @@ def powershell(setup: Path, version: str, nonce: str) -> None:
         f"if ($Host.Name -ne 'ConsoleHost' -or $PSVersionTable.PSVersion.ToString() -ne '{version}') {{ exit 18 }}\n"
         f"[IO.File]::WriteAllText($Receipt, '{nonce}:{version}')\nexit 37\n"
     )
-    destinations = (
-        ("pwsh", POWERSHELL),
-        ("synchro32", r"C:\windows\syswow64\WindowsPowerShell\v1.0\powershell.exe"),
-        ("synchro64", r"C:\windows\system32\WindowsPowerShell\v1.0\powershell.exe"),
-    )
-    for name, executable in destinations:
+    destinations = {name: "C:\\" + synchro.destination(system).replace("/", "\\")
+                    for name, (system, _, _) in synchro.WRAPPERS.items()}
+    for name, executable in {"pwsh": POWERSHELL, **destinations}.items():
         run("wineconsole", executable, "-NoLogo", "-NoProfile", "-NonInteractive",
-            "-ExecutionPolicy", "Bypass", "-File", f"{SETUP}\\probe.ps1", f"{SETUP}\\{name}.txt", status=37)
+            "-ExecutionPolicy", "Bypass", "-Command",
+            rf"& '{SETUP}\probe.ps1' '{SETUP}\{name}.txt'; exit $LASTEXITCODE", status=37)
         receipt(setup / f"{name}.txt", f"{nonce}:{version}")
 
 
@@ -173,12 +162,8 @@ def construct() -> None:
         "ADD_PATH=1", "DISABLE_TELEMETRY=1", timeout=600)
     for name, value in (("amsi", ""), ("dwmapi", ""), ("mscoree", "builtin"), ("rpcrt4", "native,builtin")):
         registry(APP_REGISTRY, name, value)
-    for name, arch, machine in (("synchro32", "syswow64", 0x14C), ("synchro64", "system32", 0x8664)):
-        require(pe_machine(files[name]) == machine, "Synchro wrapper has the wrong PE machine")
-        destination = PREFIX / "drive_c/windows" / arch / "WindowsPowerShell/v1.0/powershell.exe"
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(files[name], destination)
-        require(pe_machine(PREFIX / "drive_c/windows" / arch / "cmd.exe") == machine, "cmd.exe machine mismatch")
+    synchro.install(WORK)
+    for arch, _, _ in synchro.WRAPPERS.values():
         marker = f"CAGE-NATIVE-{arch}"
         output = run("wine", rf"C:\windows\{arch}\cmd.exe", "/d", "/c", f"echo {marker} & exit /b 37", status=37)
         require(output.strip() == marker, f"native {arch} process did not enter the probe")

@@ -79,28 +79,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install actual runtime and GUI tools
-        run: |
-          bash scripts/prepare-capability-ci.sh bubblewrap libseccomp2 squashfs-tools patchelf flatpak podman crun uidmap slirp4netns fuse-overlayfs xvfb openbox xdotool xauth apparmor-utils gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 wixl msitools gcab fonts-dejavu-core
-          python -m pip install -e '.[releases]'
-      - name: Keep the host namespace restriction and authorize only the test tool
-        run: |
-          test "$(cat /sys/module/apparmor/parameters/enabled)" = Y
-          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
-          mkdir -p "$RUNNER_TEMP/cage-tools" dist/runtime-parity
-          cp /usr/bin/bwrap "$RUNNER_TEMP/cage-tools/bwrap"
-          sed "s|@EXECUTABLE@|$RUNNER_TEMP/cage-tools/bwrap|g" packaging/apparmor/cage-v1-userns.profile.in > "$RUNNER_TEMP/cage-runtime-userns.profile"
-          sudo apparmor_parser -r "$RUNNER_TEMP/cage-runtime-userns.profile"
-          echo "$RUNNER_TEMP/cage-tools" >> "$GITHUB_PATH"
-          cp "$RUNNER_TEMP/cage-runtime-userns.profile" dist/runtime-parity/namespace-profile.txt
-          uname -a > dist/runtime-parity/kernel.txt
-          cat /etc/os-release > dist/runtime-parity/os-release.txt
-          podman --version > dist/runtime-parity/podman-version.txt
-          crun --version > dist/runtime-parity/crun-version.txt
-          flatpak --version > dist/runtime-parity/flatpak-version.txt
-          /usr/bin/python3 --version > dist/runtime-parity/native-python-version.txt
-          bwrap --version > dist/runtime-parity/bwrap-version.txt
-          dpkg-query -W libseccomp2 > dist/runtime-parity/libseccomp-version.txt
+      - name: Prepare runtime tools and scoped AppArmor permissions
+        run: bash .github/ci/prepare-parity.sh dist/runtime-parity gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 wixl msitools gcab fonts-dejavu-core
       - uses: actions/download-artifact@v4
         with:
           name: v1-source-and-component-evidence
@@ -156,28 +136,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install actual runtime and GUI tools
-        run: |
-          bash scripts/prepare-capability-ci.sh bubblewrap libseccomp2 squashfs-tools patchelf flatpak podman crun uidmap slirp4netns fuse-overlayfs xvfb openbox xdotool xauth weston apparmor-utils
-          python -m pip install -e '.[releases]'
-      - name: Keep the host namespace restriction and authorize only the test tool
-        run: |
-          test "$(cat /sys/module/apparmor/parameters/enabled)" = Y
-          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
-          mkdir -p "$RUNNER_TEMP/cage-tools" dist/wayland-parity
-          cp /usr/bin/bwrap "$RUNNER_TEMP/cage-tools/bwrap"
-          sed "s|@EXECUTABLE@|$RUNNER_TEMP/cage-tools/bwrap|g" packaging/apparmor/cage-v1-userns.profile.in > "$RUNNER_TEMP/cage-runtime-userns.profile"
-          sudo apparmor_parser -r "$RUNNER_TEMP/cage-runtime-userns.profile"
-          echo "$RUNNER_TEMP/cage-tools" >> "$GITHUB_PATH"
-          cp "$RUNNER_TEMP/cage-runtime-userns.profile" dist/wayland-parity/namespace-profile.txt
-          uname -a > dist/wayland-parity/kernel.txt
-          cat /etc/os-release > dist/wayland-parity/os-release.txt
-          podman --version > dist/wayland-parity/podman-version.txt
-          crun --version > dist/wayland-parity/crun-version.txt
-          flatpak --version > dist/wayland-parity/flatpak-version.txt
-          /usr/bin/python3 --version > dist/wayland-parity/native-python-version.txt
-          bwrap --version > dist/wayland-parity/bwrap-version.txt
-          dpkg-query -W libseccomp2 > dist/wayland-parity/libseccomp-version.txt
+      - name: Prepare runtime tools and scoped AppArmor permissions
+        run: bash .github/ci/prepare-parity.sh dist/wayland-parity weston
       - uses: actions/download-artifact@v4
         with:
           name: v1-source-and-component-evidence
@@ -225,28 +185,8 @@ jobs:
           python-version: '3.12'
       - name: Reclaim unused SDKs on the disposable CI runner
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android
-      - name: Install actual runtime and GUI tools
-        run: |
-          bash scripts/prepare-capability-ci.sh bubblewrap libseccomp2 squashfs-tools patchelf flatpak podman crun uidmap slirp4netns fuse-overlayfs xvfb openbox xdotool xauth apparmor-utils
-          python -m pip install -e '.[releases]'
-      - name: Keep the host namespace restriction and authorize only the test tool
-        run: |
-          test "$(cat /sys/module/apparmor/parameters/enabled)" = Y
-          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
-          mkdir -p "$RUNNER_TEMP/cage-tools" dist/runtime-parity
-          cp /usr/bin/bwrap "$RUNNER_TEMP/cage-tools/bwrap"
-          sed "s|@EXECUTABLE@|$RUNNER_TEMP/cage-tools/bwrap|g" packaging/apparmor/cage-v1-userns.profile.in > "$RUNNER_TEMP/cage-runtime-userns.profile"
-          sudo apparmor_parser -r "$RUNNER_TEMP/cage-runtime-userns.profile"
-          echo "$RUNNER_TEMP/cage-tools" >> "$GITHUB_PATH"
-          cp "$RUNNER_TEMP/cage-runtime-userns.profile" dist/runtime-parity/namespace-profile.txt
-          uname -a > dist/runtime-parity/kernel.txt
-          cat /etc/os-release > dist/runtime-parity/os-release.txt
-          podman --version > dist/runtime-parity/podman-version.txt
-          crun --version > dist/runtime-parity/crun-version.txt
-          flatpak --version > dist/runtime-parity/flatpak-version.txt
-          /usr/bin/python3 --version > dist/runtime-parity/native-python-version.txt
-          bwrap --version > dist/runtime-parity/bwrap-version.txt
-          dpkg-query -W libseccomp2 > dist/runtime-parity/libseccomp-version.txt
+      - name: Prepare runtime tools and scoped AppArmor permissions
+        run: bash .github/ci/prepare-parity.sh dist/runtime-parity
       - uses: actions/download-artifact@v4
         with:
           name: v1-source-and-component-evidence
@@ -360,7 +300,7 @@ jobs:
           openbox >"$RUNNER_TEMP/native-evidence/window-manager.log" 2>&1 &
           options=()
           if [[ "$FORMAT" == appimage ]]; then options+=(--qualify-fuse); fi
-          python "$GITHUB_WORKSPACE/scripts/test-capability-runtimes.py" \
+          python -I "$GITHUB_WORKSPACE/scripts/test-capability-runtimes.py" \
             --workspace "$RUNNER_TEMP/native-fixtures" --store "$RUNNER_TEMP/native-build-store" \
             --probe "$RUNNER_TEMP/windows-probe.exe" --evidence "$RUNNER_TEMP/native-evidence" \
             --format "$FORMAT" --display "$BACKEND" --installed-releases "${options[@]}"

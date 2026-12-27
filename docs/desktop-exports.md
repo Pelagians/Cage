@@ -6,11 +6,11 @@ Flatpak is Cage's primary long-term Linux desktop distribution target.
 
 The objective is to make compatible Windows applications installable and manageable through ordinary Linux application distribution infrastructure, without requiring users to manually configure Wine environments.
 
-Current exports package the application seed and Wine payload together while depending on the Freedesktop platform.
+The existing CLI exports package the application seed and Wine payload together while depending on the Freedesktop platform.
 
-Planned development includes shared compatibility runtimes, deferred local application construction, community-maintained recipes and independently hosted Flatpak repositories.
+A separate [publisher API for shared Flatpak deployments](shared-flatpak.md) stages signed portable application plans, complete Wine runtimes and an independently updated authorization extension. It uses the same desktop generation manager. This path is under qualification.
 
-These capabilities are tracked in the [roadmap](roadmap.md) and are not requirements of the current export implementation.
+Keep existing installations on their original export contract unless an explicit transition has been qualified.
 
 ## Current implementation
 
@@ -81,6 +81,12 @@ State records bind the seed digest and runtime identity. An incompatible package
 
 Both installed files and metadata are covered by Flatpak's content-addressed package commit. The seed additionally has a SHA-256 inventory covering file bytes, types, modes and safe link targets. This inventory detects accidental changes before export and first use; it is not a publisher signature. Local bundles are unsigned and are not published by the export command.
 
+The exporter verifies the original inventory before changing its private staging copy.
+Flatpak serializes directories and executable files as `0755` and other regular files as
+`0644`. If the deployed inventory differs, the plan records the source digest separately.
+The launcher still checks every deployed entry. A restrictive build umask cannot make
+a file private inside a distributed Flatpak.
+
 ## Existing workflows
 
 `cage build` continues to use its existing container target unless `--target flatpak` is specified. A desktop build records its actual execution target alongside the recipe's original OCI runtime intent. Container run and OCI export reject a desktop-built prefix; users must rebuild with the corresponding target. Existing container-built artifacts are not silently rebound to desktop Wine.
@@ -98,7 +104,7 @@ The first completed proof and exact package/runtime identities are recorded in
 
 `tests/test_desktop_export.py` covers content tampering, unsafe metadata/paths, runtime mismatch, existing-workflow rejection, source pinning, concurrent initialization, interrupted copying/promotion, persistent settings and generation mismatch.
 
-The `Desktop Flatpak proof` GitHub workflow runs on x86_64 Ubuntu. It executes the full Cage Python suite, builds and exports the pinned portable application, then installs it in a separate consumer Flatpak store containing the exported app and shared platform rather than a Wine application installation. Under Xvfb/Openbox it launches the installed desktop entry, edits and saves a file whose name includes spaces and Unicode, changes GUI zoom, closes the application, relaunches, appends a second line in the reopened editor and verifies the complete saved file, checks persisted zoom and state identity, and verifies the packaged seed again. JSON receipts, logs, screenshots and the package are retained as workflow artifacts.
+The `Desktop Flatpak proof` GitHub workflow runs on x86_64 Ubuntu. It builds and exports the pinned portable application, then installs it in a separate consumer Flatpak store containing the exported app and shared platform rather than a Wine application installation. Under Xvfb/Openbox it launches the installed desktop entry, edits and saves a file whose name includes spaces and Unicode, changes GUI zoom, closes the application, relaunches, appends a second line in the reopened editor and verifies the complete saved file, checks persisted zoom and state identity, and verifies the packaged seed again. Workflow artifacts include JSON receipts, logs and screenshots. The generated package stays on the disposable runner.
 
 This is an automated X11 workflow qualification. Physical GPU behavior, native Wayland, GNOME/KDE file chooser behavior, host clipboard integration, printing, audio and a broader distribution matrix need independent acceptance before they become supported claims. The CI clipboard probe could not read a Wine-owned selection, so the functional check uses an actual second edit/save instead.
 

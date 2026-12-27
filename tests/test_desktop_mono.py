@@ -2,6 +2,8 @@ import hashlib
 import json
 import subprocess
 from copy import deepcopy
+from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import pytest
@@ -11,7 +13,7 @@ from artifact.inspection import _native_mono_receipt
 from builder.desktop_mono import native_plan, render, stage_feed
 from cage.cli import main
 from core.manifest import Manifest
-from foundations.desktop_mono import native_construction, verify_construction
+from foundations.desktop_mono import native_construction, target_commits, verify_construction
 from runtime.desktop_launch import DesktopError, digest_json, plan_identity
 from tests.test_capability_contract import recipe
 
@@ -31,13 +33,53 @@ def test_native_mono_opt_in_compiles_no_oci_seed_operation():
     with pytest.raises(DesktopError, match="do not support module chocolatey"):
         validate_desktop_recipe(manifest)
     assert validate_desktop_recipe(manifest, mono=True) == desktop_target()
-    plan = native_plan(manifest, files={"choco.exe": "0" * 64})
+    with patch("core.modules.chocolatey._record_command", side_effect=AssertionError("OCI profile")):
+        plan = native_plan(manifest, files={"choco.exe": "0" * 64})
+    # 0eaac24 bound the complete operations, including individual template hashes.
+    # Identical rendered shell alone is insufficient for generation reuse.
+    assert digest_json(plan) == "a11cfadaf36596cd5a5e64c48a12fc83df42ef953ee64ac2acb8a071e738b897"
     assert not any(op["phase"] == "prefix-seed" for op in plan)
     script = render(plan)
     assert "Adopt verified native Mono prefix once" in script
     assert "--allow-unofficial-build" in script
+    assert "0" * 64 + "  choco.exe" in script
+    assert "allow-unofficial-build" not in render(native_plan(manifest))
     assert "CAGE_CHOCOLATEY_VERIFIED_FEED" in script
     subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+
+
+@pytest.mark.parametrize("early", [True, False])
+def test_native_bundle_records_only_the_rendered_plan(tmp_path, early):
+    from artifact.inspection import inspect_bundle
+    from builder.flatpak import build_flatpak_bundle
+
+    manifest = Manifest.from_dict(desktop_mono_recipe())
+    foundation = dict(constructionSha256="a" * 64, seedDigest="b" * 64)
+    stop = DesktopError("stopped before Wine")
+    with (patch("builder.flatpak.ensure_target", return_value={}),
+          patch("builder.flatpak.initialize_flatpak", side_effect=stop if early else None),
+          patch("builder.desktop_mono.stage_feed", return_value={}),
+          patch("foundations.desktop_cache.ensure", return_value=(tmp_path, foundation, {})),
+          patch("builder.desktop_mono.stage_seed", return_value={"choco.exe": "0" * 64}),
+          patch("core.modules.chocolatey._record_command", return_value="true") as oci,
+          patch("builder.flatpak.run_flatpak", side_effect=stop),
+          pytest.raises(DesktopError, match="stopped before Wine")):
+        build_flatpak_bundle(manifest, tmp_path / "out", workspace=tmp_path, store=tmp_path, mono_inputs={})
+    bundle, = (tmp_path / "out").iterdir()
+    metadata = bundle / "metadata"
+    status = inspect_bundle(bundle)["build"]["status"]
+    assert status["state"] == "build-failed" and status["error"] == str(stop)
+    assert (metadata / "execution-target.json").exists()
+    oci.assert_not_called()
+    if early:
+        assert json.loads((metadata / "step-evidence.json").read_text())["steps"] == []
+        return
+    plan = json.loads((bundle / "build/build-plan.json").read_text())["phases"]
+    assert (bundle / "build/run.sh").read_text() == render(plan)
+    operations = json.loads((metadata / "provenance.json").read_text())["operations"]
+    assert [op["id"] for op in operations] == [op["id"] for op in plan]
+    phases = json.loads((metadata / "graph.json").read_text())["nodes"]
+    assert [n["id"] for n in phases if n["kind"] == "build-phase"] == ["phase:" + op["id"] for op in plan]
 
 
 def test_offline_feed_rejects_missing_or_changed_packages(tmp_path):
@@ -65,6 +107,46 @@ def test_foundation_identity_distinguishes_export_formats():
     assert digest_json(flatpak) != digest_json(appimage)
     with pytest.raises(DesktopError, match="pinned x86_64"):
         native_construction({**target, "sdkCommit": "x"}, "flatpak")
+
+
+# Both beta and the pre-renderer PR revisions used this exact builder/desktop_mono.py.
+ORIGINAL_CONSUMER = "8023675dc98282c9c87890dd3c757b06812bfcf1361e631f4d7edb310df20360"
+
+
+@pytest.mark.parametrize("format", ["flatpak", "appimage"])
+@pytest.mark.parametrize("wayland", [False, True])
+def test_beta_mono_receipts_are_verifiable_but_never_used_for_new_builds(format, wayland):
+    target = json.loads((Path(__file__).parents[1] / "runtime/legacy/desktop-wine-11.0.json").read_text())
+    if wayland:
+        target.update(graphics="wayland", id=target["id"] + "-wayland")
+    with pytest.raises(DesktopError, match="pinned x86_64"):
+        native_construction(target, format)
+    # Reconstruct dcdf1e4's sealed definition, including the original loader observations.
+    definition = native_construction(desktop_target(), format)
+    definition.update(target=target, targetCommits=target_commits(target))
+    definition["componentLocks"].update(
+        nativeConsumerSha256=ORIGINAL_CONSUMER,
+        # The sealed beta used the original deflated smoke package.
+        sharedSourceSha256="50e0b9e4133715c689a31f5929c9401279fa18332e5f0473522e62e002075bcc",
+        nativeProducerSha256="3f2aac9e78d70f0d5979a3408660cd48dbff5b9a45b5f316903baf80ec68e454",
+        nativeBuilderSha256="1dd50aaf99f10ca95d1f21369cb9b9a2ca22492554abe1066ba3fe6dec9afbd6",
+    )
+    original = {
+        "/app/bin/wine": "d7db4e6a03a514bbcc4b56162349579a6ddc28207c170174d5df45d6a0a88d8b",
+        "/app/bin/wineserver": "d22c9dd9e17d4a5685ae6347f02681859ce5475786c74023405de76da834fabe",
+        "/app/lib/wine/x86_64-unix/ntdll.so": "612861435ec6b8efc7c06fb77305a179f03e832c1ed7cb5669fa00bb09819b56",
+    }
+    for i, line in enumerate(definition["loaderInventory"]):
+        path = line.split()[-1]
+        if path in original:
+            definition["loaderInventory"][i] = line.replace(line.split()[-2], original[path])
+    record = dict(definition, constructionSha256=digest_json(definition))
+    assert verify_construction(record, target, format) == definition
+    with pytest.raises(DesktopError):
+        verify_construction(record, desktop_target(), format)
+    definition["loaderInventory"].pop()
+    with pytest.raises(DesktopError):
+        verify_construction(dict(definition, constructionSha256=digest_json(definition)), target, format)
 
 
 @pytest.mark.parametrize("declarative", [False, True])
@@ -227,3 +309,61 @@ def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
     else:
         write_receipt()
     assert _native_mono_receipt(tmp_path) is None
+
+
+@pytest.mark.parametrize("format", ["flatpak", "appimage"])
+@pytest.mark.parametrize("wayland", [False, True])
+@pytest.mark.parametrize("source,producer,builder,consumer", [
+    # 29d87b1
+    ("46ac674b87f09daaa58f9ca96ba3312764f57c3c3fb446dd603392aeaf8c9161",
+     "8f8873872c3829d64af5f064b8d45a94e9bdae9a06dec0391db46e07e5b5fdbc",
+     "6d63107f52a139fb60ca0cf26584b1782f69e51a13cb207e01ec605f1f6ad192",
+     "cdb9f7dc85d422ebfdb0143226a35fc8d405c8d14c0f7b5d140452b23a59d38b"),
+    # 6fd67a4
+    ("86f555dfb83b65cefdc5e7627c46281357d94e5716710537033f8bd79c2374ac",
+     "ebef7927fd64734589a048569263a9f16dcfeadfcc87368ad2a8c0765cc6493b",
+     "6d63107f52a139fb60ca0cf26584b1782f69e51a13cb207e01ec605f1f6ad192",
+     "cdb9f7dc85d422ebfdb0143226a35fc8d405c8d14c0f7b5d140452b23a59d38b"),
+    ("7efeb795b1a33dc01afaa29d602a392d9ce3f5e7acf6799841d7160bb79b0cd1",
+     "866961afccc685f240326fb00a96a33d210fe618066437a02e44f4cb675a3dd2",
+     "60b9f90ed56dd1095ec6957b51348bb4256fd37cf7b900b736706dce9bcb672b",
+     "083d59462cad1fdd477121efe65980861cfa26977939d78f065fd87995f6de76"),
+    ("760e4095797b099a9a25589a04ea440887216582a1138984d96b3ff52c8cdc93",
+     "d0e2e1fdeab9e8d2c43a9147e49b5884a0cba4beea12aa2870b445507e4365b3",
+     "60b9f90ed56dd1095ec6957b51348bb4256fd37cf7b900b736706dce9bcb672b",
+     "3ec60e3acf5ab3b7f9c116649c020dd9c8c8808b134e05672ed3c253ccac3e5c"),
+    ("2d2eeb4f6cb4323a5d68ec0ff3023d18735a31c021c75ed2561399f8ad4ce8c4",
+     "4647c731fe731428240f7e7f014330cc7bcd0deff46b955c5361246b7a4edd61",
+     "60b9f90ed56dd1095ec6957b51348bb4256fd37cf7b900b736706dce9bcb672b", ORIGINAL_CONSUMER),
+    ("b4bce98e8fbbe13d72ef110a97d83288773757379b941dbb936a42450254eef7",
+     "0ba149befbcba9b404dd0da3f2260da093d363d0046143a17c0df9ad76fa349a",
+     "60b9f90ed56dd1095ec6957b51348bb4256fd37cf7b900b736706dce9bcb672b", ORIGINAL_CONSUMER),
+    ("4611a81d0c1974ab019ed9f2aa6f5b0db013921634ba09afdd1da5b071c7d911",
+     "0aad66bff787e638b49ba979e468594c662171f5cc56ff1545c1283161add150",
+     "87ddc6dcb9ed104e9dad22b4c5a963a9b47fb46b400f6e8183f0ea4c3d41f807", ORIGINAL_CONSUMER),
+    ("14d5a6c050ee11df78ba79625407c12e4ae7dc9844b5e63aa4d7fa9780f3deda",
+     "b9dc826401431d83ba6e70bd49e946920ce02b7a807c9e2f6d1e33ced1daef4c",
+     "ca1c9d11373a4f0619a24540815c35d090c2d802f600230626970b84a2e26c09", ORIGINAL_CONSUMER),
+    ("7962c5594388ca805a8ec3c2ef391a34cad3eccf38381c55650c36798cbb045e",
+     "6dc6af977890cf63b86ec6ccc50d1c9fd833827f4b7df849408bc433fdd8f125",
+     "a15feee8b840da6eb376c0edf96d3d0cdbb0df9cf6280329af4d1fa3600d6515", ORIGINAL_CONSUMER),
+    ("199a7fca11e28316cc450997846c5035f011c119e34e9fe9e2cdcabd734c0fef",
+     "7de971a8e7310d2c90e018c73c8ea4e22b05e9b4f90e0d0563be46d582123ca9",
+     "a15feee8b840da6eb376c0edf96d3d0cdbb0df9cf6280329af4d1fa3600d6515", ORIGINAL_CONSUMER),
+])
+def test_previous_candidate_is_receipt_only(format, wayland, source, producer, builder, consumer):
+    target = desktop_target()
+    if wayland:
+        target.update(graphics="wayland", id=target["id"] + "-wayland")
+    old = native_construction(target, format)
+    old["componentLocks"].update(
+        sharedSourceSha256=source, nativeProducerSha256=producer,
+        nativeBuilderSha256=builder, nativeConsumerSha256=consumer,
+    )
+    assert old != native_construction(target, format)
+    record = dict(old, constructionSha256=digest_json(old))
+    assert verify_construction(record, target, format) == old
+    with pytest.raises(DesktopError):
+        verify_construction(record, target, "appimage" if format == "flatpak" else "flatpak")
+    with pytest.raises(DesktopError):
+        verify_construction(dict(record, loaderInventory=[]), target, format)

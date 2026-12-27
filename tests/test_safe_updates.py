@@ -115,6 +115,10 @@ class SafeUpdateTests(unittest.TestCase):
         self.assertEqual(launch(self.old, []), 0)
         candidates = list((self.state / 'generations').iterdir())
         self.assertEqual(len(candidates), 1)
+        self.assertEqual(json.loads((self.state / "transaction.json").read_bytes()), {
+            "status": "preparing", "action": "update", "previous": "prefix",
+            "candidate": candidates[0].relative_to(self.state).as_posix(),
+        })
         self.assertEqual(self.read(candidates[0], 'Documents/story.txt'), 'document v1')
         self.assertEqual(json.loads((self.state / 'state.json').read_text()), self.initial)
 
@@ -536,3 +540,29 @@ class SafeUpdateTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_exclusive_copy_never_unlinks_existing_files(tmp_path):
+    import pytest
+    from runtime.desktop_launch import copy_file
+
+    src, dst = tmp_path / "source", tmp_path / "saved"
+    src.write_bytes(b"candidate")
+    dst.write_bytes(b"original")
+    with pytest.raises(FileExistsError):
+        copy_file(src, dst)
+    assert dst.read_bytes() == b"original"
+    dst.unlink()
+    with patch("fcntl.ioctl", side_effect=OSError), patch("shutil.copyfileobj", side_effect=OSError):
+        with pytest.raises(OSError):
+            copy_file(src, dst)
+    assert not dst.exists()
+
+
+def test_flush_refuses_special_files_without_blocking(tmp_path):
+    import pytest
+    from runtime.desktop_launch import _flush_tree
+
+    os.mkfifo(tmp_path / "fifo")
+    with pytest.raises(DesktopError, match="special file"):
+        _flush_tree(tmp_path)

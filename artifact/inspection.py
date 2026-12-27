@@ -66,7 +66,7 @@ def _valid_foundation_inventory(inventory):
 
 
 def _native_mono_receipt(bundle):
-    from artifact.desktop import validate_desktop_recipe
+    from artifact.desktop import stored_desktop_target
     from builder.desktop_mono import validate_requests
     from core.manifest import Manifest
     from foundations.desktop_mono import verify_construction, verify_seed_receipt
@@ -83,7 +83,7 @@ def _native_mono_receipt(bundle):
         if "compatibility" in manifest:
             manifest["compatibility"].pop("schemaVersion", None)
         recipe = Manifest.from_dict(manifest, stored=True)
-        target = validate_desktop_recipe(recipe, mono=True, stored=True)
+        target = stored_desktop_target(recipe, receipt["target"], mono=True)
         construction = foundation["construction"]
         definition = verify_construction(construction, target, construction["format"])
         if (receipt["target"] != target or receipt["runtimeEvidence"]["commits"] != definition["targetCommits"]
