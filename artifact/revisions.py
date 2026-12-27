@@ -96,6 +96,14 @@ def record_build(bundle, manifest):
                 # a later different build cannot reuse an issued revision.
                 _write_state_record(path, counter)
         _write_state_record(provenance_path, {**provenance, "appBuild": record})
+        # The Action's success hook must distinguish a completed build from a
+        # skipped step or dry run. Only write beside the validated plan.
+        if "CAGE_REVISION_PLAN" in os.environ and os.environ.get("CAGE_REVISION_RECEIPT"):
+            receipt = Path(os.environ["CAGE_REVISION_PLAN"] + ".built")
+            if str(receipt) != os.environ["CAGE_REVISION_RECEIPT"]:
+                raise ValueError("unexpected revision receipt path")
+            _write_state_record(receipt, dict(key=revision_key(recipe), appRevision=record["appRevision"],
+                                              inputsSha256=fingerprint))
         return fields
     except (AttributeError, KeyError, OSError, StorageError, TypeError, ValueError) as exc:
         raise DesktopError(f"cannot record app revision: {exc}") from exc
