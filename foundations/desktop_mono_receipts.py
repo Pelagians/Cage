@@ -5,6 +5,11 @@ always use the current native_construction().
 """
 
 HISTORICAL_CONSTRUCTIONS = (
+    # f5e66d7, before separating current Mono qualification from exact replay.
+    "3134310d3182cdb6c2bc9329196b5b70b3de323d2487ab8a5c3160cfbc82d817",
+    "f18ce90f403a1711dca77876d69b6e5e6a21ba6a5ef64a9ca968c71fa52e6174",
+    "c1507fbdf5cd2c5d9118f23e99dd9af5c2acca4b345c64e807a9a355e0959ce0",
+    "ac1a8b8bc66772f1f2c87ab89aae74c57bebb3e6fc9cfcac529c5418e48184d3",
     # 2e0021e, before reusing the native definition during provisioning.
     "49fffe1e296445b0acccd0e81b1de6dcdc8b4142c8e27e5d1591dd4eb6cb5f0a",
     "aff6b3c58961d029a121aa091a74bc1852f5edb3aff4f67493ca4d565859ea36",

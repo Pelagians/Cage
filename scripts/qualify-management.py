@@ -13,7 +13,7 @@ from time import monotonic
 from builder.dependency_lock import AUTHORIZATION, compile_lock
 from builder.powershell import prepare
 from foundations import identity, producer, synchro
-from foundations.runner_contracts import promoted_definitions
+from foundations.runner_contracts import current_definitions
 
 
 def powershell(root, target, options):
@@ -119,27 +119,28 @@ def mono(root, plan, *, native):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("family", choices=["wine", "wine-staging", "soda"])
+    parser.add_argument("family", choices=["wine", "wine-staging", "wine-development", "soda", "soda-experimental"])
     parser.add_argument("probe", choices=["powershell", "mono", "native-mono"])
     args = parser.parse_args()
-    plans = identity.definitions()
-    if args.family == "soda":
-        plans = [d for d in promoted_definitions() if d["target"]["image"].endswith(
-            "@sha256:443ac5192d4911ff675d3fbcd3cde67b24fedc61d22cc1ace698b8fbc0072570")]
+    native = args.probe == "native-mono"
+    if native and args.family != "wine":
+        parser.error("the native producer requires the pinned Stable Flatpak")
+    if args.probe == "powershell" and args.family not in ("wine", "wine-staging", "soda"):
+        parser.error("the PowerShell probe supports Stable, Staging and Soda")
+    plans = identity.definitions() if native else current_definitions()
     plan, = (d for d in plans if d["target"]["family"] == args.family)
     target = plan["target"]
     with TemporaryDirectory() as temporary:
         root = Path(temporary) / "stage"
         root.mkdir()
-        if args.probe == "native-mono" and args.family != "wine":
-            parser.error("the native producer requires the pinned Stable Flatpak")
-        if args.probe != "native-mono":
+        if not native:
+            print("OCI image", target["image"], "config", target["configId"], flush=True)
             producer.ensure_runner_image(target, offline=False)
         if args.probe == "powershell":
             options, _ = producer.runner_preflight(root, plan)
             powershell(root, target, options)
         else:
-            mono(root, plan, native=args.probe == "native-mono")
+            mono(root, plan, native=native)
 
 
 if __name__ == "__main__":

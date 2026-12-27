@@ -8,8 +8,6 @@ import os
 import subprocess
 
 from foundations.mono.qualification import construction_index
-from foundations.mono.producer import plan
-from foundations.runner_contracts import promoted_definitions
 from runtime.catalog import CANDIDATE_CHANNELS, load_catalog, published_repository
 from runtime.release_publish import channel_baseline, eligible, registry_manifest
 
@@ -68,8 +66,6 @@ def main():
     os.environ["GH_REPO"] = "Pelagians/Cage"
     providers = load_catalog()["providers"]
     baseline = construction_index(include_experimental=args.include_experimental)["foundations"]
-    baseline += [plan(row) for row in promoted_definitions()
-                 if args.include_experimental or row["target"]["family"] != "soda-experimental"]
     refs = [
         ("wine", f"{published_repository('wine')}:stable", providers["wine"]["versionAliases"]["stable"]),
         ("wine-staging", f"{published_repository('wine-staging')}:staging-latest",
