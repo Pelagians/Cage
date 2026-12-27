@@ -139,6 +139,11 @@ proposes new defaults for review. An unsupported version fails validation.
 If you specify only VKD3D-Proton, its DXGI comes from the default DXVK.
 To lock both, include both modules with exact versions.
 
+Run `cage components check PATH_TO_BUNDLE` to compare the exact components
+in a build with the installed catalog. Use [app revisions and update
+checks](../export-updates.md#app-revisions-and-component-checks) to inspect
+installed packages or check for newly qualified releases online.
+
 | Module | What Cage installs in the prefix |
 | --- | --- |
 | [DXVK](https://github.com/doitsujin/dxvk/releases) | Direct3D 8–11 via `d3d8`, `d3d9`, `d3d10core`, `d3d11` and `dxgi` |

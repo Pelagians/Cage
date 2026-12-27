@@ -6,9 +6,12 @@ import sys
 from core.modules.direct3d import RELEASES
 
 
-def check(log):
-    dxvk = RELEASES["dxvk"].version
-    proton = RELEASES["vkd3d-proton"].version
+def check(log, releases=RELEASES):
+    dxvk = releases["dxvk"].version
+    if dxvk == "3.2":
+        # This older release embeds the literal Git tag, including its prefix.
+        dxvk = "v3.2"
+    proton = releases["vkd3d-proton"].version
     if proton.count(".") == 1:
         proton += ".0"
     for marker in (f"DXVK: {dxvk}", f"vkd3d-proton - applicationVersion: {proton}.",

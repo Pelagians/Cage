@@ -261,6 +261,14 @@ def deploy(source, key, kind, *, action='install', cache=None, files=(), engine=
             'releaseSha256':release['digest'],'publisherKeySha256':record['publisherKeySha256'],'stateRetained':True}
 
 
+def revision_info(release):
+    from core.component_updates import check_components
+    plan = release['entry']['plan']
+    if 'appRevision' not in plan:
+        return {}
+    return dict(appRevision=plan['appRevision'], componentUpdates=check_components(plan['components']))
+
+
 def operate(app, key, kind, *, action='run', cache=None, files=(), appimage_mode='extract'):
     root=r.cache_root(cache);folder=installation(root,app,kind)
     from artifact import authority
@@ -298,7 +306,7 @@ def operate(app, key, kind, *, action='run', cache=None, files=(), appimage_mode
         selected=_selected(root,record,key,kind)
         _check_deployment(record,selected)
         if action=='info':
-            return {'applicationId':app,'format':kind,'activeReleaseSha256':selected['digest'],
+            return {**revision_info(selected),'applicationId':app,'format':kind,'activeReleaseSha256':selected['digest'],
                     'activeVersion':selected['manifest']['application']['version'],'highWater':record['highWater'],
                     'retainedReleases':record['releases'],'stateRetained':True}
         if action=='rollback':

@@ -167,7 +167,9 @@ def inspect_bundle(bundle_path: Path | str) -> dict[str, Any]:
         "version": manifest.get("version"),
     }
 
+    from artifact.revisions import build_fields
     return {
+        **build_fields(bundle),
         "schemaVersion": INSPECTION_SCHEMA_VERSION,
         "bundle": str(bundle),
         "application": application,
@@ -465,6 +467,15 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
     status = parsed.get("metadata/status.json", {})
     step_evidence = parsed.get("metadata/step-evidence.json", {})
     build_plan = parsed.get("build/build-plan.json", {})
+
+    if "appBuild" in provenance:
+        from artifact.revisions import validate_revision
+        try:
+            validate_revision(provenance["appBuild"], manifest, graph)
+        except (ValueError, KeyError, AttributeError, TypeError) as exc:
+            add_check("app-revision", False, "invalid application revision", error=str(exc))
+        else:
+            add_check("app-revision", True, "revision matches the resolved recipe and archives")
 
     add_check(
         "manifest-schema",

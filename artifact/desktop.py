@@ -324,7 +324,8 @@ def create_desktop_export_plan(bundle, *, format=None):
         overrides = _source_xdt_dll_overrides(manifest)
         if overrides:
             environment["WINEDLLOVERRIDES"] = overrides
-    plan = {"schemaVersion": "cage.desktop-export-plan/v0", "application": {"name": manifest.name, "version": manifest.version},
+    from artifact.revisions import build_fields
+    plan = {**build_fields(bundle), "schemaVersion": "cage.desktop-export-plan/v0", "application": {"name": manifest.name, "version": manifest.version},
             "desktop": manifest.desktop, "launch": manifest.launch.to_dict(),
             "mimeTypes": sorted({mime for item in manifest.file_associations for mime in item.get('mime', [])}),
             "display": {"policy": "xft-dpi", "fallbackDpi": 96, "fonts": "freedesktop-desktop/v1"},

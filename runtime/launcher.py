@@ -187,7 +187,8 @@ def build_run_plan(
         from runtime.container_state import managed_plan
         from runtime.desktop_launch import DesktopError
         try:
-            managed = managed_plan(bundle, image)
+            from artifact.revisions import build_fields
+            managed = {**managed_plan(bundle, image), **build_fields(bundle)}
         except DesktopError as exc:
             raise RunError(str(exc)) from exc
         encoded_plan = base64.b64encode(json.dumps(managed).encode()).decode()

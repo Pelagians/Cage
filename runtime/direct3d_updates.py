@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 
 from builder.direct3d import dlls
-from core.modules.direct3d import CATALOG, RELEASES, Release
+from core.modules.direct3d import CATALOG, RELEASES, Release, version_key
 from runtime.release_candidate import fetch, identity, uploaded_asset, write_json
 from runtime.release_discovery import _tags
 
@@ -30,13 +30,6 @@ def api(endpoint, **body):
         args += ["--method", "POST", "--input", "-"]
     return json.loads(subprocess.check_output(args, input=json.dumps(body) if body else None,
                                               text=True, timeout=60))
-
-
-def version_key(version):
-    if not re.fullmatch(r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){1,2}", version):
-        raise ValueError("expected a stable numeric release version")
-    major, minor, *patch = map(int, version.split("."))
-    return major, minor, patch[0] if patch else 0
 
 
 def latest(project):

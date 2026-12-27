@@ -1,8 +1,9 @@
 """Pinned, native Windows Direct3D implementations for the existing Wine prefix."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
+import re
 from pathlib import Path
 
 from core.build_step import BuildStep
@@ -11,6 +12,14 @@ from .base import ModuleBase, ModuleError
 from .dll import DllModule
 
 MOUNT = "/work/cage-direct3d"
+
+
+def version_key(version):
+    if not isinstance(version, str) or not re.fullmatch(
+            r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){1,2}", version):
+        raise ValueError("expected a stable numeric release version")
+    major, minor, *patch = map(int, version.split("."))
+    return major, minor, patch[0] if patch else 0
 
 
 @dataclass(frozen=True)
@@ -39,6 +48,8 @@ class Direct3DModule(ModuleBase):
     win32: bool = False
     include_dxgi: bool = True
     dxgi_version: str = ""
+    # Stored manifests have already been resolved and cannot tell us pin intent.
+    pinned: bool | None = field(default=None, compare=False)
 
     def __post_init__(self):
         if self.version not in HISTORY[self.type] and self.version != RELEASES[self.type].version:

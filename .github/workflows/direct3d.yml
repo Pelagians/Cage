@@ -51,7 +51,7 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
         target: [oci, flatpak, appimage]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 95
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,7 +75,9 @@ jobs:
         env:
           DIRECT3D_PAIR: ${{ needs.discover.outputs.pair }}
           DIRECT3D_ID: ${{ needs.discover.outputs.id }}
-        run: python -m runtime.direct3d_updates stage
+        run: |
+          cp core/modules/direct3d.json "$RUNNER_TEMP/previous-direct3d.json"
+          python -m runtime.direct3d_updates stage
       - name: Build local Wine image
         if: matrix.target == 'oci'
         run: |
@@ -94,7 +96,7 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a") as output:
               print("LOCAL_IMAGE=sha256:" + image, file=output)
           PY
-      - name: Build and launch both translators on software Vulkan
+      - name: Verify software Vulkan before, during and after an explicit same-version update
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -102,7 +104,8 @@ jobs:
           openbox >"$RUNNER_TEMP/openbox.log" 2>&1 &
           args=()
           if [[ "$TARGET" == oci ]]; then args+=("$LOCAL_IMAGE"); fi
-          bash tests/smoke-direct3d.sh --target "$TARGET" "${args[@]}"
+          bash tests/smoke-direct3d.sh --revisions --baseline "$RUNNER_TEMP/previous-direct3d.json" \
+            --target "$TARGET" "${args[@]}"
           SH
 
   confirm:
@@ -127,5 +130,5 @@ jobs:
         run: |
           python -m pip install PyYAML pytest cryptography jsonschema
           python -m runtime.direct3d_updates stage
-          python -m pytest -q tests/test_direct3d.py tests/test_direct3d_updates.py
+          python -m pytest -q tests/test_direct3d.py tests/test_direct3d_updates.py tests/test_component_updates.py tests/test_app_revisions.py
           echo "qualified=$DIRECT3D_ID" >> "$GITHUB_OUTPUT"

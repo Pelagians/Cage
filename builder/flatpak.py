@@ -297,6 +297,8 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         verification = verify_bundle(bundle)
         if not verification["valid"] or (mono and not verification["runnable"]):
             raise DesktopError("desktop build failed existing bundle verification")
+        from artifact.revisions import record_build
+        revision = record_build(bundle, manifest)
     except (DesktopError, OSError, ValueError) as exc:
         if provenance is None:
             # Preparation failed before any executable plan was recorded.
@@ -305,7 +307,7 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         update_bundle_execution_metadata(bundle, state="build-failed", runnable=False,
                                          has_default_launch=True, error=str(exc), log_excerpt=str(exc))
         raise
-    result = {"schemaVersion": "cage.desktop-build-result/v0", "success": True, "bundle": str(bundle), "target": target}
+    result = {**revision, "schemaVersion": "cage.desktop-build-result/v0", "success": True, "bundle": str(bundle), "target": target}
     if mono:
         result["foundation"] = cache_metrics
     return result

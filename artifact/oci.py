@@ -125,7 +125,16 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
         managed_state['seedDigest'] = digest_json(_image_seed_inventory(bundle / 'prefix'))
         if managed_state['state'].get('managerVersion') == 2 and graphics != 'desktop':
             raise OCIExportError('managed v1 OCI requires the qualified local desktop path')
+    from artifact.revisions import app_id, build_fields
+    fields = build_fields(bundle)
     labels = _oci_labels(application, runtime, base_image)
+    if fields:
+        artifact_metadata.update(fields, appId=app_id(manifest))
+        if managed_state:
+            managed_state.update(fields)
+        labels["io.cage.app.id"] = app_id(manifest)
+        labels["io.cage.app.revision"] = str(fields["appRevision"])
+        labels["io.cage.components"] = json.dumps(fields["components"], sort_keys=True, separators=(",", ":"))
     labels['io.cage.graphics'] = graphics
     if derived_image:
         labels['io.cage.linux-state'] = derived_image
@@ -143,7 +152,8 @@ def create_oci_export_plan(bundle_path: Path | str, *, tag: str, graphics: str =
 
     return {
         **({'managedState': managed_state} if managed_state else {}),
-        **({'nativeLaunch': _load_json(bundle, 'metadata/native-launch.json')} if native else {}),
+        **fields,
+        **({'nativeLaunch': {**_load_json(bundle, 'metadata/native-launch.json'), **fields}} if native else {}),
         'schemaVersion': OCI_EXPORT_PLAN_SCHEMA_VERSION,
         'imageType': 'runnable-application-image',
         'graphics': graphics,
@@ -609,6 +619,11 @@ def verify_oci_image_metadata(
     add_check('graphics', 'io.cage.graphics', artifact.get('imageGraphics'))
     add_check('app-name', 'io.cage.app.name', application.get('name'))
     add_check('app-version', 'io.cage.app.version', application.get('version'))
+    if 'appRevision' in artifact:
+        add_check('app-id', 'io.cage.app.id', artifact.get('appId'))
+        add_check('app-revision', 'io.cage.app.revision', str(artifact['appRevision']))
+        add_check('components', 'io.cage.components',
+                  json.dumps(artifact['components'], sort_keys=True, separators=(',', ':')))
     add_check('runtime-provider', 'io.cage.runtime.provider', runtime.get('provider'))
     add_check('runtime-requested-version', 'io.cage.runtime.requestedVersion', runtime.get('requestedVersion'))
     add_check('runtime-resolved-version', 'io.cage.runtime.resolvedVersion', runtime.get('resolvedVersion'))

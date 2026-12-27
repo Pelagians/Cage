@@ -421,7 +421,7 @@ def parse_module(data: dict[str, Any], index: int = 0, *, stored: bool = False) 
         version = RELEASES[module_type].version
         if stored or "version" in data:
             version = _required_str(data, "version", f"modules[{index}]")
-        return Direct3DModule(type=module_type, version=version)
+        return Direct3DModule(type=module_type, version=version, pinned=None if stored else "version" in data)
 
     # Parse based on module type
     if module_type == "chocolatey":

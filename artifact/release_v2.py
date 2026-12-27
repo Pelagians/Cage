@@ -213,7 +213,7 @@ def operate(app, key, kind, root, *, action='run', files=(), appimage_mode='extr
         if record.get('pending') and action!='recover':raise r.ReleaseError('pending deployment; run release recover')
         active=selected(root,record,pinned,kind,verify_state=action!='recover')
         if action=='info':
-            return {'applicationId':app,'activeReleaseSha256':active['digest'],'previousReleaseSha256':record.get('previousReleaseDigest'),
+            return {**legacy.revision_info(active),'applicationId':app,'activeReleaseSha256':active['digest'],'previousReleaseSha256':record.get('previousReleaseDigest'),
                     'compatibility':active['entry']['identity'],'retainedReleases':record['releases'],'stateRetained':True}
         if action in ('recover','rollback'):
             # Recovery restores the exact committed release, never infers one

@@ -44,6 +44,13 @@ def desktop_quote(value):
     return '"' + value.replace('\\', '\\\\') + '"'
 
 
+def _component_record(plan):
+    if 'appRevision' not in plan:
+        return {}
+    return {'componentPlan': {'desktop': {'id': plan['desktop']['id']}, 'application': plan['application'],
+                              'components': plan['components'], 'appRevision': plan['appRevision']}}
+
+
 def integrate(root, plan, *, remove=False):
     """Explicit per-user integration; offer MIME handlers, retain user defaults/state."""
     data = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share'))).resolve()
@@ -107,6 +114,8 @@ def integrate(root, plan, *, remove=False):
         recorded = {name: file_hash(path) for name, path in
                     {'package': package, 'desktop': desktop, 'icon': icon}.items()}
         recorded.update(schemaVersion='cage.appimage-installation/v1', versions=[])
+        if 'appRevision' in plan:
+            recorded['baseline'] = dict(identity=package_identity(plan), **_component_record(plan))
         _write_state_record(receipt, recorded)
         refresh_desktop_cache(desktop.parent)
     except BaseException:
@@ -174,7 +183,7 @@ def stage_update(plan):
             raise DesktopError('retained AppImage candidate changed')
         entries = recorded.setdefault('versions', [])
         entry = {'package': 'versions/' + destination.name, 'sha256': digest,
-                 'identity': package_identity(plan)}
+                 'identity': package_identity(plan), **_component_record(plan)}
         if not any(e['identity'] == entry['identity'] for e in entries):
             entries.append(entry)
         _write_state_record(receipt, recorded)

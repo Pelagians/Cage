@@ -129,6 +129,13 @@ on x86-64 Wine and ARM64EC Wine with FEX. Each architecture gets its own
 rootless OCI run, installed Flatpak and extracted AppImage. All six must
 show the expected system DLLs, translator versions and software Vulkan
 adapter, pass both pixel readbacks and presents, and exit successfully.
+Each job builds the same 1.0 app with the previous and proposed catalogs.
+A no-change rehearsal uses the preceding DXVK release from history or a
+checksummed test fixture. It checks revision and component reports, including
+the exported OCI image labels or desktop package receipt. It verifies that
+building revision 2 leaves revision 1's selected prefix and DLLs untouched,
+then tests the explicit update and rollback. Each launch must pass the
+graphics checks and match the expected DLL hashes.
 The final job checks recipe resolution using the same release identity.
 This covers the x64 probe on Lavapipe. Physical GPUs, other applications
 and arbitrary combinations of older pins need separate testing.

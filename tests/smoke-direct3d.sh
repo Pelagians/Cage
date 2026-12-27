@@ -11,6 +11,11 @@ export PYTHONPATH="$root"
 x86_64-w64-mingw32-gcc -Wall -Wextra -Werror "$root/tests/probes/direct3d.c" \
     -o direct3d.exe -ld3d11 -ld3d12 -ldxgi
 python3 "$root/tests/probes/direct3d_recipe.py" > proof.json
+if [[ ${1:-} == --revisions ]]; then
+    shift
+    export CAGE_REVISION_DIR="$work/revisions"
+    exec python3 "$root/tests/probes/direct3d_revisions.py" "$@"
+fi
 target=oci
 if [[ ${1:-} == --target ]]; then target=$2; shift 2; fi
 bundle=dist/vulkanproof-1.0
