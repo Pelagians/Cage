@@ -15,10 +15,11 @@ from cage.cli import main
 from core.capabilities import compile_capabilities
 from core.compatibility import compatibility_environment
 from core.manifest import Manifest, ManifestError
-from core.modules.direct3d import RELEASES
+from core.modules.direct3d import HISTORY, RELEASES
 from runtime.desktop_launch import DesktopError
-from tests.test_desktop_export import app
 from runtime.shared_flatpak.first_launch import compile_plan
+from tests.test_component_updates import advance
+from tests.test_desktop_export import app
 from tests.test_first_launch import COMMIT, REF, recipe as portable
 from tests.test_graphics import graphical
 
@@ -78,13 +79,16 @@ def test_only_source_recipes_follow_the_qualified_default(monkeypatch):
     with pytest.raises(ManifestError, match="version"):
         Manifest.from_dict(raw, stored=True)
     original = Manifest.from_dict(raw).to_dict()
-    monkeypatch.setitem(RELEASES, "dxvk", replace(RELEASES["dxvk"], version="99.88.77"))
-    assert Manifest.from_dict(raw).modules[0].version == "99.88.77"
+    previous = RELEASES["dxvk"]
+    advance(monkeypatch, "dxvk")
+    assert RELEASES["dxvk"].version != previous.version
+    assert Manifest.from_dict(raw).modules[0].version == RELEASES["dxvk"].version
     assert original["modules"] == [DXVK]
     assert Manifest.from_dict(original, stored=True).to_dict() == original
     for modules in ([DXVK, VKD3D], [VKD3D, DXVK]):
         first = recipe(*modules).modules[0]
-        assert first.build()[0].metadata["archives"]["dxvk"]["version"] == DXVK["version"]
+        archive = first.build()[0].metadata["archives"]["dxvk"]
+        assert (archive["version"], archive["sha256"]) == (previous.version, previous.sha256)
 
 
 @pytest.mark.parametrize("modules", [
@@ -179,6 +183,7 @@ def fixture(monkeypatch, fault=None):
     data = stream.getvalue()
     release = replace(RELEASES["dxvk"], size=len(data), sha256=digest(data),
                       files={"x64/dxgi.dll": digest(pe) if fault != "member" else "0" * 64})
+    monkeypatch.setitem(HISTORY["dxvk"], release.version, release)
     monkeypatch.setitem(RELEASES, "dxvk", release)
     requests = []
 

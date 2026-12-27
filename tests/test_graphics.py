@@ -31,6 +31,19 @@ def graphical(mode="auto"):
     return raw
 
 
+def test_host_and_flatpak_agree_on_all_devices():
+    broad = {"kind": "device-class", "class": "all"}
+    for grant, allowed in (
+        (broad, True), ({"kind": "usb", "enforcementGrant": broad}, True),
+        ({"kind": "usb", "class": "all"}, False),
+        ({"kind": "usb", "enforcementGrant": {"class": "all"}}, False),
+        (GPU, False), (None, False),
+    ):
+        plan = {"requests": [{"grant": grant, "required": False}]}
+        assert host.all_devices(plan) is allowed
+        assert ("--device=all" in flatpak_permissions(plan)) is allowed
+
+
 def test_gpu_grant_and_legacy_consent():
     raw = graphical()
     assert Manifest.from_dict(raw).to_dict()["execution"]["renderer"] == "auto"
@@ -85,6 +98,7 @@ def test_device_discovery():
     directory = Path("/dev/dri")
     candidates = [directory / n for n in ("renderD129", "renderD136", "renderD000", "card0",
                                           "renderD130", "renderD131", "renderD132", "renderD135", "renderD129:rw")]
+    candidates.append(Path("/tmp/renderD128"))
     def metadata(p):
         if p.name == "renderD130":
             raise FileNotFoundError()
@@ -125,6 +139,8 @@ def test_managed_permissions_and_software_override(monkeypatch, tmp_path):
             for node in NODES:
                 assert ((f"--device={node}:{node}:rw" if kind == "oci" else node) in args) == (mode != "software")
         assert effective["graphics"]["CAGE_GPU_ALLOWED"] == "0"
+        with pytest.raises(launcher.RunError if kind == "oci" else releases.ReleaseError, match="invalid render node"):
+            command(dict(effective, renderNodes=["/tmp/renderD128"]))
         required = graphical("software")
         required["permissions"]["requests"][-1]["required"] = True
         effective = dict(capabilities=compile_capabilities(required, kind))

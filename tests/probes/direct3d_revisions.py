@@ -105,6 +105,13 @@ def main():
         result = capture(label + "-build", [*CAGE, "build", "proof.json", "--workspace", work,
                                            "--output", directory, *build_args])
         bundle = Path(result["bundle"])
+        recorded = json.loads((bundle / "metadata/provenance.json").read_text())["appBuild"]
+        assert recorded["appRevision"] == revision
+        assert recorded["components"] == {
+            name: dict(version=item.version, sha256=item.sha256, pinned=False, implicit=False)
+            for name, item in releases[revision].items()
+        }
+        print(f'{target} appRevision={recorded["appRevision"]} inputsSha256={recorded["inputsSha256"]}', flush=True)
         if target == "oci":
             package = bundle
             image = "localhost/cage-revisions/" + work.name.lower() + ":" + label
@@ -133,9 +140,7 @@ def main():
             if target == "appimage" and revision == 1:
                 capture("install", [package, "--cage-install"], timeout=300)
         assert plan["appRevision"] == revision
-        for name, release in releases[revision].items():
-            component = plan["components"][name]
-            assert component["version"] == release.version and component["sha256"] == release.sha256
+        assert plan["components"] == recorded["components"]
         catalog.write_text(json.dumps(current, sort_keys=True, indent=2) + "\n")
         report(label + "-components", [bundle], revision)
         if target == "oci":

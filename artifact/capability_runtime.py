@@ -8,7 +8,7 @@ import re
 import stat
 
 from artifact import authority, releases as r
-from core.capabilities import compile_capabilities, digest, require_supported
+from core.capabilities import compile_capabilities, digest, grants_all_devices, require_supported
 from artifact.permissions import local_bindings, applicable_inputs, resolve_location, native_snapshot, path_access, native_filesystems, _native_path, overlapping_native_grants
 
 
@@ -84,9 +84,7 @@ def grants(plan, kind):
 
 
 def all_devices(plan):
-    return any(grant.get('class') == 'all' or (grant['kind'] == 'usb' and
-               grant.get('enforcementGrant') == {'kind': 'device-class', 'class': 'all'})
-               for item in plan['requests'] if (grant := item['grant']))
+    return any(grants_all_devices(item['grant']) for item in plan['requests'] if item['grant'])
 
 
 def gpu_grant(plan):

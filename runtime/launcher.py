@@ -533,6 +533,10 @@ def _volume_mount(source: Path | str, target: str, *, engine: str, read_only: bo
     return f"{Path(source).resolve()}:{target}{suffix}"
 
 
+def is_render_node_path(path: str) -> bool:
+    return re.fullmatch(r"/dev/dri/renderD[0-9]+", path) is not None
+
+
 def render_nodes():
     """Discover usable DRM render minors, never accepting a user path."""
     directory = Path("/dev/dri")
@@ -540,7 +544,7 @@ def render_nodes():
         return []
     nodes = []
     for path in sorted(directory.glob("renderD*")):
-        if not re.fullmatch(r"renderD[0-9]+", path.name):
+        if not is_render_node_path(str(path)):
             continue
         try:
             info = path.lstat()
@@ -555,7 +559,7 @@ def render_nodes():
 
 
 def device_args(nodes):
-    if any(not re.fullmatch(r"/dev/dri/renderD[0-9]+", node) for node in nodes):
+    if not all(is_render_node_path(node) for node in nodes):
         raise RunError("invalid render node")
     return [f"--device={node}:{node}:rw" for node in nodes]
 

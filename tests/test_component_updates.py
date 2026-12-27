@@ -9,7 +9,7 @@ import pytest
 from artifact.bundle import create_bundle
 from core import component_updates as updates
 from core.manifest import Manifest
-from core.modules.direct3d import CATALOG, RELEASES
+from core.modules.direct3d import CATALOG, HISTORY, RELEASES
 
 
 def recipe(*modules):
@@ -19,6 +19,7 @@ def recipe(*modules):
 
 def advance(monkeypatch, name):
     release = replace(RELEASES[name], version="999.10", sha256="7" * 64)
+    monkeypatch.setitem(HISTORY[name], release.version, release)
     monkeypatch.setitem(RELEASES, name, release)
 
 

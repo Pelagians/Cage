@@ -334,6 +334,11 @@ def require_supported(plan):
         raise CapabilityError('required capability denied/unsupported: ' + ', '.join(bad))
 
 
+def grants_all_devices(grant):
+    return (grant['kind'] == 'device-class' and grant.get('class') == 'all') or (
+        grant['kind'] == 'usb' and grant.get('enforcementGrant') == {'kind': 'device-class', 'class': 'all'})
+
+
 def flatpak_permissions(plan):
     require_supported(plan)
     flags = ['--unshare=ipc', '--unshare=network']
@@ -350,8 +355,7 @@ def flatpak_permissions(plan):
             flags.append('--filesystem=' + path + (':ro' if r['access'] == 'read-only' else ':create' if r['create'] else ':rw'))
         elif kind == 'device-class' and r['class'] == 'gpu':
             flags.append('--device=dri')
-        elif (kind == 'device-class' and r['class'] == 'all') or (
-                kind == 'usb' and r.get('enforcementGrant') == {'kind': 'device-class', 'class': 'all'}):
+        elif grants_all_devices(r):
             flags.append('--device=all')
         elif kind == 'device-class':
             raise CapabilityError('unsupported Flatpak device grant')

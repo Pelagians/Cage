@@ -52,7 +52,7 @@ class Direct3DModule(ModuleBase):
     pinned: bool | None = field(default=None, compare=False)
 
     def __post_init__(self):
-        if self.version not in HISTORY[self.type] and self.version != RELEASES[self.type].version:
+        if self.version not in HISTORY[self.type]:
             raise ModuleError(f"unsupported {self.type} version {self.version!r}, "
                               f"omit version or pin {RELEASES[self.type].version!r}")
 
@@ -61,8 +61,7 @@ class Direct3DModule(ModuleBase):
 
     def release(self, project):
         version = self.version if project == self.type else self.dxgi_version
-        current = RELEASES[project]
-        return current if not version or version == current.version else HISTORY[project][version]
+        return HISTORY[project][version] if version else RELEASES[project]
 
     def payloads(self):
         # VKD3D-Proton shares DXGI with DXVK. The first translator installs it.

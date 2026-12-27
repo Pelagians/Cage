@@ -305,9 +305,10 @@ def bubblewrap_args(release, appdir, prepared, root, effective, filter_fd, files
             if not Path(source).is_dir():raise r.ReleaseError('required live device enumeration metadata unavailable: '+source)
             args+=['--ro-bind',source,source]
     else:
+        from runtime.launcher import is_render_node_path
         args+=['--dev','/dev']
         for node in effective.get('renderNodes', []):
-            if not re.fullmatch(r'/dev/dri/renderD[0-9]+', node):
+            if not is_render_node_path(node):
                 raise r.ReleaseError('invalid render node')
             args+=['--dev-bind',node,node]
     for source in ('/etc/resolv.conf','/etc/hosts','/etc/nsswitch.conf','/etc/ssl/certs','/etc/localtime'):

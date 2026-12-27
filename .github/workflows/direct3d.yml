@@ -83,12 +83,11 @@ jobs:
         run: |
           python - <<'PY'
           import os
-          import platform
           import subprocess
           from container.manager import build_container
+          from tests.probes.direct3d_recipe import wine_runtime
 
-          arm = platform.machine() == "aarch64"
-          result = build_container("wine-arm64ec" if arm else "wine", "11.20" if arm else "11.0", build_cmd="podman")
+          result = build_container(*wine_runtime(), build_cmd="podman")
           if not result.success:
               raise SystemExit(result.log)
           image = subprocess.check_output(["podman", "image", "inspect", "--format", "{{.Id}}", result.image_ref],
