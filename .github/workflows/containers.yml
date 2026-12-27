@@ -22,6 +22,11 @@ on:
     - cron: '47 5 * * *'
   workflow_dispatch:
     inputs:
+      revision_test:
+        description: Run one Git ledger qualification stage instead of publishing a container
+        type: choice
+        options: ['off', baseline, update, repeat]
+        default: 'off'
       qualify_upstream:
         description: Build and qualify the latest discovered Wine Development release
         required: false
@@ -51,6 +56,120 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  revision-plan:
+    if: >-
+      github.event_name == 'workflow_dispatch' && !inputs.qualify_upstream &&
+      inputs.revision_test != '' && inputs.revision_test != 'off'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      STAGE: ${{ inputs.revision_test }}
+    outputs:
+      plan: ${{ steps.revision.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash .github/ci/revision-ledger.sh prepare
+      - id: revision
+        uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+        with:
+          recipe: ${{ runner.temp }}/ledger/proof.json
+          branch: cage-revisions-qa-${{ github.sha }}
+          mode: plan
+          initialize: ${{ inputs.revision_test == 'baseline' }}
+      - env:
+          PLAN: ${{ steps.revision.outputs.plan }}
+        run: bash .github/ci/revision-ledger.sh check-plan
+
+  revision-build:
+    needs: revision-plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [oci, flatpak, appimage]
+    env:
+      STAGE: ${{ inputs.revision_test }}
+      TARGET: ${{ matrix.target }}
+      PLAN: ${{ needs.revision-plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/direct3d
+        with:
+          target: ${{ matrix.target }}
+      - run: bash .github/ci/revision-ledger.sh prepare
+      # Exercise automatic post-job publication in disposable remotes on
+      # baseline and repeat. Apply the offline matrix plan on the update.
+      - if: inputs.revision_test != 'update'
+        run: bash .github/ci/revision-ledger.sh mirror
+      - uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+        with:
+          recipe: ${{ runner.temp }}/ledger/proof.json
+          branch: cage-revisions-qa-${{ github.sha }}
+          mode: ${{ inputs.revision_test == 'update' && 'apply' || 'auto' }}
+          plan: ${{ inputs.revision_test == 'update' && env.PLAN || '' }}
+          remote: rehearsal
+          initialize: ${{ inputs.revision_test == 'baseline' }}
+      - name: Build, inspect and run the planned revision
+        run: dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24 -noreset' bash .github/ci/revision-ledger.sh build
+
+  revision-rehearsal:
+    needs: [revision-plan, revision-build]
+    if: github.ref != 'refs/heads/main' && needs.revision-build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      STAGE: ${{ inputs.revision_test }}
+      PLAN: ${{ needs.revision-plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash .github/ci/revision-ledger.sh prepare
+      - run: bash .github/ci/revision-ledger.sh mirror
+      - id: writer
+        uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+        with:
+          recipe: ${{ runner.temp }}/ledger/proof.json
+          branch: cage-revisions-qa-${{ github.sha }}
+          remote: rehearsal
+          mode: publish
+          plan: ${{ env.PLAN }}
+      - env:
+          CHANGED: ${{ steps.writer.outputs.changed }}
+          COMMIT: ${{ steps.writer.outputs.commit }}
+        run: bash .github/ci/revision-ledger.sh bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ledger-${{ inputs.revision_test }}-${{ github.sha }}
+          path: ${{ runner.temp }}/ledger.bundle
+          if-no-files-found: error
+
+  revision-publish:
+    needs: [revision-plan, revision-build]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'Pelagians/Cage' &&
+      github.ref == 'refs/heads/main' && needs.revision-build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          STAGE: ${{ inputs.revision_test }}
+        run: bash .github/ci/revision-ledger.sh prepare
+      - uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+        with:
+          recipe: ${{ runner.temp }}/ledger/proof.json
+          branch: cage-revisions-qa-${{ github.sha }}
+          mode: publish
+          plan: ${{ needs.revision-plan.outputs.plan }}
+
   direct3d:
     if: github.event_name == 'schedule' || inputs.qualify_upstream
     permissions:
@@ -463,7 +582,7 @@ jobs:
           python3 -m runtime.release_publish promote "$proof" "$GITHUB_SHA"
 
   catalog:
-    if: github.event_name != 'schedule' && !inputs.qualify_upstream
+    if: github.event_name != 'schedule' && !inputs.qualify_upstream && (!inputs.revision_test || inputs.revision_test == 'off')
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.catalog.outputs.matrix }}

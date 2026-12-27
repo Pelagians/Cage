@@ -1,4 +1,4 @@
-"""Exercise two real translator releases with unchanged app, recipe and Wine."""
+"""Exercise translator upgrades or a publisher's change from pinned to automatic DXVK."""
 import argparse
 import json
 import os
@@ -13,8 +13,6 @@ from core.sources import sha256_file
 from core.windows_paths import prefix_target
 from runtime.desktop_launch import _read_generations
 from direct3d_check import check
-
-CAGE = [sys.executable, "-m", "cage"]
 
 
 def catalogs(previous):
@@ -48,24 +46,60 @@ def capture(label, args, *, combined=False, timeout=1800):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--target", required=True, choices=("oci", "flatpak", "appimage"))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--prepare-release", type=int, choices=(1, 2))
+    mode.add_argument("--release", type=int, choices=(1, 2))
+    parser.add_argument("--target", choices=("oci", "flatpak", "appimage"))
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("image", nargs="?")
     args = parser.parse_args()
+    if not args.prepare_release and not args.target:
+        parser.error("--target is required to build")
+    if args.release:
+        plan_file = Path(os.environ.get("CAGE_REVISION_PLAN", ""))
+        if not plan_file.is_absolute() or not plan_file.is_file():
+            parser.error("--release requires CAGE_REVISION_PLAN pointing to an absolute plan file")
+        # Snapshot the Action plan before invoking any build or installer.
+        proposal = json.loads(plan_file.read_text())
     target = args.target
     work = Path.cwd()
     recipe = json.loads(Path("proof.json").read_text())
-    app = "local.cage.Direct3DRevision" + work.name.split(".")[-1]
-    recipe["desktop"].update(id=app, updates=dict(profile="direct3d/v1", settings=[], documents=[]))
-    Path("proof.json").write_text(json.dumps(recipe, indent=2))
-    old, current = catalogs(args.baseline)
-    releases = {1: {p: Release(**rows[-1]) for p, rows in old.items()}, 2: RELEASES}
-    assert releases[1] != releases[2]
-    # Run normal Cage commands with the old and then current defaults. Never
-    # rewrite the checkout or add a test release to a production build.
-    shutil.copytree(CATALOG.parents[1], work / "core", ignore=shutil.ignore_patterns("__pycache__"))
-    catalog = work / "core/modules/direct3d.json"
-    os.environ["PYTHONPATH"] = str(work) + os.pathsep + os.environ["PYTHONPATH"]
+    release_number = args.prepare_release or args.release
+    pinned = {"dxvk"} if release_number == 1 else set()
+    if release_number:
+        # Only the choice to pin changes. The official DLLs stay identical.
+        app = "local.cage.Direct3DRelease"
+        releases = {1: RELEASES, 2: RELEASES}
+        dxvk, = (m for m in recipe["modules"] if m["type"] == "dxvk")
+        pin = {"version": RELEASES["dxvk"].version} if pinned else {}
+        if args.prepare_release:
+            dxvk.update(pin)
+        assert dxvk == {"type": "dxvk", **pin}
+        print(f'revision={release_number} DXVK={RELEASES["dxvk"].version} pinned={bool(pinned)} '
+              f'VKD3D-Proton={RELEASES["vkd3d-proton"].version} exeSha256={sha256_file(Path("direct3d.exe"))}')
+        os.environ.pop("PYTHONPATH", None)
+        cage = ["cage"]
+    else:
+        # Only the private copy of the catalog may contain the test release.
+        app = "local.cage.Direct3DRevision" + work.name.split(".")[-1]
+        old, current = catalogs(args.baseline)
+        releases = {1: {p: Release(**rows[-1]) for p, rows in old.items()}, 2: RELEASES}
+        assert releases[1] != releases[2]
+        shutil.copytree(CATALOG.parents[1], work / "core", ignore=shutil.ignore_patterns("__pycache__"))
+        catalog = work / "core/modules/direct3d.json"
+        os.environ["PYTHONPATH"] = str(work) + os.pathsep + os.environ["PYTHONPATH"]
+        cage = [sys.executable, "-m", "cage"]
+
+        def select(revision):
+            catalog.write_text(json.dumps(old if revision == 1 else current, sort_keys=True, indent=2) + "\n")
+
+    if args.release:
+        assert recipe["desktop"]["id"] == app
+    else:
+        recipe["desktop"].update(id=app, updates=dict(profile="direct3d/v1", settings=[], documents=[]))
+        Path("proof.json").write_text(json.dumps(recipe, indent=2))
+        if args.prepare_release:
+            return
     if target == "oci":
         state = work / "state" / app
         build_args = ["--engine", "podman", *(["--runtime-image", args.image] if args.image else [])]
@@ -83,10 +117,10 @@ def main():
     assert not state.exists(), "Refuse to reuse application state"
 
     def report(label, inputs, revision):
-        response = capture(label, [*CAGE, "components", "check", *inputs])
+        response = capture(label, [*cage, "components", "check", *inputs])
         print(json.dumps(response, sort_keys=True), flush=True)
         assert response["appId"] == app and response["version"] == recipe["version"]
-        assert response["revision"] == revision and response["updatesAvailable"] == (revision == 1)
+        assert response["revision"] == revision and response["updatesAvailable"] == (releases[revision] != RELEASES)
         if response.get("source") == "deployed-flatpak":
             assert response["matchesActiveState"], response
         actual = {r["id"]: r for r in response["components"]}
@@ -95,29 +129,32 @@ def main():
             assert row["current"] == releases[revision][name].version and row["latest"] == RELEASES[name].version
             changed = row["current"] != row["latest"]
             assert row["updateAvailable"] == changed and row["action"] == ("rebuild" if changed else "current")
-            assert row["pinned"] is False and row["implicit"] is False
+            assert row["pinned"] is (name in pinned) and row["implicit"] is False
 
     def build(revision):
         label = f"r{revision}"
-        catalog.write_text(json.dumps(old if revision == 1 else current, sort_keys=True, indent=2) + "\n")
+        if not args.release:
+            select(revision)
         directory = work / label
         directory.mkdir()
-        result = capture(label + "-build", [*CAGE, "build", "proof.json", "--workspace", work,
+        result = capture(label + "-build", [*cage, "build", "proof.json", "--workspace", work,
                                            "--output", directory, *build_args])
         bundle = Path(result["bundle"])
         recorded = json.loads((bundle / "metadata/provenance.json").read_text())["appBuild"]
         assert recorded["appRevision"] == revision
         assert recorded["components"] == {
-            name: dict(version=item.version, sha256=item.sha256, pinned=False, implicit=False)
+            name: dict(version=item.version, sha256=item.sha256, pinned=name in pinned, implicit=False)
             for name, item in releases[revision].items()
         }
+        if args.release and any(recorded[k] != proposal[k] for k in ("appRevision", "inputsSha256")):
+            raise RuntimeError("build revision differs from the shared plan")
         print(f'{target} appRevision={recorded["appRevision"]} inputsSha256={recorded["inputsSha256"]}', flush=True)
         if target == "oci":
             package = bundle
             image = "localhost/cage-revisions/" + work.name.lower() + ":" + label
             if subprocess.run(["podman", "image", "exists", image]).returncode != 1:
                 raise RuntimeError("Refuse to reuse an existing image tag")
-            result = capture(label + "-export", [*CAGE, "export", "oci", bundle, "--graphics", "desktop",
+            result = capture(label + "-export", [*cage, "export", "oci", bundle, "--graphics", "desktop",
                                                 "--engine", "podman", "--context-dir", directory / "export",
                                                 "--tag", image])
             plan = result["plan"]
@@ -127,21 +164,22 @@ def main():
             package = work / (label + (".flatpak" if target == "flatpak" else ".AppImage"))
             extra = (["--allow-host-access", "--tool-cache", os.environ.get("CAGE_TEST_TOOLS", work / "tools")]
                      if target == "appimage" else [])
-            receipt = capture(label + "-export", [*CAGE, "export", target, bundle, "--output", package,
+            receipt = capture(label + "-export", [*cage, "export", target, bundle, "--output", package,
                                                  "--context-dir", directory / "export", "--flatpak-store", store,
                                                  "--timeout", "1800", *extra], timeout=1900)
             plan = receipt["plan"]
-            if target == "flatpak" and revision == 1:
+            if target == "flatpak" and (args.release or revision == 1):
                 branch = plan["target"]["branch"]
                 subprocess.run(["flatpak", "install", "--user", "--noninteractive", "-y", "--no-related",
                                 "--or-update", "flathub", f"org.freedesktop.Platform.GL.default//{branch}"], check=True)
                 subprocess.run(["flatpak", "install", "--user", "--noninteractive", "-y", "--no-deps",
                                 "--no-related", package], check=True)
-            if target == "appimage" and revision == 1:
+            if target == "appimage" and (args.release or revision == 1):
                 capture("install", [package, "--cage-install"], timeout=300)
         assert plan["appRevision"] == revision
         assert plan["components"] == recorded["components"]
-        catalog.write_text(json.dumps(current, sort_keys=True, indent=2) + "\n")
+        if not args.release:
+            select(2)
         report(label + "-components", [bundle], revision)
         if target == "oci":
             report(label + "-image", [image, "--format", "oci", "--engine", "podman"], revision)
@@ -155,7 +193,7 @@ def main():
 
     def launch(label, revision, package, action=None, previous=None):
         if target == "oci":
-            result = capture(label, [*CAGE, "run", package, "--graphics", "desktop", "--engine", "podman",
+            result = capture(label, [*cage, "run", package, "--graphics", "desktop", "--engine", "podman",
                                      "--network", "none", "--renderer", "software", "--timeout", "180",
                                      "--state-dir", state.parent, *(["--state-action", action] if action else [])])
             assert result["success"]
@@ -164,7 +202,7 @@ def main():
             if target == "appimage":
                 command = [package, *(["--cage-" + action] if action else []), "--"]
             elif action:
-                command = [*CAGE, action, "flatpak", package, "--previous-package", previous,
+                command = [*cage, action, "flatpak", package, "--previous-package", previous,
                            "--cache-dir", work / "recovery"]
             else:
                 command = ["flatpak", "run", "--user", "--nodevice=dri", app]
@@ -178,6 +216,9 @@ def main():
         print(f"{target} {label} passed revision {revision} at {prefix}", flush=True)
         return prefix
 
+    if args.release:
+        launch("release", args.release, build(args.release))
+        return
     baseline = build(1)
     original = launch("baseline", 1, baseline)
     ledger = state / "state.json"

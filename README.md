@@ -54,6 +54,9 @@ report `"success": true` and `"taskExitCode": 0`. Use `cage plan` to preview
 a recipe without building it. For a graphical example, see the
 [Notepad++ Chocolatey recipe](docs/notepadplusplus-chocolatey.md).
 
+For builds on fresh GitHub runners, use the [official Cage Action](docs/export-updates.md#github-actions)
+to share app revision numbers across OCI, Flatpak and AppImage builds.
+
 ## Runtime and release scope
 
 - **Bare Wine** needs no prepared prefix. **Wine Mono** and **native Framework**

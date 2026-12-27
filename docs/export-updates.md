@@ -74,6 +74,128 @@ Use a dedicated Git branch to share revision numbers across independent
 builds. Normal `cage build` remains local. With a Git plan, even the first
 build on an empty runner uses the number chosen by the publisher.
 
+### GitHub Actions
+
+Use [Pelagians/Cage](../action.yml) once before your normal build. The Action
+reads the ledger in **your** repository, puts its own `cage` CLI on `PATH`
+and gives later steps the plan. Its post-job step publishes only after the
+job succeeds and a real build records the matching revision. A skipped build
+or dry run cannot publish. Run package publication in a subsequent job which
+depends on this one succeeding, so a failed Git push blocks release.
+
+This example assumes a trusted x86-64 Linux build with Git, Python 3.11 or
+newer and the usual target tools and recipe inputs already available. On
+the very first run for a new publisher, manually dispatch from `main` with
+`initialize` checked. Leave it off afterwards. A missing ledger will then
+stop the build instead of silently restarting at revision 1.
+
+```yaml
+name: Build app
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      initialize:
+        description: Create the ledger for a new publisher
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: cage-revisions
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+        id: cage
+        with:
+          recipe: app.cage.yaml
+          initialize: ${{ inputs.initialize || false }}
+      - run: cage build app.cage.yaml --engine podman
+      # Export and test before this job finishes.
+```
+
+Use one `auto` step per job. The Action uses the checkout's Git credentials.
+Retain credentials only in trusted jobs that need Git access. The Action
+allows publication on push, manual dispatch, schedule and release events.
+Other events, including pull requests, get a preview in `auto` mode and
+cannot use `publish`. Limit the writer to trusted refs in your workflow.
+Pin all jobs to the same Cage commit. Update that pin when adopting a newer
+Cage catalog. Builds with changed inputs get new revisions. Existing installs
+stay on their packaged components.
+
+For a **matrix**, use three jobs. Only the last needs write access. Build
+and test every required format before it runs. Keep the plan from the
+original planner, independent of any files produced by the builders.
+
+```yaml
+  # Replace the build job above under jobs. Keep the triggers and permissions.
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      plan: ${{ steps.cage.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+        id: cage
+        with:
+          mode: plan
+          recipe: app.cage.yaml
+          initialize: ${{ inputs.initialize || false }}
+  build:
+    needs: plan
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        target: [container, flatpak, appimage]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Prepare your usual build dependencies here.
+      - uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+        with:
+          mode: apply
+          recipe: app.cage.yaml
+          plan: ${{ needs.plan.outputs.plan }}
+      - run: cage build app.cage.yaml --target "${{ matrix.target }}"
+      # Run format-specific exports and tests here.
+  publish:
+    needs: [plan, build]
+    if: github.ref == 'refs/heads/main' && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+        with:
+          mode: publish
+          recipe: app.cage.yaml
+          plan: ${{ needs.plan.outputs.plan }}
+```
+
+`apply` validates the recipe and plan offline. `publish` rechecks the recipe,
+catalog and current Git tip. The workflow's `needs` gate is responsible for
+build success in this mode. Use a common concurrency group across publishers
+of one branch. If a competing change wins, re-plan and rebuild.
+
+The outputs are `revision`, `inputs-sha256` and `plan`. Explicit `publish`
+also returns `commit` and `changed`. Set `working-directory` for a nested
+checkout, and `branch` or `remote` to override the defaults below. Use the
+same branch in each job. A private repository requires read credentials in
+the planner. No checkout of the ledger branch or cache restore is needed.
+
+### Using the CLI directly
+
 1. In the publisher's checkout, resolve the source recipe once against the
    qualified catalog and read the branch tip. On the first run only, allow
    the missing branch with `--initialize`.
@@ -125,6 +247,27 @@ hashed app/version keys, counters and input fingerprints. Protect it from
 deletion and history rewrites. Keep bootstrap plans out of repeat jobs.
 Git records the sequence independently of the source checkout, Actions caches
 and installed apps. It does not replace package verification or signing.
+
+### Reproducing the separate-run check
+
+On one unchanged Cage commit, dispatch **Build Cage Runtime Containers**
+three times with `revision_test` set to `baseline`, `update`, then `repeat`.
+Leave `qualify_upstream` off. Wait for each to finish before starting the next.
+These jobs exercise a private 1.0 recipe on fresh x86-64 OCI, Flatpak and
+AppImage runners. They use the test branch `cage-revisions-qa-<source SHA>`.
+The first run pins the current DXVK version. The second removes the pin.
+The third repeats the second recipe. The executable and both translator
+versions stay fixed. Expect revisions 1, 2 and 2 with only two ledger commits.
+Baseline and repeat also exercise automatic post-job publication against
+disposable mirrors in each format. The update uses offline `apply` in all
+three builds. Each run tests the matrix publisher after all builds succeed.
+
+Only a successful manual run on upstream `main` can push that test branch.
+On a topic branch, the workflow rehearses publication in an isolated mirror
+and uploads a Git bundle. A trusted maintainer must verify the run, bundle
+ref, parent and counters before fast-forwarding the test branch between runs.
+The [workflow](../.github/workflows/containers.yml) never grants repository
+write access to the Windows probe jobs.
 
 ## Shared recipe policy
 
