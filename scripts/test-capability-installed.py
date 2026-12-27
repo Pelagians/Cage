@@ -53,6 +53,28 @@ def bundle_inputs(bundle):
     return result
 
 
+def revise_fixture_policy(h, bundle):
+    from artifact.revisions import record_build
+    raw = json.loads((bundle/'manifest.cage.json').read_text())
+    raw['permissions']['requests'][0]['reason'] += ' (reviewed policy revision)'
+    if 'compatibility' in raw:
+        raw['compatibility'].pop('schemaVersion', None)
+    manifest = Manifest.from_dict(raw)
+    raw = manifest.to_dict()
+    h.write(bundle/'manifest.cage.json', raw)
+    receipt = bundle/'metadata/desktop-build.json'
+    if receipt.exists():
+        value = json.loads(receipt.read_text()); value['manifestDigest'] = digest_json(raw); h.write(receipt, value)
+    # The seed is unchanged, but the producer has changed a recipe input.
+    # Issue a revision for the copied fixture using the ordinary build counter.
+    path = bundle/'metadata/provenance.json'
+    provenance = json.loads(path.read_text())
+    baseline = provenance.pop('appBuild')
+    h.write(path, provenance)
+    revision = record_build(bundle, manifest)
+    assert revision['appRevision'] == baseline['appRevision'] + 1
+
+
 def policy_variant(h, release, work, store, evidence):
     """Re-export our owned seed with a permission-reason-only recipe revision.
 
@@ -65,15 +87,7 @@ def policy_variant(h, release, work, store, evidence):
     bundle = work/('policy-'+kind)/'bundle'
     shutil.copytree(source, bundle, symlinks=True, copy_function=copy_file,
                     ignore=lambda directory, names: ['flatpak'] if Path(directory) == source/'build' else [])
-    raw = json.loads((bundle/'manifest.cage.json').read_text())
-    raw['permissions']['requests'][0]['reason'] += ' (reviewed policy revision)'
-    if 'compatibility' in raw:
-        raw['compatibility'].pop('schemaVersion', None)
-    raw = Manifest.from_dict(raw).to_dict()
-    h.write(bundle/'manifest.cage.json', raw)
-    receipt = bundle/'metadata/desktop-build.json'
-    if receipt.exists():
-        value = json.loads(receipt.read_text()); value['manifestDigest'] = digest_json(raw); h.write(receipt, value)
+    revise_fixture_policy(h, bundle)
     verification = verify_bundle(bundle); h.write(evidence/'policy-bundle-verification.json', verification)
     if not verification['valid'] or not verification['runnable']:
         raise RuntimeError('policy fixture failed ordinary bundle verification: '+str(verification))
@@ -94,6 +108,7 @@ def policy_variant(h, release, work, store, evidence):
                  'recipeDigest': exported['plan']['sourceManifestDigest']}
         if kind == 'flatpak': entry['flatpakCommit'] = exported['commit']
         result = {'entry': entry, 'directory': str(work), 'digest': exported['sha256'], 'manifest': release['manifest']}
+    assert entry['plan']['appRevision'] == release['entry']['plan']['appRevision'] + 1
     assert plan_identity(entry['plan']) == plan_identity(release['entry']['plan']), 'policy revision changed state identity'
     assert entry['plan']['capabilities']['contractDigest'] != release['entry']['plan']['capabilities']['contractDigest']
     assert digest_json(bundle_inputs(source)) == original, 'original producer bundle changed'

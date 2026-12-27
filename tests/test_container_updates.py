@@ -20,13 +20,30 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ContainerUpdateTests(unittest.TestCase):
-    def bundle(self, directory):
+    def bundle(self, directory, *, dry_run=True):
         manifest = load_manifest(ROOT / 'recipes/notepadplusplus-portable.cage.yaml')
         manifest = replace(manifest, runtime=replace(manifest.runtime,
                            image='example/wine@sha256:' + 'a' * 64, digest='a' * 64))
-        bundle = create_bundle(manifest, Path(directory) / 'dist', dry_run=True)
+        bundle = create_bundle(manifest, Path(directory) / 'dist', dry_run=dry_run)
         materialize_runnable_prefix(bundle, entrypoint=manifest.launch.entrypoint)
         return bundle
+
+    def test_revised_bundle_runs_the_same_plan_used_to_authorize_migration(self):
+        from artifact.revisions import record_build
+        from core.manifest import Manifest
+        from runtime.desktop_launch import plan_identity
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'CAGE_REVISION_DIR': td}):
+            bundle = self.bundle(td, dry_run=False)
+            manifest = Manifest.from_dict(json.loads((bundle/'manifest.cage.json').read_text()), stored=True)
+            record_build(bundle, manifest)
+            proposal = managed_plan(bundle)
+            launch = build_run_plan(bundle, engine='podman', state_dir=Path(td)/'state')
+            encoded = launch['container']['script'].strip().split()[-2]
+            actual = json.loads(base64.b64decode(encoded))
+            self.assertEqual(plan_identity(actual), plan_identity(proposal))
+            self.assertEqual(actual, proposal)
+            export = create_oci_export_plan(bundle, tag='example/revision')
+            self.assertEqual(export['managedState']['appRevision'], 1)
 
     def test_renderer_does_not_change_managed_plan_or_relaunch_on_failure(self):
         import subprocess
