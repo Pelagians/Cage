@@ -21,9 +21,8 @@ from typing import Any
 
 from artifact.bundle import update_bundle_execution_metadata
 from artifact.inspection import _has_symlink_ancestor, verify_bundle, verify_prefix_materialization
-from container.manager import normalize_engine
 from core.chocolatey.assets import load_asset, load_asset_bytes
-from builder.pipeline import generate_build_script
+from builder.pipeline import generate_build_script, requires_root_build
 from core.manifest import Manifest, ManifestError
 from runtime.providers import required_foundation_artifact, resolve_manifest_runtime, resolve_runtime
 from runtime.task_status import cancel_container, read_status, wrap_script
@@ -140,6 +139,8 @@ def _find_engine(prefer: str | None = None) -> str:
 
     If *prefer* is given, checks that specific engine first.
     """
+    from container.manager import normalize_engine
+
     candidates = [prefer] if prefer else []
     candidates.extend(e for e in ("docker", "podman") if e != prefer)
     for cmd in candidates:
@@ -613,6 +614,7 @@ def execute_inside_container(
     Returns:
         BuildResult with success/failure and metadata.
     """
+    manifest.require_container_build()
     runtime = resolve_manifest_runtime(manifest)
 
     # Resolve image reference. A foundation binds the build to the
@@ -674,8 +676,7 @@ def execute_inside_container(
                for module in manifest.modules):
             raise RuntimeError("ARM64EC initial container support qualifies files, registry, Direct3D and check modules only")
 
-    root_build = any(module.type == "script" or (module.type == "extract" and module.linux_target)
-                     for module in manifest.modules)
+    root_build = requires_root_build(manifest)
     if root_build:
         _verify_root_build_capability(engine, img)
 

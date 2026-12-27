@@ -54,6 +54,7 @@ def run_compat_test(
     workspace_path = Path(workspace or Path.cwd()).resolve()
     output_path = Path(output_dir)
     manifest = load_manifest(manifest_file)
+    manifest.require_container_build()
     if manifest.runtime.foundation is not None:
         raise ValueError("compat test cannot construct a requested foundation; use cage build with its exact inputs")
     runtime = resolve_manifest_runtime(manifest)

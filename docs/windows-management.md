@@ -51,25 +51,14 @@ tree before filesystem deduplication. Both wrappers and direct PowerShell
 passed profile, argument and exit checks. Re-run protected foundation
 lifecycles with approved inputs before promoting changed construction identities.
 
-### Local ARM64 comparison
+### Local ARM64 qualification
 
-Fedora Asahi on M1, 16 KiB pages, enforcing SELinux, Wine 11.20 Staging
-with FEX 2610, Flatpak 1.18.6 and a private Xvfb desktop. Both builds used
-the same pinned Notepad++ x64 ZIP, runtime and test ID. One observation
-per build. The baseline used producer umask `022`. The corrected exporter
-used `077` to exercise the mode mismatch that previously stopped first launch.
-
-| Signed local Flatpak | Baseline 0eaac24 | Corrected export |
-| --- | ---: | ---: |
-| Build including Wine prefix, s | 44.40 | 39.40 |
-| Desktop launch to editor focus including first copy, s | 28.25 | 30.76 |
-| Relaunch to editor focus after shutdown, s | 2.70 | 2.19 |
-| Seed / installed app data after two saves, KiB | 2384616 / 2387888 | 2384616 / 2387888 |
-
-Both saved and reopened a Unicode path and retained settings. AppImage
-extraction, relocation and uninstall with retained data also passed.
-The samples use different masks and do not establish a speedup.
-These were direct desktop-entry tests, outside the Current stores.
+On Fedora Asahi M1 (16 KiB pages, enforcing SELinux, Wine Staging 11.20,
+FEX 2610, Flatpak 1.18.6, Xvfb), the corrected export launched Notepad++
+x64 with producer umask `077`, which previously blocked first launch.
+Both it and the `022` baseline reopened a Unicode path and retained settings.
+AppImage extraction, relocation and uninstall with retained data passed.
+These direct desktop-entry checks establish neither store coverage nor a speedup.
 
 In an isolated local producer, direct PowerShell and both Synchro binaries
 passed the profile, argument and exit probes under FEX. This used explicit

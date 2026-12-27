@@ -91,6 +91,8 @@ def prepare(inputs, work, lock, shim):
             nuget = destination / f'NuGet.Client-{spec["revision"]}'
             if not (nuget / "NuGet.sln").is_file():
                 (nuget,) = (path for path in destination.iterdir() if (path / "NuGet.sln").is_file())
+        else:
+            producer.reject_shimgen(chocolatey)
     for name, spec in lock["submodules"].items():
         unpacked = work / ("submodule-" + name)
         extract_archive(checked(inputs / spec["file"], spec["sha256"]), unpacked)

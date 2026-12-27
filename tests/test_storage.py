@@ -10,7 +10,20 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 from artifact import storage
+
+
+def test_usage_counts_hard_links_once_unless_budgeting_copies(tmp_path):
+    source = tmp_path / "original"
+    source.write_bytes(b"data")
+    (tmp_path / "link").hardlink_to(source)
+    shared = storage.usage(tmp_path)
+    copied = storage.usage(tmp_path, count_copies=True)
+    assert (shared["files"], shared["logicalBytes"]) == (1, 4)
+    assert (copied["files"], copied["logicalBytes"]) == (2, 8)
+    assert copied["allocatedBytes"] - shared["allocatedBytes"] == source.stat().st_blocks * 512
 
 
 class StorageTests(unittest.TestCase):
@@ -359,6 +372,70 @@ if __name__ == '__main__':
     unittest.main()
 
 
+@pytest.mark.parametrize("desktop", [{"id": value} for value in (1234, 0, False, [], {}, None, "")] + [[], "bad"])
+def test_doctor_invalid_desktop_id(tmp_path, monkeypatch, capsys, desktop):
+    from cage.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    Path("dist").mkdir()
+    Path("dist/foo.flatpak.json").write_text(json.dumps({"plan": {"desktop": desktop}}))
+    assert main(["doctor", "--required-free-mib", "0"]) == 15
+    assert any("invalid application ID" in msg for msg in json.loads(capsys.readouterr().out)["problems"])
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_doctor_oci_ledger_requires_container_fields(tmp_path, monkeypatch, version):
+    from artifact.releases import state_binding
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    app, pin, key = "org.example.Proof", "a"*64, "b"*64
+    ledger = tmp_path / "cage/releases/installed" / app / "oci/installation.json"
+    ledger.parent.mkdir(parents=True)
+    record = dict(schemaVersion=f"cage.release-installation/v{version}", applicationId=app, format="oci",
+                  highWater=1, releases=[pin], baseline=pin, publisherKeySha256=key,
+                  engine="podman", stateDirectory=str(tmp_path / "state"))
+    fields = ["engine", "stateDirectory"]
+    if version == 1:
+        record["exportsDirectory"] = str(tmp_path / "documents")
+        fields.append("exportsDirectory")
+    else:
+        identity = dict(schemaVersion="cage.desktop-state/v2", seedDigest=pin, runtimeDigest=pin, contractDigest=pin)
+        record.update(activeReleaseDigest=pin, previousReleaseDigest=None,
+                      releaseBindings={pin: state_binding(app, key, identity)})
+
+    def healthy(value):
+        ledger.write_text(json.dumps(value))
+        return storage.doctor(output_dir=tmp_path / "dist", required_free_mib=0)["healthy"]
+
+    assert healthy(record)
+    for field in fields:
+        assert not healthy({k: v for k, v in record.items() if k != field})
+    assert not healthy(dict(record, engine="other"))
+
+
+@pytest.mark.parametrize("component", [".", "installed", "installed/org.example.Proof",
+                                       "installed/org.example.Proof/flatpak", "releases", "releases/" + "a"*64])
+@pytest.mark.parametrize("linked", [False, True])
+def test_doctor_release_cache_structure(tmp_path, monkeypatch, component, linked):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for cache in (tmp_path / "external", tmp_path / "cage/releases"):
+        path = cache / component
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if linked:
+            path.symlink_to(tmp_path / "missing")
+        else:
+            path.touch()
+        inode = path.lstat().st_ino
+        report = storage.doctor(output_dir=tmp_path / "dist", required_free_mib=0,
+                                package_dirs=[cache] if cache.name == "external" else [])
+        assert not report["healthy"] and str(path) in str(report["problems"])
+        assert path.lstat().st_ino == inode
+
+
 def test_doctor_release_caches_and_provider_json(tmp_path, monkeypatch, capsys):
     from cage.cli import main
 
@@ -375,12 +452,27 @@ def test_doctor_release_caches_and_provider_json(tmp_path, monkeypatch, capsys):
     custom = tmp_path / "external"
     receipt = custom / "installed" / app / "flatpak/installation.json"
     receipt.parent.mkdir(parents=True)
+    digest, publisher = "b"*64, "a"*64
+    binding = dict(schemaVersion="cage.release-state-binding/v1", applicationId=app,
+                   publisherKeySha256=publisher, identity=dict(schemaVersion="cage.desktop-state/v2",
+                   seedDigest="1"*64, runtimeDigest="2"*64, contractDigest="3"*64))
     record = dict(schemaVersion="cage.release-installation/v2", applicationId=app, format="flatpak",
-                  highWater=1, releases=["b"*64])
+                  highWater=1, releases=[digest], baseline=digest, publisherKeySha256=publisher,
+                  activeReleaseDigest=digest, previousReleaseDigest=None, releaseBindings={digest: binding})
     receipt.write_text(json.dumps(record))
     args.extend(["--package-dir", str(custom)])
     assert main(args) == 0
     assert json.loads(capsys.readouterr().out)["healthy"]
+    broken = custom / "installed" / "another.app"
+    broken.symlink_to(receipt.parents[1])
+    damaged = storage.inspect_release_cache(custom)
+    assert str(broken) in damaged["errors"][0] and len(damaged["installations"]) == 1
+    broken.unlink()
+    for field in ("activeReleaseDigest", "publisherKeySha256", "baseline", "releaseBindings"):
+        receipt.write_text(json.dumps({k:v for k,v in record.items() if k != field}))
+        assert main(args) == 15
+        assert str(receipt) in str(json.loads(capsys.readouterr().out)["problems"])
+    receipt.write_text(json.dumps(record))
     import fcntl
     with (receipt.parent / "launch.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

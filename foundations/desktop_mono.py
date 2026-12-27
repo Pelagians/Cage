@@ -79,30 +79,10 @@ def native_construction(target, format):
 
 
 def verify_construction(record, target, format):
-    # dcdf1e4 sealed the original loader and producer sources in the definition.
-    # These digests admit existing receipts only. Producers and caches
-    # always require the current definition from native_construction().
+    from foundations.desktop_mono_receipts import HISTORICAL_CONSTRUCTIONS
+
     definition = {key: value for key, value in record.items() if key != "constructionSha256"}
-    if (record.get("constructionSha256") in (
-            # 4e5171b, before removing the separate replay builder.
-            "9fe196c064b3e07252494d3500d83685867f4f9cd9c7f0f9f56ffdb1f5b40479",
-            "65879f7634cb3571a630d63538e9b3cfccd7d9ab9d08462150ea56d2d4fdd5c5",
-            "6a0e4e6802842f256018048e90af52f341948c38cbfaf03ca2b894bb4639899b",
-            "08c853f038e72a58c4ff945bed2a7510489efcb620f3ab8f0de05443c9ff0b89",
-            # e443f11, before diagnostic and preflight changes to hashed modules.
-            "f1bf37930a2c6d2d3cfe243beb15508608bec2e20c56f3a222524b4c80c96fd8",
-            "2c6e38e5d37f5352548d8ebd1c75efeb1117755ead40b69a22fa0c07238a198a",
-            "38ea798705ffee6663258872ffd1717de970dcef852b046d0884efe72c26ad80",
-            "ec13d3858244891833fbe6b417ac8764c78984512f128722d99baf8a94f5de72",
-            # Last qualified pre-consolidation builds at 0eaac24.
-            "498d34e1493cb44b3a5958f21aecd65d57580c0dc78a68c86de1f61b9d41da85",
-            "e02f598309dc08053ed4065e8ef1d42260f7f70c2c7d28163c6c25803a99b44f",
-            "e9cb8eb67f37d7d3655f6a61cb166a55ab8494aaf6a3308d212b85811cdf7644",
-            "d217c7adc836fe6930435049a3362407d0aadc1374a8f3186a3349618f6c88f5",
-            "d66ef8e5a303acec4686d3864aee3af19320ce8dba2a77cda2188aca60b003e8",
-            "4136a9b6239af99a7c27fb4e1cea7925b8e9d7250a592ca07ff9d9d4e5eece7e",
-            "39249bd9d96ffdd03d64a4266dfb580bb15871a81d1e1553b2a4bfbf12aa3793",
-            "902737bd233bcbd3b975246e79e2275866d10562700fd155d4c8562afb408b00")
+    if (record.get("constructionSha256") in HISTORICAL_CONSTRUCTIONS
             and digest_json(definition) == record["constructionSha256"]
             and definition["target"] == target and definition["format"] == format):
         return definition

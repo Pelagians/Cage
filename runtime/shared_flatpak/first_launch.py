@@ -1,7 +1,6 @@
 """Compile and verify a portable payload before constructing a private seed."""
 from __future__ import annotations
 
-from runtime.capability_guard import flatpak_instance
 from contextlib import contextmanager
 import hashlib
 import json
@@ -16,8 +15,9 @@ import zipfile
 
 from artifact.bundle import create_bundle
 from artifact.desktop import desktop_target, normalize_seed, validate_desktop_recipe
+from artifact.storage import directory_fd, read_json
 from core.capabilities import TARGET_FIELDS
-from runtime.shared_flatpak import REF, WINE_VERSION
+from runtime.shared_flatpak import REF, WINE_VERSION, flatpak_instance, workspace
 from runtime.shared_flatpak.extra_data import EXTRA, check_mount, https, verify_file
 from builder.desktop_construction import preflight_sources, verify_staging
 from builder.pipeline import compile_build_script
@@ -27,7 +27,7 @@ from core.media import _safe_stage_name, stage_media
 from core.sources import sha256_file
 from core.windows_paths import split_path
 from runtime import desktop_launch as desktop
-from runtime.desktop_launch import DesktopError, digest_json
+from runtime.desktop_launch import DesktopError, _sync_directory, digest_json
 
 RUNTIME = Path("/usr/cage")
 DELIVERY = Path("/app/share/cage/plan.json")
@@ -84,7 +84,8 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
     if (not check or check.get("path") != manifest.launch.entrypoint or not check.get("exists", True)
             or not SHA256.fullmatch(check.get("sha256") or "")):
         raise DesktopError("construction requires a pinned launch executable")
-    if any(token in json.dumps(manifest.to_dict()) for token in ("/opt/cage", "/workspace")):
+    normalized = canonical(manifest.to_dict())
+    if b"/opt/cage" in normalized or b"/workspace" in normalized:
         raise DesktopError("reserved construction path in recipe")
     if mono is not None:
         from runtime.shared_flatpak.chocolatey import compile_mono
@@ -109,7 +110,8 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
     if gpu:
         plan["gpu"] = gpu
     plan.update(approval)
-    plan.update(schemaVersion=SCHEMA, target=dict(target, runtime=ref, commit=commit),
+    plan.update(schemaVersion=SCHEMA, manifestDigest=hashlib.sha256(normalized).hexdigest(),
+                target=dict(target, runtime=ref, commit=commit),
                 buildScriptSha256=hashlib.sha256(script.encode()).hexdigest())
     envelope = dict(schemaVersion=SCHEMA, recipe=recipe, runtime=ref, commit=commit,
                     constructionDigest=digest_json(plan), **approval)
@@ -135,7 +137,7 @@ def _portable(manifest, size):
     if (source.source or not source.path or "source" not in mapping or not SHA256.fullmatch(source.sha256 or "")
             or mapping.get("sha256") not in (None, source.sha256)):
         raise DesktopError("expected a single checksum-pinned portable input")
-    plan = dict(target=target, inputs={mapping["source"]: source.id}, manifestDigest=digest_json(manifest.to_dict()))
+    plan = dict(target=target, inputs={mapping["source"]: source.id})
     if size is None:
         if (source.policy != "bring-your-own-files" or source.url or not archive
                 or source.path != "sources/payload.zip" or mapping["source"] != "sources/local/media"
@@ -173,17 +175,50 @@ def _portable(manifest, size):
     return plan, script
 
 
-def compile_overlap(primary, plan, alternate_commit, *, allow_mount, reuse):
+def launch_plan(recipe, plan, updates):
+    target = plan["target"].copy()
+    # Preserve the construction digest of pre-v1 deployments.
+    if "architecture" not in target:
+        lock = desktop_target(target["provider"])
+        target.update({k: lock[k] for k in TARGET_FIELDS - target.keys()})
+    target["flatpakRef"] = target.pop("runtime")
+    environment = {"WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=b;mshtml="} if "mono" in plan else {}
+    graphics = {}
+    if "renderer" in recipe.get("execution", {}):
+        graphics = dict(permissions=["--device=dri"] if plan.get("gpu") else [],
+                        renderer=recipe["execution"]["renderer"])
+    return dict(**graphics, format="flatpak", layout={"runtime": "/usr/cage"}, environment=environment,
+                payloadSha256=plan.get("payloadSha256") or recipe["sources"][0]["sha256"],
+                target=target, launch=recipe["launch"], constructionDigest=digest_json(plan),
+                state={"managerVersion": 1}, desktop=dict(id=recipe["desktop"]["id"], updates=updates),
+                application=dict(name=recipe["name"], version=recipe["version"]))
+
+
+def check_executable(root, relative, manifest):
+    prefix = desktop._real_path(root, relative)
+    if (desktop._real_path(prefix, "dosdevices") / "c:").readlink() != Path("../drive_c"):
+        raise desktop.DesktopError("changed application drive")
+    exe = desktop.windows_path(prefix, manifest.launch.entrypoint)
+    desktop._real_path(prefix, exe.relative_to(prefix))
+    if not exe.is_file() or sha256_file(exe) != manifest.modules[-1].file["sha256"]:
+        raise desktop.DesktopError("changed executable retained")
+    if manifest.execution:
+        from compat.static_analysis import pe_file_machine
+        if pe_file_machine(exe) != 0x8664:
+            raise desktop.DesktopError("unqualified Windows executable architecture")
+    return prefix
+
+
+def compile_overlap(primary, plan, alternate_commit):
     """Bind one alternate deployment to this already compiled recipe and runtime ref."""
-    if (not isinstance(allow_mount, bool) or not isinstance(reuse, bool) or not (allow_mount or reuse)
-            or not isinstance(alternate_commit, str) or not SHA256.fullmatch(alternate_commit)
+    if (not isinstance(alternate_commit, str) or not SHA256.fullmatch(alternate_commit)
             or alternate_commit == primary["commit"] or digest_json(plan) != primary["constructionDigest"]):
         raise DesktopError("invalid runtime overlap decision")
     alternate = dict(plan, target=dict(plan["target"], commit=alternate_commit))
     decision = dict(schemaVersion="cage.flatpak-runtime-overlap/v1",
                     primarySha256=hashlib.sha256(canonical(primary)).hexdigest(),
                     alternateCommit=alternate_commit, alternateDigest=digest_json(alternate),
-                    allowAlternateMount=allow_mount, reusePrefixes=reuse)
+                    allowAlternateMount=False, reusePrefixes=True)
     return decision, alternate
 
 
@@ -210,16 +245,9 @@ def verify_delivery(payload, info, approval=None):
     commit = instance["runtime-commit"]
     compatible = None
     if approval is not None:
-        decision = json.loads(approval)
-        other = decision["alternateCommit"]
-        expected, alternate = compile_overlap(
-            envelope, plan, other, allow_mount=decision["allowAlternateMount"], reuse=decision["reusePrefixes"])
+        expected, compatible = compile_overlap(envelope, plan, json.loads(approval)["alternateCommit"])
         if canonical(expected) != approval:
             raise DesktopError("runtime approval does not match the reviewed plan")
-        if commit == other and expected["allowAlternateMount"]:
-            plan, alternate = alternate, plan
-        if expected["reusePrefixes"]:
-            compatible = alternate
     if (app["name"] != manifest.desktop["id"] or app["runtime"] != "runtime/" + envelope["runtime"]
             or commit != plan["target"]["commit"]):
         raise DesktopError("mounted application or runtime mismatch")
@@ -370,7 +398,7 @@ def share_wine_files(seed, runtime):
 
 
 @contextmanager
-def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check=None):
+def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check):
     """Keep the verified scratch seed alive only for the state transaction."""
     admit_construction(owner)
     # Publish the private work directory only after its matching receipt.
@@ -398,13 +426,14 @@ def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check=None
 def _build_portable(payload, manifest, plan, script, lock_fd, check):
     inputs = stage(payload, manifest, plan, SCRATCH)
     from compat.static_analysis import pe_file_machine
-    for path in desktop._members(inputs):
+    inventory = desktop.inventory_tree(inputs)
+    for item in inventory:
+        path = inputs / item["path"]
         if path.is_file():
             with path.open("rb") as stream:
                 binary = stream.read(2) == b"MZ"
             if (binary or path.suffix.lower() in {".exe", ".dll"}) and pe_file_machine(path) != 0x8664:
                 raise DesktopError("unsupported portable application architecture")
-    inventory = desktop.inventory_tree(inputs)
     bundle = SCRATCH / "bundle"
     create_bundle(manifest, SCRATCH / "output", dry_run=False).rename(bundle)
     run = bundle / "build/run.sh"
@@ -420,19 +449,11 @@ def _build_portable(payload, manifest, plan, script, lock_fd, check):
         return subprocess.Popen(["/usr/bin/bash", run], cwd=SCRATCH, env=env,
                                 stdin=subprocess.DEVNULL, stdout=2, pass_fds=(lock_fd,))
 
-    with (check(operation=start) if check else start()) as child:
+    with check(operation=start) as child:
         if child.wait():
             raise DesktopError("construction failed")
     verify_staging(bundle, plan, inputs, inventory)
     return bundle / "prefix"
-
-
-def _sync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def _discard_work(work, *, confirm=None):
@@ -500,26 +521,56 @@ def _discard_work(work, *, confirm=None):
     _sync_directory(work.parent)
 
 
-def recover_construction(root, launch, confirm, *, app_commit):
-    """Under the lifecycle lock, resume only an exact unlaunched construction."""
+def _partial_proof(root, tree, identity):
+    """The same inode moves from prefix.partial to prefix before the ledger commits."""
+    proof = desktop._real_path(root, "partial.json")
+    if proof.exists():
+        record = read_json(proof)
+        if (type(record.get("inode")) is not int or record["inode"] <= 0
+                or record != dict(inode=record["inode"], identity=identity)
+                or tree.exists() and record["inode"] != tree.lstat().st_ino):
+            raise DesktopError("Unknown partial construction retained")
+        return record
+
+
+def _finish_construction(root, intent, proof):
+    # Flushing a promoted prefix or removing a partial can take time.
+    pending = root / "origin.pending"
+    if read_json(pending) != intent or _partial_proof(root, root / "prefix", intent["identity"]) != proof:
+        raise DesktopError("Changed construction receipts retained")
+    if proof:
+        (root / "partial.json").unlink()
+    pending.unlink()
+    _sync_directory(root)
+
+
+def recover_construction(root, launch, confirm, *, app_commit, routes=()):
+    """Under the lifecycle lock, reconcile an unlaunched seed without running its builder."""
     _discard_work(desktop._real_path(root, "work.json"), confirm=confirm)
     pending = desktop._real_path(root, "origin.pending")
     prefix = desktop._real_path(root, "prefix")
     receipt = desktop._real_path(root, "origin.json")
     partial = desktop._real_path(root, "prefix.partial")
-    if partial.exists():
-        receipt_path = desktop._real_path(root, "partial.json")
-        if (not pending.is_file() or not receipt_path.is_file()
-                or json.loads(receipt_path.read_bytes()) != dict(inode=partial.stat().st_ino,
-                                                                identity=json.loads(pending.read_bytes())["identity"])):
-            raise DesktopError("Unknown partial construction retained")
     if not pending.exists():
+        if partial.exists() or os.path.lexists(root / "partial.json"):
+            raise DesktopError("Unknown partial construction retained")
         return
-    intent = json.loads(pending.read_bytes())
-    identity = desktop.plan_identity(dict(launch, seedDigest=intent["identity"]["seedDigest"]))
-    expected = dict(constructionDigest=launch["constructionDigest"], identity=identity, appCommit=app_commit)
-    if intent != expected:
+    intent = read_json(pending)
+    # A replacement must explicitly accept this exact origin. A longer path
+    # cannot authorize skipping its mandatory intermediate.
+    origins = [(launch, app_commit)]
+    origins.extend((r["ancestors"][0], r["appCommits"][0]) for r in routes
+                   if len(r["ancestors"]) == 1 and app_commit not in r["appCommits"])
+    for contract, commit in origins:
+        identity = desktop.plan_identity(dict(contract, seedDigest=intent["identity"]["seedDigest"]))
+        if intent == dict(constructionDigest=contract["constructionDigest"], identity=identity, appCommit=commit):
+            break
+    else:
         raise DesktopError("interrupted construction belongs to a different release")
+    if (any(os.path.lexists(root / name) for name in ("generations", "transaction.json", "editor-trial.json"))
+            or prefix.exists() and partial.exists()):
+        raise DesktopError("Ambiguous partial construction retained")
+    proof = _partial_proof(root, prefix if prefix.exists() else partial, identity)
     if prefix.exists():
         # The prefix may have been promoted before either external record was durable.
         marker = desktop._real_path(prefix, ".cage-state.json")
@@ -530,14 +581,33 @@ def recover_construction(root, launch, confirm, *, app_commit):
         desktop.initialize_state(prefix, inventory, root, identity)
         desktop._flush_tree(prefix)
         desktop._write_state_record(receipt, intent)
-    if partial.exists():
-        if prefix.exists():
-            raise DesktopError("Ambiguous partial construction retained")
-        shutil.rmtree(partial)
+    else:
+        if (receipt.exists() or os.path.lexists(root / "state.json")
+                or commit != app_commit and not any(not r["ancestors"] for r in routes)):
+            raise DesktopError("incomplete application state retained")
+        if proof and not partial.exists():
+            # An interrupted cleanup can leave only the receipt. Keep it
+            # as evidence since its inode can no longer be verified.
+            with directory_fd(root) as fd:
+                workspace.publish(fd, "partial.json", ".initial-" + os.urandom(16).hex())
+            proof = None
+        elif partial.exists():
+            info = partial.lstat()
+            if proof:
+                # The marker appears after the seed copy and before the durable rename.
+                marker = desktop._real_path(partial, ".cage-state.json")
+                if marker.exists() and read_json(marker) != identity:
+                    raise DesktopError("Conflicting partial construction retained")
+                shutil.rmtree(partial)
+            elif (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                  and stat.S_IMODE(info.st_mode) == 0o700 and not any(partial.iterdir())):
+                # Interrupted between mkdir and the ownership receipt. Preserve the unproven inode.
+                with directory_fd(root) as fd:
+                    workspace.publish(fd, partial.name, ".initial-" + os.urandom(16).hex())
+            else:
+                raise DesktopError("Unknown partial construction retained")
         _sync_directory(root)
-    (root / "partial.json").unlink(missing_ok=True)
-    pending.unlink()
-    _sync_directory(root)
+    _finish_construction(root, intent, proof)
 
 
 def construct(payload, manifest, plan, script, root, launch, lock_fd, *, check, app_commit):
@@ -547,7 +617,6 @@ def construct(payload, manifest, plan, script, root, launch, lock_fd, *, check, 
         intent = dict(constructionDigest=launch["constructionDigest"], identity=identity, appCommit=app_commit)
         check(operation=lambda: desktop._write_state_record(root / "origin.pending", intent))
         desktop.initialize_state(seed, inventory, root, identity, durable=True, authorize=check)
+        proof = _partial_proof(root, root / "prefix", identity)
         desktop._write_state_record(root / "origin.json", intent)
-        (root / "partial.json").unlink(missing_ok=True)
-        (root / "origin.pending").unlink()
-        _sync_directory(root)
+        _finish_construction(root, intent, proof)

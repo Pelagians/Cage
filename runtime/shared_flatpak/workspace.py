@@ -1,4 +1,5 @@
 """Opt-in editor workspace. Called only with the lifecycle lock and Wine stopped."""
+from contextlib import suppress
 import ctypes
 import os
 from pathlib import Path
@@ -8,8 +9,8 @@ import stat
 import subprocess
 
 from artifact import storage
+from core.sources import sha256_file
 from runtime import desktop_launch as cage
-from runtime.shared_flatpak import first_launch as construction
 
 DOCUMENTS = "drive_c/users/Public/Documents"
 
@@ -72,7 +73,7 @@ def publish(fd, temporary, name):
     os.fsync(fd)
 
 
-def bind(root, active, *, check=None):
+def bind(root, active, *, check):
     """Keep a single grant across generations. A disconnected mount must not become an empty folder."""
     receipt = cage._real_path(root, "workspace.json")
     prefix = cage._real_path(root, active)
@@ -82,14 +83,13 @@ def bind(root, active, *, check=None):
         if link.is_symlink() or backup.exists():
             raise cage.DesktopError("Missing workspace receipt. Restore the previous mapping.")
         target = directory(select_directory())
-        if check:
-            check()
+        check()
         nonce = os.urandom(16).hex()
         with (target / (".cage-" + nonce)).open("xb") as marker:
             marker.write(nonce.encode())
             marker.flush()
             os.fsync(marker.fileno())
-        construction._sync_directory(target)
+        cage._sync_directory(target)
         cage._write_state_record(receipt, dict(target=str(target), nonce=nonce, pending=active))
     record = storage.read_json(receipt)
     target = checked_target(record)
@@ -105,12 +105,12 @@ def bind(root, active, *, check=None):
                 cage._write_state_record(receipt, record)
                 checked_target(record)
                 link.rename(backup)
-                construction._sync_directory(root)
+                cage._sync_directory(root)
             else:
                 link.rmdir()
         if not link.is_symlink():
             link.symlink_to(target)
-        construction._sync_directory(link.parent)
+        cage._sync_directory(link.parent)
         if link.readlink() == target:
             del record["pending"]
             cage._write_state_record(receipt, record)
@@ -119,7 +119,7 @@ def bind(root, active, *, check=None):
     return target
 
 
-def recover_documents(source, destination, *, check=None):
+def recover_documents(source, destination, *, check):
     """Exceptional local files only. Keep originals and never walk a granted tree recursively."""
     changes, recovered = [], []
     if not source.exists():
@@ -141,7 +141,7 @@ def recover_documents(source, destination, *, check=None):
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise cage.DesktopError("Linked or special document retained. Recovery paused.")
             dst = cage._real_path(destination, src.relative_to(source))
-            digest = construction.sha256_file(src)
+            digest = sha256_file(src)
             changes.append((src, dst, digest))
     if not changes:
         return []
@@ -151,8 +151,7 @@ def recover_documents(source, destination, *, check=None):
                         "--cancel-label=Later", "--text=" + question +
                         "\nConflicting copies get a new name. Originals are retained."]):
         raise cage.DesktopError("Recovery paused. Open the application to try again.")
-    if check:
-        check()
+    check()
     if grant is None:
         raise cage.DesktopError("Workspace unavailable")
     for src, dst, digest in changes:
@@ -167,7 +166,7 @@ def recover_documents(source, destination, *, check=None):
         while target.name.casefold() in names:
             existing = names[target.name.casefold()]
             if (existing == target and not existing.is_symlink() and existing.is_file()
-                    and existing.stat().st_nlink == 1 and construction.sha256_file(existing) == digest):
+                    and existing.stat().st_nlink == 1 and sha256_file(existing) == digest):
                 break
             number += 1
             target = dst.with_name(f"{dst.stem} (recovered {number}){dst.suffix}")
@@ -180,14 +179,28 @@ def recover_documents(source, destination, *, check=None):
                     info = os.fstat(raw)
                     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                         raise cage.DesktopError("Document changed. Originals retained.")
-                    temporary = ".cage-partial-" + os.urandom(16).hex()
-                    with open(temporary, "xb", opener=lambda n, flags: os.open(n, flags, 0o600, dir_fd=fd)) as new:
-                        shutil.copyfileobj(old, new)
-                        new.flush()
-                        os.fsync(new.fileno())
-                if storage._entry(fd, temporary)["sha256"] != digest:
-                    raise cage.DesktopError("Recovered document changed. Originals retained.")
-                publish(fd, temporary, target.name)
+                    _copy_document(old, fd, target.name, digest)
         recovered.append(dict(source=str(src.relative_to(source)), target=str(target.relative_to(destination)),
                                   sha256=digest))
     return recovered
+
+
+def _copy_document(source, fd, name, digest):
+    temporary = ".cage-partial-" + os.urandom(16).hex()
+    with open(temporary, "xb", opener=lambda n, flags: os.open(n, flags, 0o600, dir_fd=fd)) as new:
+        owned = os.fstat(new.fileno())
+        try:
+            shutil.copyfileobj(source, new)
+            new.flush()
+            os.fsync(new.fileno())
+            entry = storage._entry(fd, temporary)
+            if entry["stat"][:2] != [owned.st_dev, owned.st_ino] or entry.get("sha256") != digest:
+                raise cage.DesktopError("Recovered document changed. Originals retained.")
+            publish(fd, temporary, name)
+        except BaseException:
+            # Keep the original descriptor open so its inode cannot be reused.
+            with suppress(FileNotFoundError):
+                current = os.stat(temporary, dir_fd=fd, follow_symlinks=False)
+                if os.path.samestat(owned, current) and current.st_nlink == 1:
+                    os.unlink(temporary, dir_fd=fd)
+            raise

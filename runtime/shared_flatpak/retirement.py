@@ -23,6 +23,7 @@ def record_runner_files(prefix, entry, inventory, recovered, documents):
     marker = real_path(prefix / MARKER)
     if marker.exists():
         raise StorageError('unexpected generation storage receipt')
+    owner = prefix.stat()
     files = {}
     for item in inventory:
         name = item['path']
@@ -30,9 +31,9 @@ def record_runner_files(prefix, entry, inventory, recovered, documents):
             continue
         path = real_path(prefix / name)
         info = path.stat()
-        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_dev == prefix.stat().st_dev:
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_dev == owner.st_dev:
             files[name] = dict(stat=_token(info), sha256=item['sha256'])
-    claim = dict(prefix=entry['prefix'], identity=entry['identity'], inode=prefix.stat().st_ino,
+    claim = dict(prefix=entry['prefix'], identity=entry['identity'], inode=owner.st_ino,
                  recovered=recovered, documents=documents, filesDigest=desktop.digest_json(files))
     # Commit to the file list separately. Once its deletion authority is
     # spent, the recovery chain and the generation record need no rewrite.
@@ -53,9 +54,10 @@ def runner_claim(root, entry, *, allow_retired=False):
         bound = {k: v for k, v in receipt.items() if k != 'files'}
         if 'files' in receipt and desktop.digest_json(receipt['files']) != receipt['filesDigest']:
             raise StorageError('invalid runner file list')
+    owner = prefix.stat()
     if (desktop.digest_json(bound) != entry['storageDigest'] or receipt['prefix'] != name
-            or receipt['identity'] != entry['identity'] or receipt['inode'] != prefix.stat().st_ino
-            or prefix.stat().st_dev != root.stat().st_dev
+            or receipt['identity'] != entry['identity'] or receipt['inode'] != owner.st_ino
+            or owner.st_dev != root.stat().st_dev
             or read_json(prefix / '.cage-state.json') != entry['identity']):
         raise StorageError('invalid trial storage receipt')
     return receipt
@@ -66,16 +68,9 @@ def trial_receipt(entry, previous):
                 runtimeMigration=entry.get("runtimeMigration"), storageDigest=entry["storageDigest"])
 
 
-def transaction(entry, previous, status):
-    value = dict(action=entry["action"], candidate=entry["prefix"], previous=previous, status=status)
-    if "runtimeMigration" in entry:
-        value["runtimeMigration"] = entry["runtimeMigration"]
-    return value
-
-
 def verify_trial(root, entry, previous):
     """Recheck the live candidate before dispatch and promotion, including after the final flush."""
-    if read_json(root / "transaction.json") != transaction(entry, previous, "trial"):
+    if read_json(root / "transaction.json") != desktop.generation_transaction(entry, previous, "trial"):
         raise StorageError("changed trial transaction")
     if entry["action"] == "update":
         if read_json(root / "editor-trial.json") != trial_receipt(entry, previous):
@@ -85,22 +80,25 @@ def verify_trial(root, entry, previous):
 
 def interrupted_trial(root, record):
     """Read only data from an abandoned update. Never use its contract to select the next release."""
+    path = real_path(root / "transaction.json")
+    return validate_trial(root, record, read_json(path) if path.exists() else None)
+
+
+def validate_trial(root, record, tx):
     path = real_path(root / "editor-trial.json")
     prior = read_json(path) if path.exists() else None
     active = record["active"]
     parent = desktop._generation(record, active)
-    tx_path = real_path(root / "transaction.json")
-    if not tx_path.exists():
+    if tx is None:
         if prior is not None or record.get("previous"):
             raise StorageError("missing trial transaction")
         return None
-    tx = read_json(tx_path)
     if tx["status"] == "committed":
         if tx != dict(active=active, status="committed"):
             raise StorageError("conflicting committed transaction")
     elif tx["candidate"] == active:
         # The authoritative pointer reached disk before the advisory status.
-        if tx != transaction(parent, record["previous"], "trial"):
+        if tx != desktop.generation_transaction(parent, record["previous"], "trial"):
             raise StorageError("conflicting promotion")
     elif (tx["status"] not in {"preparing", "trial"} or tx["previous"] != active
           or not re.fullmatch("generations/[0-9a-f]{32}", tx["candidate"])
@@ -119,7 +117,9 @@ def interrupted_trial(root, record):
         if latest:
             raise StorageError("missing editor receipt")
         return None
-    name = prior["candidate"]
+    name = prior.get("candidate")
+    if not isinstance(name, str):
+        raise StorageError("invalid editor receipt")
     if latest and name == latest["prefix"]:
         if prior != trial_receipt(latest, entries[entries.index(latest) - 1]["prefix"]):
             raise StorageError("unexpected committed trial")
@@ -136,21 +136,8 @@ def interrupted_trial(root, record):
     return source
 
 
-def retire_runner_files(root, record, lock_fd):
-    """Called by the verified, quiescent editor under launch.lock. Never scan for orphans."""
-    root = real_path(root)
-    if not os.path.samestat(os.fstat(lock_fd), real_path(root / 'launch.lock').stat()):
-        raise StorageError('wrong lifecycle lock')
-    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    active = desktop._generation(record, record['active'])
-    if (record != desktop._read_generations(root)
-            or any(real_path(root / p).exists() for p in ('work.json', 'origin.pending', 'prefix.partial'))
-            or read_json(root / 'transaction.json') not in (dict(active=record['active'], status='committed'),
-                                                           transaction(active, record['previous'], 'trial'))):
-        raise StorageError('incomplete or changed transaction')
-    trial = read_json(root / 'editor-trial.json')
-    if trial != trial_receipt(active, record['previous']):
-        raise StorageError('recovery still pending')
+def retirement_claims(root, record):
+    """Read only obsolete generations and recovered trials bound to committed state."""
     # All logical parents can still be selected by consecutive rollback.
     protected = {g['prefix'] for g in auth.lineage(record)} | {record['previous'], 'prefix'}
     known = {g['prefix'] for g in record['generations']}
@@ -169,8 +156,26 @@ def retire_runner_files(root, record, lock_fd):
                 raise StorageError('ambiguous recovery reference')
             claim = runner_claim(root, source, allow_retired=True)
             eligible[name] = claim
+    return eligible
+
+
+def retire_runner_files(root, record, lock_fd):
+    """Called by the verified, quiescent editor under launch.lock. Never scan for orphans."""
+    root = real_path(root)
+    if not os.path.samestat(os.fstat(lock_fd), real_path(root / 'launch.lock').stat()):
+        raise StorageError('wrong lifecycle lock')
+    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    active = desktop._generation(record, record['active'])
+    tx = read_json(root / 'transaction.json')
+    if (record != desktop._read_generations(root)
+            or any(real_path(root / p).exists() for p in ('work.json', 'origin.pending', 'prefix.partial'))
+            or tx not in (dict(active=record['active'], status='committed'),
+                          desktop.generation_transaction(active, record['previous'], 'trial'))):
+        raise StorageError('incomplete or changed transaction')
+    if validate_trial(root, record, tx) is not None:
+        raise StorageError('recovery still pending')
     removed = 0
-    for name, claim in eligible.items():
+    for name, claim in retirement_claims(root, record).items():
         prefix = root / name
         if 'files' not in claim or os.path.lexists(prefix / '.cage-keep'):
             continue

@@ -120,6 +120,7 @@ def verify_manifest_sources(manifest: Manifest, *, workspace: Path | str | None 
     items: list[dict[str, Any]] = []
     errors: list[str] = []
     warnings: list[str] = []
+    digests = {}
 
     def add_item(
         *,
@@ -210,7 +211,12 @@ def verify_manifest_sources(manifest: Manifest, *, workspace: Path | str | None 
                 items.append(item)
                 errors.append(error)
                 return
-            actual = sha256_file(resolved)
+            # Declarations and uses can share unchanged bytes within this report only.
+            info = resolved.stat()
+            key = (resolved, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            if key not in digests:
+                digests[key] = sha256_file(resolved)
+            actual = digests[key]
             item["sha256"] = actual
             if actual.lower() != expected_sha256.lower():
                 error = f"{location}: sha256 mismatch for {resolved}: expected {expected_sha256}, got {actual}"

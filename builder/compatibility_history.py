@@ -16,9 +16,14 @@ def _digest(record):
 
 
 def plan_history(manifest, image, foundation, workspace, *, desktop=None):
+    sources = verify_manifest_sources(manifest, workspace=workspace)
+    return _plan_contract(manifest, image, foundation, sources, desktop=desktop)['history']
+
+
+def _plan_contract(manifest, image, foundation, sources, *, desktop=None):
+    """Bind history and operations to the caller's fresh source verification pass."""
     if desktop is None and (not image or not re.fullmatch(r'[^@\s]+@sha256:[a-f0-9]{64}', image)):
         raise ManifestError('ordered history requires an exact OCI manifest digest')
-    sources = verify_manifest_sources(manifest, workspace=workspace)
     if not sources['valid']:
         raise ManifestError('ordered history source verification failed: ' + '; '.join(sources['errors']))
     if foundation is None:
@@ -33,7 +38,7 @@ def plan_history(manifest, image, foundation, workspace, *, desktop=None):
                                    and (op['phase'] == 'prepare-build' or foundation is None)]}
     if desktop is not None:
         baseline['desktopConstruction'] = desktop
-    parent = _digest(baseline)
+    root = parent = _digest(baseline)
     stages = []
     indexed_sources = {}
     for source in sources['items']:
@@ -56,6 +61,7 @@ def plan_history(manifest, image, foundation, workspace, *, desktop=None):
         stages.append({'operationId': operation['id'], 'parentSha256': parent,
                        'operationSha256': _digest(operation), 'planSha256': stage, 'inputs': inputs})
         parent = stage
-    return {'schemaVersion': 'cage.ordered-construction-plan/v1', 'rootSha256': _digest(baseline),
-            'startingFoundation': 'prepared' if foundation is not None else 'bare-wine',
-            'stages': stages, 'terminalSha256': parent, 'verifiedResult': False}
+    history = {'schemaVersion': 'cage.ordered-construction-plan/v1', 'rootSha256': root,
+               'startingFoundation': 'prepared' if foundation is not None else 'bare-wine',
+               'stages': stages, 'terminalSha256': parent, 'verifiedResult': False}
+    return {'history': history, 'operationsSha256': _digest(operations)}

@@ -14,25 +14,6 @@ from runtime.shared_flatpak import activation, authorization as auth, first_laun
 from runtime.shared_flatpak import policy, retirement, workspace
 
 
-def launch_plan(recipe, plan, updates):
-    target = plan["target"].copy()
-    # Preserve the construction digest of pre-v1 deployments.
-    if "architecture" not in target:
-        lock = construction.desktop_target(target["provider"])
-        target.update({k: lock[k] for k in construction.TARGET_FIELDS - target.keys()})
-    target["flatpakRef"] = target.pop("runtime")
-    environment = {"WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=b;mshtml="} if "mono" in plan else {}
-    graphics = {}
-    if "renderer" in recipe.get("execution", {}):
-        graphics = dict(permissions=["--device=dri"] if plan.get("gpu") else [],
-                        renderer=recipe["execution"]["renderer"])
-    return dict(**graphics, format="flatpak", layout={"runtime": "/usr/cage"}, environment=environment,
-                payloadSha256=plan.get("payloadSha256") or recipe["sources"][0]["sha256"],
-                target=target, launch=recipe["launch"], constructionDigest=cage.digest_json(plan),
-                state={"managerVersion": 1}, desktop=dict(id=recipe["desktop"]["id"], updates=updates),
-                application=dict(name=recipe["name"], version=recipe["version"]))
-
-
 def select_input(manifest):
     if manifest.modules[0].type == "chocolatey" or manifest.sources[0].url:
         return None
@@ -61,11 +42,15 @@ def editor_trial(root, parent, prefix, pending, inventory, folder, *, check, pri
     files = []
     if prior and folder is not None:
         old = cage._real_path(root, prior["prefix"])
-        if not cage._migration_path(old, workspace.DOCUMENTS, True, folder).is_symlink():
+        for name in cage._wine_accounts(old):
+            local = cage._migration_path(old, f"drive_c/users/{name}/Documents", True, folder)
+            if local.is_symlink() or not local.exists():
+                continue
             workspace.verify(root, prefix, folder)
-            files = workspace.recover_documents(cage._real_path(old, workspace.DOCUMENTS), folder, check=check)
+            for item in workspace.recover_documents(local, folder, check=check):
+                files.append(dict(item, source=str(local.relative_to(old) / item["source"])))
     retirement.record_runner_files(prefix, current, inventory, prior, files)
-    construction._sync_directory(prefix.parent)
+    cage._sync_directory(prefix.parent)
     if folder is not None:
         workspace.verify(root, prefix, folder)
 
@@ -83,21 +68,6 @@ def state_root(app_id):
     if not APP_ID.fullmatch(app_id):
         raise cage.DesktopError("invalid application identity")
     return storage.real_path(data / app_id)
-
-
-def check_executable(root, source, manifest):
-    prefix = cage._real_path(root, source["prefix"])
-    if (cage._real_path(prefix, "dosdevices") / "c:").readlink() != Path("../drive_c"):
-        raise cage.DesktopError("changed application drive")
-    exe = cage.windows_path(prefix, manifest.launch.entrypoint)
-    cage._real_path(prefix, exe.relative_to(prefix))
-    if not exe.is_file() or construction.sha256_file(exe) != manifest.modules[-1].file["sha256"]:
-        raise cage.DesktopError("changed executable retained")
-    if manifest.execution:
-        from compat.static_analysis import pe_file_machine
-        if pe_file_machine(exe) != 0x8664:
-            raise cage.DesktopError("unqualified Windows executable architecture")
-    return prefix
 
 
 def _select(launch, routes, record, origin, tip, rollback, runtime_policy, compatible=None, *, recover=False):
@@ -161,7 +131,7 @@ def _delivery(info):
     raw = construction._signed_bytes(construction.DELIVERY.with_name("migration.json"))
     signed = json.loads(raw)
     updates = cage.validate_update_policy(signed["updates"])
-    launch = launch_plan(manifest.to_dict(), plan, updates)
+    launch = construction.launch_plan(manifest.to_dict(), plan, updates)
     expected = auth.desktop_routes(launch, signed["routes"], mandatory=signed.get("mandatoryIntermediate", False))
     if raw != construction.canonical(expected) or compatible and signed.get("mandatoryIntermediate"):
         raise cage.DesktopError("migration authorization mismatch")
@@ -192,20 +162,26 @@ def inside(files, *, rollback=False):
             check(existing=True)
             return activation.forward(root / "activation.sock", release, args, check=check)
 
-        check(existing=(root / "state.json").is_file())
+        pending = (root / "origin.pending").exists()
+        if rollback and pending:
+            raise cage.DesktopError("finish initial construction before rollback")
+        existing = not pending and (root / "state.json").is_file()
+        check(existing=existing)
 
         def confirm_retry():
             retry()
-            check(existing=(root / "state.json").is_file())
+            check(existing=existing)
 
-        construction.recover_construction(root, launch, confirm_retry, app_commit=tip)
+        construction.recover_construction(root, launch, confirm_retry, app_commit=tip, routes=routes)
         record = cage._read_generations(root)
         receipt = cage._real_path(root, "origin.json")
         origin = storage.read_json(receipt) if record else None
+        if record:
+            auth.validate_origin(origin, record)
         if not record and (receipt.exists() or (root / "prefix").exists() or (root / "generations").exists()):
             raise cage.DesktopError("incomplete application state retained")
         if compatible:
-            compatible = launch_plan(manifest.to_dict(), compatible, launch["desktop"]["updates"])
+            compatible = construction.launch_plan(manifest.to_dict(), compatible, launch["desktop"]["updates"])
         if record and set(cage._generation(record, record["active"])) == {"prefix", "identity"}:
             # A power cut can precede the first launch. Authenticate the
             # original contract before adding the missing profile metadata.
@@ -254,17 +230,19 @@ def inside(files, *, rollback=False):
 
         current = cage._generation(record, record["active"])
         if action != "update":
-            check_executable(root, source, manifest)
+            construction.check_executable(root, source["prefix"], manifest)
         if set(current) == {"prefix", "identity"}:
             if action != "launch":
                 raise cage.DesktopError("uncommitted first launch")
             authorize(lambda: cage.prepare_generation(None, None, root, current["identity"], bound, "launch"))
             record = cage._read_generations(root)
             current = cage._generation(record, record["active"])
-        cage.assert_quiescent(root, "/usr/cage/bin/wineserver", {"PATH": "/usr/bin"}, authorize=authorize)
-        folder = None
-        if "drive_c/users/*/Documents" in bound["desktop"]["updates"]["documents"]:
-            folder = workspace.bind(root, current["prefix"], check=authorize)
+        documents = "drive_c/users/*/Documents" in bound["desktop"]["updates"]["documents"]
+        # Only preparation needs an early probe. _launch_locked always
+        # checks again under current authorization immediately before use.
+        if documents or action == "update":
+            cage.assert_quiescent(root, "/usr/cage/bin/wineserver", {"PATH": "/usr/bin"}, authorize=authorize)
+        folder = workspace.bind(root, current["prefix"], check=authorize) if documents else None
 
         def validate_workspace(candidate):
             workspace.verify(root, candidate, folder)
@@ -284,7 +262,7 @@ def inside(files, *, rollback=False):
                 validate_workspace(candidate)
             if storage.read_json(candidate / ".cage-state.json") != identity:
                 raise cage.DesktopError("changed activation generation")
-            check_executable(root, {"prefix": str(candidate.relative_to(root))}, manifest)
+            construction.check_executable(root, candidate.relative_to(root), manifest)
             return authorize(operation)
 
         seed = cage._real_path(root, source["prefix"])
@@ -297,7 +275,7 @@ def inside(files, *, rollback=False):
                 construction.prepared_seed(payload, manifest, plan, script, fd, owner=root, check=check))
             bound["seedDigest"] = cage.digest_json(inventory)
 
-        elif action == "launch" and "storageDigest" in current:
+        def retire():
             try:
                 authorize(lambda: retirement.retire_runner_files(root, record, fd))
             except (storage.StorageError, cage.DesktopError, OSError, KeyError, ValueError, TypeError):
@@ -310,7 +288,7 @@ def inside(files, *, rollback=False):
             if rollback and "deployment" in source:
                 entry["appCommit"] = source.get("appCommit", origin["appCommit"])
                 auth.remember(pending, origin, source["deployment"])
-            transaction = retirement.transaction(entry, pending["previous"], "preparing")
+            transaction = cage.generation_transaction(entry, pending["previous"], "preparing")
 
             def guarded(operation=None):
                 if storage.read_json(root / "transaction.json") != transaction:
@@ -336,6 +314,7 @@ def inside(files, *, rollback=False):
             construction.DELIVERY, [], bound, inventory, root, identity, seed, action, fd,
             migration_from=current["deployment"]["identity"] if action == "update" and "deployment" in current else None,
             rollback_source=source["prefix"] if rollback else None, before_trial=before_trial, authorize=authorize,
+            after_quiescent=retire if action == "launch" and record["previous"] and prior is None else None,
             workspace=validate_workspace if folder else None,
             session=activation.session(root, release, args, folder, verify), before_commit=verify)
         if action == "reuse" and result == 0:

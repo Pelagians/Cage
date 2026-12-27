@@ -144,7 +144,8 @@ def _recover(directory, environment, *, authorized=None):
     if journal.get('schemaVersion') == 'cage.flatpak-migration/v1':
         root = Path(journal['stateDirectory'])
         with lifecycle_lock(root):
-            active = _generation(_read_generations(root), _read_generations(root)['active'])['identity']
+            record = _read_generations(root)
+            active = _generation(record, record['active'])['identity']
             matches = [e for e in (journal['candidate'], journal['previous']) if e['identity'] == active]
             if len(matches) != 1:
                 raise DesktopError('migration state does not match retained packages; all state retained')

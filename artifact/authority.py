@@ -38,12 +38,13 @@ def read_authority(app):
     return value
 
 
-def native_refs(kind, *, system_only=False):
+def native_refs(kind, *, user_dir=None):
     """Enumerate native identities. Never derive installation scope from a remote."""
     args = ['flatpak', 'list', '--' + kind, '--columns=ref,origin,installation']
-    if system_only:
-        args.append('--system')
-    result = subprocess.run(args, check=True, capture_output=True, text=True, env=dict(os.environ, LC_ALL='C'))
+    env = dict(os.environ, LC_ALL='C')
+    if user_dir is not None:
+        env['FLATPAK_USER_DIR'] = user_dir
+    result = subprocess.run(args, check=True, capture_output=True, text=True, env=env)
     found = []
     for line in result.stdout.splitlines():
         columns = line.split('\t')

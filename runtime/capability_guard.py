@@ -7,10 +7,18 @@ import os
 from pathlib import Path
 
 
-def policy_snapshot(text):
+def parse_policy(text):
     parser = configparser.ConfigParser(interpolation=None, strict=True)
     parser.optionxform = str
     parser.read_string(text)
+    return parser
+
+
+def policy_snapshot(text):
+    return policy_sections(parse_policy(text))
+
+
+def policy_sections(parser):
     result = {section: dict(parser[section]) for section in
               ('Context', 'Session Bus Policy', 'System Bus Policy', 'Environment', 'Policy') if parser.has_section(section)}
     if 'Environment' in result:

@@ -7,18 +7,16 @@ from importlib import metadata
 from pathlib import Path
 import subprocess
 import tempfile
-from xml.sax.saxutils import quoteattr
 
 from artifact.flatpak import stage_desktop_files
 from runtime.desktop_launch import DesktopError
 from runtime.shared_flatpak import authorization, first_launch, policy
 from runtime.shared_flatpak.extra_data import verify_file
-from runtime.shared_flatpak.launch import launch_plan
 
 
 def _stage_launcher(files, *, mono=False):
     """Copy only hash-checked wheel members. Never walk a development checkout."""
-    packages = {"artifact", "builder", "cage", "compat", "core", "foundations", "runtime"}
+    packages = {"artifact", "builder", "compat", "core", "runtime"}
     dist = metadata.distribution("cage")
     root = files / "libexec/cage"
     for member in dist.files or []:
@@ -26,9 +24,6 @@ def _stage_launcher(files, *, mono=False):
             continue
         asset = (mono and member.parts[:3] == ("core", "chocolatey", "assets")
                  and (member.suffix == ".sh" or member.name == "cage-chocolatey-smoke.0.1.0.nupkg"))
-        # builder.executor's independent evidence check imports the engine name helper.
-        if mono and str(member) in {"container/__init__.py", "container/manager.py"}:
-            asset = True
         if asset or member.parts[0] in packages and member.suffix in {".py", ".json"}:
             dest = root / member
         elif member.parts[1:2] == ("licenses",) and member.parts[0].endswith(".dist-info"):
@@ -125,11 +120,9 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
         extra.append("--allow=multiarch")
     if manifest.desktop.get("updates", updates) != updates:
         raise DesktopError("conflicting update policies")
-    launch = launch_plan(manifest.to_dict(), plan, updates)
-    routes = [authorization.recovery_approval(launch, [], [])]
-    routes.extend(authorization.recovery_approval(launch, previous, commits) for previous, commits in histories)
-    migration = authorization.desktop_routes(launch, routes, mandatory=mandatory)
-    if reuse_commit and len(routes) == 1:
+    launch = first_launch.launch_plan(manifest.to_dict(), plan, updates)
+    migration = authorization.compile_routes(launch, [([], []), *histories], mandatory=mandatory)
+    if reuse_commit and len(migration["routes"]) == 1:
         raise DesktopError("prefix reuse requires a signed predecessor history and app commit")
     output = Path(output)
     output.mkdir()
@@ -142,16 +135,13 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     _signed(data / "plan.json", envelope, sign, keyring)
     _signed(data / "migration.json", migration, sign, keyring)
     if reuse_commit:
-        overlap, _ = first_launch.compile_overlap(envelope, plan, reuse_commit, allow_mount=False, reuse=True)
+        overlap, _ = first_launch.compile_overlap(envelope, plan, reuse_commit)
         _signed(data / "overlap.json", overlap, sign, keyring)
     app = manifest.desktop["id"]
     (output / "metadata").write_text(f"[Application]\nname={app}\nruntime={ref}\nsdk={ref}\n")
     mime = sorted({m for item in manifest.file_associations for m in item["mime"]})
-    meta = stage_desktop_files(files, dict(desktop=manifest.desktop, mimeTypes=mime),
-                               "cage-desktop-launch" + (" %F" if mime else ""))
-    xml = meta.read_text().split("?>", 1)[1].replace(
-        "</component>", f"<releases><release version={quoteattr(manifest.version)} date={quoteattr(release_date.isoformat())}/></releases></component>")
-    meta.write_text(xml)
+    xml = stage_desktop_files(files, dict(desktop=manifest.desktop, mimeTypes=mime),
+                              "cage-desktop-launch" + (" %F" if mime else ""), release=(manifest.version, release_date))
     catalog = files / "share/app-info/xmls" / (app + ".xml.gz")
     catalog.parent.mkdir(parents=True)
     catalog.write_bytes(gzip.compress(("<components>" + xml + "</components>").encode(), mtime=0))

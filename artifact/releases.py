@@ -40,6 +40,12 @@ def crypto():
         raise ReleaseError('trusted releases require the optional dependency: pip install "cage[releases]"') from exc
 
 
+def state_binding(app, publisher, identity):
+    """The v2 ledger binds a retained release to one v2 state identity."""
+    return dict(schemaVersion='cage.release-state-binding/v1', applicationId=app,
+                publisherKeySha256=publisher, identity=identity)
+
+
 def canonical(value):
     return (json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False) + '\n').encode()
 

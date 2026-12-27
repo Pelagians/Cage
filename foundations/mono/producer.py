@@ -28,6 +28,11 @@ def verify_open_shim(digest: str) -> None:
         raise ValueError("unexpected executable for the Scoop shim provider")
 
 
+def reject_shimgen(tree: Path) -> None:
+    if any(path.name.casefold() in {"shimgen.exe", "shimgen.license.txt"} for path in tree.rglob("*")):
+        raise ValueError(f"{tree.name} contains an excluded ShimGen payload")
+
+
 def plan(definition: dict, *, references: str = "none") -> dict:
     if references not in {"none", "matched"}:
         raise ValueError("unknown Wine Mono compiler reference profile")
@@ -135,13 +140,11 @@ def build_cli(stage: Path, *, offline: bool, timeout: int, shim: Path, metrics: 
 def prepare_cli(stage, definition, *, timeout, offline, metrics):
     stages = metrics.get("stages", metrics)
     started = time.monotonic()
-    for key, destination in (("source", "source"), ("powershell", "powershell"), ("chocolatey", "vendor-chocolatey")):
+    for key, destination in (("powershell", "powershell"), ("chocolatey", "vendor-chocolatey")):
         extract_archive(stage / "dependencies" / definition["dependencies"][key]["filename"], stage / destination)
     stages["inputExtractionSeconds"] = round(time.monotonic() - started, 3)
     started = time.monotonic()
-    for tree in ("source", "vendor-chocolatey"):
-        if any(path.name.casefold() in {"shimgen.exe", "shimgen.license.txt"} for path in (stage / tree).rglob("*")):
-            raise ValueError(f"{tree} contains an excluded ShimGen payload")
+    reject_shimgen(stage / "vendor-chocolatey")
     shim = build_open_shim(stage, definition, timeout=timeout)
     stages["shimConstructionSeconds"] = round(time.monotonic() - started, 3)
     output = build_cli(stage, offline=offline, timeout=timeout, shim=shim, metrics=stages)

@@ -1,5 +1,6 @@
 """Signed deployment paths and local receipts for shared Wine runtimes."""
 from copy import deepcopy
+import json
 
 import pytest
 
@@ -93,11 +94,12 @@ def test_reject_same_version_and_prebound_grants():
 LAST = contract("11.22", "c")
 
 
-def history(seed="1"):
+def history(seed="1", depth=3):
     receipt, start = local(seed)
     start.update(prefix="prefix")
     record = dict(active="prefix", previous=None, generations=[start])
-    for i, (target, ancestors) in enumerate(((NEW, [OLD]), (LAST, [OLD, NEW])), 1):
+    steps = ((NEW, [OLD]), (LAST, [OLD, NEW]))
+    for i, (target, ancestors) in enumerate(steps[:depth-1], 1):
         plan, parent = auth.bind_chain(target, ancestors, receipt, record, "update")
         plan["seedDigest"] = str(i + 1) * 64
         entry = dict(prefix=f"generations/{i:032x}", action="update", identity=cage.plan_identity(plan),
@@ -204,6 +206,8 @@ def test_default_rollback_stays_on_previous_and_explicit_source_requires_exact_m
             cage.prepare_generation(*args, rollback_source="../other")
         assert not (tmp_path / "transaction.json").exists()
         trial, pending = cage.prepare_generation(*args, rollback_source="prefix")
+        assert json.loads((tmp_path / "transaction.json").read_bytes()) == dict(
+            status="preparing", action="rollback", previous=record["active"], candidate=pending["active"])
         assert (trial / "drive_c/portable.exe").read_text() == "prefix"
         # documents=[] keeps each local version with its generation.
         assert (trial / document).read_text() == "prefix"
@@ -218,19 +222,15 @@ def test_default_rollback_stays_on_previous_and_explicit_source_requires_exact_m
 def test_recovery_selects_missing_steps_from_signed_history(length):
     chain = auth.recovery_approval(LAST, [OLD, NEW], ["1"*64, "2"*64])
     assert "seedDigest" not in str(chain)
+    assert chain["ancestors"] == [OLD, NEW] and chain["appCommits"] == ["1"*64, "2"*64]
+    assert chain["destination"] == cage.digest_json(LAST)
     for seed in ("1", "7"):
-        receipt, record = history(seed)
-        entries = record["generations"][:length]
-        record.update(generations=entries, active=entries[-1]["prefix"],
-                      previous=entries[-2]["prefix"] if length > 1 else None)
+        receipt, record = history(seed, length)
         if length == 1:
             with pytest.raises(recovery.Refusal, match="intermediate release " + "2"*12):
                 choose([chain], record, receipt, revoked=False)
         else:
             assert choose([chain], record, receipt) == ("update" if length == 2 else "launch")
-        # Every intermediate contract and exact application commit must appear in the signed route.
-        assert chain["ancestors"] == [OLD, NEW] and chain["appCommits"] == ["1"*64, "2"*64]
-        assert chain["destination"] == cage.digest_json(LAST)
 
 
 @pytest.mark.parametrize("bad", [None, [], ["a" * 64], ["1" * 64] * 2, [None, "2" * 64],
@@ -249,7 +249,7 @@ def test_recovery_refuses_stale_tip_and_foreign_or_altered_history():
     with pytest.raises(cage.DesktopError):
         choose([route], record, receipt, tip="2"*64)
     with pytest.raises(cage.DesktopError):
-        choose([route], record, history("8")[0])
+        choose([route], record, history("8", depth=1)[0])
     stale = auth.recovery_approval(NEW, [OLD], ["1"*64])
     with pytest.raises(cage.DesktopError):
         choose([stale], record, receipt, destination=NEW, tip="2"*64)
@@ -327,7 +327,7 @@ def test_desktop_routes_require_an_explicit_start_and_an_explicit_jump():
     assert choose([fresh, chain]) == "initialize"
     with pytest.raises(cage.DesktopError):
         choose([chain, direct])
-    record.update(generations=record["generations"][:1], active="prefix", previous=None)
+    receipt, record = history(depth=1)
     with pytest.raises(cage.DesktopError):
         choose([chain, fresh], record, receipt)
     assert choose([chain, fresh, direct], record, receipt) == "update"
@@ -355,7 +355,6 @@ def test_desktop_routes_reject_duplicate_or_mismatched_destinations():
 
 
 def test_mandatory_route_forbids_shortcut_and_resumes_at_committed_middle():
-    receipt, record = history()
     chain = auth.recovery_approval(LAST, [OLD, NEW], ["1" * 64, "2" * 64])
     direct = auth.recovery_approval(LAST, [OLD], ["1" * 64])
     fresh = auth.recovery_approval(LAST, [], [])
@@ -368,9 +367,7 @@ def test_mandatory_route_forbids_shortcut_and_resumes_at_committed_middle():
         with pytest.raises(cage.DesktopError):
             auth.desktop_routes(LAST, bad, mandatory=True)
     for depth in (3, 2, 1):
-        entries = record["generations"][:depth]
-        record.update(generations=entries, active=entries[-1]["prefix"],
-                      previous=entries[-2]["prefix"] if depth > 1 else None)
+        receipt, record = history(depth=depth)
         if depth == 1:
             with pytest.raises(cage.DesktopError, match="intermediate runtime"):
                 choose(routes, record, receipt)

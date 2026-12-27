@@ -13,14 +13,13 @@ import stat
 import subprocess
 import tempfile
 
-from builder.compatibility_history import plan_history
+from builder.compatibility_history import _plan_contract
 from builder.pipeline import build_plan
 from core.manifest import Manifest, ManifestError
 from core.manifest.helpers import _load_strict_yaml
 from core.sources import sha256_file, verify_manifest_sources
 from core.windows_paths import WindowsPathError, split_path
 from compat.static_analysis import AnalysisError, MACHINES, pe_identity
-from foundations.identity import canonical
 
 
 CATALOG = 'cage.dependency-catalog/v1'
@@ -212,7 +211,7 @@ def _closure(manifest, workspace):
             raise ManifestError('locked installers must use original, explicitly pinned local workspace files')
         if module.type == 'files' and any('source' in row and row.get('mode') == 'merge' for row in module.mappings):
             raise ManifestError('locked file inputs must use individual files')
-    return [declarations[key] for key in sorted(declarations)]
+    return [declarations[key] for key in sorted(declarations)], report
 
 
 def _verify_architecture(operations, expected, workspace, prefix_arch):
@@ -299,6 +298,7 @@ def _manifest(raw, *, target='container'):
 
 def _desktop_contract(manifest, target):
     if target == 'container':
+        manifest.require_container_build()
         return None
     if target not in {'flatpak', 'appimage'}:
         raise ManifestError('unsupported native dependency target')
@@ -387,7 +387,7 @@ def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace, *, targ
     raw['modules'] = modules
     manifest = _manifest(raw, target=target)
     desktop = _desktop_contract(manifest, target)
-    closure = _closure(manifest, workspace)
+    closure, report = _closure(manifest, workspace)
     if desktop and any(row['policy'] in RESTRICTED for row in closure):
         raise ManifestError('native dependency qualification currently admits cleared local inputs only')
     for event in events:
@@ -396,12 +396,14 @@ def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace, *, targ
     for op in modules:
         if op['type'] == 'windows-service':
             _verify_architecture([op], op['architecture'], workspace, architecture)
+    # PE and MSI inspection reads mutable workspace files. Recheck after those probes.
+    if any(op['type'] in {'install', 'windows-service', 'dll'} for op in modules):
+        report = verify_manifest_sources(manifest, workspace=workspace)
     binding = {'desktopConstruction': desktop} if desktop else {'runnerConfigSha256': config_sha256}
     return {'schemaVersion': LOCK, 'catalogSha256': catalog_sha256,
             **binding, 'manifest': manifest.to_dict(),
             'dependencyEvents': events, 'inputs': closure,
-            'history': plan_history(manifest, manifest.runtime.image, None, workspace, desktop=desktop),
-            'operationsSha256': hashlib.sha256(canonical(build_plan(manifest))).hexdigest()}
+            **_plan_contract(manifest, manifest.runtime.image, None, report, desktop=desktop)}
 
 
 def read_lock(path, digest, workspace, authorization, *, target='container'):
@@ -415,9 +417,9 @@ def read_lock(path, digest, workspace, authorization, *, target='container'):
                                     or 'desktopConstruction' in value))
             or (desktop and (desktop != value.get('desktopConstruction') or config is not None))):
         raise ManifestError('lock runtime or desktop format differs from the requested construction')
-    current = _closure(manifest, workspace)
-    if (current != value.get('inputs') or hashlib.sha256(canonical(build_plan(manifest))).hexdigest() != value.get('operationsSha256')
-            or plan_history(manifest, manifest.runtime.image, None, workspace, desktop=desktop) != value.get('history')):
+    current, report = _closure(manifest, workspace)
+    plan = _plan_contract(manifest, manifest.runtime.image, None, report, desktop=desktop)
+    if current != value.get('inputs') or any(value.get(key) != expected for key, expected in plan.items()):
         raise ManifestError('locked dependency input or operation contract changed')
     events = value.get('dependencyEvents')
     if not isinstance(events, list) or not events:
@@ -460,24 +462,28 @@ def observed_dependencies(bundle, events, lock_sha256, manifest):
                    or type(step.get('moduleIndex')) is not type(phase.get('moduleIndex'))
                    for phase, step in zip(phases, steps))):
         raise ManifestError('no complete observed operations for locked build')
-    restart_expected = {phase['id'] for phase in phases
-                        if phase.get('metadata', {}).get('restart') == 'wine-reboot'}
     dependencies = []
     for event in events:
-        performed = [step for step in steps if isinstance(step.get('moduleIndex'), int)
-                     and event['moduleStart'] < step['moduleIndex'] <= event['moduleEnd']]
-        windows_steps = [step.get('windowsService', {}) for step in performed
-                         if step.get('moduleType') == 'windows-service']
-        if (not performed or any(not isinstance(receipt, dict) or receipt.get('expectedState') is not True
-                       or receipt.get('windowsVersionRestored') is not True
-                       or type(receipt.get('windowsCode')) is not int
-                       or receipt.get('windowsCode') not in (0, 3010)
-                       or receipt.get('restartRequested') is not (receipt.get('windowsCode') == 3010)
-                       for receipt in windows_steps)
-                or any(step['id'] in restart_expected and step.get('windowsService', {}).get('restartRequested')
-                       and step['windowsService'].get('restartCompleted') is not True for step in performed)):
-            raise ManifestError(f'no complete observed operations for {event["dependency"]}')
-        dependencies.append({**event, 'operationIds': [step['id'] for step in performed]})
+        operation_ids = []
+        error = f'no complete observed operations for {event["dependency"]}'
+        for phase, step in zip(phases, steps):
+            index = phase.get('moduleIndex')
+            if not isinstance(index, int) or not event['moduleStart'] < index <= event['moduleEnd']:
+                continue
+            operation_ids.append(step['id'])
+            if phase.get('moduleType') != 'windows-service':
+                continue
+            receipt = step.get('windowsService')
+            reboot = phase.get('metadata', {}).get('restart') == 'wine-reboot'
+            if (not isinstance(receipt, dict) or receipt.get('expectedState') is not True
+                    or receipt.get('windowsVersionRestored') is not True
+                    or type(receipt.get('windowsCode')) is not int or receipt['windowsCode'] not in (0, 3010)
+                    or receipt.get('restartRequested') is not (receipt['windowsCode'] == 3010)
+                    or (reboot and receipt['restartRequested'] and receipt.get('restartCompleted') is not True)):
+                raise ManifestError(error)
+        if not operation_ids:
+            raise ManifestError(error)
+        dependencies.append({**event, 'operationIds': operation_ids})
     return {'schemaVersion': 'cage.dependency-construction/v1', 'lockSha256': lock_sha256,
             'stepEvidenceSha256': evidence_sha256, 'dependencies': dependencies}
 

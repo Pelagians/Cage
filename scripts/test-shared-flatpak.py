@@ -5,12 +5,12 @@ The optional specialist pair stays out of public CI and production catalogues.
 """
 import ctypes
 from datetime import date
-import hashlib
 import json
 import os
 from pathlib import Path
 import select
 import shutil
+import stat
 import subprocess as sp
 import tempfile
 import threading
@@ -21,6 +21,7 @@ from artifact.desktop import desktop_target
 from artifact.installed import discover
 from artifact.shared_flatpak import stage_application, stage_policy
 from artifact.shared_runtime import stage_runtime
+from core.sources import sha256_file as sha
 from runtime import desktop_launch as cage
 from runtime.shared_flatpak.policy import EXTENSION, runtime_policy
 
@@ -60,10 +61,6 @@ def run(*args, failure=False):
 
 def fp(cmd, *args, **options):
     return run("flatpak", cmd, "--user", *args, **options)
-
-
-def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def sign(data):
@@ -156,7 +153,13 @@ def check_launch(app, deny=False):
         for binary in ("wine", "wineserver"):
             assert libc.inotify_add_watch(fd, bytes(base / binary), 32) > 0
         state = data(app) / app
-        before = snapshot(state)
+        before = snapshot(state) if deny else None
+        if not deny and state.exists():
+            # Preserve the structural checks without hashing successful launches.
+            assert not state.is_symlink() and state.is_dir()
+            for path in cage._members(state):
+                mode = path.lstat().st_mode
+                assert not mode & 0o6000 and (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode))
         if not state.exists() and not deny:
             inspect_app(app, "uninitialized")
             assert not select.select([fd], [], [], 0)[0], "inspection opened Wine"

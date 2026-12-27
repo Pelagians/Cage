@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import struct
 import subprocess
+from unittest.mock import patch
 
 import pytest
 
@@ -10,6 +11,7 @@ from builder.dependency_lock import compile_lock, observed_dependencies, read_do
 from builder.bottles_import import import_bottles
 from builder.executor import execute_inside_container
 from core.manifest import Manifest, ManifestError
+from core.modules import CheckModule
 
 
 IMAGE = 'ghcr.io/pelagians/cage-wine@sha256:' + 'a' * 64
@@ -40,16 +42,26 @@ def test_prerequisites_and_servicing_remain_at_their_recipe_positions(tmp_path):
                          new: {**definition('upgrade'), 'requires': [support], 'replaces': [old]},
                          support: definition('support')})
     app = definition('app')['operations'][0]
-    result = compile_lock(recipe(old, app, new), entries, CATALOG_HASH, CONFIG, tmp_path)
+    checks = patch.object(CheckModule, 'build', autospec=True, side_effect=CheckModule.build)
+    with checks as build:
+        result = compile_lock(recipe(old, app, new), entries, CATALOG_HASH, CONFIG, tmp_path)
+        expected = sum(op['type'] == 'check' for op in result['manifest']['modules'])
+        assert build.call_count == expected
     assert [row['dependency'] for row in result['dependencyEvents']] == [support, old, new]
     assert result['manifest']['modules'][5]['mappings'][0]['content'] == 'app'
     assert result['dependencyEvents'][-1]['replaces'] == old
     path = tmp_path/'locked.json'
     path.write_text(json.dumps(result))
-    manifest, config, inputs, events = read_lock(path, hashlib.sha256(path.read_bytes()).hexdigest(), tmp_path, None)
+    with checks as build:
+        manifest, config, inputs, events = read_lock(path, hashlib.sha256(path.read_bytes()).hexdigest(), tmp_path, None)
+        assert build.call_count == expected
     assert config == CONFIG and not inputs
     assert events == result['dependencyEvents']
     assert len(manifest.modules) == 9
+    for key in ('operationsSha256', 'history'):
+        path.write_text(json.dumps({**result, key: None}))
+        with pytest.raises(ManifestError, match='operation contract changed'):
+            read_lock(path, hashlib.sha256(path.read_bytes()).hexdigest(), tmp_path, None)
 
 
 @pytest.mark.parametrize('reason', ['cycle', 'conflicting', 'unresolved', 'AMD64', 'unsupported'])
@@ -70,6 +82,41 @@ def test_bad_graph_or_operations_are_refused(tmp_path, reason):
         entries[a]['operations'] = [{'type': 'script', 'run': 'exit 1'}]
     with pytest.raises(ManifestError, match=reason):
         compile_lock(raw, catalog(**entries), CATALOG_HASH, CONFIG, tmp_path)
+
+
+def test_each_source_is_hashed_once_per_lock_pass(tmp_path):
+    from core import sources
+
+    source = tmp_path / 'input.txt'
+    source.write_bytes(b'input')
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    ref = 'local@1/neutral'
+    entry = definition('input')
+    entry['sources'] = [dict(id='fixture', type='files', path=source.name, sha256=digest, policy='synthetic-fixture')]
+    mapping = entry['operations'][0]['mappings'][0]
+    del mapping['content']
+    mapping.update(source=source.name, sha256=digest)
+    with patch.object(sources, 'sha256_file', wraps=sources.sha256_file) as hashed:
+        lock = compile_lock(recipe(ref), catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
+        hashed.assert_called_once_with(source)
+        path = tmp_path / 'lock.json'
+        path.write_text(json.dumps(lock))
+        hashed.reset_mock()
+        read_lock(path, hashlib.sha256(path.read_bytes()).hexdigest(), tmp_path, None)
+        hashed.assert_called_once_with(source)
+
+    def changed_after_first_read(path):
+        observed = hashlib.sha256(path.read_bytes()).hexdigest()
+        path.write_bytes(b'changed')
+        return observed
+
+    with (patch.object(sources, 'sha256_file', changed_after_first_read),
+          pytest.raises(ManifestError, match='sha256 mismatch')):
+        compile_lock(recipe(ref), catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
+    source.write_bytes(b'input')
+    mapping['sha256'] = '0' * 64
+    with pytest.raises(ManifestError, match='sha256 mismatch'):
+        compile_lock(recipe(ref), catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
 
 
 def test_exact_inputs_and_authorized_staging(tmp_path):
@@ -100,7 +147,14 @@ def test_exact_inputs_and_authorized_staging(tmp_path):
     with staged_inputs(tmp_path, inputs) as workspace:
         assert [p.name for p in workspace.iterdir()] == [exe.name]
         assert (workspace/exe.name).read_bytes() == data
-    exe.write_bytes(b'changed')
+
+    def change_during_probe(path):
+        path.write_bytes(b'changed')
+        return 'x86'
+
+    with (patch('builder.dependency_lock._file_machine', change_during_probe),
+          pytest.raises(ManifestError, match='verification failed')):
+        compile_lock(recipe(ref), catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
     with pytest.raises(ManifestError, match='verification failed'):
         read_lock(lock, key, tmp_path, grant)
     with pytest.raises(ManifestError, match='changed while staging'):
@@ -118,7 +172,7 @@ def test_workspace_hash_is_not_post_install_evidence(tmp_path):
         compile_lock(recipe(ref), catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
 
 
-@pytest.mark.parametrize("damage", ["none", "missing", "duplicate", "wrong-type", "skipped", "failed",
+@pytest.mark.parametrize("damage", ["none", "completed", "receipt-only", "missing", "duplicate", "wrong-type", "skipped", "failed",
                                     "reordered", "missing-service", "restart", "code-bool", "requested-int", "completed-str"])
 def test_dependency_evidence_matches_locked_plan(tmp_path, damage, monkeypatch):
     from builder.pipeline import build_plan
@@ -131,14 +185,16 @@ def test_dependency_evidence_matches_locked_plan(tmp_path, damage, monkeypatch):
     steps = [dict(id=p['id'], moduleIndex=p.get('moduleIndex'), moduleType=p.get('moduleType'),
                   attempted=True, success=True) for p in build_plan(manifest)]
     i = next(i for i, step in enumerate(steps) if step['moduleIndex'])
-    if damage in {"missing-service", "restart", "code-bool", "requested-int", "completed-str"}:
+    if damage in {"completed", "receipt-only", "missing-service", "restart", "code-bool", "requested-int", "completed-str"}:
         plan = build_plan(manifest)
-        plan[i].update(moduleType='windows-service', metadata={'restart': 'wine-reboot'})
+        restart = 'receipt-only' if damage == 'receipt-only' else 'wine-reboot'
+        plan[i].update(moduleType='windows-service', metadata={'restart': restart})
         monkeypatch.setattr('builder.dependency_lock.build_plan', lambda _: plan)
         steps[i]['moduleType'] = "windows-service"
         if damage != "missing-service":
             steps[i]['windowsService'] = dict(expectedState=True, windowsVersionRestored=True,
-                                              windowsCode=3010, restartRequested=True, restartCompleted=damage != "restart")
+                                              windowsCode=3010, restartRequested=True,
+                                              restartCompleted=damage not in ("restart", "receipt-only"))
             if damage == "code-bool":
                 steps[i]['windowsService'].update(windowsCode=False, restartRequested=False)
             if damage == "requested-int":
@@ -160,8 +216,9 @@ def test_dependency_evidence_matches_locked_plan(tmp_path, damage, monkeypatch):
     (tmp_path / 'metadata').mkdir()
     (tmp_path / 'metadata/step-evidence.json').write_text(json.dumps({'steps': steps}))
     args = tmp_path, lock['dependencyEvents'], CATALOG_HASH, manifest
-    if damage == "none":
-        assert observed_dependencies(*args)['dependencies'][0]['operationIds']
+    if damage in {"none", "completed", "receipt-only"}:
+        assert observed_dependencies(*args)['dependencies'][0]['operationIds'] == [
+            'module-1-step-1', 'module-2-step-1']
     else:
         with pytest.raises(ManifestError, match="complete observed operations"):
             observed_dependencies(*args)

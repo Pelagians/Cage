@@ -518,6 +518,15 @@ def windows_path(prefix, value):
     return path
 
 
+def _sync_directory(path, *, follow_symlinks=False):
+    flags = os.O_RDONLY | os.O_DIRECTORY
+    fd = os.open(path, flags if follow_symlinks else flags | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _write_state_record(path, identity):
     temporary = None
     try:
@@ -527,11 +536,7 @@ def _write_state_record(path, identity):
             handle.flush()
             os.fsync(handle.fileno())
         temporary.replace(path)
-        descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        _sync_directory(path.parent, follow_symlinks=True)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -832,19 +837,24 @@ def _migration_path(root, relative, external_documents, workspace=None):
     return path
 
 
-def _migrate_paths(source, destination, patterns, *, replace_missing=False, external_documents=False, workspace=None):
+def _wine_accounts(source, destination=None):
     users = _real_path(source, "drive_c/users")
     accounts = {p.name for p in users.iterdir()} if users.exists() else set()
-    if replace_missing:
+    if destination is not None:
         target_users = _real_path(destination, "drive_c/users")
         if target_users.exists():
             accounts.update(p.name for p in target_users.iterdir())
-    for name in accounts:
+    for name in sorted(accounts):
         account = users / name
         if account.is_symlink() or (account.exists() and not account.is_dir()):
             raise DesktopError("linked or invalid Wine user; migration refused")
+        yield name
+
+
+def _migrate_paths(source, destination, patterns, *, replace_missing=False, external_documents=False, workspace=None):
+    for name in _wine_accounts(source, destination if replace_missing else None):
         for pattern in patterns:
-            relative = pattern.replace("/users/*/", "/users/" + account.name + "/", 1)
+            relative = pattern.replace("/users/*/", "/users/" + name + "/", 1)
             src = _migration_path(source, relative, external_documents, workspace)
             dst = _migration_path(destination, relative, external_documents, workspace)
             mapped = workspace is not None and relative == "drive_c/users/Public/Documents"
@@ -892,28 +902,27 @@ def _read_generations(root):
     value = json.loads(path.read_text())
     if not isinstance(value, dict):
         raise DesktopError("invalid state record; data retained")
-    if value.get("schemaVersion") == "cage.desktop-generations/v1":
-        entries = value.get("generations")
-        if (not isinstance(entries, list) or not entries or any(not isinstance(g, dict) for g in entries)
-                or len({g["prefix"] for g in entries}) != len(entries)):
-            raise DesktopError("missing or ambiguous state generation")
-        import re
-        for entry in value["generations"]:
-            if entry["prefix"] != "prefix" and not re.fullmatch(r"generations/[a-f0-9]{32}", entry["prefix"]):
-                raise DesktopError("invalid generation path")
-            prefix = _real_path(root, entry["prefix"])
-            marker = _real_path(prefix, ".cage-state.json")
-            if (not _real_path(prefix, "drive_c").is_dir() or not marker.is_file()
-                    or json.loads(marker.read_text()) != entry["identity"]):
-                raise DesktopError("incomplete generation; data retained for recovery")
-        _generation(value, value["active"])
-        return value
-    prefix = _real_path(root, "prefix")
-    marker = _real_path(prefix, ".cage-state.json")
-    if not _real_path(prefix, "drive_c").is_dir() or not marker.is_file() or json.loads(marker.read_text()) != value:
-        raise DesktopError("incomplete legacy generation; data retained")
-    return {"schemaVersion": "cage.desktop-generations/v1", "active": "prefix", "previous": None,
-            "generations": [{"prefix": "prefix", "identity": value}]}
+    legacy = value.get("schemaVersion") != "cage.desktop-generations/v1"
+    if legacy:
+        value = {"schemaVersion": "cage.desktop-generations/v1", "active": "prefix", "previous": None,
+                 "generations": [{"prefix": "prefix", "identity": value}]}
+    entries = value.get("generations")
+    if (not isinstance(entries, list) or not entries or any(not isinstance(g, dict) for g in entries)
+            or len({g["prefix"] for g in entries}) != len(entries)):
+        raise DesktopError("missing or ambiguous state generation")
+    import re
+    for entry in entries:
+        if entry["prefix"] != "prefix" and not re.fullmatch(r"generations/[a-f0-9]{32}", entry["prefix"]):
+            raise DesktopError("invalid generation path")
+        prefix = _real_path(root, entry["prefix"])
+        marker = _real_path(prefix, ".cage-state.json")
+        if (not _real_path(prefix, "drive_c").is_dir() or not marker.is_file()
+                or json.loads(marker.read_text()) != entry["identity"]):
+            if legacy:
+                raise DesktopError("incomplete legacy generation; data retained")
+            raise DesktopError("incomplete generation; data retained for recovery")
+    _generation(value, value["active"])
+    return value
 
 
 def _generation(record, name):
@@ -932,6 +941,13 @@ def state_info(root, identity):
                 if p.relative_to(root).as_posix() not in known] if directory.is_dir() else []
     return {"state": record, "packageIdentity": identity, "stateDirectory": str(root.absolute()),
             "retainedCandidates": sorted(retained)}
+
+
+def generation_transaction(entry, previous, status):
+    value = dict(action=entry["action"], candidate=entry["prefix"], previous=previous, status=status)
+    if "runtimeMigration" in entry:
+        value["runtimeMigration"] = entry["runtimeMigration"]
+    return value
 
 
 def prepare_generation(seed, inventory, root, identity, plan, action, *, rollback_source=None, workspace=None,
@@ -1039,15 +1055,16 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
     parent.mkdir(mode=0o700, exist_ok=True)
     relative = "generations/" + uuid.uuid4().hex
     prefix = root / relative
-    # Record preparation before any copy. A crash cannot make it active.
-    transaction = {"status": "preparing", "action": action,
-                   "candidate": relative, "previous": record["active"]}
-    repair_audit = ({'source': repair_source['prefix'], 'from': repair_source['identity'], 'to': identity}
-                    if repair_source else None)
-    if repair_audit:
-        transaction['rollbackRepair'] = repair_audit
+    entry = dict(prefix=relative, identity=identity, profile=policy["profile"],
+                 application=plan.get("application", {}), action=action)
+    if repair_source:
+        entry["rollbackRepair"] = {"source": repair_source["prefix"], "from": repair_source["identity"], "to": identity}
     elif transition:
-        transaction['runtimeMigration'] = transition
+        entry["runtimeMigration"] = transition
+    # Record preparation before any copy. Only the standalone adapter can repair.
+    transaction = generation_transaction(entry, record["active"], "preparing")
+    if repair_source:
+        transaction["rollbackRepair"] = entry["rollbackRepair"]
     _write_state_record(root / "transaction.json", transaction)
     ignore = None
     if workspace is not None:
@@ -1074,13 +1091,6 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
     current.setdefault("profile", policy["profile"])
     record["previous"] = record["active"]
     record["active"] = relative
-    entry = {"prefix": relative, "identity": identity,
-        "profile": policy["profile"], "application": plan.get("application", {}),
-        "action": action}
-    if repair_audit:
-        entry['rollbackRepair'] = repair_audit
-    elif transition:
-        entry['runtimeMigration'] = transition
     record["generations"].append(entry)
     return prefix, record
 
@@ -1104,11 +1114,7 @@ def commit_generation(root, record, *, before_commit=None):
             or json.loads(_real_path(prefix, ".cage-state.json").read_bytes()) != entry["identity"]):
         raise DesktopError("candidate changed during launch; previous state retained")
     _flush_tree(prefix)
-    descriptor = os.open(prefix.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    _sync_directory(prefix.parent)
     def publish():
         _write_state_record(root / "state.json", record)
 
@@ -1204,7 +1210,7 @@ def launch(metadata_path, files):
 
 def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, seed, action, lock_fd, *,
                    rollback_source=None, before_trial=None, workspace=None, session=None, before_commit=None,
-                   authorize=None, migration_from=None):
+                   authorize=None, migration_from=None, after_quiescent=None):
     runtime_root = Path(plan["layout"]["runtime"])
     if plan.get("format") == "appimage" and not plan.get('managedNamespace'):
         # AppImage mounts and extracted AppDirs relocate between launches.
@@ -1250,6 +1256,8 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
             raise DesktopError('native Wayland requires its granted compositor socket')
     desktop_renderer(plan, environment)
     assert_quiescent(state_root, server, environment, authorize=authorize)
+    if after_quiescent:
+        after_quiescent()
     folder = workspace(_real_path(state_root, _read_generations(state_root)["active"])) if workspace else None
 
     def prepare():
@@ -1269,7 +1277,7 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
     if not zdrive.exists() and not zdrive.is_symlink():
         zdrive.symlink_to("/")
     if workspace is not None:
-        configure_managed_drives(prefix, {'CAGE_WINE_DRIVES': json.dumps({'D': str(folder)})})
+        _configure_drives(prefix, {'D': str(folder)})
     elif plan.get('state', {}).get('managerVersion') == 2:
         configure_managed_drives(prefix, environment)
     arguments = document_arguments(files)
@@ -1297,14 +1305,22 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
 
 
 def configure_managed_drives(prefix, environment):
+    _configure_drives(prefix, json.loads(environment.get('CAGE_WINE_DRIVES', '{}')))
+
+
+def _configure_drives(prefix, drives):
     """Aliases reflect current grants; actual namespace mounts enforce access."""
-    import re
-    drives = json.loads(environment.get('CAGE_WINE_DRIVES', '{}'))
-    if not isinstance(drives, dict) or any(not re.fullmatch('[A-BD-Y]', k) or not isinstance(v,str) or not v.startswith('/') for k,v in drives.items()):
+    def valid(mapping):
+        return isinstance(mapping, dict) and all(
+            isinstance(name, str) and re.fullmatch('[A-BD-Y]', name)
+            and isinstance(target, str) and target.startswith('/')
+            for name, target in mapping.items())
+
+    if not valid(drives):
         raise DesktopError('invalid host-resolved Wine drive receipt')
     marker = _real_path(Path(prefix), '.cage-capability-drives.json')
     previous = json.loads(marker.read_text()) if marker.is_file() and not marker.is_symlink() else {}
-    if not isinstance(previous,dict) or any(not isinstance(k,str) or not re.fullmatch('[A-BD-Y]',k) or not isinstance(v,str) or not v.startswith('/') for k,v in previous.items()):
+    if not valid(previous):
         raise DesktopError('invalid retained Wine drive receipt; aliases retained')
     directory = _real_path(Path(prefix), 'dosdevices')
     directory.mkdir(exist_ok=True)

@@ -100,18 +100,14 @@ def session(root, release, args, folder, verify):
                 raise cage.DesktopError("Unexpected session endpoint")
             path.unlink()
         children = []
-        record = cage._read_generations(root)
         prefix = Path(options["env"]["WINEPREFIX"])
 
         def dispatch(values):
             request(values)
-            route, *items = values
-            if cage._read_generations(root) != record:
-                raise cage.DesktopError("Generation changed")
             drives = cage._real_path(prefix, "dosdevices")
             if (drives / "z:").readlink() != Path("/") or (folder and (drives / "d:").readlink() != folder):
                 raise cage.DesktopError("Changed Wine mapping")
-            paths = documents(items, folder)
+            paths = documents(values[1:], folder)
             children.append(verify(prefix, lambda: subprocess.Popen([*command, *paths], **options)))
 
         with connection() as listener:
@@ -125,9 +121,7 @@ def session(root, release, args, folder, verify):
                 primary = children[0]
                 while children:
                     ready, _, _ = select.select([listener], [], [], .15)
-                    for proc in children.copy():
-                        if proc.poll() is not None:
-                            children.remove(proc)
+                    children[:] = [proc for proc in children if proc.poll() is None]
                     if listener in ready and children:
                         with listener.accept()[0] as client:
                             client.settimeout(.5)

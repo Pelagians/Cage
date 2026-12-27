@@ -100,16 +100,21 @@ def _export_lines(manifest: Manifest, *, bundle_mount: str) -> list[str]:
     return lines
 
 
-def build_plan(manifest: Manifest) -> list[dict[str, object]]:
+def requires_root_build(manifest: Manifest) -> bool:
+    return any(module.type == "script" or (module.type == "extract" and module.linux_target)
+               for module in manifest.modules)
+
+
+def build_plan(manifest: Manifest, *, native_adoption: BuildStep | None = None) -> list[dict[str, object]]:
     """Compile the ordered operations executed by the build script.
 
     The Chocolatey foundation is selected before execution, independently of where
     Chocolatey package actions appear in the recipe. All application steps
     retain their recipe position.
     """
+    manifest.require_standard_installers()
     steps: list[dict[str, object]] = []
-    root_build = any(module.type == "script" or (module.type == "extract" and module.linux_target)
-                     for module in manifest.modules)
+    root_build = requires_root_build(manifest)
 
     def append(op_id: str, phase: str, step: BuildStep, *, module_index: int | None = None,
                module_type: str | None = None, step_index: int | None = None,
@@ -149,7 +154,8 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
     if root_build:
         init_commands.append('chown abc:abc "$WINEPREFIX"')
     chocolatey = next((m for m in manifest.modules if m.type == "chocolatey"), None)
-    if chocolatey is not None and chocolatey._runtime_artifact() is not None:
+    foundation = chocolatey._runtime_artifact() if chocolatey is not None else None
+    if foundation is not None:
         from core.chocolatey import load_asset
 
         init_commands.extend([
@@ -165,14 +171,18 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
     init_commands.extend(f'export {key}={_shell_quote(value)}' for key, value in preinit_env.items())
     append("prepare-build", "prepare-build", BuildStep(init_commands, "Prepare build and prefix environment", kind="lifecycle"))
 
-    foundation_steps = chocolatey.foundation_steps() if chocolatey is not None else []
-    seed_kinds = {"metadata", PREFIX_SEED_KIND}
-    seed_steps = [step for step in foundation_steps if step.kind in seed_kinds]
-    readiness_steps = [step for step in foundation_steps if step.kind not in seed_kinds]
-    for i, step in enumerate(seed_steps, 1):
-        append(f"foundation-{i}", "prefix-seed", step)
-
-    if chocolatey is not None:
+    readiness_steps = []
+    if native_adoption is not None:
+        if chocolatey is None or foundation is not None:
+            raise ModuleError("native prefix adoption requires Chocolatey without an OCI foundation")
+        append("init-prefix", "init-prefix", native_adoption)
+        readiness_steps = chocolatey.readiness_steps()
+    elif chocolatey is not None:
+        for i, step in enumerate(chocolatey.foundation_steps(), 1):
+            if step.kind in {"metadata", PREFIX_SEED_KIND}:
+                append(f"foundation-{i}", "prefix-seed", step)
+            else:
+                readiness_steps.append(step)
         append("init-prefix", "init-prefix", BuildStep([
             'test -d "$WINEPREFIX/drive_c" || { echo "[cage] ERROR: prepared prefix is missing drive_c" >&2; exit 69; }',
             'foundation_interface_file="${CAGE_BUNDLE_MOUNT:-/opt/cage}/build/foundation-interface.env"',
@@ -247,12 +257,13 @@ def build_plan(manifest: Manifest) -> list[dict[str, object]]:
                 step = replace(step, commands=[*commands, *step.commands],
                                metadata={**step.metadata, "mediaPath": media_file if module.sha256 else None})
             if module.type == "chocolatey":
-                step = BuildStep(step.commands, step.description, kind=step.kind,
-                    environment={**step.environment,
-                                 "CAGE_CHOCOLATEY_EVIDENCE_NAME": f"chocolatey-package-evidence-{module_index + 1}.json"},
-                    working_dir=step.working_dir, timeout=step.timeout, unsafe=step.unsafe,
-                    metadata={**step.metadata,
-                              "packageEvidence": f"metadata/chocolatey-package-evidence-{module_index + 1}.json"})
+                evidence = f"chocolatey-package-evidence-{module_index + 1}.json"
+                metadata = dict(step.metadata, packageEvidence=f"metadata/{evidence}")
+                if native_adoption is not None:
+                    for key in ("runtimeId", "runtimeProvider", "runtimeAvailable"):
+                        del metadata[key]
+                step = replace(step, metadata=metadata,
+                               environment={**step.environment, "CAGE_CHOCOLATEY_EVIDENCE_NAME": evidence})
             inputs = ([module.source] if getattr(module, "source", None) else [])
             inputs += ([module.file] if getattr(module, "file", None) and module.type in {"script", "registry"} else [])
             if module.type == "files":
@@ -314,8 +325,7 @@ def generate_build_script(
 def compile_build_script(manifest: Manifest, *, settle_prefix: bool = False) -> tuple[list[dict[str, object]], str]:
     """Compile once so the recorded operations and rendered script share one source."""
     operations = build_plan(manifest)
-    root_build = any(module.type == "script" or (module.type == "extract" and module.linux_target)
-                     for module in manifest.modules)
+    root_build = operations[0]["executionUser"] == "root"
     lines = ["#!/bin/bash", "set -euo pipefail", "",
              'CAGE_OPERATION_ID=prepare-build',
              'trap \'rc=$?; rm -rf "${CAGE_PREFIX_PARTIAL:-/opt/cage/prefix.partial}" "${CAGE_PREFIX_METADATA_PARTIAL:-/opt/cage/metadata/prefix-materialization.partial.json}"; if [ "$rc" -ne 0 ]; then printf "%s %s\\n" "$CAGE_OPERATION_ID" "$rc" > /opt/cage/logs/failed-operation; fi\' EXIT',

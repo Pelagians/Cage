@@ -1,4 +1,5 @@
 """Local-only shared runtime consumer of the existing native Mono plan."""
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ from artifact.desktop import validate_desktop_recipe
 from builder import desktop_mono
 from core.manifest import Manifest
 from core.sources import sha256_file
-from runtime.capability_guard import flatpak_instance
+from runtime.shared_flatpak import flatpak_instance
 from runtime.container_init import _read_display
 from runtime.desktop_launch import DesktopError, _real_path, digest_json, inventory_tree
 from runtime.shared_flatpak.extra_data import EXTRA, check_mount, https, verify_file
@@ -69,7 +70,7 @@ def _inputs(manifest, supplied, feed):
                     or dependency["versionRange"] not in (pin, f"[{pin}]")):
                 raise DesktopError("expected a dependency pinned earlier in the offline feed")
         installed[name.casefold()] = version
-        path = feed / item["filename"]
+        path = (feed or supplied) / item["filename"]
         downloads.append(dict(name=path.name, size=path.stat().st_size, sha256=sha256_file(path),
                               url=f"{source}/package/{name}/{version}"))
     for package, _, item in _installers(module, packages):
@@ -99,27 +100,23 @@ def compile_mono(manifest, delivery):
             or not re.fullmatch("[a-f0-9]{64}", foundation["seedDigest"])
             or not re.fullmatch("[a-f0-9]{64}", foundation["contractSha256"])):
         raise DesktopError("expected a local Mono foundation")
-    ops = desktop_mono.native_plan(manifest, files=foundation["chocolateyFiles"],
-                                   seed=MONO / "seed", feed=EXTRA)
     requests = module.package_requests()
     versions = {name: version for name, version, _ in requests}
     installers = []
     bindings = {}
     for name, variable, item in _installers(module, versions):
         installers.append((name, variable, item["name"], item["sha256"]))
-        bindings.setdefault(name, []).append(fr"{variable}='Z:\app\extra\{item['name']}'")
-    if bindings:
-        # The native consumer executes each exact request in a separate subshell.
-        install, = (op for op in ops if op.get("moduleType") == "chocolatey" and op["phase"] != "foundation-check")
-        command, = install["commands"]
-        for name, settings in bindings.items():
-            needle = f"  install_packages {name} --version {versions[name]} "
-            if command.count(needle) != 1:
-                raise DesktopError("unsupported installer override scope")
-            command = command.replace(needle, "  " + " ".join(settings) + needle)
-        install["commands"] = [command]
+        bindings.setdefault(name, {})[variable] = fr"Z:\app\extra\{item['name']}"
+    # Only the shared compiler consumes overrides. Keep the signed recipe intact.
+    native = manifest
+    if "installerOverrides" in (module.install or {}):
+        install = dict(module.install)
+        del install["installerOverrides"]
+        bound = replace(module, install=install, _installer_urls=bindings)
+        native = replace(manifest, modules=[bound, manifest.modules[1]])
+    ops = desktop_mono.native_plan(native, files=foundation["chocolateyFiles"], seed=MONO / "seed", feed=EXTRA)
     script = desktop_mono.render(ops)
-    return dict(target=target, manifestDigest=digest_json(manifest.to_dict()), mono=delivery,
+    return dict(target=target, mono=delivery,
                 payloadSha256=digest_json([requests, installers]), operationsDigest=digest_json(ops)), script
 
 
@@ -188,12 +185,12 @@ def child(directory, *expected):
 
 def build(manifest, plan, scratch, lock_fd, check):
     from builder.executor import _write_host_chocolatey_package_evidence
-    from runtime.shared_flatpak.launch import check_executable
+    from runtime.shared_flatpak.first_launch import check_executable
     from artifact.desktop import normalize_seed
 
     delivery = plan["mono"]
-    downloads, verified = _inputs(manifest, EXTRA, scratch / "feed")
-    check_mount(EXTRA, downloads)
+    check_mount(EXTRA, delivery["downloads"])
+    downloads, verified = _inputs(manifest, EXTRA, feed=None)
     if (downloads != delivery["downloads"]
             or digest_json(inventory_tree(MONO / "seed")) != delivery["foundation"]["seedDigest"]):
         raise DesktopError("incorrect installed inputs or Mono seed")
@@ -219,7 +216,7 @@ def build(manifest, plan, scratch, lock_fd, check):
         if process.wait():
             raise DesktopError("isolated installation failed")
     check()
-    seed = check_executable(output, {"prefix": "prefix"}, manifest)
+    seed = check_executable(output, "prefix", manifest)
     inventory = normalize_seed(seed)
     for docs in _real_path(seed, "drive_c/users").glob("*/Documents"):
         if docs.is_symlink() or not docs.is_dir() or any(docs.iterdir()):

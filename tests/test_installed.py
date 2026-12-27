@@ -1,4 +1,5 @@
 """Passive native deployment and state inspection without a producer checkout."""
+import configparser
 import fcntl
 import json
 from pathlib import Path
@@ -52,14 +53,43 @@ def installed(tmp_path, monkeypatch):
         calls.append(command)
         table = runtimes if "--runtime" in command or command[-1].startswith("runtime/") else apps
         if command[1] == "list":
-            text = "".join(f"{ref}\telsewhere\t{scope}\n" for scope, ref in table)
+            text = ""
+            for scope, ref in table:
+                if "--system" in command and scope != "system":
+                    continue
+                if scope not in ("user", "system"):
+                    scope = f"system ({scope})"
+                text += f"{ref}\telsewhere\t{scope}\n"
         else:
-            scope = "user" if "--user" in command else "system"
+            scope = next((arg.split("=", 1)[1] for arg in command if arg.startswith("--installation=")),
+                         "user" if "--user" in command else "system")
             path = table[scope, command[-1].split("/", 1)[1]]
             text = f"{path.name} {path}\n"
         return subprocess.CompletedProcess(command, 0, stdout=text)
     monkeypatch.setattr(subprocess, "run", native)
     return deployment, apps, runtimes, calls
+
+
+def test_metadata_parsed_once_per_discovery(installed, tmp_path, monkeypatch, capsys):
+    deploy, *_ = installed
+    deploy()
+    deploy("org.Other.Second/x86_64/beta", scope="system")
+    for scope in ("user", "system"):
+        overrides = tmp_path / scope / "overrides"
+        overrides.mkdir()
+        (overrides / "global").write_text("[Environment]\nSECRET=hidden\n")
+    parsed = []
+    read = configparser.ConfigParser.read_string
+
+    def count(parser, data):
+        parsed.append(data)
+        return read(parser, data)
+
+    monkeypatch.setattr(configparser.ConfigParser, "read_string", count)
+    assert "hidden" not in json.dumps(cli(capsys, "apps", "list"))
+    assert len(parsed) == 4
+    (tmp_path / "user/overrides/global").write_text("[Context]\nsockets=wayland;\n")
+    assert "wayland" in json.dumps(cli(capsys, "apps", "list"))
 
 
 def cli(capsys, *args, status=0):
@@ -104,6 +134,22 @@ def test_native_inventory_and_diagnostics(installed, tmp_path, capsys):
     assert cli(capsys, "apps", "inspect", APP, "--installation", "system")["applications"][0]["installation"] == "system"
 
 
+@pytest.mark.parametrize("clean", [False, True])
+def test_named_system_installation(installed, tmp_path, capsys, clean, monkeypatch):
+    deploy, _, runtimes, calls = installed
+    deploy(scope="private")
+    runtimes["private", RUNTIME] = tmp_path / "private/runtime" / RUNTIME / ("d"*64)
+    user = tmp_path / "absent"
+    if clean:
+        monkeypatch.setenv("FLATPAK_USER_DIR", str(user))
+    for args in (["list"], ["inspect", APP, "--installation", "private"]):
+        app, = cli(capsys, "apps", *args)["applications"]
+        runtime, = app["runtime"]["deployments"]
+        assert app["installation"] == runtime["installation"] == "private"
+    assert all("--installation=private" in cmd for cmd in calls if cmd[1] == "info")
+    assert not user.exists()
+
+
 def test_busy_pending_and_retained(installed, tmp_path, capsys):
     deploy, apps, _, _ = installed
     deploy()
@@ -116,18 +162,25 @@ def test_busy_pending_and_retained(installed, tmp_path, capsys):
     receipt = root / "runtime-policy.json"
     evidence = dict(policy=runtime_policy(1, [], approved={"b"*64: RUNTIME}, retired={}), authority="e"*64)
     receipt.write_text(json.dumps(evidence))
-    work = root / "work.json"
-    work.write_text("{}")
-    assert cli(capsys, "apps", "list")["applications"][0]["state"]["status"] == "recovery"
-    assert cli(capsys, "doctor", "--installed", "--required-free-mib", "0", status=15)["problems"]
-    work.unlink()
+    for work in (root / "work.json", root / "partial.json"):
+        work.write_text("{}")
+        assert cli(capsys, "apps", "list")["applications"][0]["state"]["status"] == "recovery"
+        assert cli(capsys, "doctor", "--installed", "--required-free-mib", "0", status=15)["problems"]
+        work.unlink()
     (root / "prefix/drive_c").mkdir(parents=True)
     identity = dict(schemaVersion="cage.desktop-state/v1", runtimeDigest="c"*64, seedDigest="b"*64)
     for path in (root/"state.json", root/"prefix/.cage-state.json"):
         path.write_text(json.dumps(identity))
     assert cli(capsys, "apps", "list", status=15)["applications"][0]["state"]["status"] == "inconsistent"
     (root/"origin.json").write_text(json.dumps(dict(identity=identity, appCommit=COMMIT, constructionDigest="c"*64)))
-    (root/"transaction.json").write_text(json.dumps(dict(status="trial", candidate="generations/"+"b"*32)))
+    tx = root / "transaction.json"
+    pending = dict(status="trial", action="update", previous="prefix", candidate="generations/"+"b"*32)
+    tx.write_text(json.dumps(pending))
+    broken = cli(capsys, "apps", "inspect", APP, status=15)["applications"][0]["state"]
+    assert broken["status"] == "inconsistent" and "missing interrupted trial" in broken["error"]
+    problems = cli(capsys, "doctor", "--installed", "--required-free-mib", "0", status=15)["problems"]
+    assert sum("missing interrupted trial" in p for p in problems) == 1
+    tx.write_text(json.dumps(dict(pending, status="preparing")))
     assert cli(capsys, "apps", "inspect", APP)["applications"][0]["state"]["status"] == "recovery"
     for invalid in (None, {}):
         if invalid is None:
@@ -141,6 +194,31 @@ def test_busy_pending_and_retained(installed, tmp_path, capsys):
     retained = cli(capsys, "apps", "list")
     assert not retained["applications"] and retained["retained"][0]["applicationId"] == APP
     assert (root/"transaction.json").exists()
+
+
+@pytest.mark.parametrize("damage", ["digest", "scope", "policy"])
+def test_damaged_local_receipt_blocks_healthy_report(installed, tmp_path, capsys, monkeypatch, damage):
+    from types import SimpleNamespace
+    from tests.test_shared_policy import installed as lifecycle, APP as app
+
+    installed[0](app + "/x86_64/beta")
+    data = tmp_path / ".var/app" / app / "data"
+    data.mkdir(parents=True)
+    with monkeypatch.context() as env:
+        root, run = lifecycle.__wrapped__(data, env, SimpleNamespace())
+        run("1"*64, COMMIT)
+    path = root / ("runtime-policy.json" if damage == "policy" else "origin.json")
+    receipt = json.loads(path.read_bytes())
+    if damage == "digest":
+        del receipt["constructionDigest"]
+    else:
+        receipt["extra"] = False
+    path.write_text(json.dumps(receipt))
+    before = path.read_bytes()
+    result = cli(capsys, "doctor", "--installed", "--required-free-mib", "0", status=15)
+    assert not result["healthy"] and len(result["problems"]) == 1
+    assert result["storage"]["installed"]["applications"][0]["state"]["status"] == "inconsistent"
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("damage", ["missing", "link", "malformed", "mismatch"])
@@ -161,8 +239,8 @@ def test_bad_deployments(installed, tmp_path, capsys, damage):
 def test_unavailable_and_invalid(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PATH", "")
-    for args in (["list"], ["inspect", "../unsafe"]):
-        assert cli(capsys, "apps", *args, status=15)["issues"]
+    assert "Flatpak discovery unavailable" in cli(capsys, "apps", "list", status=15)["issues"][0]
+    assert cli(capsys, "apps", "inspect", "../unsafe", status=15)["issues"] == ["invalid Cage application ID"]
     assert not list(tmp_path.iterdir())
 
 

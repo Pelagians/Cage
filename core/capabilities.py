@@ -252,13 +252,16 @@ def normalize(app_id, execution, permissions, desktop_id=None):
     return {'id': app_id, 'execution': execution, 'permissions': {'requests': sorted(requests, key=lambda r: r['id'])}}
 
 
+def require_standard_execution(execution, permissions):
+    if 'runtimeTargets' in execution or any(r['kind'] == 'multiarch' for r in permissions['requests']):
+        raise CapabilityError('runtime targets and multiarch require shared Flatpak construction')
+
+
 def compile_capabilities(manifest, target, *, decisions=None, bindings=None):
     """Compile intent only. Successful host preflight is still required to run."""
     manifest = manifest.to_dict() if hasattr(manifest, 'to_dict') else manifest
     contract = normalize(manifest.get('id'), manifest.get('execution'), manifest.get('permissions'), manifest.get('desktop', {}).get('id'))
-    if 'runtimeTargets' in contract['execution'] or any(
-            r['kind'] == 'multiarch' for r in contract['permissions']['requests']):
-        raise CapabilityError('runtime targets and multiarch require shared Flatpak construction')
+    require_standard_execution(contract['execution'], contract['permissions'])
     if target not in contract['execution']['targets']:
         raise CapabilityError('target not selected by recipe')
     decisions, bindings = decisions or {}, bindings or {}

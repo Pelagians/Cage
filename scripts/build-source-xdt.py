@@ -70,11 +70,12 @@ dotnet build src/Microsoft.Web.XmlTransform/Microsoft.Web.XmlTransform.csproj \
 <Default Extension="txt" ContentType="text/plain"/></Types>""")
         archive.writestr(ZipInfo("LICENSE.txt"), (tree / "LICENSE.txt").read_bytes())
         archive.writestr(ZipInfo("lib/net48/Microsoft.Web.XmlTransform.dll"), assembly.read_bytes())
-    if digest(assembly) != LOCK["xdtAssemblySha256"] or digest(package) != LOCK["packages"][package.name]:
+    assembly_sha256, package_sha256 = digest(assembly), digest(package)
+    if assembly_sha256 != LOCK["xdtAssemblySha256"] or package_sha256 != LOCK["packages"][package.name]:
         raise ValueError("rebuilt XDT package differs from the source-chain lock")
     identity = {"revision": REVISION, "sourceSha256": SOURCE, "sdk": sdk, "referenceInputs": REFERENCES,
-                "packageId": PACKAGE, "version": VERSION, "assemblySha256": digest(assembly),
-                "packageSha256": digest(package), "recipeSha256": digest(Path(__file__))}
+                "packageId": PACKAGE, "version": VERSION, "assemblySha256": assembly_sha256,
+                "packageSha256": package_sha256, "recipeSha256": digest(Path(__file__))}
     (output / "identity.json").write_text(json.dumps(identity, sort_keys=True, indent=2) + "\n")
 
 
