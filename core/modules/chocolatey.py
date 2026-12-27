@@ -67,9 +67,9 @@ class ChocolateyModule(ModuleBase):
     _native_files: dict[str, str] | None = None
     _installer_urls: dict[str, dict[str, str]] | None = None
 
-    def validate(self) -> None:
-        self._packages()
-        self._runtime_artifact()
+    def validate(self):
+        requests = self.package_requests()
+        runtime = self._runtime_artifact()
         source = self.package_source or DEFAULT_CHOCOLATEY_PACKAGE_SOURCE
         if UNSAFE_SOURCE_RE.search(source):
             raise ModuleError("chocolatey packageSource contains unsafe characters")
@@ -82,6 +82,7 @@ class ChocolateyModule(ModuleBase):
             or parsed.password
         ):
             raise ModuleError("chocolatey packageSource must be a plain HTTPS URL")
+        return requests, runtime, source
 
     def capabilities(self) -> dict[str, str]:
         return {
@@ -136,15 +137,7 @@ class ChocolateyModule(ModuleBase):
 
     def foundation_steps(self) -> list[BuildStep]:
         """Verify and seed the producer runtime once, before application modules."""
-        self.validate()
-        runtime = self._runtime_artifact()
-        values = {
-            "CHOCOLATEY_IDENTITY_CHECK": _identity_check(runtime, self._native_files),
-            "SMOKE_NUPKG_BASE64": base64.b64encode(
-                load_asset_bytes("cage-chocolatey-smoke.0.1.0.nupkg")
-            ).decode("ascii"),
-            "SMOKE_NUPKG_SHA256": asset_sha256("cage-chocolatey-smoke.0.1.0.nupkg"),
-        }
+        _, runtime, _ = self.validate()
         asset_names = (
             "build-session.py",
             "windows-environment.py",
@@ -190,11 +183,11 @@ class ChocolateyModule(ModuleBase):
                 b"PUBLISHED_REPOSITORIES = None",
                 f"PUBLISHED_REPOSITORIES = {repositories!r}".encode("utf-8"),
             )
-            values.update({
+            values = {
                 "CAGE_FOUNDATION_PROFILE_BASE64": base64.b64encode(profile_json).decode("ascii"),
                 "CAGE_FOUNDATION_PROFILE_KEY": runtime["manifestSha256"],
                 "CAGE_FOUNDATION_HELPER_BASE64": base64.b64encode(helper).decode("ascii"),
-            })
+            }
             common_metadata.update({
                 "runtimeManifestSha256": runtime["manifestSha256"],
                 "wineImage": runtime["wineImage"],
@@ -214,6 +207,18 @@ class ChocolateyModule(ModuleBase):
                     "runtimeManifest": "metadata/foundation-manifest.json",
                 },
             ))
+        return steps + self.readiness_steps(runtime, common_metadata, asset_hashes)
+
+    def readiness_steps(self, runtime=None, metadata=None, asset_hashes=None) -> list[BuildStep]:
+        """Run the same checks after OCI seeding or native prefix adoption."""
+        values = {
+            "CHOCOLATEY_IDENTITY_CHECK": _identity_check(runtime, self._native_files),
+            "SMOKE_NUPKG_BASE64": base64.b64encode(
+                load_asset_bytes("cage-chocolatey-smoke.0.1.0.nupkg")
+            ).decode("ascii"),
+            "SMOKE_NUPKG_SHA256": asset_sha256("cage-chocolatey-smoke.0.1.0.nupkg"),
+        }
+        steps = []
         failure_helper = load_asset("failure-diagnostics.sh").rstrip()
         for asset_name, description, timeout, evidence_key, evidence_path in _READINESS_STEPS:
             steps.append(BuildStep(
@@ -221,20 +226,18 @@ class ChocolateyModule(ModuleBase):
                 description=description,
                 kind="wine-run",
                 timeout=timeout,
-                metadata={**common_metadata, "scriptAsset": f"core/chocolatey/assets/{asset_name}",
-                          "scriptSha256": asset_hashes[asset_name], evidence_key: evidence_path},
+                metadata={**(metadata or {}), "scriptAsset": f"core/chocolatey/assets/{asset_name}",
+                          "scriptSha256": asset_hashes[asset_name] if asset_hashes else asset_sha256(asset_name),
+                          evidence_key: evidence_path},
             ))
         return steps
 
     def build(self) -> list[BuildStep]:
         """Only install packages at this module's declared position."""
-        self.validate()
-        requests = self.package_requests()
+        requests, runtime, source = self.validate()
         packages = [package for package, _, _ in requests]
         if not packages:
             return []
-        runtime = self._runtime_artifact()
-        source = self.package_source or DEFAULT_CHOCOLATEY_PACKAGE_SOURCE
         exact = any(version is not None for _, version, _ in requests)
 
         def install(package, version):

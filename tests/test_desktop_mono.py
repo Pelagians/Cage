@@ -3,6 +3,7 @@ import json
 import subprocess
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import pytest
@@ -32,7 +33,8 @@ def test_native_mono_opt_in_compiles_no_oci_seed_operation():
     with pytest.raises(DesktopError, match="do not support module chocolatey"):
         validate_desktop_recipe(manifest)
     assert validate_desktop_recipe(manifest, mono=True) == desktop_target()
-    plan = native_plan(manifest, files={"choco.exe": "0" * 64})
+    with patch("core.modules.chocolatey._record_command", side_effect=AssertionError("OCI profile")):
+        plan = native_plan(manifest, files={"choco.exe": "0" * 64})
     # 0eaac24 bound the complete operations, including individual template hashes.
     # Identical rendered shell alone is insufficient for generation reuse.
     assert digest_json(plan) == "a11cfadaf36596cd5a5e64c48a12fc83df42ef953ee64ac2acb8a071e738b897"
@@ -277,34 +279,38 @@ def test_native_bundle_receipt_rejects_changed_evidence(tmp_path, fault):
 
 @pytest.mark.parametrize("format", ["flatpak", "appimage"])
 @pytest.mark.parametrize("wayland", [False, True])
-@pytest.mark.parametrize("source,producer,builder", [
+@pytest.mark.parametrize("source,producer,builder,consumer", [
+    ("760e4095797b099a9a25589a04ea440887216582a1138984d96b3ff52c8cdc93",
+     "d0e2e1fdeab9e8d2c43a9147e49b5884a0cba4beea12aa2870b445507e4365b3",
+     "60b9f90ed56dd1095ec6957b51348bb4256fd37cf7b900b736706dce9bcb672b",
+     "3ec60e3acf5ab3b7f9c116649c020dd9c8c8808b134e05672ed3c253ccac3e5c"),
     ("2d2eeb4f6cb4323a5d68ec0ff3023d18735a31c021c75ed2561399f8ad4ce8c4",
      "4647c731fe731428240f7e7f014330cc7bcd0deff46b955c5361246b7a4edd61",
-     "60b9f90ed56dd1095ec6957b51348bb4256fd37cf7b900b736706dce9bcb672b"),
+     "60b9f90ed56dd1095ec6957b51348bb4256fd37cf7b900b736706dce9bcb672b", ORIGINAL_CONSUMER),
     ("b4bce98e8fbbe13d72ef110a97d83288773757379b941dbb936a42450254eef7",
      "0ba149befbcba9b404dd0da3f2260da093d363d0046143a17c0df9ad76fa349a",
-     "60b9f90ed56dd1095ec6957b51348bb4256fd37cf7b900b736706dce9bcb672b"),
+     "60b9f90ed56dd1095ec6957b51348bb4256fd37cf7b900b736706dce9bcb672b", ORIGINAL_CONSUMER),
     ("4611a81d0c1974ab019ed9f2aa6f5b0db013921634ba09afdd1da5b071c7d911",
      "0aad66bff787e638b49ba979e468594c662171f5cc56ff1545c1283161add150",
-     "87ddc6dcb9ed104e9dad22b4c5a963a9b47fb46b400f6e8183f0ea4c3d41f807"),
+     "87ddc6dcb9ed104e9dad22b4c5a963a9b47fb46b400f6e8183f0ea4c3d41f807", ORIGINAL_CONSUMER),
     ("14d5a6c050ee11df78ba79625407c12e4ae7dc9844b5e63aa4d7fa9780f3deda",
      "b9dc826401431d83ba6e70bd49e946920ce02b7a807c9e2f6d1e33ced1daef4c",
-     "ca1c9d11373a4f0619a24540815c35d090c2d802f600230626970b84a2e26c09"),
+     "ca1c9d11373a4f0619a24540815c35d090c2d802f600230626970b84a2e26c09", ORIGINAL_CONSUMER),
     ("7962c5594388ca805a8ec3c2ef391a34cad3eccf38381c55650c36798cbb045e",
      "6dc6af977890cf63b86ec6ccc50d1c9fd833827f4b7df849408bc433fdd8f125",
-     "a15feee8b840da6eb376c0edf96d3d0cdbb0df9cf6280329af4d1fa3600d6515"),
+     "a15feee8b840da6eb376c0edf96d3d0cdbb0df9cf6280329af4d1fa3600d6515", ORIGINAL_CONSUMER),
     ("199a7fca11e28316cc450997846c5035f011c119e34e9fe9e2cdcabd734c0fef",
      "7de971a8e7310d2c90e018c73c8ea4e22b05e9b4f90e0d0563be46d582123ca9",
-     "a15feee8b840da6eb376c0edf96d3d0cdbb0df9cf6280329af4d1fa3600d6515"),
+     "a15feee8b840da6eb376c0edf96d3d0cdbb0df9cf6280329af4d1fa3600d6515", ORIGINAL_CONSUMER),
 ])
-def test_previous_candidate_is_receipt_only(format, wayland, source, producer, builder):
+def test_previous_candidate_is_receipt_only(format, wayland, source, producer, builder, consumer):
     target = desktop_target()
     if wayland:
         target.update(graphics="wayland", id=target["id"] + "-wayland")
     old = native_construction(target, format)
     old["componentLocks"].update(
         sharedSourceSha256=source, nativeProducerSha256=producer,
-        nativeBuilderSha256=builder, nativeConsumerSha256=ORIGINAL_CONSUMER,
+        nativeBuilderSha256=builder, nativeConsumerSha256=consumer,
     )
     assert old != native_construction(target, format)
     assert verify_construction(dict(old, constructionSha256=digest_json(old)), target, format) == old

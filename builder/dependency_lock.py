@@ -13,14 +13,13 @@ import stat
 import subprocess
 import tempfile
 
-from builder.compatibility_history import plan_history
+from builder.compatibility_history import plan_contract
 from builder.pipeline import build_plan
 from core.manifest import Manifest, ManifestError
 from core.manifest.helpers import _load_strict_yaml
 from core.sources import sha256_file, verify_manifest_sources
 from core.windows_paths import WindowsPathError, split_path
 from compat.static_analysis import AnalysisError, MACHINES, pe_identity
-from foundations.identity import canonical
 
 
 CATALOG = 'cage.dependency-catalog/v1'
@@ -401,8 +400,7 @@ def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace, *, targ
     return {'schemaVersion': LOCK, 'catalogSha256': catalog_sha256,
             **binding, 'manifest': manifest.to_dict(),
             'dependencyEvents': events, 'inputs': closure,
-            'history': plan_history(manifest, manifest.runtime.image, None, workspace, desktop=desktop),
-            'operationsSha256': hashlib.sha256(canonical(build_plan(manifest))).hexdigest()}
+            **plan_contract(manifest, manifest.runtime.image, None, workspace, desktop=desktop)}
 
 
 def read_lock(path, digest, workspace, authorization, *, target='container'):
@@ -417,8 +415,8 @@ def read_lock(path, digest, workspace, authorization, *, target='container'):
             or (desktop and (desktop != value.get('desktopConstruction') or config is not None))):
         raise ManifestError('lock runtime or desktop format differs from the requested construction')
     current = _closure(manifest, workspace)
-    if (current != value.get('inputs') or hashlib.sha256(canonical(build_plan(manifest))).hexdigest() != value.get('operationsSha256')
-            or plan_history(manifest, manifest.runtime.image, None, workspace, desktop=desktop) != value.get('history')):
+    plan = plan_contract(manifest, manifest.runtime.image, None, workspace, desktop=desktop)
+    if current != value.get('inputs') or any(value.get(key) != expected for key, expected in plan.items()):
         raise ManifestError('locked dependency input or operation contract changed')
     events = value.get('dependencyEvents')
     if not isinstance(events, list) or not events:

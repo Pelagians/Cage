@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import struct
 import subprocess
+from unittest.mock import patch
 
 import pytest
 
@@ -10,6 +11,7 @@ from builder.dependency_lock import compile_lock, observed_dependencies, read_do
 from builder.bottles_import import import_bottles
 from builder.executor import execute_inside_container
 from core.manifest import Manifest, ManifestError
+from core.modules import CheckModule
 
 
 IMAGE = 'ghcr.io/pelagians/cage-wine@sha256:' + 'a' * 64
@@ -40,16 +42,26 @@ def test_prerequisites_and_servicing_remain_at_their_recipe_positions(tmp_path):
                          new: {**definition('upgrade'), 'requires': [support], 'replaces': [old]},
                          support: definition('support')})
     app = definition('app')['operations'][0]
-    result = compile_lock(recipe(old, app, new), entries, CATALOG_HASH, CONFIG, tmp_path)
+    checks = patch.object(CheckModule, 'build', autospec=True, side_effect=CheckModule.build)
+    with checks as build:
+        result = compile_lock(recipe(old, app, new), entries, CATALOG_HASH, CONFIG, tmp_path)
+        expected = sum(op['type'] == 'check' for op in result['manifest']['modules'])
+        assert build.call_count == expected
     assert [row['dependency'] for row in result['dependencyEvents']] == [support, old, new]
     assert result['manifest']['modules'][5]['mappings'][0]['content'] == 'app'
     assert result['dependencyEvents'][-1]['replaces'] == old
     path = tmp_path/'locked.json'
     path.write_text(json.dumps(result))
-    manifest, config, inputs, events = read_lock(path, hashlib.sha256(path.read_bytes()).hexdigest(), tmp_path, None)
+    with checks as build:
+        manifest, config, inputs, events = read_lock(path, hashlib.sha256(path.read_bytes()).hexdigest(), tmp_path, None)
+        assert build.call_count == expected
     assert config == CONFIG and not inputs
     assert events == result['dependencyEvents']
     assert len(manifest.modules) == 9
+    for key in ('operationsSha256', 'history'):
+        path.write_text(json.dumps({**result, key: None}))
+        with pytest.raises(ManifestError, match='operation contract changed'):
+            read_lock(path, hashlib.sha256(path.read_bytes()).hexdigest(), tmp_path, None)
 
 
 @pytest.mark.parametrize('reason', ['cycle', 'conflicting', 'unresolved', 'AMD64', 'unsupported'])

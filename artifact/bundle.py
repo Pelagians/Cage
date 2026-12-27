@@ -65,8 +65,8 @@ def create_bundle(manifest: Manifest, output_dir: Path, *,
     plan = build_plan(manifest)
     _write_json(bundle_path / "build/build-plan.json",
                 {"phases": plan})
-    _write_json(bundle_path / "metadata/graph.json",
-                build_execution_graph(manifest, phase_plan=plan))
+    graph = build_execution_graph(manifest, phase_plan=plan)
+    _write_json(bundle_path / "metadata/graph.json", graph)
 
     initial_status = "planned" if dry_run else "build-running"
     _write_status(
@@ -126,15 +126,7 @@ def create_bundle(manifest: Manifest, output_dir: Path, *,
                             "moduleType": op.get("moduleType"), "kind": op["kind"],
                             "metadata": op.get("metadata", {}), "unsafe": op["unsafe"]}
                            for op in plan],
-            "modules": [
-                {
-                    "moduleIndex": index,
-                    "type": module.type,
-                    "unsafe": any(step.unsafe for step in module.build()),
-                    "capabilities": module.capabilities(),
-                }
-                for index, module in enumerate(manifest.modules)
-            ],
+            "modules": graph["modules"],
             "notes": notes,
         })
 

@@ -1,7 +1,6 @@
 """Desktop adapter for the ordered Chocolatey consumer operations."""
 from dataclasses import replace
 import hashlib
-import json
 import os
 import shlex
 import shutil
@@ -71,25 +70,18 @@ def native_plan(manifest, *, files=None, seed=None, feed=None):
         manifest = replace(manifest, modules=[
             replace(m, _native_files=files) if m.type == "chocolatey" else m for m in manifest.modules
         ])
-    plan = [op for op in build_plan(manifest) if op["phase"] != "prefix-seed"]
-    for op in plan:
-        if op["id"] == "init-prefix":
-            op["description"] = "Adopt verified native Mono prefix once"
-            op["commands"] = [
-                f'cp -a {shlex.quote(str(seed or "/native-seed"))}/. "$WINEPREFIX/"',
-                # The shared smoke step uses winepath to reach its generated
-                # feed. This is the offline sandbox root; export strips Z:.
-                'ln -s / "$WINEPREFIX/dosdevices/z:"',
-                'export CAGE_CHOCOLATEY_PREFIX_PATH="$WINEPREFIX/drive_c/ProgramData/chocolatey/choco.exe"',
-                r"export CAGE_CHOCOLATEY_WINDOWS_PATH='C:\ProgramData\chocolatey\choco.exe'",
-                'export CAGE_CHOCOLATEY_QUERY_LAUNCHER=wine CAGE_CHOCOLATEY_PACKAGE_LAUNCHER=wineconsole',
-                f"export CAGE_CHOCOLATEY_VERIFIED_FEED={shlex.quote(str(feed or '/native-feed'))}",
-                'touch "$WINEPREFIX/.cage-prefix-seeded"',
-            ]
-        if op["phase"] == "foundation-check" or op.get("moduleType") == "chocolatey":
-            op["metadata"] = {key: value for key, value in op["metadata"].items()
-                              if key not in {"runtimeId", "runtimeProvider", "runtimeAvailable"}}
-    return plan
+    adoption = BuildStep([
+        f'cp -a {shlex.quote(str(seed or "/native-seed"))}/. "$WINEPREFIX/"',
+        # The shared smoke step uses winepath to reach its generated
+        # feed. This is the offline sandbox root; export strips Z:.
+        'ln -s / "$WINEPREFIX/dosdevices/z:"',
+        'export CAGE_CHOCOLATEY_PREFIX_PATH="$WINEPREFIX/drive_c/ProgramData/chocolatey/choco.exe"',
+        r"export CAGE_CHOCOLATEY_WINDOWS_PATH='C:\ProgramData\chocolatey\choco.exe'",
+        'export CAGE_CHOCOLATEY_QUERY_LAUNCHER=wine CAGE_CHOCOLATEY_PACKAGE_LAUNCHER=wineconsole',
+        f"export CAGE_CHOCOLATEY_VERIFIED_FEED={shlex.quote(str(feed or '/native-feed'))}",
+        'touch "$WINEPREFIX/.cage-prefix-seeded"',
+    ], "Adopt verified native Mono prefix once", kind="prefix-adopt")
+    return build_plan(manifest, native_adoption=adoption)
 
 
 def render(plan):

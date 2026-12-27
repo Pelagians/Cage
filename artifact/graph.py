@@ -32,6 +32,8 @@ def build_execution_graph(manifest: Manifest, *, phase_plan=None) -> dict[str, A
     if phase_plan is None:
         phase_plan = build_plan(manifest)
     phase_nodes = [_phase_node(phase) for phase in phase_plan]
+    # Operations number modules from 1. Graph and provenance use zero-based indices.
+    unsafe = {op["moduleIndex"] for op in phase_plan if "moduleIndex" in op and op.get("unsafe")}
     capabilities = resolve_module_capabilities(manifest.modules)
     native_wayland = (manifest.schema_version == 'cage.app/v1' and manifest.runtime.provider == 'wine'
                       and manifest.runtime.version == '11.0' and manifest.runtime.wine_graphics == 'wayland')
@@ -147,7 +149,11 @@ def build_execution_graph(manifest: Manifest, *, phase_plan=None) -> dict[str, A
                 "must run with the same provider/version used to build them."
             ),
         },
-        "modules": _module_payloads(manifest),
+        "modules": [
+            {"moduleIndex": index, "type": module.type, "unsafe": index + 1 in unsafe,
+             "capabilities": module.capabilities()}
+            for index, module in enumerate(manifest.modules)
+        ],
         "capabilities": capabilities,
         "nodes": nodes,
         "edges": edges,
@@ -191,16 +197,3 @@ def _phase_node(phase: dict[str, object]) -> dict[str, Any]:
     if phase.get("metadata") is not None:
         node["metadata"] = phase.get("metadata")
     return node
-
-
-def _module_payloads(manifest: Manifest) -> list[dict[str, Any]]:
-    payloads: list[dict[str, Any]] = []
-    for index, module in enumerate(manifest.modules):
-        steps = module.build()
-        payloads.append({
-            "moduleIndex": index,
-            "type": module.type,
-            "unsafe": any(step.unsafe for step in steps),
-            "capabilities": module.capabilities(),
-        })
-    return payloads
