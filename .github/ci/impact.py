@@ -142,7 +142,9 @@ def main():
     if args.source_only and not args.full:
         reasons = {lane: matched if lane == "fast" else [] for lane, matched in reasons.items()}
     direct3d = not args.source_only and (args.full or not paths or any(
-        "direct3d" in path or path.startswith(".github/actions/revisions/") or path in {
+        "direct3d" in path or path.startswith((".github/actions/revisions/", "container/runtimes/candidate/")) or path in {
+            "runtime/catalog.py", "runtime/catalog.json", "core/manifest.py", "core/capabilities.py",
+            "runtime/release_candidate.py", "runtime/release_discovery.py", "tests/probes/dependency_order.c",
             "action.yml", "artifact/revisions.py", "artifact/revision_ledger.py",
             ".github/ci/revision-ledger.sh", ".github/workflows/containers.yml",
         } for path in paths))

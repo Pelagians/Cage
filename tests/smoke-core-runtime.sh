@@ -82,13 +82,10 @@ done
 python3 - <<'PY'
 import json
 from pathlib import Path
-import struct
+from compat.static_analysis import pe_file_machine
 
 for path, machine in (("system32", 0x8664), ("syswow64", 0x14c)):
-    raw = Path(f"dist/cage-core-proof-1/prefix/drive_c/windows/{path}/cmd.exe").read_bytes()
-    offset, = struct.unpack_from("<I", raw, 0x3c)
-    assert raw[offset:offset + 4] == b"PE\0\0"
-    assert struct.unpack_from("<H", raw, offset + 4) == (machine,)
+    assert pe_file_machine(Path(f"dist/cage-core-proof-1/prefix/drive_c/windows/{path}/cmd.exe")) == machine
 ids = set()
 build = json.loads(Path("build.json").read_text())
 assert build["execution"]["success"]

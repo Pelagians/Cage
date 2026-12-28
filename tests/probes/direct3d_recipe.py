@@ -4,10 +4,12 @@ import json
 from pathlib import Path
 import platform
 
+from runtime.catalog import host_architecture
+
 
 def wine_runtime():
     """Use the same Wine provider and version for the probe and its local OCI image."""
-    return ("wine-arm64ec", "11.20") if platform.machine() == "aarch64" else ("wine", "11.0")
+    return ("wine-arm64ec", "11.20") if host_architecture(platform.machine()) == "aarch64" else ("wine", "11.0")
 
 
 def probe_recipe(*, revision_app_id=None):
