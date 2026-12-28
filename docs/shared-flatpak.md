@@ -13,6 +13,50 @@ Start from an installed, non-editable Cage wheel. The producer needs Flatpak and
 
 For the two-app smoke test, use an isolated x86-64 Linux builder with unprivileged namespaces, bubblewrap, OSTree, GnuPG, appstreamcli and Xvfb. Flatpak builds that query system services also need dbus-daemon for an isolated test bus. Install pip, setuptools 77 or newer and wheel in the test environment alongside Cage. The full packaging and regression suite also uses pytest, cryptography and jsonschema. After populating the pinned Flatpak store as in desktop CI, run `bash scripts/test-shared-flatpak.sh .cage/flatpak`. The test creates disposable remotes. It uses the signed Wine input's command interpreter, so it needs no application downloads.
 
+To include a real editor, also install Git, Openbox and xdotool. Prepare
+both pinned ZIPs in a clean checkout and run the same harness under X11.
+The offline test compares eager and shared staging, uses a private Wine
+document and verifies the saved bytes and zoom after recovery and rollback.
+
+```sh
+cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
+cage sources prepare tests/fixtures/notepadplusplus-update.cage.yaml --stage-name notepadplusplus-update
+sha256sum sources/notepadplusplus-{portable,update}/media/notepad++.exe
+dbus-run-session -- xvfb-run -a bash scripts/test-shared-flatpak.sh .cage/flatpak /usr/bin --notepad
+```
+
+### Rebuilding the same version
+
+Use the [publisher plan](export-updates.md#using-the-cli-directly) for the
+exact recipe. Set `CAGE_REVISION_PLAN` to its absolute path when calling
+`stage_application` from the matching installed wheel. The signed delivery
+and migration contract bind `appRevision` and `inputsSha256`. The launcher
+checks the fingerprint against the admitted recipe and resolved components.
+Portable shared recipes have no translator components. With the variable
+unset, staging keeps the historical layout and needs no Git repository.
+
+For a changed recipe, supply `histories=[([old_contract], [old_app_commit])]`
+for a direct update from the original installation. Sign each additional
+allowed history explicitly. Keep the app ID, name, launch behavior, grants,
+update policy and runtime fixed. The executable may stay identical. A higher
+revision with different inputs requires a fresh trial and cannot bypass a
+mandatory release. A legacy predecessor has unknown revision and needs an
+explicit signed route to adopt r1. Never drop the fields in a forward update.
+
+Test the signed package in a disposable remote, then have one trusted job run
+`cage revisions publish` with the original plan after all formats pass. Shared
+staging creates no automatic build receipt. For unchanged inputs, reuse the
+existing authorized package where possible. A new OSTree deployment still
+needs authorization. Keep runtime changes on separate edges with the same
+app revision and follow [deployment changes](#deployment-changes).
+
+Use `cage apps inspect APP_ID` or `cage components check APP_ID --format flatpak`
+to compare the deployed revision with the last committed generation. Before
+first launch the latter is unknown. A failed trial leaves the prior generation
+active. These read-only reports do not verify signatures. For rollback, restore
+the exact approved parent deployment and run `flatpak run APP_ID --cage-rollback`.
+Retain both generations and the original packages until saved work is verified.
+
 ### OpenGL
 
 New shared runtimes expose the pinned platform's native GL extension point.

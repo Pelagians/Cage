@@ -344,8 +344,13 @@ def installed(tmp_path, monkeypatch, request):
     monkeypatch.setattr(desktop, "assert_quiescent", lambda *a, **kw: None)
     updates = dict(profile="portable/v1", settings=[], documents=getattr(request, "param", []))
 
-    def run(tip, runtime, *history, reuse=None, version="1", policy_value=None, rollback=False, status=0):
-        envelope, manifest, plan, _ = first_launch.compile_plan(dict(raw, version=version), REF, runtime)
+    def run(tip, runtime, *history, reuse=None, version="1", policy_value=None, rollback=False, status=0,
+            revision=None, summary="Local proof"):
+        source = dict(raw, version=version, desktop=dict(raw["desktop"], summary=summary))
+        envelope, manifest, plan, _ = first_launch.compile_plan(source, REF, runtime)
+        if revision is not None:
+            from artifact.revisions import identity
+            first_launch.bind_revision(envelope, plan, dict(appRevision=revision, inputsSha256=identity(manifest)[1]))
         contract = first_launch.launch_plan(manifest.to_dict(), plan, updates)
         histories = [([], [])]
         if history:
@@ -927,3 +932,78 @@ def test_native_gl_extensions_require_exact_policy(approve):
     approve(decision(), instance().replace("runtime-extensions=", "runtime-extensions=" + gl + gl))
     with pytest.raises(policy.Refusal):
         approve(decision(), instance().replace("runtime-extensions=", "runtime-extensions=" + gl.replace("d"*64,"local")))
+
+
+def test_signed_legacy_adoption_rollback_and_revision_recovery(installed):
+    from artifact.installed import _state
+    root, run = installed
+    old = run("1"*64, COMMIT)
+    initial = _state(root, True, None)
+    assert "appRevision" not in initial
+    with pytest.raises(policy.Refusal):
+        run("2"*64, COMMIT, revision=1)
+    one = run("2"*64, COMMIT, old, revision=1)
+    assert _state(root, True, None)["appRevision"] == 1
+    run("1"*64, COMMIT, rollback=True)
+    assert "appRevision" not in _state(root, True, None)
+    assert run("1"*64, COMMIT) == old
+    run("2"*64, COMMIT, old, revision=1)
+    before = (root / "state.json").read_bytes()
+    run("2"*64, COMMIT, old, revision=1)
+    with pytest.raises(policy.Refusal):
+        run("9"*64, COMMIT, old, revision=1)
+    assert (root / "state.json").read_bytes() == before
+    run("3"*64, COMMIT, old, one, revision=2, summary="New", status=1)
+    interrupted = _state(root, True, None)
+    assert interrupted["status"] == "recovery" and interrupted["appRevision"] == 1
+    assert (root / "state.json").read_bytes() == before
+    run("3"*64, COMMIT, old, one, revision=2, summary="New")
+    assert _state(root, True, None)["appRevision"] == 2
+    run("2"*64, COMMIT, old, revision=1, rollback=True)
+    assert _state(root, True, None)["appRevision"] == 1
+
+
+@pytest.mark.parametrize("reuse_first", [True, False])
+def test_revision_and_compatible_runtime_reuse_in_both_orders(installed, reuse_first):
+    from artifact.installed import _state
+    root, run = installed
+    first = run("1"*64, COMMIT, revision=1)
+    runtime = "b"*64
+    changes = dict(revision=2, summary="Revised")
+    if reuse_first:
+        middle = run("2"*64, runtime, first, reuse=COMMIT, revision=1)
+        assert _state(root, True, None)["activeGeneration"] == "prefix"
+        run("3"*64, runtime, middle, **changes)
+    else:
+        middle = run("2"*64, COMMIT, first, **changes)
+        run("3"*64, runtime, first, middle, reuse=COMMIT, **changes)
+    state = _state(root, True, None)
+    assert state["appRevision"] == 2 and state["appCommit"] == "3"*64
+    assert (state["constructionIdentity"] == state["deploymentIdentity"]) is reuse_first
+    assert len(desktop._read_generations(root)["generations"]) == 2
+    if reuse_first:
+        run("2"*64, runtime, first, reuse=COMMIT, revision=1, rollback=True)
+        assert _state(root, True, None)["appRevision"] == 1
+
+
+def test_withdrawal_during_revision_trial_and_stale_policy_before_launch(installed):
+    root, run = installed
+    first = run("1"*64, COMMIT, revision=1)
+    before = desktop._read_generations(root)
+    runtime = "b"*64
+    denied = decision(2, revoked=[COMMIT], approved={runtime: REF})
+
+    def withdraw(prefix):
+        with pytest.raises(policy.Refusal, match="withdrawn"):
+            run("1"*64, COMMIT, revision=1, policy_value=denied)
+
+    with patch.object(desktop, "_flush_tree", withdraw), pytest.raises(desktop.DesktopError, match="stale"):
+        run("2"*64, COMMIT, first, revision=2, summary="Revised")
+    for current in (denied, decision()):
+        with patch.object(launch, "_delivery") as delivery, pytest.raises(desktop.DesktopError):
+            run("2"*64, COMMIT, first, revision=2, summary="Revised", policy_value=current)
+        delivery.assert_not_called()
+        assert desktop._read_generations(root) == before
+    migrated = run("3"*64, runtime, first, revision=1, policy_value=denied)
+    run("4"*64, runtime, first, migrated, revision=2, summary="Revised", policy_value=denied)
+    assert desktop._read_generations(root)["generations"][-1]["application"]["appRevision"] == 2

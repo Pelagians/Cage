@@ -1,6 +1,7 @@
 """Signed, seed-free transitions bound to the installed generation ledger."""
 import re
 
+from artifact.revisions import revision_fields
 from runtime import desktop_launch as cage
 from runtime.shared_flatpak import REF
 
@@ -14,6 +15,10 @@ def validate_transition(destination, source=None):
         raise cage.DesktopError("expected a seed-free migration contract")
     for contract in (destination,) if source is None else (destination, source):
         target = contract["target"]
+        app = contract["application"]
+        fields = revision_fields(app)
+        if set(app) != {"name", "version", *fields}:
+            raise cage.DesktopError("unexpected application identity")
         if (not re.fullmatch("[0-9a-f]{64}", contract["constructionDigest"])
                 or not re.fullmatch("[0-9a-f]{64}", contract.get("payloadSha256", ""))
                 or not re.fullmatch("[0-9a-f]{64}", target["commit"])
@@ -23,12 +28,23 @@ def validate_transition(destination, source=None):
         # An application-only release needs its own signed edge. Never combine
         # an application change with a runtime migration.
         if source["target"] == destination["target"]:
-            app = destination["application"]
-            if (dict(source, constructionDigest=destination["constructionDigest"],
-                     payloadSha256=destination["payloadSha256"],
-                     application=dict(source["application"], version=app["version"])) != destination
-                    or source["application"] == app or source["constructionDigest"] == destination["constructionDigest"]):
+            old, new = source["application"], destination["application"]
+            expected = dict(source, constructionDigest=destination["constructionDigest"],
+                            payloadSha256=destination["payloadSha256"], application=new)
+            if "appRevision" not in old and "appRevision" in new:
+                # Only an exact signed legacy edge can introduce the new metadata.
+                if "activation" in destination:
+                    expected["activation"] = destination["activation"]
+            elif "appRevision" in old and "appRevision" not in new:
+                raise cage.DesktopError("cannot drop application revision")
+            if (expected != destination or old["name"] != new["name"]
+                    or source["constructionDigest"] == destination["constructionDigest"]):
                 raise cage.DesktopError("invalid application-only update")
+            if old["version"] == new["version"]:
+                if ("appRevision" not in new or new["appRevision"] <= old.get("appRevision", 0)
+                        or new["inputsSha256"] == old.get("inputsSha256")
+                        or "appRevision" not in old and new["appRevision"] != 1):
+                    raise cage.DesktopError("invalid application-only revision update")
             return
         target = source["target"]
         changes = {"version", "wineVersionOutput", "commit", "flatpakRef"}
@@ -179,6 +195,8 @@ def bind_chain(destination, ancestors, receipt, record, action, *, path=None):
         previous = dict(contract, seedDigest=generation["identity"]["seedDigest"])
         bare_origin = (len(record["generations"]) == 1 and action == "launch"
                        and set(generation) == {"prefix", "identity"})
+        if not bare_origin:
+            revision_fields(generation.get("application", {}))
         if (cage.plan_identity(previous) != deployed(generation)["identity"]
                 or (not bare_origin and (generation.get("application") != contract["application"]
                     or generation.get("profile") != contract["desktop"]["updates"]["profile"]))):

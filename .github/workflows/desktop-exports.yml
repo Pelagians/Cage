@@ -10,7 +10,7 @@ permissions:
 jobs:
   flatpak:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 65
     env:
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
@@ -28,8 +28,10 @@ jobs:
           # Ubuntu restricts unprivileged user namespaces by default; Flatpak
           # needs them in this disposable CI machine.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Acquire pinned portable application
-        run: python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
+      - name: Prepare both pinned portable versions
+        run: |
+          python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
+          python -m cage sources prepare tests/fixtures/notepadplusplus-update.cage.yaml --stage-name notepadplusplus-update
       - name: Build, export, install and exercise actual GUI
         run: |
           mkdir -p dist/desktop-evidence
@@ -45,8 +47,11 @@ jobs:
           bash .github/ci/flatpak-consumer.sh "$PWD/.cage/consumer" "$PWD/dist/desktop-evidence" \
             dist/notepadplusplus-8.8.8.flatpak
           SH
-      - name: Verify two signed shared runtime consumers and policy-only revocation
-        run: bash scripts/test-shared-flatpak.sh .cage/flatpak
+      - name: Verify signed shared revisions, editor recovery, runtime reuse and revocation
+        run: |
+          dbus-run-session -- xvfb-run -a bash scripts/test-shared-flatpak.sh .cage/flatpak /usr/bin --notepad \
+            2>&1 | tee dist/desktop-evidence/shared.log
+        shell: bash
       - name: Retain package metadata and behavioral evidence
         if: always()
         uses: actions/upload-artifact@v4

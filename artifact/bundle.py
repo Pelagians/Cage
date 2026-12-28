@@ -61,6 +61,8 @@ def next_build_path(manifest: Manifest, output_dir: Path) -> Path:
 
 def begin_bundle(manifest: Manifest, output_dir: Path, *, dry_run: bool):
     """Reserve the bundle before target-specific preparation can fail."""
+    from artifact.revisions import planned_counter
+    planned_counter(manifest)
     bundle_path = (bundle_path_for if dry_run else next_build_path)(manifest, output_dir)
     bundle_path.mkdir(parents=True, exist_ok=False)
     for rel in ("prefix/drive_c", "runtime", "launch", "metadata",

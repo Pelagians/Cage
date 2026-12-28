@@ -1336,3 +1336,65 @@ def test_locked_eager_target_before_closure(tmp_path):
             patch.object(dependency_lock, "_closure", side_effect=AssertionError("read source")), \
             pytest.raises(CapabilityError, match="not selected"):
         dependency_lock.read_lock(tmp_path / "lock", "a"*64, tmp_path, None, target="appimage")
+
+
+def test_shared_publisher_and_consumer_bind_the_same_normalized_build(tmp_path, publication, monkeypatch):
+    from artifact import revision_ledger, revisions, shared_flatpak as publisher
+    from core.manifest import Manifest
+    from runtime.shared_flatpak import authorization
+    from tests.test_app_revisions import build
+
+    plan_file = tmp_path / "input.json"
+    receipt = tmp_path / "input.json.built"
+    monkeypatch.setenv("CAGE_REVISION_PLAN", str(plan_file))
+    monkeypatch.setenv("CAGE_REVISION_RECEIPT", str(receipt))
+    monkeypatch.setenv("CAGE_REVISION_DIR", str(tmp_path / "counters"))
+    raw, _ = recipe()
+    history = []
+    for number, summary in enumerate(("Local proof", "Revised summary"), 1):
+        raw["desktop"]["summary"] = summary
+        manifest = Manifest.from_dict(raw)
+        key, digest = revisions.identity(manifest)
+        proposal = dict(schemaVersion=revision_ledger.PLAN, key=key, inputsSha256=digest, appRevision=number,
+                        baseCommit=None if number == 1 else "1" * 40, branch="cage-revisions-qa")
+        plan_file.write_text(json.dumps(proposal))
+        with (patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
+              patch.object(publisher, "_signed") as signed, patch.object(subprocess, "run")):
+            destination = publisher.stage_application(tmp_path / str(number), raw, REF, COMMIT,
+                                                      histories=history, **publication)
+        assert not receipt.exists()  # Shared staging is never an eager build.
+        envelope, migration = (call.args[1] for call in signed.call_args_list)
+        for value in (envelope, migration, destination):
+            assert not any(k in json.dumps(value) for k in ("baseCommit", "cage-revisions-qa", str(plan_file)))
+        assert "appRevision" not in envelope["recipe"]
+        checked, plan, _, _ = pilot.verify_delivery(pilot.canonical(envelope), mounted())
+        assert pilot.launch_plan(checked.to_dict(), plan, publication["updates"]) == destination
+        assert authorization.desktop_routes(destination, migration["routes"]) == migration
+        assert destination["application"] == dict(name="portable", version="1", appRevision=number, inputsSha256=digest)
+        if history:
+            previous = history[0][0][0]
+            assert destination["payloadSha256"] == previous["payloadSha256"]
+            assert digest != previous["application"]["inputsSha256"]
+        history = [([destination], ["1" * 64])]
+        bundle = build(tmp_path / "eager", manifest)
+        stored, _, provenance, fields = revisions.read_build(bundle)
+        assert revisions.revision_key(stored) == key and fields["appRevision"] == number
+        assert provenance["appBuild"]["inputsSha256"] == digest
+        assert json.loads(receipt.read_bytes()) == revisions.build_receipt(proposal, receipt)
+        receipt.unlink()
+    assert not (tmp_path / "counters").exists()
+    for fields in ({"appRevision": True}, {"appRevision": 0}, {"inputsSha256": "f"*64},
+                   {"inputsSha256": None}, {"appRevision": 3}, {}):
+        value = dict(envelope, **fields)
+        if not fields:
+            del value["appRevision"], value["inputsSha256"]
+        with pytest.raises(DesktopError):
+            pilot.verify_delivery(pilot.canonical(value), mounted())
+    raw["desktop"]["summary"] = "unplanned"
+    for remove in (False, True):
+        if remove:
+            plan_file.unlink()
+        with patch.object(publisher, "_signed") as signer, pytest.raises(DesktopError):
+            publisher.stage_application(tmp_path / "bad", raw, REF, COMMIT, **publication)
+        signer.assert_not_called()
+        assert not (tmp_path / "bad").exists()

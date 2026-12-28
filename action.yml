@@ -1,0 +1,39 @@
+name: Cage app revisions
+description: Share app revisions across fresh Linux runners using a dedicated Git branch and the bundled Cage CLI.
+inputs:
+  recipe:
+    description: Path to the app recipe, relative to working-directory or absolute.
+    required: true
+  mode:
+    description: Use auto for a single job, or plan, apply and publish for a matrix.
+    default: auto
+  plan:
+    description: Original plan output, required for apply and publish.
+  initialize:
+    description: Allow a missing Git branch when planning a new publisher's first release.
+    default: 'false'
+  remote:
+    description: Git remote in the caller's checkout.
+    default: origin
+  branch:
+    description: Dedicated cage-revisions or cage-revisions-* branch.
+    default: cage-revisions
+  working-directory:
+    description: Caller checkout relative to GITHUB_WORKSPACE.
+    default: '.'
+outputs:
+  revision:
+    description: App revision number.
+  inputs-sha256:
+    description: Fingerprint of the resolved recipe and components.
+  plan:
+    description: Compact JSON for downstream jobs.
+  commit:
+    description: Ledger commit after explicit publication (publish mode).
+  changed:
+    description: Whether explicit publication created a commit (publish mode).
+runs:
+  using: node24
+  main: .github/actions/revisions/main.js
+  post: .github/actions/revisions/post.js
+  post-if: success()

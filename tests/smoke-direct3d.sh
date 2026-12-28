@@ -2,15 +2,32 @@
 # Private test inputs only. Run inside an X11 session.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-workspace="${RUNNER_TEMP:-$root/.cage}"
-mkdir -p "$workspace"
-work="$(mktemp -d "$workspace/cage-direct3d.XXXXXX")"
+export PYTHONPATH="$root"
+if [[ ${1:-} == --release ]]; then
+    cd "${2:?missing prepared work directory}"
+    shift 2
+    # The probe imports its checks from this checkout. Release commands use
+    # the Cage executable installed by the Action.
+    command -v cage
+    export CAGE_REVISION_DIR="$PWD/revisions"
+    exec python3 "$root/tests/probes/direct3d_revisions.py" --release "$@"
+elif [[ ${1:-} == --prepare-release ]]; then
+    work="${2:?missing work directory}"
+    mkdir -p "$work"
+    [[ -z "$(ls -A "$work")" ]] || { echo "Expected an empty work directory" >&2; exit 2; }
+else
+    workspace="${RUNNER_TEMP:-$root/.cage}"
+    mkdir -p "$workspace"
+    work="$(mktemp -d "$workspace/cage-direct3d.XXXXXX")"
+fi
 echo "Direct3D proof in $work"
 cd "$work"
-export PYTHONPATH="$root"
-x86_64-w64-mingw32-gcc -Wall -Wextra -Werror "$root/tests/probes/direct3d.c" \
+# Omit PE timestamps and debug paths so clean runners agree on the input hash.
+x86_64-w64-mingw32-gcc -Wall -Wextra -Werror -s -Wl,--no-insert-timestamp "$root/tests/probes/direct3d.c" \
     -o direct3d.exe -ld3d11 -ld3d12 -ldxgi
-if [[ ${1:-} == --revisions ]]; then
+if [[ ${1:-} == --prepare-release ]]; then
+    exec python3 "$root/tests/probes/direct3d_revisions.py" --prepare-release "${3:?missing revision}"
+elif [[ ${1:-} == --revisions ]]; then
     shift
     export CAGE_REVISION_DIR="$work/revisions"
     exec python3 "$root/tests/probes/direct3d_revisions.py" "$@"

@@ -1,4 +1,4 @@
-"""Publisher-local app revisions. A revision describes a build, never an install command."""
+"""App revisions for local builds and Git-backed publishers. A revision describes a build, never an install command."""
 from __future__ import annotations
 
 import os
@@ -20,16 +20,43 @@ def store_path(recipe):
     root = Path(os.environ.get("CAGE_REVISION_DIR") or data / "cage/revisions")
     if not root.is_absolute():
         raise DesktopError("Cage revision directory must be absolute")
-    key = digest_json([app_id(recipe), recipe["version"]])
-    return home_path(root) / (key + ".json")
+    return home_path(root) / (revision_key(recipe) + ".json")
+
+
+def revision_key(recipe):
+    return digest_json([app_id(recipe), recipe["version"]])
+
+
+def inputs_digest(recipe, components):
+    # No build timestamps, prefix churn, local paths to artifacts, or export format.
+    # Include the implicit DXGI supplier, which is absent from a VKD3D-only recipe.
+    return digest_json({"recipe": recipe, "components": components})
+
+
+def identity(manifest):
+    recipe = manifest.to_dict()
+    return revision_key(recipe), inputs_digest(recipe, resolved_components(manifest))
 
 
 def _counter(record):
-    revision = record["appRevision"]
-    if (type(revision) is not int or revision < 1
-            or not re.fullmatch(r"[0-9a-f]{64}", record["inputsSha256"])):
-        raise ValueError("invalid revision counter")
+    revision = record.get("appRevision")
+    fingerprint = record.get("inputsSha256")
+    if (type(revision) is not int or revision < 1 or not isinstance(fingerprint, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)):
+        raise DesktopError("invalid revision counter")
     return revision
+
+
+def revision_fields(record):
+    """Historical shared packages have neither field. Never accept half a pair."""
+    if "appRevision" not in record and "inputsSha256" not in record:
+        return {}
+    return dict(appRevision=_counter(record), inputsSha256=record["inputsSha256"])
+
+
+def next_counter(last, fingerprint):
+    revision = 1 if last is None else _counter(last) + (last["inputsSha256"] != fingerprint)
+    return dict(appRevision=revision, inputsSha256=fingerprint)
 
 
 def _checked_inputs(recipe, components, graph):
@@ -44,7 +71,7 @@ def _checked_inputs(recipe, components, graph):
                     raise ValueError("conflicting Direct3D archives")
     if archives != {name: (item["version"], item["sha256"]) for name, item in components.items()}:
         raise ValueError("revision does not match Direct3D build inputs")
-    return digest_json({"recipe": recipe, "components": components})
+    return inputs_digest(recipe, components)
 
 
 def validate_revision(record, recipe, graph):
@@ -53,6 +80,18 @@ def validate_revision(record, recipe, graph):
     if record["inputsSha256"] != _checked_inputs(recipe, components, graph):
         raise ValueError("revision does not match resolved recipe")
     return {"appRevision": revision, "components": components}
+
+
+def planned_counter(manifest):
+    """Check an explicitly supplied plan before either builder starts work."""
+    if "CAGE_REVISION_PLAN" in os.environ:
+        from artifact.revision_ledger import read_plan, validate_plan
+        return validate_plan(read_plan(), *identity(manifest))
+
+
+def build_receipt(plan, path):
+    """A fresh, private Action directory distinguishes retries of the same plan."""
+    return {"build": digest_json([plan, str(path)])}
 
 
 def record_build(bundle, manifest):
@@ -70,19 +109,30 @@ def record_build(bundle, manifest):
             raise ValueError("expected a new successful build")
         components = resolved_components(manifest)
         fingerprint = _checked_inputs(recipe, components, read_json(bundle / "metadata/graph.json"))
-        path = store_path(recipe)
-        with build_lock(path, wait_seconds=30):
-            revision = 1
-            if path.exists() or path.is_symlink():
-                last = read_json(path)
-                revision = _counter(last) + (last["inputsSha256"] != fingerprint)
-            counter = {"appRevision": revision, "inputsSha256": fingerprint}
-            record = {**counter, "components": components}
-            # Advance the durable counter first. An interrupted write may leave a
-            # gap, but a later different build cannot reuse an issued revision.
-            _write_state_record(path, counter)
-            _write_state_record(provenance_path, {**provenance, "appBuild": record})
-        return {"appRevision": revision, "components": components}
+
+        def record(counter):
+            _write_state_record(provenance_path, dict(provenance, appBuild=dict(counter, components=components)))
+
+        if "CAGE_REVISION_PLAN" in os.environ:
+            from artifact.revision_ledger import read_plan, validate_plan
+            plan = read_plan()
+            counter = validate_plan(plan, revision_key(recipe), fingerprint)
+            record(counter)
+            if os.environ.get("CAGE_REVISION_RECEIPT"):
+                receipt = Path(os.environ["CAGE_REVISION_PLAN"] + ".built")
+                if str(receipt) != os.environ["CAGE_REVISION_RECEIPT"]:
+                    raise ValueError("unexpected revision receipt path")
+                _write_state_record(receipt, build_receipt(plan, receipt))
+        else:
+            path = store_path(recipe)
+            with build_lock(path, wait_seconds=30):
+                last = read_json(path) if path.exists() or path.is_symlink() else None
+                counter = next_counter(last, fingerprint)
+                # Advance first. An interruption may leave a gap, but a later
+                # different build cannot reuse a number that was already issued.
+                _write_state_record(path, counter)
+                record(counter)
+        return {"appRevision": counter["appRevision"], "components": components}
     except (AttributeError, KeyError, OSError, StorageError, TypeError, ValueError) as exc:
         raise DesktopError(f"cannot record app revision: {exc}") from exc
 

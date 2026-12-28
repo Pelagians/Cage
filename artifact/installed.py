@@ -11,11 +11,12 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from artifact import authority, storage
+from artifact.revisions import revision_fields
 from core.manifest.desktop import APP_ID
 from runtime.capability_guard import parse_policy, policy_sections
 from runtime.desktop_launch import DesktopError, _generation, plan_identity
 from runtime.shared_flatpak import authorization, policy
-from runtime.shared_flatpak.first_launch import SCHEMA
+from runtime.shared_flatpak.first_launch import SCHEMA, verified_revision
 
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, configparser.Error,
           DesktopError, storage.StorageError, subprocess.CalledProcessError)
@@ -98,6 +99,11 @@ def _application(row, user, overrides):
                 or not policy.COMMIT.fullmatch(plan["constructionDigest"])):
             raise ValueError("inconsistent shared construction plan")
         recipe = plan["recipe"]
+        native.update(recipeName=recipe.get("name"), components={})
+        if "appRevision" in plan or "inputsSha256" in plan:
+            from core.manifest import Manifest
+            manifest = Manifest.from_dict(recipe)
+            native.update(verified_revision(plan, manifest))
     else:
         plan = storage.read_json(eager)
         recipe = storage.read_json(eager.with_name("manifest.cage.json"))
@@ -112,10 +118,11 @@ def _application(row, user, overrides):
     if row["installation"] != "user":
         system = location.parents[4]
     if not is_shared and "appRevision" in plan:
-        from core.component_updates import check_components
         native.update(appRevision=plan["appRevision"], components=plan["components"],
                       recipeName=plan["application"]["name"], packageIdentity=plan_identity(plan))
-        native["componentUpdates"] = check_components(plan["components"])
+    if "appRevision" in native:
+        from core.component_updates import check_components
+        native["componentUpdates"] = check_components(native["components"])
     return dict(native, applicationId=app, name=recipe["desktop"]["name"], version=recipe["version"],
                 format="flatpak", architecture=arch, branch=branch,
                 constructionProfile="shared" if is_shared else "eager",
@@ -167,6 +174,7 @@ def _observations(result, info, receipts, shared):
     if shared or receipts:
         authorization.validate_origin(origin, record)
         authorization.deployment_path(record, origin=origin)
+        result.update(revision_fields(active.get("application", {})))
         commit = (origin if active["prefix"] == "prefix" and deployment is active else deployment)["appCommit"]
         if not policy.COMMIT.fullmatch(commit):
             raise ValueError("invalid local application commit")

@@ -79,6 +79,43 @@ def test_container_writers_require_upstream_main():
             assert "github.ref == 'refs/heads/main'" in job["if"]
 
 
+def test_git_revision_qualification_requires_every_format_before_publication():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/containers.yml").read_text())
+    jobs = workflow["jobs"]
+    assert workflow["permissions"] == {"contents": "read"}
+    for job in ("revision-plan", "revision-build", "revision-rehearsal"):
+        assert "write" not in jobs[job].get("permissions", {}).values()
+        assert jobs[job]["steps"][0]["with"]["persist-credentials"] is False
+    actions = {}
+    for name in ("revision-plan", "revision-build", "revision-rehearsal", "revision-publish"):
+        action, = [step for step in jobs[name]["steps"] if step.get("uses") == "./"]
+        actions[name] = action
+    assert actions["revision-plan"]["with"]["mode"] == "plan"
+    for mode in ("auto", "apply"):
+        assert mode in actions["revision-build"]["with"]["mode"]
+    for name in ("revision-rehearsal", "revision-publish"):
+        assert actions[name]["with"]["mode"] == "publish"
+    assert actions["revision-rehearsal"]["with"]["remote"] == "rehearsal"
+    assert actions["revision-build"]["with"]["remote"] == "rehearsal"
+    builds = jobs["revision-build"]
+    assert builds["needs"] == "revision-plan"
+    assert builds["strategy"]["matrix"]["target"] == ["oci", "flatpak", "appimage"]
+    assert "continue-on-error" not in builds
+    assert "workflow_dispatch" in jobs["revision-plan"]["if"]
+    for name in ("revision-rehearsal", "revision-publish"):
+        job = jobs[name]
+        assert job["needs"] == ["revision-plan", "revision-build"]
+        assert "needs.revision-build.result == 'success'" in job["if"]
+        for target in builds["strategy"]["matrix"]["target"]:
+            assert builds["outputs"][target] == "${{ steps.qualify.outputs." + target + " }}"
+            assert f"needs.revision-build.outputs.{target} == 'passed'" in job["if"]
+        assert all("download-artifact" not in step.get("uses", "") for step in job["steps"])
+    assert jobs["revision-publish"]["permissions"] == {"contents": "write"}
+    assert "github.event_name == 'workflow_dispatch'" in jobs["revision-publish"]["if"]
+    for job in ("catalog", "discover", "direct3d"):
+        assert "inputs.revision_test == 'off'" in jobs[job]["if"]
+
+
 def test_diff_uses_final_tree_across_renames_deletes_and_merge(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
