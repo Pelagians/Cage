@@ -64,12 +64,14 @@ def desktop_target(provider="wine"):
 
 
 def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, stored=False):
+    manifest = manifest.for_target()
     target = desktop_target(manifest.runtime.provider)
     if not manifest.desktop or not manifest.launch:
         raise DesktopError("desktop export requires desktop metadata and a default launch")
     if manifest.runtime.provider != target["provider"] or manifest.runtime.version != target["version"]:
         raise DesktopError("the desktop target requires its pinned Wine provider/version")
-    if manifest.runtime.image or manifest.runtime.digest or manifest.runtime.source or manifest.runtime.channel:
+    if (manifest.runtime.image or manifest.runtime.digest or manifest.runtime.source
+            or manifest.runtime.channel and manifest.runtime_target is None):
         raise DesktopError("custom OCI images/runners cannot be substituted for a qualified desktop runtime")
     wayland = manifest.runtime.wine_graphics == 'wayland'
     if wayland:
@@ -137,6 +139,8 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
 
 def stored_desktop_target(manifest, sealed, *, mono=False, locked_dependencies=False):
     """Admit an exact beta seal for export without rebinding it to today's pins."""
+    if manifest.execution.get("runtimeTargets") and isinstance(sealed, dict):
+        manifest = manifest.for_target(sealed["architecture"])
     current = validate_desktop_recipe(manifest, mono=mono, locked_dependencies=locked_dependencies, stored=True)
     if sealed == current:
         return current
@@ -254,7 +258,7 @@ def create_desktop_export_plan(bundle, *, format=None):
     parse_payload, graph, _, fields = read_build(bundle)
     if "compatibility" in parse_payload:
         parse_payload["compatibility"] = {k: v for k, v in parse_payload["compatibility"].items() if k != "schemaVersion"}
-    manifest = Manifest.from_dict(parse_payload, stored=True)
+    manifest = Manifest.from_dict(parse_payload, stored=True).for_target(graph.get("executionTarget", {}).get("architecture"))
     if declared_outputs(bundle):
         raise DesktopError("absolute Linux-state outputs are not portable desktop assets")
     path = bundle / "metadata/desktop-build.json"

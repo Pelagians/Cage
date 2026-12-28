@@ -54,13 +54,13 @@ jobs:
           openbox >dist/arm64-evidence/window-manager.log 2>&1 &
           mkdir -p "$HOME/Documents" "$HOME/.config"
           printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$HOME/.config/user-dirs.dirs"
-          python -m cage build recipes/notepadplusplus-portable-arm64.cage.yaml --engine podman \
+          python -m cage build recipes/notepadplusplus-portable.cage.yaml --engine podman \
             --output dist/arm-container >dist/arm64-evidence/container-build.json
-          python scripts/test-arm-container.py dist/arm-container/notepadplusplus-portable-arm64-8.8.8
+          python scripts/test-arm-container.py dist/arm-container/notepadplusplus-portable-8.8.8
           bash tests/smoke-direct3d.sh
-          python -m cage build recipes/notepadplusplus-portable-arm64.cage.yaml --target flatpak \
+          python -m cage build recipes/notepadplusplus-portable.cage.yaml --target flatpak \
             --flatpak-store .cage/flatpak-arm64 --output dist/arm-desktop >dist/arm64-evidence/flatpak-build.json
-          python -m cage export flatpak dist/arm-desktop/notepadplusplus-portable-arm64-8.8.8 \
+          python -m cage export flatpak dist/arm-desktop/notepadplusplus-portable-8.8.8 \
             --flatpak-store .cage/flatpak-arm64 --timeout 1800 \
             --output dist/notepadplusplus-8.8.8-aarch64.flatpak >dist/arm64-evidence/flatpak-export.json
           CAGE_TEST_WINE_VERSION='wine-11.20 (Staging)' bash .github/ci/flatpak-consumer.sh \
@@ -77,5 +77,5 @@ jobs:
           path: |
             dist/*.flatpak.json
             dist/arm64-evidence/**
-            dist/arm-container/notepadplusplus-portable-arm64-8.8.8/metadata/*.json
-            dist/arm-container/notepadplusplus-portable-arm64-8.8.8/logs/*
+            dist/arm-container/notepadplusplus-portable-8.8.8/metadata/*.json
+            dist/arm-container/notepadplusplus-portable-8.8.8/logs/*

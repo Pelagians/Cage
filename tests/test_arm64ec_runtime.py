@@ -42,10 +42,10 @@ class ARMRuntimeTests(unittest.TestCase):
     def test_native_wayland_target_is_exact_and_separate_from_retained_x11(self):
         from core.manifest import Manifest
         from runtime.desktop_launch import verify_wayland_driver
-        manifest=load_manifest(ROOT/'recipes/notepadplusplus-portable-arm64.cage.yaml').to_dict()
-        original=validate_desktop_recipe(Manifest.from_dict(manifest))
+        manifest=load_manifest(ROOT/'recipes/notepadplusplus-portable.cage.yaml').to_dict()
+        original=validate_desktop_recipe(Manifest.from_dict(manifest).for_target("ARM64"))
         manifest['runtime']['wineGraphics']='wayland'
-        native=validate_desktop_recipe(Manifest.from_dict(manifest))
+        native=validate_desktop_recipe(Manifest.from_dict(manifest).for_target("ARM64"))
         self.assertEqual(native,{**original,'id':original['id']+'-wayland','graphics':'wayland'})
         self.assertEqual(existing_runtime_target(native),native)
         with self.assertRaises(DesktopError):existing_runtime_target({**native,'payloadDigest':'0'*64})
@@ -239,7 +239,30 @@ class ARMRuntimeTests(unittest.TestCase):
             self.assertEqual(build.call_args.args[:2], ("wine-arm64ec", "11.20"))
 
     def recipe(self):
-        return load_manifest(ROOT / "recipes/notepadplusplus-portable-arm64.cage.yaml")
+        return load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml").for_target("aarch64")
+
+    def test_paired_targets_preserve_the_declaration_and_reject_conflicts(self):
+        from core.manifest import Manifest
+        raw = self.recipe().to_dict()
+        target = raw["execution"]["runtimeTargets"]
+        for alias, arch, provider in [("AMD64", "x86_64", "wine"), ("ARM64", "aarch64", "wine-arm64ec")]:
+            m = Manifest.from_dict(raw).for_target(alias)
+            self.assertEqual(m.to_dict(), raw)
+            self.assertEqual(m.runtime.provider, provider)
+            self.assertEqual(validate_desktop_recipe(m)["architecture"], arch)
+            self.assertEqual(m.for_target(arch), m)
+            with self.assertRaises(ManifestError):
+                m.for_target("arm64" if alias == "AMD64" else "amd64")
+        for change in ({"architecture": "bad"}, {"channel": "wrong"}, {"provider": "unknown"},
+                       {"prefixArchitecture": "win32"}, {"version": "latest"}, {"architecture": target[1]["architecture"]}):
+            with self.assertRaises(ManifestError):
+                Manifest.from_dict(dict(raw, execution=dict(runtimeTargets=[dict(target[0], **change), target[1]]))).for_target()
+        for rows in ([target[0]], [*target, dict(target[0], windowsArchitecture="i386")]):
+            with self.assertRaises(ManifestError):
+                Manifest.from_dict(dict(raw, execution=dict(runtimeTargets=rows))).for_target(
+                    "AMD64" if target[0]["architecture"] == "aarch64" else "ARM64")
+        with self.assertRaises(ManifestError):
+            Manifest.from_dict(raw).for_target("riscv64")
 
     def test_recipe_resolves_same_native_lock_for_both_adapters(self):
         manifest = self.recipe()

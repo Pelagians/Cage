@@ -104,7 +104,7 @@ def cmd_storage(args):
 
 
 def cmd_inspect(args):
-    manifest = load_manifest(Path(args.manifest))
+    manifest = load_manifest(Path(args.manifest)).for_target()
     from foundations.service import select
 
     payload = manifest.to_dict()
@@ -125,7 +125,7 @@ def cmd_inspect(args):
 
 
 def cmd_plan(args):
-    manifest = load_manifest(Path(args.manifest))
+    manifest = load_manifest(Path(args.manifest)).for_target()
     manifest.require_container_build()
     from foundations.service import select
 
@@ -374,6 +374,7 @@ def cmd_build(args):
         if getattr(args, 'dependency_authorization', None):
             raise ManifestError('--dependency-authorization requires a dependency lock')
         manifest = load_manifest(Path(args.manifest))
+    manifest = manifest.for_target()
     from foundations.service import bind, select
 
     verified_inputs = getattr(args, "verified_chocolatey_inputs", False)

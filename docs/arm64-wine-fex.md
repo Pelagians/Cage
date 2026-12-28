@@ -25,20 +25,11 @@ ARM64EC DLL and resulting inventory. The same bytes are used by all ARM export
 adapters. Its source, notices, rebuild procedure and state boundaries are documented
 in [ARM64EC shutdown guard](arm64-shutdown.md).
 
-`recipes/notepadplusplus-portable-arm64.cage.yaml` is used unchanged for the
-container and Flatpak builds. Its application source, file mappings and launch
-contract match the existing portable recipe. Its runtime selection is:
-
-```yaml
-runtime:
-  provider: wine-arm64ec
-  version: "11.20"
-  network: none
-  wineGraphics: xwayland
-```
-
-Selecting ARM is explicit. Cage does not substitute a different Wine version
-for an existing recipe or reuse its prefix under another architecture.
+[Notepad++ portable](../recipes/notepadplusplus-portable.cage.yaml) declares
+Wine 11.0 on x86_64 and Wine Staging 11.20 with FEX on aarch64. Both build
+the same checked x64 program in a win64 prefix. The build format selects the
+adapter. The native host selects the declared runtime. Retained prefixes stay
+bound to their original runtime.
 
 ## Flatpak
 
@@ -49,9 +40,9 @@ applications do not need these build tools.
 
 ```bash
 python3 -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
-python3 -m cage build recipes/notepadplusplus-portable-arm64.cage.yaml \
+python3 -m cage build recipes/notepadplusplus-portable.cage.yaml \
   --target flatpak --flatpak-store .cage/flatpak-arm64 --output dist/arm-desktop
-python3 -m cage export flatpak dist/arm-desktop/notepadplusplus-portable-arm64-8.8.8 \
+python3 -m cage export flatpak dist/arm-desktop/notepadplusplus-portable-8.8.8 \
   --flatpak-store .cage/flatpak-arm64 --timeout 1800 \
   --output dist/notepadplusplus-8.8.8-aarch64.flatpak
 flatpak install --user dist/notepadplusplus-8.8.8-aarch64.flatpak
@@ -87,7 +78,7 @@ Build the native runtime locally, then build the same recipe:
 
 ```bash
 python3 -m cage container build wine-arm64ec 11.20 --engine podman
-python3 -m cage build recipes/notepadplusplus-portable-arm64.cage.yaml \
+python3 -m cage build recipes/notepadplusplus-portable.cage.yaml \
   --engine podman --output dist/arm-container
 ```
 
@@ -101,7 +92,7 @@ An interactive X11 example, with a dedicated document directory:
 ```bash
 mkdir -p "$HOME/Documents/Cage"
 printf 'Hello from ARM\n' > "$HOME/Documents/Cage/example.txt"
-python3 -m cage run dist/arm-container/notepadplusplus-portable-arm64-8.8.8 \
+python3 -m cage run dist/arm-container/notepadplusplus-portable-8.8.8 \
   "$HOME/Documents/Cage/example.txt" --engine podman --graphics desktop \
   --state-dir "$HOME/.local/share/cage/notepadplusplus-arm64" --writable-files
 ```

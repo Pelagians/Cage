@@ -48,7 +48,7 @@ def _authorize(manifest, target, multiarch_for):
     execution = manifest.execution
     requests = manifest.permissions.get("requests", [])
     gpu = next((r for r in requests if r.get("class") == "gpu"), None)
-    if execution:
+    if manifest.schema_version == "cage.app/v1":
         required = [r for r in requests if r is not gpu]
         if (execution["targets"] != ["flatpak"] or execution["environment"] != "local-desktop"
                 or execution["fallbacks"] or manifest.runtime.wine_graphics != "xwayland"
@@ -56,15 +56,7 @@ def _authorize(manifest, target, multiarch_for):
                 or {r["kind"] for r in required} - {"multiarch"} != {"display"}
                 or any(not r["required"] or r.get("backend", "x11") != "x11" for r in required)):
             raise DesktopError("shared construction requires local Flatpak X11 and only required capabilities")
-        rows = execution.get("runtimeTargets", [])
-        for row in rows:
-            lock = desktop_target(row["provider"])
-            if row["provider"] == "wine" and WINE_VERSION.fullmatch(row["version"]):
-                lock["version"] = row["version"]
-            if any(row[k] != lock[k] for k in TARGET_FIELDS):
-                raise DesktopError("unknown runtime target")
-        selected = {k: target[k] for k in TARGET_FIELDS}
-        if rows and selected not in rows or not rows and target["version"] != manifest.runtime.version:
+        if not manifest.runtime_target and target["version"] != manifest.runtime.version:
             raise DesktopError("selected runtime target was not requested")
     requested = any(r["kind"] == "multiarch" for r in requests)
     if multiarch_for != (manifest.desktop["id"] if requested else None):
@@ -77,7 +69,10 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
     match = REF.fullmatch(ref)
     if not match or not SHA256.fullmatch(commit):
         raise DesktopError("expected an exact shared runtime ref and commit")
-    manifest = Manifest.from_dict(recipe)
+    try:
+        manifest = Manifest.from_dict(recipe).for_target(match["architecture"], wine_version=wine_version)
+    except ValueError as exc:
+        raise DesktopError(str(exc)) from exc
     if (manifest.compatibility or not manifest.launch
             or manifest.launch.env or manifest.runtime.network != "none"
             or not manifest.modules or manifest.modules[-1].type != "check"):

@@ -6,6 +6,18 @@ runtime:
   version: "11.0"
   network: none
   wineGraphics: xwayland
+execution:
+  runtimeTargets:
+    - architecture: x86_64
+      windowsArchitecture: x86_64
+      prefixArchitecture: win64
+      provider: wine
+      version: "11.0"
+    - architecture: aarch64
+      windowsArchitecture: x86_64
+      prefixArchitecture: win64
+      provider: wine-arm64ec
+      version: "11.20"
 sources:
   - id: portable
     type: archive

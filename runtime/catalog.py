@@ -20,6 +20,50 @@ ROOT = Path(__file__).resolve().parents[1]
 CANDIDATE_CHANNELS = {"wine-development": "development", "soda": "soda", "soda-experimental": "soda-experimental"}
 
 
+def host_architecture(value: str) -> str:
+    aliases = {"amd64": "x86_64", "x86_64": "x86_64", "arm64": "aarch64", "aarch64": "aarch64"}
+    if not isinstance(value, str) or value.lower() not in aliases:
+        raise ValueError(f"unknown runtime target architecture: {value!r}")
+    return aliases[value.lower()]
+
+
+def select_runtime_target(rows, runtime, architecture, *, wine_version=None):
+    """Select one exact declaration. Channel aliases and catalog defaults are not pins."""
+    arch = host_architecture(architecture)
+    if runtime.image or runtime.digest or runtime.source:
+        raise ValueError("custom runtime conflicts with declared targets")
+    primary = []
+    seen = set()
+    for row in rows:
+        provider, version = row["provider"], row["version"]
+        key = row["architecture"], provider, version
+        if key in seen:
+            raise ValueError("ambiguous runtime target pin")
+        seen.add(key)
+        entry = resolve_catalog_version(provider, version)
+        # Explicit alternate Wine versions are admitted only for signed shared
+        # construction. They cannot be substituted for an eager carrier.
+        alternate = provider == "wine" and re.fullmatch(r"11\.[0-9]{1,2}", version)
+        if (not (alternate or entry and entry.runtime_usable and entry.version == version)
+                or row["architecture"] != (entry.architecture if entry and entry.architecture else "x86_64")
+                or "channel" in row and (not entry or row["channel"] != entry.channel)):
+            raise ValueError("unknown runtime target or channel")
+        if (provider, version) == (runtime.provider, runtime.version):
+            if runtime.channel and (not entry or entry.channel != runtime.channel):
+                raise ValueError("conflicting runtime channel")
+            primary.append(row)
+    if len(primary) != 1:
+        raise ValueError("primary runtime target was not requested or is ambiguous")
+    matches = [row for row in rows if row["architecture"] == arch]
+    if wine_version is not None:
+        matches = [row for row in matches if row["version"] == wine_version and row["provider"] == "wine"]
+    elif primary[0] in matches:
+        matches = primary
+    if len(matches) != 1:
+        raise ValueError(f"runtime target for {arch} was not requested or is ambiguous")
+    return matches[0]
+
+
 def execution_error(runtime: dict[str, Any]) -> str | None:
     """Current execution support is separate from stored artifact verification."""
     provider = runtime.get("provider")

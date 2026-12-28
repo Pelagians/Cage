@@ -165,11 +165,11 @@ def test_beta_bundle_keeps_its_exact_pins_on_reexport(tmp_path):
 def test_beta_arm_runtime_requires_the_exact_graphics_and_payload(graphics):
     from runtime.arm64ec import existing_runtime_target
     previous = json.loads((ROOT / "runtime/legacy/wine-arm64ec-11.20-fex-2610-exit1.json").read_text())
-    manifest = load_manifest(ROOT / "recipes/notepadplusplus-portable-arm64.cage.yaml").to_dict()
+    manifest = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml").to_dict()
     if graphics == "wayland":
         manifest["runtime"]["wineGraphics"] = graphics
         previous = dict(previous, graphics=graphics, id=previous["id"] + "-wayland")
-    recipe = Manifest.from_dict(manifest)
+    recipe = Manifest.from_dict(manifest).for_target("aarch64")
     assert existing_runtime_target(previous) == stored_desktop_target(recipe, previous) == previous
     assert previous != validate_desktop_recipe(recipe)
     for suffix in ("", "-cage1"):
@@ -181,6 +181,7 @@ def test_beta_arm_runtime_requires_the_exact_graphics_and_payload(graphics):
 
 def app():
     value = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml").to_dict()
+    value.pop("execution")
     value["name"] = "desktop-fixture"
     value.pop("sources")
     value.pop("modules")
@@ -378,7 +379,9 @@ class DesktopContractTests(unittest.TestCase):
                 "recipes/notepadplusplus-portable.cage.yaml", "--target", "flatpak", "--dry-run",
                 "--output", str(output)], cwd=ROOT, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["target"]["architecture"], "x86_64")
+            from runtime.catalog import host_architecture
+            import platform
+            self.assertEqual(json.loads(result.stdout)["target"]["architecture"], host_architecture(platform.machine()))
             self.assertFalse(output.exists())
 
     def test_metadata_roundtrip_and_strict_validation(self):

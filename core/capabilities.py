@@ -122,6 +122,28 @@ def check_graphics_environment(env):
             raise CapabilityError('renderer selection conflicts with environment key: ' + key)
 
 
+def normalize_runtime_targets(value):
+    from runtime.catalog import host_architecture
+
+    if not isinstance(value, list) or not 1 <= len(value) <= 16:
+        raise CapabilityError('expected a bounded nonempty runtimeTargets list')
+    rows = []
+    for item in value:
+        row = _object(item, TARGET_FIELDS | {'channel'}, 'runtime target', TARGET_FIELDS)
+        for key, field in row.items():
+            _string(field, key, r'[a-zA-Z0-9._-]+', limit=64)
+        try:
+            row['architecture'] = host_architecture(row['architecture'])
+        except ValueError as exc:
+            raise CapabilityError(str(exc)) from exc
+        _enum(row['windowsArchitecture'], {'x86_64', 'i386'}, 'Windows PE architecture')
+        _enum(row['prefixArchitecture'], {'win64'}, 'Wine prefix architecture')
+        rows.append(row)
+    if len({digest(row) for row in rows}) != len(rows):
+        raise CapabilityError('duplicate runtime target')
+    return sorted(rows, key=digest)
+
+
 def normalize(app_id, execution, permissions, desktop_id=None):
     app_id = _string(app_id, 'id', r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){2,}', 180)
     if desktop_id is not None and desktop_id != app_id:
@@ -134,16 +156,7 @@ def normalize(app_id, execution, permissions, desktop_id=None):
             raise CapabilityError('renderer requires local-desktop')
     execution['targets'] = _set(execution['targets'], 'execution.targets', TARGETS)
     if 'runtimeTargets' in execution:
-        rows = execution['runtimeTargets']
-        if not isinstance(rows, list) or not 1 <= len(rows) <= 16:
-            raise CapabilityError('expected a bounded nonempty runtimeTargets list')
-        for row in rows:
-            _object(row, TARGET_FIELDS, 'runtime target', TARGET_FIELDS)
-            for key, value in row.items():
-                _string(value, key, r'[a-zA-Z0-9._-]+', limit=64)
-        if len({digest(row) for row in rows}) != len(rows):
-            raise CapabilityError('duplicate runtime target')
-        rows.sort(key=digest)
+        execution['runtimeTargets'] = normalize_runtime_targets(execution['runtimeTargets'])
     permissions = _object(permissions, {'requests'}, 'permissions', ['requests'])
     if not isinstance(permissions['requests'], list) or len(permissions['requests']) > 256:
         raise CapabilityError('permissions.requests must be a bounded list')
@@ -253,8 +266,8 @@ def normalize(app_id, execution, permissions, desktop_id=None):
 
 
 def require_standard_execution(execution, permissions):
-    if 'runtimeTargets' in execution or any(r['kind'] == 'multiarch' for r in permissions['requests']):
-        raise CapabilityError('runtime targets and multiarch require shared Flatpak construction')
+    if any(r['kind'] == 'multiarch' for r in permissions['requests']):
+        raise CapabilityError('multiarch requires shared Flatpak construction')
 
 
 def compile_capabilities(manifest, target, *, decisions=None, bindings=None):

@@ -1263,9 +1263,9 @@ def test_portable_publisher_rejects_substitution_before_signing(tmp_path, public
 
 
 @pytest.mark.parametrize("case,target,reason", [
-    ("targets", "flatpak", "shared Flatpak"),
+    ("targets", "flatpak", "unknown runtime target"),
     ("mixed", "flatpak", "shared Flatpak"),
-    ("targets", "container", "shared Flatpak"),
+    ("targets", "container", "unknown runtime target"),
     ("mixed", "container", "shared Flatpak"),
     ("eager", "appimage", "not selected"),
 ])
@@ -1274,7 +1274,9 @@ def test_eager_preflight_before_sources(tmp_path, capsys, case, target, reason, 
     from cage.cli import main
 
     raw = _shared(recipe()[0], case == "mixed")
-    if case != "targets":
+    if case == "targets":
+        raw["execution"]["runtimeTargets"][1]["provider"] = "unknown"
+    else:
         del raw["execution"]["runtimeTargets"]
     path = tmp_path / "app.json"
     path.write_text(json.dumps(raw))

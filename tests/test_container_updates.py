@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ContainerUpdateTests(unittest.TestCase):
     def bundle(self, directory, *, dry_run=True):
         manifest = load_manifest(ROOT / 'recipes/notepadplusplus-portable.cage.yaml')
-        manifest = replace(manifest, runtime=replace(manifest.runtime,
+        manifest = replace(manifest, execution={}, runtime=replace(manifest.runtime,
                            image='example/wine@sha256:' + 'a' * 64, digest='a' * 64))
         bundle = create_bundle(manifest, Path(directory) / 'dist', dry_run=dry_run)
         materialize_runnable_prefix(bundle, entrypoint=manifest.launch.entrypoint)
