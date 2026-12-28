@@ -109,6 +109,9 @@ def record_build(bundle, manifest):
             raise ValueError("expected a new successful build")
         components = resolved_components(manifest)
         fingerprint = _checked_inputs(recipe, components, read_json(bundle / "metadata/graph.json"))
+        if manifest.runtime_target and (recipe != manifest.to_dict()
+                or provenance.get("runtimeTarget") != manifest.runtime_target):
+            raise ValueError("build does not match the declared recipe and selected runtime")
 
         def record(counter):
             _write_state_record(provenance_path, dict(provenance, appBuild=dict(counter, components=components)))

@@ -155,6 +155,8 @@ def record_bundle_plan(bundle_path, manifest, runtime, plan, *, dry_run):
         "modules": graph["modules"],
         "notes": notes,
     }
+    if manifest.runtime_target:
+        provenance["runtimeTarget"] = manifest.runtime_target
     _write_json(bundle_path / "metadata/provenance.json", provenance)
     return provenance
 

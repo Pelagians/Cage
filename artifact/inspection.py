@@ -546,6 +546,19 @@ def verify_bundle_with_native_plan(bundle_path: Path | str) -> tuple[dict[str, A
 
     graph_builder = graph.get("builderRuntime", {})
     graph_runner = graph.get("runnerRuntime", {})
+    if "runtimeTargets" in (manifest.get("execution") or {}) or "runtimeTarget" in provenance:
+        from core.manifest import Manifest
+        try:
+            selected = provenance["runtimeTarget"]
+            declared = Manifest.from_dict(manifest, stored=True).for_target(selected["architecture"])
+            target = runtime.get("executionTarget") or runtime
+            binding_ok = (declared.runtime_target == selected
+                          and selected["architecture"] == target.get("architecture", "x86_64")
+                          and (selected["provider"], selected["version"]) == (runtime["provider"], runtime["version"]))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            binding_ok = False
+        add_check("runtime-target", binding_ok, "runtime matches the selected declared target",
+                  error="runtime does not match the declared target")
     add_check(
         "builtin-wine-runtime",
         not archive_runner_declared(manifest, runtime, graph),
