@@ -9,6 +9,17 @@ int main(int argc, char **argv)
 
     if (argc != 4)
         return 2;
+#ifdef PORTABLE_GUI
+    HWND window = CreateWindowA("STATIC", "Cage PE32", WS_POPUP | WS_VISIBLE,
+                                0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    if (!window || sizeof(void *) != 4) return 8;
+    UpdateWindow(window);
+    HDC dc = GetDC(window);
+    COLORREF color = RGB(0, 255, 0);
+    if (!dc || SetPixel(dc, 2, 2, color) != color || GetPixel(dc, 2, 2) != color) return 9;
+    ReleaseDC(window, dc);
+    DestroyWindow(window);
+#endif
     if (argv[1][0] != '-') {
         char first;
 

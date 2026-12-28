@@ -47,10 +47,10 @@ DEPENDENCIES = (
       "runtime/appimage-tools.json", "scripts/appimage_consumer.py"), ("appimage", *STATE)),
     (("builder/flatpak.py", "builder/desktop_construction.py", "artifact/flatpak.py",
       "scripts/test-flatpak.py"), ("flatpak", "appimage", "arm", *STATE)),
-    (("runtime/shared_flatpak/", "artifact/shared_flatpak.py", "artifact/shared_runtime.py",
+    (("runtime/shared_flatpak/", "tests/probes/dependency_order.c", "artifact/shared_flatpak.py", "artifact/shared_runtime.py",
       "compat/static_analysis.py", "scripts/test-shared-flatpak.py", "scripts/test-shared-flatpak.sh", "tests/test_shared_policy.py",
       "tests/test_shared_runtime.py", "tests/test_migration_authorization.py", "tests/test_first_launch.py",
-      "tests/test_flatpak_workspace.py", "tests/test_flatpak_activation.py"), ("flatpak",)),
+      "tests/test_flatpak_workspace.py", "tests/test_flatpak_activation.py"), ("flatpak", "arm")),
     # Public tests check offline specialist admission without downloading a third-party runner.
     (("scripts/qualify_specialist.py", "tests/test_specialist.py"), ("fast",)),
     ((".github/ci/flatpak-consumer.sh",), ("flatpak", "arm")),

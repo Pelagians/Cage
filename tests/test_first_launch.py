@@ -1057,8 +1057,13 @@ def test_explicit_execution_targets_and_portable_grant():
     assert plan["target"]["architecture"] == plan["target"]["windowsArchitecture"] == "x86_64"
     pilot.compile_overlap(envelope, plan, "b"*64)
     targets = raw["execution"]["runtimeTargets"]
+    arm_ref = REF.replace("x86_64", "aarch64")
+    arm, _, arm_plan, _ = pilot.compile_plan(raw, arm_ref, COMMIT, multiarch_for=APP)
+    assert arm_plan["target"]["provider"] == "wine-arm64ec"
+    assert arm_plan["target"]["wineVersionOutput"] == "wine-11.20 (Staging)"
+    assert arm["constructionDigest"] != envelope["constructionDigest"]
     with pytest.raises(DesktopError):
-        pilot.compile_plan(raw, REF.replace("x86_64", "aarch64"), COMMIT, multiarch_for=APP)
+        pilot.compile_plan(raw, arm_ref, COMMIT, wine_version="11.0", multiarch_for=APP)
     with pytest.raises(DesktopError):
         pilot.compile_plan(raw, REF, COMMIT, wine_version="11.2", multiarch_for=APP)
     targets.append(dict(targets[0], version="11.2"))

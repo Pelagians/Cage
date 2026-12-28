@@ -69,7 +69,7 @@ def test_complete_runtime_preserves_platform_without_shadowing_tools(tmp_path):
     assert not list((share / "policy").iterdir())
     assert not (files / ".ref").exists()
     assert (files / "etc/resolv.conf").readlink() == Path("/run/host/monitor/resolv.conf")
-    assert not (files / "cage/lib/wine/i386-windows").exists()
+    assert (files / "cage/lib/wine/i386-windows/ntdll.dll").is_file()
     assert (files / "cage/bin/wineboot").readlink() == Path("wine")
     assert not (files / "cage/bin/wine").samefile(wine / "bin/wine")
     sources = json.loads((share / "component-sources.json").read_bytes())
@@ -100,6 +100,7 @@ def test_reject_unreviewed_runtime(tmp_path, field, bad):
     ("wine/bin/gpgv", ELF), ("wine/bin/wineboot", ELF), ("wine/bin/wine", b"#!/bin/bash"),
     ("wine/lib/wine/i386-unix", b"x"), ("wine/share/cage", b"x"),
     ("wine/lib/wine/x86_64-windows/ntdll.dll", pe(0x14C, dll=True)),
+    ("wine/lib/wine/i386-windows/ntdll.dll", pe(dll=True)),
     ("platform/bin/zenity", None), ("platform/bin/gpgv", None), ("platform/bin/gpgv", "bash"),
     ("platform/share/cage", "/tmp"), ("platform/etc/untrusted", "/home"),
     ("platform/bin/python3", "bash"), ("wine/share/wine/wine.inf", "../../bin/wine"),
@@ -166,3 +167,40 @@ def test_local_mono_requires_mixed_pe_and_independent_receipt(tmp_path):
     (wine / "lib/wine/i386-windows/ntdll.dll").unlink()
     with pytest.raises(DesktopError, match="mixed-architecture"):
         runtime._wine_files(wine, digest_json(inventory_tree(wine)), mono=True)
+
+
+def test_arm_stage_uses_only_exact_arm_payload(tmp_path, monkeypatch):
+    platform, wine = inputs(tmp_path)
+    arm = runtime.desktop_target("wine-arm64ec")
+    ref = "org.example.Wine/aarch64/11"
+    pins_arm = dict(pins(platform, wine), wine_source=arm["baseSource"], wine_version=arm["version"],
+                    platform_commit=arm["platformCommit"])
+    out = tmp_path / "runtime"
+    with pytest.raises(DesktopError, match="locked ARM"):
+        runtime.stage_runtime(out, platform, wine, ref, **pins_arm)
+    (platform / "lib/i386-linux-gnu").unlink()
+    (platform / "lib/arm-linux-gnueabihf").symlink_to("/app/lib/arm-linux-gnueabihf")
+    for path in (platform / "bin").iterdir():
+        if not path.is_symlink():
+            path.write_bytes(ELF[:-2] + (183).to_bytes(2, "little"))
+    for program in ("wine", "wineserver"):
+        path = wine / "bin" / program
+        binary = path.rename(path.with_name(program + "64"))
+        path.symlink_to(binary.name)
+        binary.write_bytes(ELF[:-2] + (183).to_bytes(2, "little"))
+    tree = wine / "lib64/wine-wow64/wine"
+    tree.parent.mkdir(parents=True)
+    (wine / "lib/wine").rename(tree)
+    for kind in ("unix", "windows"):
+        (tree / ("x86_64-" + kind)).rename(tree / ("aarch64-" + kind))
+    (tree / "aarch64-windows/ntdll.dll").write_bytes(pe(0xaa64, dll=True))
+    arm["payloadDigest"] = digest_json(inventory_tree(wine))
+    monkeypatch.setattr(runtime, "desktop_target", lambda provider: arm)
+    pins_arm.update(wine_digest=arm["payloadDigest"],
+                    platform_digest=digest_json(inventory_tree(platform, state_snapshot=True)))
+    with pytest.raises(DesktopError):
+        runtime.stage_runtime(out, platform, wine, ref, mono=("unused", "a"*64), **pins_arm)
+    runtime.stage_runtime(out, platform, wine, ref, **pins_arm)
+    assert "directory=lib/aarch64-linux-gnu/GL" in (out / "metadata").read_text()
+    assert (out / "files/cage/bin/wine").readlink() == Path("wine64")
+    assert (out / "files/cage/lib64/wine-wow64/wine/i386-windows/ntdll.dll").is_file()

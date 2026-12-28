@@ -63,6 +63,11 @@ def desktop_target(provider="wine"):
     return json.loads((Path(__file__).resolve().parents[1] / "runtime/desktop-wine-11.0.json").read_text())
 
 
+def guest_machine(manifest):
+    """The launch program's COFF machine is independent of the Wine prefix."""
+    return 0x14C if (manifest.runtime_target or {}).get("windowsArchitecture") == "i386" else 0x8664
+
+
 def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, stored=False):
     manifest = manifest.for_target()
     target = desktop_target(manifest.runtime.provider)
@@ -315,9 +320,9 @@ def create_desktop_export_plan(bundle, *, format=None):
         machine = pe_file_machine(executable)
     except AnalysisError as exc:
         raise DesktopError("desktop entrypoint is not a Windows PE executable") from exc
-    machines = {0x8664}
+    machines = {guest_machine(manifest)}
     # The pinned native Wine 11 runtime includes its i386 WoW64 modules.
-    if target["provider"] == "wine" and target["architecture"] == "x86_64":
+    if not manifest.runtime_target and target["provider"] == "wine" and target["architecture"] == "x86_64":
         machines.add(0x14C)
     if machine not in machines:
         raise DesktopError("desktop entrypoint architecture is unsupported by the pinned Wine target")

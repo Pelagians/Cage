@@ -1,4 +1,4 @@
-"""Stage a complete x86-64 Flatpak runtime from independently reviewed inputs."""
+"""Stage a complete native Flatpak runtime from independently reviewed inputs."""
 import json
 import os
 from pathlib import Path
@@ -10,11 +10,11 @@ from artifact.desktop import desktop_target
 from artifact.storage import real_path
 from compat.static_analysis import AnalysisError, pe_file_machine
 from runtime.desktop_launch import DesktopError, copy_file, digest_json, inventory_tree, verify_inventory
-from runtime.shared_flatpak import WINE_VERSION
+from runtime.shared_flatpak import REF, WINE_VERSION
 from runtime.shared_flatpak.policy import EXTENSION
 
 
-def _platform_files(platform, expected):
+def _platform_files(platform, expected, arch):
     # A deployed /usr contains absolute links as well as links to optional
     # locale and driver extensions. Hash their literal targets without resolving
     # them against the build host. Never follow these links during staging.
@@ -22,11 +22,15 @@ def _platform_files(platform, expected):
     if digest_json(rows) != expected:
         raise DesktopError("Freedesktop platform inventory mismatch")
     external = {
-        "bin/ld.so": "/lib64/ld-linux-x86-64.so.2",
         "etc/mtab": "/proc/self/mounts",
         "etc/resolv.conf": "/run/host/monitor/resolv.conf",
-        "lib/i386-linux-gnu": "/app/lib/i386-linux-gnu",
     }
+    if arch == "aarch64":
+        external.update({"bin/ld.so": "/lib/ld-linux-aarch64.so.1",
+                         "lib/arm-linux-gnueabihf": "/app/lib/arm-linux-gnueabihf"})
+    else:
+        external.update({"bin/ld.so": "/lib64/ld-linux-x86-64.so.2",
+                         "lib/i386-linux-gnu": "/app/lib/i386-linux-gnu"})
     for item in rows:
         name = item["path"]
         if name in ("cage", "share/cage") or (name in ("bin", "share") and item["type"] != "directory"):
@@ -39,10 +43,16 @@ def _platform_files(platform, expected):
     return [item for item in rows if item["path"] != ".ref"]
 
 
-def _wine_files(wine, expected, *, mono=False):
+def _wine_files(wine, expected, *, mono=False, arm=False):
     rows = inventory_tree(wine)
     if digest_json(rows) != expected:
         raise DesktopError("Wine input inventory mismatch")
+    if arm:
+        # The repaired RPM inventory covers the exact ELF, both FEX DLLs,
+        # aliases, WoW64 trees and notices. Never repair arbitrary input here.
+        if mono or expected != desktop_target("wine-arm64ec")["payloadDigest"]:
+            raise DesktopError("expected the locked ARM Wine/FEX payload")
+        return rows
     # Admit only the loader, server, two aliases and upstream module/data
     # trees. A runner cannot add commands like python3 or gpgv to the PATH.
     subtrees = ("lib/wine/x86_64-unix", "lib/wine/x86_64-windows", "share/wine")
@@ -67,15 +77,17 @@ def _wine_files(wine, expected, *, mono=False):
             raise DesktopError(f"unexpected Wine payload member: {name}")
     if not (directories | aliases | files) <= {item["path"] for item in rows}:
         raise DesktopError("incomplete Wine payload")
-    if mono:
-        if not any(row["path"] == optional + "/ntdll.dll" and row["type"] == "file" for row in rows):
-            raise DesktopError("Wine Mono requires the mixed-architecture Wine distribution")
-        return rows
-    return [item for item in rows if item["path"] != optional and not item["path"].startswith(optional + "/")]
+    if not any(row["path"] == optional + "/ntdll.dll" and row["type"] == "file" for row in rows):
+        raise DesktopError("expected the mixed-architecture Wine distribution")
+    return rows
 
 
-def _check_executables(files):
-    for name in ("bin/bash", "bin/gpgv", "bin/python3", "bin/zenity", "cage/bin/wine", "cage/bin/wineserver"):
+def _check_executables(files, arch):
+    arm = arch == "aarch64"
+    root = files / "cage" / ("lib64/wine-wow64/wine" if arm else "lib/wine")
+    machine = 183 if arm else 62
+    programs = ("wine64", "wineserver64") if arm else ("wine", "wineserver")
+    for name in ("bin/bash", "bin/gpgv", "bin/python3", "bin/zenity", *(f"cage/bin/{p}" for p in programs)):
         path = files / name
         if name == "bin/python3" and path.is_symlink() and re.fullmatch(r"python3\.[0-9]+", os.readlink(path)):
             path = path.parent / path.readlink()
@@ -83,14 +95,15 @@ def _check_executables(files):
             raise DesktopError(f"missing or invalid runtime executable: {name}")
         with path.open("rb") as stream:
             header = stream.read(20)
-        if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\x3e\x00":
-            raise DesktopError(f"expected x86-64 ELF executable: {name}")
-    try:
-        machine = pe_file_machine(files / "cage/lib/wine/x86_64-windows/ntdll.dll")
-    except AnalysisError as exc:
-        raise DesktopError("invalid Wine ntdll.dll") from exc
-    if machine != 0x8664:
-        raise DesktopError("expected x86-64 Wine modules")
+        if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != machine.to_bytes(2, "little"):
+            raise DesktopError(f"expected {arch} ELF executable: {name}")
+    for path, expected in [(root / (arch + "-windows/ntdll.dll"), 0xAA64 if arm else 0x8664),
+                           (root / "i386-windows/ntdll.dll", 0x14C)]:
+        try:
+            if path.is_symlink() or pe_file_machine(path) != expected:
+                raise DesktopError("unexpected Wine module architecture")
+        except (OSError, AnalysisError) as exc:
+            raise DesktopError("invalid Wine ntdll.dll") from exc
 
 
 def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_digest,
@@ -102,7 +115,14 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
     pins for its files/ (state_snapshot=True) and prepared Wine tree respectively.
     A source name and a checksum alone cannot establish redistribution rights.
     """
-    target = desktop_target()
+    match = REF.fullmatch(ref) if isinstance(ref, str) else None
+    if not match:
+        raise DesktopError("invalid runtime ref")
+    arch = match["architecture"]
+    arm = arch == "aarch64"
+    target = desktop_target("wine-arm64ec" if arm else "wine")
+    if arm and (mono is not None or wine_version != target["version"] or wine_source != target["baseSource"]):
+        raise DesktopError("unqualified shared ARM runtime inputs")
     family = r"(?:[A-Za-z_][A-Za-z0-9_]*\.){2,}[A-Za-z_][A-Za-z0-9_-]*"
     segment = r"[A-Za-z0-9_][A-Za-z0-9_+.-]*"
     if (not all(isinstance(x, str) for x in (ref, wine_version, wine_source))
@@ -116,18 +136,25 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
         raise DesktopError("runtime output must be outside both inputs")
     if output.exists():
         raise FileExistsError(output)
-    runner = _wine_files(wine, wine_digest, mono=mono is not None)
-    system = _platform_files(platform, platform_digest)
+    runner = _wine_files(wine, wine_digest, mono=mono is not None, arm=arm)
+    system = _platform_files(platform, platform_digest, arch)
     with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
         files = Path(scratch) / "files"
         shutil.copytree(platform, files, symlinks=True, copy_function=copy_file,
                         ignore=lambda path, names: {".ref"} if Path(path) == platform else set())
         if inventory_tree(files, state_snapshot=True) != system:
             raise DesktopError("staged platform changed")
-        shutil.copytree(wine, files / "cage", symlinks=True, copy_function=copy_file,
-                        ignore=None if mono is not None else lambda path, names: {"i386-windows"} if Path(path) == wine / "lib/wine" else set())
-        verify_inventory(files / "cage", runner)
-        _check_executables(files)
+        staged = files / "cage"
+        shutil.copytree(wine, staged, symlinks=True, copy_function=copy_file)
+        verify_inventory(staged, runner)
+        if arm:
+            from builder.flatpak import _wine_graphics_names
+            for member in (staged / "bin").iterdir():
+                if member.name not in {"wine", "wineserver", "wine64", "wineserver64", "wineboot", "winecfg"}:
+                    member.unlink()
+            _wine_graphics_names(staged / "lib64/wine-wow64/wine")
+            runner = inventory_tree(staged)
+        _check_executables(files, arch)
         output.mkdir(mode=0o700)
         files = files.rename(output / "files")
 
@@ -157,7 +184,7 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
         # Both PE widths use the same 64-bit Unix loader.
         "[Extension org.freedesktop.Platform.GL]\n"
         f"versions={target['branch']};{target['branch']}-extra;1.4\nversion=1.4\n"
-        "directory=lib/x86_64-linux-gnu/GL\nsubdirectories=true\nno-autodownload=true\n"
+        f"directory=lib/{arch}-linux-gnu/GL\nsubdirectories=true\nno-autodownload=true\n"
         "autodelete=false\nadd-ld-path=lib\ndownload-if=active-gl-driver\n"
         "enable-if=active-gl-driver\nautoprune-unless=active-gl-driver\n"
         "merge-dirs=vulkan/icd.d;glvnd/egl_vendor.d;egl/egl_external_platform.d;OpenCL/vendors;"

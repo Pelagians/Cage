@@ -14,7 +14,7 @@ import tempfile
 import zipfile
 
 from artifact.bundle import create_bundle
-from artifact.desktop import desktop_target, normalize_seed, validate_desktop_recipe
+from artifact.desktop import desktop_target, guest_machine, normalize_seed, validate_desktop_recipe
 from artifact.revisions import identity, revision_fields
 from artifact.storage import directory_fd, read_json
 from core.capabilities import TARGET_FIELDS
@@ -84,6 +84,8 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
     normalized = canonical(manifest.to_dict())
     if b"/opt/cage" in normalized or b"/workspace" in normalized:
         raise DesktopError("reserved construction path in recipe")
+    if match["architecture"] == "aarch64" and (mono is not None or wine_version is not None):
+        raise DesktopError("ARM shared construction requires the exact portable Wine/FEX target")
     if mono is not None:
         from runtime.shared_flatpak.chocolatey import compile_mono
         if wine_version is not None or portable_size is not None:
@@ -101,6 +103,10 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
         raise DesktopError("runtime target does not match the qualified Flatpak architecture")
     if manifest.execution:
         target.update({k: plan["target"][k] for k in TARGET_FIELDS - target.keys()})
+    if manifest.runtime_target:
+        target["windowsArchitecture"] = manifest.runtime_target["windowsArchitecture"]
+    if match["architecture"] == "aarch64":
+        target.update(wineDllDirectory="lib64/wine-wow64/wine", payloadDigest=plan["target"]["payloadDigest"])
     gpu = _authorize(manifest, target, multiarch_for)
     approval = {"multiarchFor": multiarch_for} if multiarch_for is not None else {}
     if gpu:
@@ -122,8 +128,8 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
 
 def _portable(manifest, size):
     target = validate_desktop_recipe(manifest)
-    if target["architecture"] != "x86_64" or target["provider"] != "wine":
-        raise DesktopError("deferred Flatpak construction requires the x86_64 Wine target")
+    if target["architecture"] == "aarch64" and (not manifest.runtime_target or target["graphics"] != "x11"):
+        raise DesktopError("shared ARM construction requires a declared X11 target")
     if (len(manifest.sources) != 1 or [m.type for m in manifest.modules] != ["files", "check"]
             or len(manifest.modules[0].mappings) != 1):
         raise DesktopError("expected one portable source, mapping and executable check")
@@ -218,7 +224,7 @@ def check_executable(root, relative, manifest):
         raise desktop.DesktopError("changed executable retained")
     if manifest.execution:
         from compat.static_analysis import pe_file_machine
-        if pe_file_machine(exe) != 0x8664:
+        if pe_file_machine(exe) != guest_machine(manifest):
             raise desktop.DesktopError("unqualified Windows executable architecture")
     return prefix
 
@@ -373,7 +379,7 @@ def admit_construction(root):
             raise DesktopError("Insufficient space before construction. Existing files retained.")
 
 
-def share_wine_files(seed, runtime):
+def share_wine_files(seed, runtime, target=None):
     """Let Linux share equal extents, never replace a DLL or require shared storage."""
     import errno
     import fcntl
@@ -381,9 +387,11 @@ def share_wine_files(seed, runtime):
 
     # struct file_dedupe_range followed by one file_dedupe_range_info.
     # Unlike FICLONE this compares bytes in the kernel before changing extents.
-    for folder, arch in (("system32", "x86_64-windows"), ("syswow64", "i386-windows")):
+    lock = target or {}
+    modules = runtime / lock.get("wineDllDirectory", "lib/wine")
+    for folder, arch in (("system32", lock.get("architecture", "x86_64")), ("syswow64", "i386")):
         target = seed / "drive_c/windows" / folder
-        source = runtime / "lib/wine" / arch
+        source = modules / (arch + "-windows")
         try:
             with directory_fd(source) as src, directory_fd(target) as dst:
                 if os.fstat(src).st_dev != os.fstat(dst).st_dev:
@@ -432,7 +440,7 @@ def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check):
         else:
             seed = _build_portable(payload, manifest, plan, script, lock_fd, check)
             inventory = normalize_seed(seed)
-        share_wine_files(seed, RUNTIME)
+        share_wine_files(seed, RUNTIME, plan["target"])
         yield seed, inventory
     finally:
         _discard_work(owner / "work.json")
@@ -447,7 +455,7 @@ def _build_portable(payload, manifest, plan, script, lock_fd, check):
         if path.is_file():
             with path.open("rb") as stream:
                 binary = stream.read(2) == b"MZ"
-            if (binary or path.suffix.lower() in {".exe", ".dll"}) and pe_file_machine(path) != 0x8664:
+            if (binary or path.suffix.lower() in {".exe", ".dll"}) and pe_file_machine(path) != guest_machine(manifest):
                 raise DesktopError("unsupported portable application architecture")
     bundle = SCRATCH / "bundle"
     create_bundle(manifest, SCRATCH / "output", dry_run=False).rename(bundle)
@@ -459,6 +467,8 @@ def _build_portable(payload, manifest, plan, script, lock_fd, check):
     env = {key: os.environ[key] for key in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR") if key in os.environ}
     env.update(HOME=str(home), PATH=f"{RUNTIME}/bin:/usr/bin", LANG="C.UTF-8",
                CAGE_BUILD_PREFIX=str(SCRATCH / "wine"), PYTHONSAFEPATH="1", WINEDEBUG="-all")
+    if "wineDllDirectory" in plan["target"]:
+        env["WINEDLLPATH"] = str(RUNTIME / plan["target"]["wineDllDirectory"])
     def start():
         # Reserve stdin and stdout for the application, including its first invocation.
         return subprocess.Popen(["/usr/bin/bash", run], cwd=SCRATCH, env=env,
