@@ -112,7 +112,8 @@ def test_git_revision_qualification_requires_every_format_before_publication():
         assert all("download-artifact" not in step.get("uses", "") for step in job["steps"])
     assert jobs["revision-publish"]["permissions"] == {"contents": "write"}
     assert "github.event_name == 'workflow_dispatch'" in jobs["revision-publish"]["if"]
-    assert "inputs.revision_test == 'off'" in jobs["catalog"]["if"]
+    for job in ("catalog", "discover", "direct3d"):
+        assert "inputs.revision_test == 'off'" in jobs[job]["if"]
 
 
 def test_diff_uses_final_tree_across_renames_deletes_and_merge(tmp_path, monkeypatch):

@@ -153,3 +153,21 @@ def test_changed_inputs_reject_plan(action, publishers):
     for mode in ("apply", "publish"):
         action(repo, mode, plan, error="does not match the resolved recipe")
     assert not git(origin, "branch", "--list", "cage-revisions")
+
+
+def test_skipped_build_cannot_replay_an_earlier_auto_receipt(action, publishers, tmp_path, monkeypatch):
+    origin, repo, _ = publishers
+    first = action(repo, initialize=True)
+    with monkeypatch.context() as env:
+        for key, value in first.env.items():
+            env.setenv(key, value)
+        build(tmp_path / "dist", load_manifest(repo / "recipe.json"))
+    # A later qualification failed. GitHub evaluates post-if before running Node.
+    assert yaml.safe_load((ROOT / "action.yml").read_text())["runs"]["post-if"] == "success()"
+    assert not git(origin, "branch", "--list", "cage-revisions")
+    retry = action(repo, initialize=True)
+    assert retry.output == first.output
+    action(repo, post=retry, error="no successful Cage build")
+    shutil.copyfile(first.env["CAGE_REVISION_RECEIPT"], retry.env["CAGE_REVISION_RECEIPT"])
+    action(repo, post=retry, error="no successful Cage build")
+    assert not git(origin, "branch", "--list", "cage-revisions")

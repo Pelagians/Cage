@@ -203,3 +203,49 @@ def test_conflicting_writers_cannot_both_publish(publishers, monkeypatch, capsys
     cli(capsys, "publish", "plan.json", ok=False)
     assert git(origin, "rev-parse", "cage-revisions") == head
     assert plan(capsys)["appRevision"] == 3
+
+
+def test_reverting_a_pin_advances_again_and_lost_ledger_stays_missing(publishers, capsys):
+    origin, _, _ = publishers
+    path = Path("recipe.json")
+    original = json.loads(path.read_text())
+    first = plan(capsys, "--initialize")
+    cli(capsys, "publish", "plan.json")
+    from core.modules.direct3d import RELEASES
+    pinned = dict(original, modules=[dict(type="vkd3d-proton", version=RELEASES["vkd3d-proton"].version)])
+    path.write_text(json.dumps(pinned))
+    cli(capsys, "publish", "plan.json", ok=False)
+    second = plan(capsys)
+    assert second["appRevision"] == 2 and second["inputsSha256"] != first["inputsSha256"]
+    cli(capsys, "publish", "plan.json")
+    path.write_text(json.dumps(original))
+    third = plan(capsys)
+    assert third["appRevision"] == 3 and third["inputsSha256"] == first["inputsSha256"]
+    cli(capsys, "publish", "plan.json")
+    assert git(origin, "rev-list", "--count", "cage-revisions") == "3"
+    git(origin, "update-ref", "-d", "refs/heads/cage-revisions")
+    cli(capsys, "plan", ok=False)
+    cli(capsys, "publish", "plan.json", ok=False)
+    Path("plan.json").write_text(json.dumps(first))
+    cli(capsys, "publish", "plan.json", ok=False)
+    assert not git(origin, "branch", "--list", "cage-revisions")
+
+
+def test_missing_record_cannot_silently_restart_at_one(publishers, tmp_path, capsys):
+    origin, _, _ = publishers
+    source = Path("recipe.json")
+    first = plan(capsys, "--initialize")
+    cli(capsys, "publish", "plan.json")
+    source.write_text(json.dumps(dict(json.loads(source.read_text()), version="two")))
+    plan(capsys)
+    cli(capsys, "publish", "plan.json")
+    damaged = tmp_path / "damaged"
+    git(tmp_path, "clone", "-q", "-b", "cage-revisions", str(origin), str(damaged))
+    path = damaged / "ledger.json"
+    value = json.loads(path.read_text())
+    del value["records"][first["key"]]
+    path.write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
+    git(damaged, "commit", "-qam", "lost one record")
+    git(damaged, "push", "-q", "origin", "HEAD")
+    cli(capsys, "plan", "--initialize", ok=False)
+    cli(capsys, "publish", "plan.json", ok=False)

@@ -1,7 +1,7 @@
 """Cage execution bundle writer."""
 from __future__ import annotations
 from datetime import datetime, timezone
-import json, os, re
+import json, re
 from pathlib import Path
 import shutil
 from artifact.graph import build_execution_graph
@@ -61,11 +61,8 @@ def next_build_path(manifest: Manifest, output_dir: Path) -> Path:
 
 def begin_bundle(manifest: Manifest, output_dir: Path, *, dry_run: bool):
     """Reserve the bundle before target-specific preparation can fail."""
-    if "CAGE_REVISION_PLAN" in os.environ:
-        # Reject a wrong or missing plan before running any installer. The
-        # completed bundle is checked again against its actual graph.
-        from artifact.revision_ledger import identity, read_plan, validate_plan
-        validate_plan(read_plan(), *identity(manifest))
+    from artifact.revisions import planned_counter
+    planned_counter(manifest)
     bundle_path = (bundle_path_for if dry_run else next_build_path)(manifest, output_dir)
     bundle_path.mkdir(parents=True, exist_ok=False)
     for rel in ("prefix/drive_c", "runtime", "launch", "metadata",

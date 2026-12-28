@@ -197,16 +197,16 @@ def launch_plan(recipe, plan, updates):
         target.update({k: lock[k] for k in TARGET_FIELDS - target.keys()})
     target["flatpakRef"] = target.pop("runtime")
     environment = {"WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=b;mshtml="} if "mono" in plan else {}
-    graphics = {}
+    options = {}
     if "renderer" in recipe.get("execution", {}):
-        graphics = dict(permissions=["--device=dri"] if plan.get("gpu") else [],
+        options = dict(permissions=["--device=dri"] if plan.get("gpu") else [],
                         renderer=recipe["execution"]["renderer"])
     counter = revision_fields(plan)
     if counter:
         # A same-version rebuild cannot silently change handlers or grants.
-        graphics["activation"] = {k: recipe[k] for k in ("permissions", "entrypoints", "fileAssociations")
+        options["activation"] = {k: recipe[k] for k in ("permissions", "entrypoints", "fileAssociations")
                                   if k in recipe}
-    return dict(**graphics, format="flatpak", layout={"runtime": "/usr/cage"}, environment=environment,
+    return dict(**options, format="flatpak", layout={"runtime": "/usr/cage"}, environment=environment,
                 payloadSha256=plan.get("payloadSha256") or recipe["sources"][0]["sha256"],
                 target=target, launch=recipe["launch"], constructionDigest=digest_json(plan),
                 state={"managerVersion": 1}, desktop=dict(id=recipe["desktop"]["id"], updates=updates),

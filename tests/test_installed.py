@@ -269,3 +269,48 @@ def test_only_current_home_alias(monkeypatch):
         monkeypatch.setattr(Path, "readlink", lambda p: Path(target))
         assert home_path(home) == (home if target == "/other" else Path("/var/home/user/.var/app"))
         assert home_path("/elsewhere/home") == Path("/elsewhere/home")
+
+
+def test_shared_inspection_separates_deployed_and_committed_revisions(installed, tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    from artifact.components import check
+    from artifact.revisions import identity
+    from runtime.shared_flatpak import first_launch
+    from tests.test_shared_policy import APP as app, REF as ref, installed as lifecycle, recipe
+
+    path = installed[0](app + "/x86_64/beta")
+    info = path / "files/share/cage/plan.json"
+    (path / "metadata").write_text((path / "metadata").read_text().replace(RUNTIME, ref))
+    data = tmp_path / ".var/app" / app / "data"
+    data.mkdir(parents=True)
+    raw, _ = recipe()
+    envelope, manifest, plan, _ = first_launch.compile_plan(raw, ref, COMMIT)
+    info.write_text(json.dumps(envelope))
+    assert check(app, kind="flatpak")["revision"] is None
+    first_launch.bind_revision(envelope, plan, dict(appRevision=1, inputsSha256=identity(manifest)[1]))
+    info.write_text(json.dumps(envelope))
+    before = check(app, kind="flatpak")
+    assert before["revision"] == 1 and before["committedRevision"] is before["matchesActiveState"] is None
+    assert not before["components"] and not before["updatesAvailable"] and not (data / app).exists()
+
+    with monkeypatch.context() as env:
+        root, run = lifecycle.__wrapped__(data, env, SimpleNamespace())
+        first = run(COMMIT, COMMIT, revision=1)
+        assert check(app, kind="flatpak")["matchesActiveState"]
+        run("2"*64, COMMIT, first, revision=2, summary="Revised", status=1)
+    raw["desktop"]["summary"] = "Revised"
+    envelope, manifest, plan, _ = first_launch.compile_plan(raw, ref, COMMIT)
+    first_launch.bind_revision(envelope, plan, dict(appRevision=2, inputsSha256=identity(manifest)[1]))
+    info.write_text(json.dumps(envelope))
+    installed[1]["user", app + "/x86_64/beta"] = path.rename(path.with_name("2"*64))
+    before = (root / "state.json").read_bytes()
+    observed, = cli(capsys, "apps", "list")["applications"]
+    assert observed["appRevision"] == 2 and observed["state"]["appRevision"] == 1
+    report = check(app, kind="flatpak")
+    assert report["stateStatus"] == "recovery" and report["matchesActiveState"] is False
+    assert report["revision"] == 2 and report["committedRevision"] == 1
+    assert report["inputsSha256"] != report["committedInputsSha256"]
+    assert (root / "state.json").read_bytes() == before
+    envelope["inputsSha256"] = "0"*64
+    (path.with_name("2"*64) / "files/share/cage/plan.json").write_text(json.dumps(envelope))
+    assert cli(capsys, "apps", "inspect", app, status=15)["issues"]

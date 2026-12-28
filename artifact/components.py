@@ -49,23 +49,23 @@ def _flatpak(app):
         raise ValueError(f"expected one installed Flatpak for {app}, found {len(rows)}. "
                          + " ".join(result["issues"]))
     row = rows[0]
-    if "appRevision" not in row:
+    if "components" not in row:
         raise ValueError("no component records for this deployment, check its original build bundle")
     state = row["state"]
     details = {}
     if row["constructionProfile"] == "shared":
         active = state.get("appCommit")
         matches = active == row["commit"] if active else None
-        details.update(inputsSha256=row["inputsSha256"], committedRevision=state.get("appRevision"),
+        details.update(inputsSha256=row.get("inputsSha256"), committedRevision=state.get("appRevision"),
                        committedInputsSha256=state.get("inputsSha256"))
         if matches and (details["committedRevision"], details["committedInputsSha256"]) != (
-                row["appRevision"], row["inputsSha256"]):
+                row.get("appRevision"), row.get("inputsSha256")):
             matches = None
     else:
         active = state.get("constructionIdentity")
         matches = active == row["packageIdentity"] if active else None
     return dict(appId=row["applicationId"], name=row["recipeName"], version=row["version"],
-                appRevision=row["appRevision"], components=row["components"], source="deployed-flatpak",
+                appRevision=row.get("appRevision"), components=row["components"], source="deployed-flatpak",
                 stateStatus=state["status"], matchesActiveState=matches, **details)
 
 

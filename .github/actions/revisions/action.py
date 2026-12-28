@@ -14,6 +14,7 @@ if sys.version_info < (3, 11):
     sys.exit("Cage requires Python 3.11 or newer")
 
 from artifact import revision_ledger as ledger
+from artifact.revisions import build_receipt
 from core.manifest import load_manifest
 from runtime.desktop_launch import DesktopError
 
@@ -108,7 +109,7 @@ def post():
     plan = pending["plan"]
     path = Path(pending["receipt"])
     if (path.is_symlink() or not path.is_file()
-            or json.dumps(json.loads(path.read_text()), sort_keys=True) != json.dumps(plan, sort_keys=True)):
+            or json.loads(path.read_text()) != build_receipt(plan, path)):
         raise ValueError("no successful Cage build matching this plan, refusing to publish")
     publish(load_manifest(Path(pending["recipe"])), plan, pending["remote"], pending["branch"])
 

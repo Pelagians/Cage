@@ -18,10 +18,12 @@ import threading
 import time
 import zipfile
 
+from artifact import revision_ledger
 from artifact.desktop import desktop_target
 from artifact.installed import discover
 from artifact.shared_flatpak import stage_application, stage_policy
 from artifact.shared_runtime import stage_runtime
+from core.manifest import Manifest
 from core.sources import sha256_file as sha
 from runtime import desktop_launch as cage
 from runtime.shared_flatpak.policy import EXTENSION, runtime_policy
@@ -91,12 +93,25 @@ def publish_runtime(ref, source, version, pin):
 def publish_decision(sequence, revoked, approved):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         value = runtime_policy(sequence, sorted(revoked), approved=approved, retired={})
-        path = stage_policy(Path(tmp) / "extension", ordinary, value, sign, reviewer=Path("reviewer.gpg").read_bytes())
+        path = stage_policy(Path(tmp) / "extension", ordinary, value, sign, reviewer=reviewer)
         print("policy", sequence, sum(item.stat().st_size for item in (path / "files").iterdir()))
         return export("runners", path, EXTENSION + "/x86_64/1")
 
 
-def publish_app(app, ref, commit, histories=(), *, reuse=None, version="1"):
+@contextlib.contextmanager
+def planned(path, proposal):
+    if proposal is None:
+        yield
+        return
+    path.write_text(json.dumps(proposal))
+    os.environ["CAGE_REVISION_PLAN"] = str(path)
+    try:
+        yield
+    finally:
+        del os.environ["CAGE_REVISION_PLAN"]
+
+
+def publish_app(app, ref, commit, histories=(), *, reuse=None, version="1", adopt=False):
     exe = "C:/Program Files/Portable/" + program.name
     args = ["a", "-y", "C:/result.7z", "7z.exe"] if archive else ["/d", "/c", "echo tested>C:\\result.txt"]
     recipe = dict(schemaVersion="cage.app/v0", name="portable", version=version,
@@ -111,10 +126,12 @@ def publish_app(app, ref, commit, histories=(), *, reuse=None, version="1"):
                            dict(type="check", file=dict(path=exe, sha256=sha(program)))])
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         path = Path(tmp) / "app"
-        contract = stage_application(path, recipe, ref, commit, histories=histories, sign=sign, reuse_commit=reuse,
-                                     reviewer=Path("reviewer.gpg").read_bytes(), release_date=date.today(),
-                                     updates=dict(profile="archive/v1", settings=[], documents=[]),
-                                     wine_version="11.22" if ref == special else None)
+        proposal = revision_ledger.plan(Manifest.from_dict(recipe)) if adopt else None
+        with planned(path.parent / "plan.json", proposal):
+            contract = stage_application(path, recipe, ref, commit, histories=histories, sign=sign, reuse_commit=reuse,
+                                         reviewer=reviewer, release_date=date.today(),
+                                         updates=dict(profile="archive/v1", settings=[], documents=[]),
+                                         wine_version="11.22" if ref == special else None)
         run("appstreamcli", "validate", "--no-net", path / "files/share/metainfo" / (app + ".metainfo.xml"))
         return contract, export("applications", path, app + "/x86_64/stable")
 
@@ -142,7 +159,7 @@ def inspect_app(app, expected, *, retained=False):
     return item["state"]
 
 
-def check_launch(app, deny=False):
+def check_launch(app, deny=False, *, rollback=False):
     # Observe opens on BOTH actual executables across the sandbox bind mount.
     # Positive controls before and after denial exercise the same monitor.
     ref = fp("info", "--show-runtime", app)
@@ -177,7 +194,7 @@ def check_launch(app, deny=False):
                 assert process.returncode == 0, output[-2000:]
                 print("inspected", app, "busy during construction")
         else:
-            output = fp("run", app, failure=deny)
+            output = fp("run", app, *(["--cage-rollback"] if rollback else []), failure=deny)
         try:
             events = os.read(fd, 65536)
         except BlockingIOError:
@@ -217,8 +234,6 @@ def editor_proof():
     """Publish to private remotes only after exercising the installed editor."""
     import xml.etree.ElementTree as ET
     import gui
-    from artifact import revision_ledger
-    from core.manifest import Manifest
 
     inputs = Path("/inputs")
     recipe = json.loads((inputs / "editor.json").read_text())
@@ -248,15 +263,10 @@ def editor_proof():
         cache.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(archive, cache / archive.name)
         path = Path(tempfile.mkdtemp(dir=root)) / "app"
-        plan = path.parent / "plan.json"
-        plan.write_text(json.dumps(proposal))
-        os.environ["CAGE_REVISION_PLAN"] = str(plan)
-        try:
+        with planned(path.parent / "plan.json", proposal):
             launch = stage_application(path, recipe, ordinary, stable, histories=history, sign=sign,
-                                       reviewer=Path("reviewer.gpg").read_bytes(), release_date=date.today(),
+                                       reviewer=reviewer, release_date=date.today(),
                                        updates=recipe["desktop"]["updates"], portable=archive)
-        finally:
-            del os.environ["CAGE_REVISION_PLAN"]
         for key in ("appRevision", "inputsSha256"):
             assert launch["application"][key] == proposal[key]
         return launch, path
@@ -396,6 +406,7 @@ for name in ("applications", "runners", "reviewer"):
     rows = run("gpg", "--with-colons", "--list-keys", name)
     keys[name] = next(line.split(":")[9] for line in rows.splitlines() if line.startswith("fpr:"))
     run("gpg", "--output", name + ".gpg", "--export", keys[name])
+reviewer = (root / "reviewer.gpg").read_bytes()
 payload = root / "payload.zip"
 # Public CI reuses the x64 command interpreter in its pinned Wine input.
 # A privately prepared archive fixture can exercise an independent payload.
@@ -436,6 +447,17 @@ for i, app in enumerate(apps):
     print(run("du", "-sk", data(app), "FLATPAK_USER_DIR"), "peak", peak)
 if Path("/inputs/editor.json").exists():
     editor_proof()
+    # Upgrade the exact original unnumbered package, then run its own launcher
+    # for rollback. The next signed platform update starts from that legacy app.
+    legacy = apps[1]
+    original_contract, original_commit = contracts[legacy]
+    publish_app(legacy, ordinary, stable, [([original_contract], [original_commit])], adopt=True)
+    fp("update", "-y", legacy)
+    assert check_launch(legacy)["appRevision"] == 1
+    fp("update", "-y", "--commit=" + original_commit, legacy)
+    assert "appRevision" not in check_launch(legacy, rollback=True)
+    assert check_launch(legacy)["appCommit"] == original_commit
+    print("legacy adoption and rollback", original_commit)
 # Consecutive signed platform deployments reuse the original Wine payload.
 # Each one names both its immediate application predecessor and its physical builder.
 app = apps[0]

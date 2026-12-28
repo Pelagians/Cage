@@ -48,6 +48,8 @@ def _read(remote, branch, *, initialize):
     row = _git("ls-remote", "--exit-code", "--refs", remote, ref, missing=True)
     if row is None:
         if initialize:
+            if _git("for-each-ref", "--format=%(refname)", f"refs/remotes/{remote}/{branch}"):
+                raise DesktopError("previously observed revision ledger is missing, restore it before publishing")
             return None, {}
         raise DesktopError("missing revision ledger, use --initialize only for a new publisher")
     commit, actual = row.strip().split()
@@ -57,6 +59,19 @@ def _read(remote, branch, *, initialize):
     tree = _git("ls-tree", "--full-tree", commit)
     if not re.fullmatch(r"100644 blob [0-9a-f]+\tledger\.json\n", tree):
         raise DesktopError("expected a dedicated revision ledger tree")
+    # Reject a well-formed replacement which lost or renumbered a record.
+    parent = _git("show", "-s", "--format=%P", commit).strip()
+    if " " in parent:
+        raise DesktopError("expected linear revision ledger history")
+    records = _records(commit)
+    previous = _records(parent) if parent else {}
+    if (previous.keys() - records.keys() or any(
+            next_counter(previous.get(key), value["inputsSha256"]) != value for key, value in records.items())):
+        raise DesktopError("missing or reset Git revision counter")
+    return commit, records
+
+
+def _records(commit):
     contents = _git("show", commit + ":ledger.json")
     try:
         ledger = json.loads(contents)
@@ -71,7 +86,7 @@ def _read(remote, branch, *, initialize):
             _counter(counter)
     except (ValueError, TypeError, KeyError, RecursionError) as exc:
         raise DesktopError("invalid Git revision ledger, refusing to reset counters") from exc
-    return commit, records
+    return records
 
 
 def read_plan():
@@ -127,5 +142,6 @@ def publish(manifest, proposal, *, remote="origin", branch=DEFAULT_BRANCH):
     ref = _branch(branch)
     # Only a child of the observed tip (or the first root) is ever pushed.
     # Compare and swap even for branch creation or concurrent deletion.
-    _git("push", f"--force-with-lease={ref}:{base or ''}", remote, f"{commit}:{ref}")
+    _git("push", "--no-follow-tags", "--recurse-submodules=no",
+         f"--force-with-lease={ref}:{base or ''}", remote, f"{commit}:{ref}")
     return dict(counter, commit=commit, changed=True)

@@ -163,3 +163,21 @@ def test_integrated_appimage_checks_active_generation_including_legacy_baseline(
     package.write_bytes(b"changed")
     with pytest.raises(DesktopError, match="changed"):
         check(app_id, kind="appimage")
+
+
+def test_interrupted_provenance_write_leaves_a_safe_gap(tmp_path, monkeypatch):
+    from artifact import revisions
+
+    original = revisions._write_state_record
+
+    def interrupt(path, data):
+        if path.name == "provenance.json":
+            raise InterruptedError("lost power")
+        original(path, data)
+
+    with monkeypatch.context() as env:
+        env.setattr(revisions, "_write_state_record", interrupt)
+        with pytest.raises(DesktopError, match="lost power"):
+            build(tmp_path / "interrupted", recipe())
+    assert json.loads(store_path(recipe().to_dict()).read_text())["appRevision"] == 1
+    assert check(build(tmp_path / "changed", recipe("vkd3d-proton")))["revision"] == 2

@@ -99,10 +99,11 @@ def _application(row, user, overrides):
                 or not policy.COMMIT.fullmatch(plan["constructionDigest"])):
             raise ValueError("inconsistent shared construction plan")
         recipe = plan["recipe"]
+        native.update(recipeName=recipe.get("name"), components={})
         if "appRevision" in plan or "inputsSha256" in plan:
             from core.manifest import Manifest
             manifest = Manifest.from_dict(recipe)
-            native.update(verified_revision(plan, manifest), recipeName=manifest.name, components={})
+            native.update(verified_revision(plan, manifest))
     else:
         plan = storage.read_json(eager)
         recipe = storage.read_json(eager.with_name("manifest.cage.json"))

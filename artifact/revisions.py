@@ -1,7 +1,6 @@
 """App revisions for local builds and Git-backed publishers. A revision describes a build, never an install command."""
 from __future__ import annotations
 
-from contextlib import nullcontext
 import os
 from pathlib import Path
 import re
@@ -44,7 +43,7 @@ def _counter(record):
     fingerprint = record.get("inputsSha256")
     if (type(revision) is not int or revision < 1 or not isinstance(fingerprint, str)
             or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)):
-        raise ValueError("invalid revision counter")
+        raise DesktopError("invalid revision counter")
     return revision
 
 
@@ -52,10 +51,7 @@ def revision_fields(record):
     """Historical shared packages have neither field. Never accept half a pair."""
     if "appRevision" not in record and "inputsSha256" not in record:
         return {}
-    try:
-        return dict(appRevision=_counter(record), inputsSha256=record["inputsSha256"])
-    except ValueError as exc:
-        raise DesktopError("invalid application revision") from exc
+    return dict(appRevision=_counter(record), inputsSha256=record["inputsSha256"])
 
 
 def next_counter(last, fingerprint):
@@ -86,6 +82,18 @@ def validate_revision(record, recipe, graph):
     return {"appRevision": revision, "components": components}
 
 
+def planned_counter(manifest):
+    """Check an explicitly supplied plan before either builder starts work."""
+    if "CAGE_REVISION_PLAN" in os.environ:
+        from artifact.revision_ledger import read_plan, validate_plan
+        return validate_plan(read_plan(), *identity(manifest))
+
+
+def build_receipt(plan, path):
+    """A fresh, private Action directory distinguishes retries of the same plan."""
+    return {"build": digest_json([plan, str(path)])}
+
+
 def record_build(bundle, manifest):
     """Call only after a real build succeeds. Reuse a number across matching targets."""
     from artifact.storage import StorageError, build_lock, read_json
@@ -101,26 +109,29 @@ def record_build(bundle, manifest):
             raise ValueError("expected a new successful build")
         components = resolved_components(manifest)
         fingerprint = _checked_inputs(recipe, components, read_json(bundle / "metadata/graph.json"))
-        planned = "CAGE_REVISION_PLAN" in os.environ
-        if planned:
+
+        def record(counter):
+            _write_state_record(provenance_path, dict(provenance, appBuild=dict(counter, components=components)))
+
+        if "CAGE_REVISION_PLAN" in os.environ:
             from artifact.revision_ledger import read_plan, validate_plan
             plan = read_plan()
             counter = validate_plan(plan, revision_key(recipe), fingerprint)
+            record(counter)
+            if os.environ.get("CAGE_REVISION_RECEIPT"):
+                receipt = Path(os.environ["CAGE_REVISION_PLAN"] + ".built")
+                if str(receipt) != os.environ["CAGE_REVISION_RECEIPT"]:
+                    raise ValueError("unexpected revision receipt path")
+                _write_state_record(receipt, build_receipt(plan, receipt))
         else:
             path = store_path(recipe)
-        with nullcontext() if planned else build_lock(path, wait_seconds=30):
-            if not planned:
+            with build_lock(path, wait_seconds=30):
                 last = read_json(path) if path.exists() or path.is_symlink() else None
                 counter = next_counter(last, fingerprint)
                 # Advance first. An interruption may leave a gap, but a later
                 # different build cannot reuse a number that was already issued.
                 _write_state_record(path, counter)
-            _write_state_record(provenance_path, dict(provenance, appBuild=dict(counter, components=components)))
-        if planned and os.environ.get("CAGE_REVISION_RECEIPT"):
-            receipt = Path(os.environ["CAGE_REVISION_PLAN"] + ".built")
-            if str(receipt) != os.environ["CAGE_REVISION_RECEIPT"]:
-                raise ValueError("unexpected revision receipt path")
-            _write_state_record(receipt, plan)
+                record(counter)
         return {"appRevision": counter["appRevision"], "components": components}
     except (AttributeError, KeyError, OSError, StorageError, TypeError, ValueError) as exc:
         raise DesktopError(f"cannot record app revision: {exc}") from exc

@@ -4,12 +4,12 @@ from datetime import date
 import gzip
 import hashlib
 from importlib import metadata
-import os
 from pathlib import Path
 import subprocess
 import tempfile
 
 from artifact.flatpak import stage_desktop_files
+from artifact.revisions import planned_counter
 from runtime.desktop_launch import DesktopError
 from runtime.shared_flatpak import authorization, first_launch, policy
 from runtime.shared_flatpak.extra_data import verify_file
@@ -111,9 +111,7 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
         size = portable.stat().st_size
     envelope, manifest, plan, _ = first_launch.compile_plan(
         recipe, ref, commit, wine_version=wine_version, mono=mono, multiarch_for=multiarch_for, portable_size=size)
-    if "CAGE_REVISION_PLAN" in os.environ:
-        from artifact.revision_ledger import identity, read_plan, validate_plan
-        counter = validate_plan(read_plan(), *identity(manifest))
+    if counter := planned_counter(manifest):
         first_launch.bind_revision(envelope, plan, counter)
     if portable is not None:
         verify_file(portable, manifest.sources[0].sha256)

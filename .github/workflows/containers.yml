@@ -181,7 +181,7 @@ jobs:
           plan: ${{ needs.revision-plan.outputs.plan }}
 
   direct3d:
-    if: github.event_name == 'schedule' || inputs.qualify_upstream
+    if: github.event_name == 'schedule' || (inputs.qualify_upstream && inputs.revision_test == 'off')
     permissions:
       contents: read
       pull-requests: read
@@ -212,7 +212,7 @@ jobs:
         run: python3 -m runtime.direct3d_updates propose
 
   discover:
-    if: github.event_name == 'schedule' || inputs.qualify_upstream
+    if: github.event_name == 'schedule' || (inputs.qualify_upstream && inputs.revision_test == 'off')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

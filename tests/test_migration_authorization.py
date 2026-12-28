@@ -422,3 +422,58 @@ def test_a_changed_archive_requires_an_application_only_edge():
     assert auth.desktop_routes(app, routes)["routes"] == routes
     with pytest.raises(cage.DesktopError, match="duplicate"):
         auth.desktop_routes(app, [routes[0], routes[0]])
+
+
+def revision(number, digest):
+    return dict(OLD, constructionDigest=digest * 64,
+                application=dict(OLD["application"], appRevision=number, inputsSha256=digest * 64))
+
+
+@pytest.mark.parametrize("change", [dict(appRevision=n) for n in (None, False, True, 0, -1, 1, 2, 3.0, "3")] +
+                         [dict(inputsSha256=d) for d in (None, [], "a", "B"*64, "b"*64)] +
+                         [dict(name="other")])
+def test_false_revision_cannot_authorize_a_different_construction(change):
+    after = revision(3, "c")
+    after["application"].update(change)
+    with pytest.raises(cage.DesktopError):
+        auth.recovery_approval(after, [revision(2, "b")], ["1"*64])
+
+
+def test_revision_is_a_pair_and_never_allows_policy_or_runtime_changes():
+    before, after = revision(1, "b"), revision(2, "c")
+    auth.validate_transition(after, before)
+    for field in ("appRevision", "inputsSha256"):
+        partial = deepcopy(after)
+        del partial["application"][field]
+        with pytest.raises(cage.DesktopError):
+            auth.validate_transition(partial)
+    for change in (dict(launch=dict(entrypoint="C:/other.exe")), dict(permissions=["--device=dri"]),
+                   dict(activation={"fileAssociations": []}), dict(target=NEW["target"]),
+                   dict(application=OLD["application"]), dict(desktop=dict(OLD["desktop"], id="org.example.Other")),
+                   dict(desktop=dict(OLD["desktop"], updates=dict(profile="other/v1", settings=[], documents=[])))):
+        with pytest.raises(cage.DesktopError):
+            auth.validate_transition(dict(after, **change), before)
+    with pytest.raises(cage.DesktopError):
+        auth.validate_transition(after, OLD)  # Ambiguous adoption of r2.
+    with pytest.raises(cage.DesktopError):
+        auth.validate_transition(dict(after, application=dict(OLD["application"], version="2")), before)
+    auth.validate_transition(dict(after, application=dict(after["application"], version="2", appRevision=1)), before)
+
+
+def test_same_version_gap_still_requires_signed_history_and_mandatory_intermediate():
+    first, middle, last = (revision(i, c) for i, c in enumerate("bcd", 1))
+    identity = cage.plan_identity(dict(first, seedDigest="a"*64))
+    receipt = dict(constructionDigest=first["constructionDigest"], identity=identity)
+    record = dict(active="prefix", previous=None, generations=[
+        dict(identity=identity, prefix="prefix", application=first["application"], profile="portable/v1")])
+    required = [([], []), ([middle], ["2"*64]), ([first, middle], ["1"*64, "2"*64])]
+    routes = auth.compile_routes(last, required, mandatory=True)["routes"]
+    with pytest.raises(recovery.Refusal, match="intermediate release"):
+        _select(last, routes, record, dict(receipt, appCommit="1"*64), "3"*64, False,
+                recovery.runtime_policy(1, [], approved={OLD["target"]["commit"]: OLD["target"]["flatpakRef"]}, retired={}))
+    direct = ([first], ["1"*64])
+    with pytest.raises(cage.DesktopError, match="mandatory"):
+        auth.compile_routes(last, [*required, direct], mandatory=True)
+    assert choose(auth.compile_routes(last, [direct])["routes"], record, receipt, destination=last) == "update"
+    with pytest.raises(recovery.Refusal):
+        choose([auth.recovery_approval(last, [first], ["4"*64])], record, receipt, destination=last)
