@@ -15,6 +15,7 @@ import zipfile
 
 from artifact.bundle import create_bundle
 from artifact.desktop import desktop_target, normalize_seed, validate_desktop_recipe
+from artifact.revisions import identity, revision_fields
 from artifact.storage import directory_fd, read_json
 from core.capabilities import TARGET_FIELDS
 from runtime.shared_flatpak import REF, WINE_VERSION, flatpak_instance, workspace
@@ -175,6 +176,19 @@ def _portable(manifest, size):
     return plan, script
 
 
+def bind_revision(envelope, plan, counter):
+    """Keep the recipe unchanged. Bind both delivery and construction to the counter."""
+    plan.update(counter)
+    envelope.update(counter, constructionDigest=digest_json(plan))
+
+
+def verified_revision(value, manifest):
+    counter = revision_fields(value)
+    if counter and counter["inputsSha256"] != identity(manifest)[1]:
+        raise DesktopError("revision does not match resolved recipe")
+    return counter
+
+
 def launch_plan(recipe, plan, updates):
     target = plan["target"].copy()
     # Preserve the construction digest of pre-v1 deployments.
@@ -187,11 +201,16 @@ def launch_plan(recipe, plan, updates):
     if "renderer" in recipe.get("execution", {}):
         graphics = dict(permissions=["--device=dri"] if plan.get("gpu") else [],
                         renderer=recipe["execution"]["renderer"])
+    counter = revision_fields(plan)
+    if counter:
+        # A same-version rebuild cannot silently change handlers or grants.
+        graphics["activation"] = {k: recipe[k] for k in ("permissions", "entrypoints", "fileAssociations")
+                                  if k in recipe}
     return dict(**graphics, format="flatpak", layout={"runtime": "/usr/cage"}, environment=environment,
                 payloadSha256=plan.get("payloadSha256") or recipe["sources"][0]["sha256"],
                 target=target, launch=recipe["launch"], constructionDigest=digest_json(plan),
                 state={"managerVersion": 1}, desktop=dict(id=recipe["desktop"]["id"], updates=updates),
-                application=dict(name=recipe["name"], version=recipe["version"]))
+                application=dict(name=recipe["name"], version=recipe["version"], **counter))
 
 
 def check_executable(root, relative, manifest):
@@ -228,6 +247,8 @@ def verify_delivery(payload, info, approval=None):
     envelope, manifest, plan, script = compile_plan(
         value["recipe"], value["runtime"], value["commit"], wine_version=value.get("wineVersion"),
         mono=value.get("mono"), portable_size=value.get("portableSize"), multiarch_for=value.get("multiarchFor"))
+    if counter := verified_revision(value, manifest):
+        bind_revision(envelope, plan, counter)
     if canonical(envelope) != payload:
         raise DesktopError("noncanonical delivery or construction digest mismatch")
     mounted = flatpak_instance(info)
@@ -362,7 +383,6 @@ def share_wine_files(seed, runtime):
     import errno
     import fcntl
     import struct
-    from artifact.storage import directory_fd
 
     # struct file_dedupe_range followed by one file_dedupe_range_info.
     # Unlike FICLONE this compares bytes in the kernel before changing extents.

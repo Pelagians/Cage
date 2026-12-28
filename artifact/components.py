@@ -52,10 +52,21 @@ def _flatpak(app):
     if "appRevision" not in row:
         raise ValueError("no component records for this deployment, check its original build bundle")
     state = row["state"]
-    active = state.get("constructionIdentity")
+    details = {}
+    if row["constructionProfile"] == "shared":
+        active = state.get("appCommit")
+        matches = active == row["commit"] if active else None
+        details.update(inputsSha256=row["inputsSha256"], committedRevision=state.get("appRevision"),
+                       committedInputsSha256=state.get("inputsSha256"))
+        if matches and (details["committedRevision"], details["committedInputsSha256"]) != (
+                row["appRevision"], row["inputsSha256"]):
+            matches = None
+    else:
+        active = state.get("constructionIdentity")
+        matches = active == row["packageIdentity"] if active else None
     return dict(appId=row["applicationId"], name=row["recipeName"], version=row["version"],
                 appRevision=row["appRevision"], components=row["components"], source="deployed-flatpak",
-                stateStatus=state["status"], matchesActiveState=active == row["packageIdentity"] if active else None)
+                stateStatus=state["status"], matchesActiveState=matches, **details)
 
 
 def _appimage(app):
