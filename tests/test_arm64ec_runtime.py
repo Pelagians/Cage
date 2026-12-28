@@ -69,6 +69,66 @@ class ARMRuntimeTests(unittest.TestCase):
                 (payload/'canary').write_bytes(b'changed')
                 with self.assertRaises(DesktopError):materialize_payload(root)
 
+    def test_original_payload_is_verified_and_repaired_offline_in_a_private_copy(self):
+        from runtime.arm64ec import materialize_payload
+        from runtime.desktop_launch import inventory_tree
+
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td)
+            base = cache / "files"
+            base.mkdir()
+            marker = base / "marker"
+            marker.write_bytes(b"original")
+            inventory = inventory_tree(base)
+            (cache / "inventory.json").write_text(json.dumps(inventory))
+            marker.write_bytes(b"repaired")
+            pin = {"rpmPayloadDigest": digest_json(inventory), "payloadDigest": digest_json(inventory_tree(base))}
+
+            def apply_guard(root):
+                self.assertEqual((root / "marker").read_bytes(), b"original")
+                (root / "marker").write_bytes(b"guard")
+
+            def apply_exit_order(root):
+                self.assertEqual((root / "marker").read_bytes(), b"guard")
+                (root / "marker").write_bytes(b"repaired")
+
+            with (patch("runtime.arm64ec.runtime_target", return_value=pin),
+                  patch("runtime.arm64ec.acquire_packages") as acquire,
+                  patch("runtime.arm64ec.shutil.which", return_value=None) as which,
+                  patch("runtime.arm64ec.install_termination_guard", side_effect=apply_guard),
+                  patch("runtime.arm64ec.install_native_exit_order", side_effect=apply_exit_order)):
+                with self.assertRaisesRegex(DesktopError, "inventory mismatch"):
+                    materialize_payload(cache)
+                marker.write_bytes(b"original")
+                result = materialize_payload(cache)
+                self.assertEqual((result / "marker").read_bytes(), b"repaired")
+                self.assertEqual(inventory_tree(base), inventory)
+                which.assert_not_called()
+                acquire.assert_not_called()
+
+    def test_uncached_payload_requires_rpm2cpio_and_verifies_extraction(self):
+        from runtime.arm64ec import materialize_payload
+
+        with (tempfile.TemporaryDirectory() as td,
+              patch("runtime.arm64ec.shutil.which", return_value=None) as which,
+              patch("runtime.arm64ec.acquire_packages", return_value=["input.rpm"]) as acquire,
+              patch("runtime.arm64ec.subprocess.Popen") as popen,
+              patch("runtime.arm64ec.install_termination_guard") as repair):
+            cache = Path(td)
+            with self.assertRaisesRegex(DesktopError, "requires rpm2cpio"):
+                materialize_payload(cache)
+            acquire.assert_not_called()
+            which.return_value = "/usr/bin/rpm2cpio"
+            process = popen.return_value.__enter__.return_value
+            process.stdout = cpio([("usr/bin/" + name, stat.S_IFREG | 0o755, b"fixture", i, 1)
+                                   for i, name in enumerate(("wine64", "wineserver64"))])
+            process.wait.return_value = 0
+            with self.assertRaisesRegex(DesktopError, "differs from pinned RPM payload"):
+                materialize_payload(cache)
+            acquire.assert_called_once_with(cache / "packages")
+            popen.assert_called_once_with(["rpm2cpio", "input.rpm"], stdout=subprocess.PIPE)
+            repair.assert_not_called()
+
     def test_legacy_wayland_flatpak_uses_native_socket_without_x11(self):
         from artifact.flatpak import create_flatpak_export_plan
         target={**runtime_target(),'graphics':'wayland'}

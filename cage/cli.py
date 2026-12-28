@@ -151,23 +151,16 @@ def cmd_plan(args):
 def cmd_foundations(args):
     if args.mono_foundation:
         from foundations.mono.qualification import construction_index
+
+        index = construction_index(include_experimental=args.include_experimental, exact_image=args.exact_image)
+        if args.exact_image is not None and len(index["foundations"]) != 1:
+            raise ManifestError("no unique reviewed Mono definition for the exact image")
     else:
         from foundations.framework.qualification import construction_index
 
-    index = construction_index(include_experimental=args.include_experimental)
-    if args.exact_image:
-        if not args.mono_foundation:
+        if args.exact_image is not None:
             raise ManifestError("--exact-image currently requires --mono-foundation")
-        from foundations.mono.producer import plan
-        from foundations.runner_contracts import promoted_definitions
-
-        matches = [row for row in index["foundations"] if row["target"]["image"] == args.exact_image]
-        matches += [plan(row) for row in promoted_definitions()
-                    if row["target"]["image"] == args.exact_image
-                    and (args.include_experimental or row["target"]["family"] != "soda-experimental")]
-        if len(matches) != 1:
-            raise ManifestError("no unique reviewed Mono definition for the exact image")
-        index["foundations"] = matches
+        index = construction_index(include_experimental=args.include_experimental)
     print(json.dumps(index, indent=2, sort_keys=True))
     return 0
 
@@ -1087,7 +1080,7 @@ def build_parser():
         p.set_defaults(func=cmd_prefix_audit)
 
     p = sub.add_parser("foundations", help="List exact local foundation construction definitions offline")
-    p.add_argument("--mono-foundation", action="store_true", help="List local Wine Mono candidates instead")
+    p.add_argument("--mono-foundation", action="store_true", help="List current reviewed Wine Mono qualification targets")
     p.add_argument("--include-experimental", action="store_true", help="Include the Soda Experimental definition")
     p.add_argument("--exact-image", help="Select one reviewed Mono carrier by its immutable OCI reference")
     p.set_defaults(func=cmd_foundations)

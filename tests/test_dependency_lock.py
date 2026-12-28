@@ -303,6 +303,29 @@ def test_standalone_powershell_uses_verified_win64_lock(tmp_path, monkeypatch):
         compile_lock(recipe(ref), data, CATALOG_HASH, CONFIG, workspace)
 
 
+def test_catalog_and_standalone_services_each_get_one_architecture_check(tmp_path):
+    pin = hashlib.sha256(b"fixture").hexdigest()
+    names = ("catalog.exe", "direct.exe", "payload.msi")
+    for name in names:
+        (tmp_path / name).write_bytes(b"fixture")
+    product = "{11000000-0000-0000-0000-000000000000}"
+    service = dict(type="windows-service", architecture="x86", sha256=pin, productCode=product)
+    ref = "fixture@1/x86"
+    entry = definition("fixture")
+    entry["operations"] = [dict(service, source="catalog.exe", action="msi-install",
+                                payload="payload.msi", payloadSha256=pin)]
+    raw = recipe(ref, dict(service, source="direct.exe", action="msi-remove"))
+    raw["sources"] = [dict(id=name, path=name, type="installer", policy="synthetic-fixture", sha256=pin)
+                      for name in names]
+    responses = {"suminfo": "Template: Intel;1033\n", "export": f"ProductCode\t{product}\n"}
+    with (patch("builder.dependency_lock._file_machine", return_value="x86") as machine,
+          patch("shutil.which", return_value="/usr/bin/msiinfo"),
+          patch("subprocess.check_output", side_effect=lambda cmd, **kw: responses[cmd[1]]) as msi):
+        compile_lock(raw, catalog(**{ref: entry}), CATALOG_HASH, CONFIG, tmp_path)
+    assert [call.args[0].name for call in machine.call_args_list] == ["catalog.exe", "direct.exe"]
+    assert [call.args[0][1] for call in msi.call_args_list] == ["suminfo", "export"]
+
+
 def test_servicing_sources_match_integrity_and_path_audit(tmp_path):
     from core.sources import audit_manifest_sources, verify_manifest_sources
 

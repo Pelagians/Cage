@@ -333,30 +333,6 @@ class ExecutorVerificationTests(unittest.TestCase):
             "packageHash": hashlib.sha512(nupkg.read_bytes()).hexdigest(),
         }
 
-    def test_public_feed_receipt_parser_requires_sha512_and_one_entry(self):
-        digest = hashlib.sha512(b"package bytes").digest()
-        payload = (
-            '<feed xmlns="http://www.w3.org/2005/Atom" '
-            'xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices">'
-            '<entry><title>7zip</title><content><m:properties xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">'
-            '<d:Version>24.09</d:Version>'
-            f'<d:PackageHash>{base64.b64encode(digest).decode()}</d:PackageHash>'
-            '<d:PackageHashAlgorithm>SHA512</d:PackageHashAlgorithm>'
-            '<d:IsLatestVersion>true</d:IsLatestVersion>'
-            '</m:properties></content></entry></feed>'
-        ).encode()
-        response = MagicMock()
-        response.__enter__.return_value.read.return_value = payload
-        with patch("builder.executor.urllib.request.urlopen", side_effect=[response, AssertionError("fallback should not run")]):
-            receipt = _resolve_public_chocolatey_package_receipt(
-                "https://community.chocolatey.org/api/v2/", "7zip"
-            )
-        self.assertEqual(receipt, {
-            "version": "24.09",
-            "packageHashAlgorithm": "SHA512",
-            "packageHash": digest.hex(),
-        })
-
     def test_public_feed_receipt_resolves_observed_version_without_latest_requirement(self):
         digest = hashlib.sha512(b"package bytes").digest()
         payload = (
@@ -382,23 +358,13 @@ class ExecutorVerificationTests(unittest.TestCase):
             "packageHashAlgorithm": "SHA512",
             "packageHash": digest.hex(),
         })
-        requested_url = urlopen.call_args.args[0].full_url
-        self.assertIn("Packages(Id='notepadplusplus',Version='8.9.7')", requested_url)
-        self.assertNotIn("IsLatestVersion", requested_url)
+        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(urlopen.call_args.args[0].full_url,
+                         "https://community.chocolatey.org/api/v2/Packages(Id='notepadplusplus',Version='8.9.7')")
+        response.__enter__.return_value.read.assert_called_once_with(2_000_000)
 
-        wrong_namespace = payload.replace(
-            b'xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices"',
-            b'xmlns:d="urn:attacker-controlled"',
-        )
-        response = MagicMock()
-        response.__enter__.return_value.read.return_value = wrong_namespace
-        with patch("builder.executor.urllib.request.urlopen", return_value=response):
-            self.assertIsNone(_resolve_public_chocolatey_package_receipt(
-                "https://community.chocolatey.org/api/v2/", "notepadplusplus", "8.9.7"
-            ))
-
-    def test_public_feed_receipt_rejects_duplicate_exact_authority_fields(self):
-        digest = hashlib.sha512(b"package bytes").digest()
+    def test_public_feed_receipt_requires_one_matching_entry_and_unique_sha512_fields(self):
+        encoded = base64.b64encode(hashlib.sha512(b"package bytes").digest()).decode()
         payload = (
             '<entry xmlns="http://www.w3.org/2005/Atom" '
             'xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices" '
@@ -406,11 +372,22 @@ class ExecutorVerificationTests(unittest.TestCase):
             '<title>notepadplusplus</title><content>'
             '<m:properties xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">'
             '<d:Version>8.9.7</d:Version>'
-            f'<d:PackageHash>{base64.b64encode(digest).decode()}</d:PackageHash>'
+            f'<d:PackageHash>{encoded}</d:PackageHash>'
             '<d:PackageHashAlgorithm>SHA512</d:PackageHashAlgorithm>'
             '</m:properties></content></entry>'
         )
         cases = {
+            "invalid XML": "<not-xml",
+            "wrong root": "<root />",
+            "empty feed": '<feed xmlns="http://www.w3.org/2005/Atom" />',
+            "wrong field namespace": payload.replace("http://schemas.microsoft.com/ado/2007/08/dataservices", "urn:wrong"),
+            "feed instead of entry": f'<feed xmlns="http://www.w3.org/2005/Atom">{payload}</feed>',
+            "wrong root namespace": payload.replace("http://www.w3.org/2005/Atom", "urn:wrong"),
+            "wrong package": payload.replace("notepadplusplus", "other"),
+            "wrong version": payload.replace("8.9.7", "8.9.8"),
+            "wrong algorithm": payload.replace("SHA512", "SHA256"),
+            "invalid base64": payload.replace(encoded, "not_base64"),
+            "short hash": payload.replace(encoded, "AAAA"),
             "duplicate Atom title": payload.replace(
                 '<title>notepadplusplus</title>',
                 '<title>notepadplusplus</title><title>wrong</title>',
@@ -447,28 +424,16 @@ class ExecutorVerificationTests(unittest.TestCase):
             ),
         }
         for name, response_payload in cases.items():
-            response = MagicMock()
-            response.__enter__.return_value.read.return_value = response_payload.encode()
-            with self.subTest(name=name), patch(
-                "builder.executor.urllib.request.urlopen", return_value=response
-            ) as urlopen:
+            fetch = MagicMock(return_value=response_payload.encode())
+            with self.subTest(name=name):
                 self.assertIsNone(_resolve_public_chocolatey_package_receipt(
-                    "https://community.chocolatey.org/api/v2/",
-                    "notepadplusplus",
-                    "8.9.7",
+                    "https://community.chocolatey.org/api/v2/", "notepadplusplus", "8.9.7", fetch_bytes=fetch
                 ))
-                self.assertEqual(urlopen.call_count, 1)
+                self.assertEqual(fetch.call_count, 1)
 
-    def test_public_feed_receipt_rejects_missing_or_mismatched_observed_version(self):
-        empty = MagicMock()
-        empty.__enter__.return_value.read.return_value = b'<feed xmlns="http://www.w3.org/2005/Atom" />'
-        with patch("builder.executor.urllib.request.urlopen", return_value=empty) as urlopen:
-            self.assertIsNone(_resolve_public_chocolatey_package_receipt(
-                "https://community.chocolatey.org/api/v2/", "notepadplusplus", "8.9.7"
-            ))
-        self.assertEqual(urlopen.call_count, 1)
+    def test_public_feed_receipt_requires_an_exact_version_before_fetching(self):
         for version in (
-            "", "8.9.7' or true", "1.2.3%27", "1.2.3/evil",
+            None, "", "8.9.7' or true", "1.2.3%27", "1.2.3/evil",
             "1.2.3?x=y", "1.2.3#fragment", "1.2.3\\evil", "1.2.3\tbad",
         ):
             with self.subTest(version=version), patch("builder.executor.urllib.request.urlopen") as blocked:
@@ -476,90 +441,6 @@ class ExecutorVerificationTests(unittest.TestCase):
                     "https://community.chocolatey.org/api/v2/", "notepadplusplus", version
                 ))
                 blocked.assert_not_called()
-
-    def test_public_feed_receipt_uses_search_fallback_only_for_valid_empty_primary(self):
-        digest = hashlib.sha512(b"package bytes").digest()
-        empty_primary = MagicMock()
-        empty_primary.__enter__.return_value.read.return_value = b'<feed xmlns="http://www.w3.org/2005/Atom" />'
-        fallback_payload = (
-            '<feed xmlns="http://www.w3.org/2005/Atom" '
-            'xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices">'
-            '<entry><title>7zip</title><content><m:properties xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">'
-            '<d:Version>24.09</d:Version>'
-            f'<d:PackageHash>{base64.b64encode(digest).decode()}</d:PackageHash>'
-            '<d:PackageHashAlgorithm>SHA512</d:PackageHashAlgorithm>'
-            '<d:IsLatestVersion>true</d:IsLatestVersion>'
-            '</m:properties></content></entry></feed>'
-        ).encode()
-        fallback = MagicMock()
-        fallback.__enter__.return_value.read.return_value = fallback_payload
-        with patch("builder.executor.urllib.request.urlopen", side_effect=[empty_primary, fallback]) as urlopen:
-            receipt = _resolve_public_chocolatey_package_receipt(
-                "https://community.chocolatey.org/api/v2/", "7zip"
-            )
-
-        self.assertIsNotNone(receipt)
-        assert receipt is not None
-        self.assertEqual(receipt["version"], "24.09")
-        self.assertEqual(urlopen.call_count, 2)
-
-    def test_public_feed_receipt_rejects_nonlatest_primary_entry(self):
-        digest = hashlib.sha512(b"package bytes").digest()
-
-        def payload(is_latest: bool) -> bytes:
-            return (
-                '<feed xmlns="http://www.w3.org/2005/Atom" '
-                'xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices">'
-                '<entry><title>7zip</title><content><m:properties xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">'
-                '<d:Version>24.09</d:Version>'
-                f'<d:PackageHash>{base64.b64encode(digest).decode()}</d:PackageHash>'
-                '<d:PackageHashAlgorithm>SHA512</d:PackageHashAlgorithm>'
-                f'<d:IsLatestVersion>{str(is_latest).lower()}</d:IsLatestVersion>'
-                '</m:properties></content></entry></feed>'
-            ).encode()
-
-        primary = MagicMock()
-        primary.__enter__.return_value.read.return_value = payload(False)
-        with patch("builder.executor.urllib.request.urlopen", return_value=primary) as urlopen:
-            receipt = _resolve_public_chocolatey_package_receipt(
-                "https://community.chocolatey.org/api/v2/", "7zip"
-            )
-
-        self.assertIsNone(receipt)
-        self.assertEqual(urlopen.call_count, 1)
-
-    def test_public_feed_receipt_rejects_malformed_primary_without_fallback(self):
-        primary = MagicMock()
-        primary.__enter__.return_value.read.return_value = b"<not-xml"
-        fallback = MagicMock()
-        with patch("builder.executor.urllib.request.urlopen", side_effect=[primary, fallback]) as urlopen:
-            receipt = _resolve_public_chocolatey_package_receipt(
-                "https://community.chocolatey.org/api/v2/", "7zip"
-            )
-
-        self.assertIsNone(receipt)
-        self.assertEqual(urlopen.call_count, 1)
-
-    def test_public_feed_receipt_rejects_structurally_invalid_primary_responses(self):
-        valid_fallback = MagicMock()
-        valid_fallback.__enter__.return_value.read.return_value = (
-            b'<feed xmlns="http://www.w3.org/2005/Atom" />'
-        )
-        cases = (
-            b"<root />",
-            b'<feed xmlns="urn:not-atom" />',
-            b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>wrong-id</title></entry></feed>',
-        )
-        for primary_payload in cases:
-            with self.subTest(primary_payload=primary_payload):
-                primary = MagicMock()
-                primary.__enter__.return_value.read.return_value = primary_payload
-                with patch("builder.executor.urllib.request.urlopen", side_effect=[primary, valid_fallback]) as urlopen:
-                    receipt = _resolve_public_chocolatey_package_receipt(
-                        "https://community.chocolatey.org/api/v2/", "7zip"
-                    )
-                self.assertIsNone(receipt)
-                self.assertEqual(urlopen.call_count, 1)
 
     def test_host_rewrites_chocolatey_evidence_from_exported_package_bytes(self):
         manifest = Manifest.from_dict({

@@ -9,6 +9,8 @@ import unittest
 from pathlib import Path
 from copy import deepcopy
 
+import yaml
+
 from artifact.bundle import create_bundle
 from artifact.kube import (
     KUBE_EXPORT_SCHEMA_VERSION,
@@ -43,6 +45,29 @@ def _bundle(tmp: str | Path, *, network: str | None = None) -> Path:
 
 
 class KubeExportPlanTests(unittest.TestCase):
+    def test_yaml_preserves_resource_types_and_independent_pod_metadata(self):
+        from tests.test_selkies_runtime import _selkies_receipt
+
+        for network, graphics in (("none", "headless"), ("host", "headless"),
+                                  ("bridge", "headless"), ("bridge", "selkies")):
+            data = deepcopy(APP)
+            data.update(name="yes", version="1.0")
+            data["runtime"]["network"] = network
+            with tempfile.TemporaryDirectory() as tmp:
+                bundle = create_bundle(Manifest.from_dict(data), Path(tmp), dry_run=True)
+                for no_pvc in (False, True):
+                    with self.subTest(network=network, graphics=graphics, no_pvc=no_pvc):
+                        plan = create_kube_export_plan(
+                            bundle, image=DIGEST_IMAGE, graphics=graphics, no_pvc=no_pvc,
+                            image_verification=_selkies_receipt(DIGEST_IMAGE) if graphics == "selkies" else None,
+                        )
+                        decoded = list(yaml.safe_load_all(plan["manifestYaml"]))
+                        self.assertEqual(decoded, plan["resources"])
+                        deployment = decoded[-1]
+                        pod = deployment["spec"]["template"]["metadata"]
+                        for key in ("labels", "annotations"):
+                            self.assertIsNot(deployment["metadata"][key], pod[key])
+
     def test_create_kube_export_plan_requires_digest_and_generates_deployment_and_pvcs(self):
         with tempfile.TemporaryDirectory() as tmp:
             bundle = _bundle(tmp)

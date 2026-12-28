@@ -1,14 +1,60 @@
-"""Reviewed additional Mono runner definitions, addressable only by exact image."""
+"""Reviewed Mono qualification targets and earlier exact-image bindings."""
 
 from foundations.identity import definitions
 from runtime.catalog import published_repository
 
 
+# Keep ordinary Stable Chocolatey builds pinned independently of maintenance.
 STABLE_MONO_IMAGE = published_repository("wine") + "@sha256:768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f"
 
 # Each entry explicitly names its supported provisioning template and observed
 # loader inventory. A plain promotion cannot automatically add an entry here.
-PROMOTED = (
+CURRENT = (
+    {
+        "family": "wine",
+        "version": "11.0",
+        "manifest": "sha256:9f6103e2c33d00ecde8648edb81ae3c3bf0c9bf11589fe17db174e7be472efdd",
+        "configId": "sha256:ae89e1f125d53064be91fd5b42073531727e8160007aeb30b608db16f2081947",
+        "runnerFilesSha256": "ef8006f924195519f100b1cc757b9b3a82bfbea46fb8eb3363dce9c715e5b46c",
+    },
+    {
+        "family": "wine-staging",
+        "version": "11.10",
+        "manifest": "sha256:790c3e198b1b59e8dff299547dd75942a78b33d8b137b2f5d203d6717546a5f7",
+        "configId": "sha256:fbc6e0ee31d98ae86a83bf8afbcdcbd1b04384356fce368386442be7d603a10b",
+        "runnerFilesSha256": "c48ffbfe19618dd71b20fa868ab2b98f40a83363d773aef704573ba8d6dbdbea",
+    },
+    {
+        "family": "wine-development",
+        "version": "11.23",
+        "manifest": "sha256:1025f7455148966a5353e51f4093da619a8d2ef0988e008a6583fb2a7317e14c",
+        "configId": "sha256:8b4a69857569c5db6b7681859f4f6d2037d809b37d780ed6632c180b9a498305",
+        "candidateId": "6e20ab67789e5a245da9c32e8515a71e57a1ff18f68af9e0f41100488cfbda31",
+        "sourceRevision": "6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987",
+        "runnerFilesSha256": "b4ebc761d200c325e828ccc5decd0ebfd4f44374d9b2760560cb4b8b1433197a",
+    },
+    {
+        "family": "soda",
+        "version": "11.0-10",
+        "manifest": "sha256:27d6bbaaa0bee9a15256f3003eb807a51cc536bdc474d394e156d2a833703668",
+        "configId": "sha256:6afd8f9003529b8c73f386ec7323ed62d84232c2fe10e2fa635fb64e74a631bd",
+        "candidateId": "0db075c1cd8686eeff914730a5db00c6b3e4707c5435f880fce79cfd0b5d16f4",
+        "sourceRevision": "75ceacbc281484a46704131ed3c338fbd08d3d3c",
+        "runnerFilesSha256": "ccf99a5193754ac36dff0349fe7af18e8e84acf33fa826ce6417381aed1772a4",
+    },
+    {
+        "family": "soda-experimental",
+        "version": "11.0-39",
+        "manifest": "sha256:f63db8e86ed843653146eade02d764c30af125ef98eea473685763acaeb4b37f",
+        "configId": "sha256:449256499284be67fbf0c084fed0e8c5efb2049c093a089b35364abd2bd5c5d4",
+        "candidateId": "1af6d193d57821792752f47020f177beaed0fd97bcda419b51dbf0c65f5cf68c",
+        "sourceRevision": "dcb4e370d61aa17887903fcf61cad1a9859dd09d",
+        "runnerFilesSha256": "94104bcba649cd2bc731fc5ffe0549d84a54c6370b6016ebb5e1800bb5ca47f8",
+    },
+)
+
+# Retain reviewed predecessors for exact recipe pins and cache inspection.
+RETAINED = (
     {
         "family": "wine",
         "version": "11.0",
@@ -33,15 +79,6 @@ PROMOTED = (
         "candidateId": "72fedf6228dd958e6c66c4156af28408151270b37b385dddb5d002c6cf5fccce",
         "sourceRevision": "75ceacbc281484a46704131ed3c338fbd08d3d3c",
         "runnerFilesSha256": "ccf99a5193754ac36dff0349fe7af18e8e84acf33fa826ce6417381aed1772a4",
-    },
-    {
-        "family": "soda-experimental",
-        "version": "11.0-39",
-        "manifest": "sha256:f63db8e86ed843653146eade02d764c30af125ef98eea473685763acaeb4b37f",
-        "configId": "sha256:449256499284be67fbf0c084fed0e8c5efb2049c093a089b35364abd2bd5c5d4",
-        "candidateId": "1af6d193d57821792752f47020f177beaed0fd97bcda419b51dbf0c65f5cf68c",
-        "sourceRevision": "dcb4e370d61aa17887903fcf61cad1a9859dd09d",
-        "runnerFilesSha256": "94104bcba649cd2bc731fc5ffe0549d84a54c6370b6016ebb5e1800bb5ca47f8",
     },
     {
         "family": "wine-development",
@@ -82,7 +119,7 @@ PROMOTED = (
 )
 
 
-def promoted_definitions():
+def _bind(entries):
     """Bind the recorded manifest identities to the current family repositories."""
     historical = {(row["target"]["family"], row["target"]["version"]): row for row in definitions()}
     return [
@@ -94,5 +131,15 @@ def promoted_definitions():
             },
             "runnerFilesSha256": entry["runnerFilesSha256"],
         }
-        for entry in PROMOTED
+        for entry in entries
     ]
+
+
+def current_definitions():
+    """One reviewed qualification target per family, independent of registry access."""
+    return _bind(CURRENT)
+
+
+def promoted_definitions():
+    """All reviewed promotions, including those retained for exact lookups."""
+    return _bind(RETAINED + CURRENT)

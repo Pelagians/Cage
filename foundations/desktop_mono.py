@@ -121,9 +121,6 @@ def construct(work, store, inputs, *, offline, timeout, target=None, format="fla
     if not os.environ.get("DISPLAY"):
         raise DesktopError("start this proof on a disposable private X11 display")
     target = target or desktop_target()
-    # Component lock reuse only: the OCI profile, image, and prefix are not
-    # inputs to the native builder or artifacts produced here.
-    components = _components()
     definition = native_construction(target, format)
     work.mkdir(mode=0o700)
     stage = work / "producer"
@@ -156,16 +153,17 @@ def construct(work, store, inputs, *, offline, timeout, target=None, format="fla
         **definition, "constructionSha256": digest_json(definition),
     }, indent=2, sort_keys=True) + "\n")
 
-    metrics = acquire(stage, components, inputs, offline=offline)
-    producer.prepare_cli(stage, components, timeout=timeout, offline=offline, metrics=metrics)
-    mono = components["monoRuntime"]
-    run_flatpak([*sandbox, "bash", "/work/provision.sh", components["monoReferences"],
+    metrics = acquire(stage, definition, inputs, offline=offline)
+    producer.prepare_cli(stage, definition, timeout=timeout, offline=offline, metrics=metrics)
+    locks = definition["componentLocks"]
+    mono = locks["mono"]
+    run_flatpak([*sandbox, "bash", "/work/provision.sh", locks["monoReferences"],
                  mono["method"], mono["version"], mono["path"], mono["sha256"]], store=store, timeout=timeout)
     run_flatpak([*sandbox, "bash", "/work/qualify.sh"],
                 store=store, timeout=timeout)
     proofs = json.loads((stage / "proofs.json").read_text())
     proofs["wineIdentity"] = True
-    if set(proofs) != set(components["requiredProofs"]) or any(value is not True for value in proofs.values()):
+    if set(proofs) != set(locks["openShimContract"]["requiredProofs"]) or any(value is not True for value in proofs.values()):
         raise DesktopError("native Mono producer proofs did not pass")
     if ensure_target(target, store, offline=True) != commits:
         raise DesktopError("pinned desktop runtime changed during construction")

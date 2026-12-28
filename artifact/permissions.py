@@ -145,23 +145,28 @@ def overlapping_native_grants(snapshot, path):
 
 
 def inspect(app, kind):
-    record, release, root = installed(app, kind)
-    plan = release['entry']['plan']
-    if not plan.get('recipe') or plan['recipe'].get('schemaVersion')!='cage.app/v1':
+    _, release, _ = installed(app, kind)
+    recipe = release['entry']['plan'].get('recipe')
+    if not recipe or recipe.get('schemaVersion') != 'cage.app/v1':
         raise r.ReleaseError('permissions commands require a managed v1 recipe')
-    local = local_bindings(app,kind)
-    capabilities = compile_capabilities(plan['recipe'],kind,**applicable_inputs(plan['recipe'],local))
+    local = local_bindings(app, kind)
+    inputs = applicable_inputs(recipe, local)
+    capabilities = compile_capabilities(recipe, kind, **inputs)
     result = {'applicationId':app,'format':kind,'capabilities':capabilities,'activeReleaseSha256':release['digest'],
               'nativeOverridesWritten':False}
-    result['inactiveRetainedInputs']={key:sorted(set(local.get(key,{}))-set(applicable_inputs(plan['recipe'],local)[key])) for key in ('decisions','bindings')}
-    if kind == 'flatpak': result['native'] = native_snapshot(release)
+    result['inactiveRetainedInputs'] = {
+        key: sorted(local.get(key, {}).keys() - active.keys()) for key, active in inputs.items()
+    }
     if kind == 'flatpak':
+        result['native'] = native_snapshot(release)
         result['effectiveFilesystemUnion']=native_filesystems(result['native'])
         result['enforcementAuthority']='native-effective-policy; requested scope is reported separately'
     return result
 
 
 def bind(app, kind, request_id, new_location):
+    from artifact.capability_runtime import overlaps, resolve_files
+
     record, release, ledger_root = installed(app, kind)
     recipe = release['entry']['plan'].get('recipe',{})
     local = local_bindings(app,kind)
@@ -170,13 +175,10 @@ def bind(app, kind, request_id, new_location):
     if not request or request['kind']!='filesystem':raise r.ReleaseError('binding requires an existing filesystem request')
     new_location = location(new_location)
     next_bindings = {**local.get('bindings',{}),request_id:new_location}
-    inputs=applicable_inputs(recipe,{**local,'bindings':next_bindings})
-    compile_capabilities(recipe,kind,**inputs)
-    from artifact.capability_runtime import resolve_files
-    resolve_files(compile_capabilities(recipe,kind,**inputs),app,ledger_root)
+    inputs = applicable_inputs(recipe, {**local, 'bindings': next_bindings})
+    after = compile_capabilities(recipe, kind, **inputs)
+    resolve_files(after, app, ledger_root)
     old_path,new_path = resolve_location(request['location']),resolve_location(new_location)
-    from artifact.capability_runtime import overlaps
-    after=compile_capabilities(recipe,kind,**inputs)
     independent=[item['id'] for item in after['requests'] if item['id']!=request_id and item['grant']
                  and item['grant']['kind']=='filesystem' and overlaps(resolve_location(item['resolved']['location']),old_path)]
     if independent and old_path.resolve()!=new_path.resolve():

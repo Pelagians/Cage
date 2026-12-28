@@ -85,6 +85,25 @@ cache/producer, app, and lifecycle proof and record a no-op. Only after
 the reviewed results and recovery rehearsal should the owner set
 `CAGE_MONO_QUALIFICATION_AUTOMATIC=true` for scheduled or main-push runs.
 
+## Current and historical images
+
+Run `python scripts/audit-promoted-mono.py` with Cage installed to compare
+live Linux amd64 images with the [reviewed targets](../foundations/runner_contracts.py).
+Add `--include-experimental` for Soda Experimental. A changed channel requires
+review and a fresh proof. Move its previous entry to `RETAINED` and record
+the new exact manifest, config and loader inventory in `CURRENT`. Verify
+the candidate ID and source revision for upstream builds. Run the **Tests**
+workflow with `management` enabled to exercise the public inputs on hosted
+runners. The private application checks remain separate.
+
+The original Development, Soda and Soda Experimental images in
+[`runners.json`](../foundations/runners.json) came from private validation
+archives. Current qualification does not require those archives.
+Use `historical_definition` only for a deliberate replay with the original
+images preloaded. A missing original blocks that replay. Never retag a
+replacement or reuse another image's receipt. Framework retains its own
+original image and archive requirements.
+
 ## Recovery and retained proof
 
 Each workflow run holds the private state lock and retains distinct

@@ -5,6 +5,16 @@ always use the current native_construction().
 """
 
 HISTORICAL_CONSTRUCTIONS = (
+    # f5e66d7, before separating current Mono qualification from exact replay.
+    "3134310d3182cdb6c2bc9329196b5b70b3de323d2487ab8a5c3160cfbc82d817",
+    "f18ce90f403a1711dca77876d69b6e5e6a21ba6a5ef64a9ca968c71fa52e6174",
+    "c1507fbdf5cd2c5d9118f23e99dd9af5c2acca4b345c64e807a9a355e0959ce0",
+    "ac1a8b8bc66772f1f2c87ab89aae74c57bebb3e6fc9cfcac529c5418e48184d3",
+    # 2e0021e, before reusing the native definition during provisioning.
+    "49fffe1e296445b0acccd0e81b1de6dcdc8b4142c8e27e5d1591dd4eb6cb5f0a",
+    "aff6b3c58961d029a121aa091a74bc1852f5edb3aff4f67493ca4d565859ea36",
+    "78fcdf98b455677723351823ad04ef13719c038742e33e8c2561927fce281dd3",
+    "1516dc2f5b4aa1500e54c6025ebf6a47f730a6fe2da9f4b860e9868931ad2f17",
     # 29d87b1, before consolidating Chocolatey source extraction.
     "534abea0d575dd47c9f1203696316a156f913b92632c08988ae81d5ceab20b2a",
     "5d5754a53074a72cf95a46f5027fb1a5483a9ca09b2541267ef52b0e8af4ab34",

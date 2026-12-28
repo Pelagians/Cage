@@ -13,7 +13,7 @@ import re
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 CATALOG_PATH = Path(__file__).with_name("catalog.json")
 ROOT = Path(__file__).resolve().parents[1]
@@ -158,9 +158,12 @@ def is_release_candidate(provider: str, version: str, channel: str | None, image
 
 def resolve_catalog_version(provider: str, version: str | None = None,
                             channel: str | None = None) -> CatalogVersion | None:
-    catalog = load_catalog()
-    providers = catalog["providers"]
-    pdata = providers.get(provider)
+    return _resolve(load_catalog(), provider, version, channel)
+
+
+def _resolve(catalog: dict[str, Any], provider: str, version: str | None,
+             channel: str | None = None) -> CatalogVersion | None:
+    pdata = catalog["providers"].get(provider)
     if pdata is None:
         return None
 
@@ -221,30 +224,31 @@ def resolve_catalog_version(provider: str, version: str | None = None,
     )
 
 
+def _entries(*, ci_only: bool = False) -> Iterator[CatalogVersion]:
+    catalog = load_catalog()
+    for provider, data in sorted(catalog["providers"].items()):
+        for version in sorted(data.get("versions") or {}):
+            entry = _resolve(catalog, provider, version)
+            if entry is not None and (not ci_only or entry.ci_build):
+                yield entry
+
+
 def ci_matrix() -> dict[str, list[dict[str, str]]]:
-    include: list[dict[str, str]] = []
-    for provider in list_catalog_providers():
-        pdata = get_provider(provider) or {}
-        for version in sorted((pdata.get("versions") or {}).keys()):
-            entry = resolve_catalog_version(provider, version)
-            if entry is None or not entry.ci_build:
-                continue
-            include.append({
-                "provider": entry.provider,
-                "version": entry.version,
-                "requested_version": entry.requested_version,
-                "resolved_version": entry.resolved_version,
-                "tag": entry.tag,
-                "dockerfile": entry.dockerfile,
-                "build_arg": entry.build_arg_line(),
-                "image_name": entry.published_image_name,
-                "published_repository": entry.published_repository,
-                "published_ref": entry.published_ref,
-                "published_alias_refs": "\n".join(entry.published_alias_refs),
-                "local_image": entry.local_image,
-                "runtime_usable": str(entry.runtime_usable).lower(),
-            })
-    return {"include": include}
+    return {"include": [{
+        "provider": entry.provider,
+        "version": entry.version,
+        "requested_version": entry.requested_version,
+        "resolved_version": entry.resolved_version,
+        "tag": entry.tag,
+        "dockerfile": entry.dockerfile,
+        "build_arg": entry.build_arg_line(),
+        "image_name": entry.published_image_name,
+        "published_repository": entry.published_repository,
+        "published_ref": entry.published_ref,
+        "published_alias_refs": "\n".join(entry.published_alias_refs),
+        "local_image": entry.local_image,
+        "runtime_usable": str(entry.runtime_usable).lower(),
+    } for entry in _entries(ci_only=True)]}
 
 
 def shell_build_entry(provider: str, version: str) -> str:
@@ -267,16 +271,11 @@ def shell_build_entry(provider: str, version: str) -> str:
 
 
 def shell_build_list() -> str:
-    rows = []
-    for item in ci_matrix()["include"]:
-        entry = resolve_catalog_version(item["provider"], item["version"])
-        publish_tags = " ".join(entry.publish_tags) if entry is not None else ""
-        rows.append("\t".join([
-            item["provider"], item["version"], item["tag"],
-            item["local_image"], item["dockerfile"], item["build_arg"],
-            item["image_name"], publish_tags,
-        ]))
-    return "\n".join(rows)
+    return "\n".join("\t".join([
+        entry.provider, entry.version, entry.tag, entry.local_image,
+        entry.dockerfile, entry.build_arg_line(), entry.published_image_name,
+        " ".join(entry.publish_tags),
+    ]) for entry in _entries(ci_only=True))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -304,13 +303,7 @@ def main(argv: list[str] | None = None) -> int:
         print(shell_build_entry(args.shell_build_entry[0],
                                 args.shell_build_entry[1]))
     elif args.list:
-        entries = []
-        for provider in list_catalog_providers():
-            pdata = get_provider(provider) or {}
-            for version in sorted((pdata.get("versions") or {}).keys()):
-                entry = resolve_catalog_version(provider, version)
-                if entry is not None:
-                    entries.append(entry.to_dict())
+        entries = [entry.to_dict() for entry in _entries()]
         print(json.dumps(entries, indent=2, sort_keys=True))
     else:
         parser.print_help()
