@@ -134,6 +134,7 @@ def publish_app(app, ref, commit, histories=(), *, reuse=None, version="1", adop
             dict(architecture=row["architecture"], provider=row["provider"], version=row["version"],
                  windowsArchitecture="i386", prefixArchitecture="win64")
             for row in (desktop_target(), desktop_target("wine-arm64ec"))])
+        recipe["execution"]["runtimeTargets"][0]["flatpakMultiarchFor"] = app
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         path = Path(tmp) / "app"
         proposal = revision_ledger.plan(Manifest.from_dict(recipe)) if adopt else None
@@ -141,6 +142,7 @@ def publish_app(app, ref, commit, histories=(), *, reuse=None, version="1", adop
             contract = stage_application(path, recipe, ref, commit, histories=histories, sign=sign, reuse_commit=reuse,
                                          reviewer=reviewer, release_date=date.today(),
                                          updates=dict(profile="archive/v1", settings=[], documents=[]),
+                                         multiarch_for=app if not archive and arch == "x86_64" else None,
                                          wine_version="11.22" if ref == special else None)
         run("appstreamcli", "validate", "--no-net", path / "files/share/metainfo" / (app + ".metainfo.xml"))
         return contract, export("applications", path, app + f"/{arch}/stable")
@@ -225,8 +227,9 @@ def check_launch(app, deny=False, *, rollback=False):
             else:
                 assert (drive / "result.txt").read_bytes().strip() == b"tested"
                 assert pe_file_machine(drive / "Program Files/Portable/portable.exe") == 0x14C
-                assert "multiarch" not in fp("info", "--show-permissions", app)
-                print("PE32 GDI pixel readback, exit 0, no multiarch", app)
+                grant = "multiarch" in fp("info", "--show-permissions", app)
+                assert grant == (arch == "x86_64")
+                print("PE32 GDI pixel readback, exit 0, multiarch", grant, app)
             return observed
     finally:
         os.close(fd)

@@ -38,6 +38,9 @@ def probe_recipe(*, revision_app_id=None):
                      license="GPL-3.0-only", homepage="https://github.com/Pelagians/Cage",
                      categories=["Graphics"], documentsDirectory="CageDirect3DModules"))
     recipe["desktop"]["updates"] = dict(profile="direct3d/v1", settings=[], documents=[])
+    # The Freedesktop AMD64 sandbox needs an explicit deployment-wide
+    # grant for this mixed-width child. ARM FEX uses native ARM syscalls.
+    recipe["execution"]["runtimeTargets"][0]["flatpakMultiarchFor"] = recipe["desktop"]["id"]
     return recipe
 
 

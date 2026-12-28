@@ -351,6 +351,8 @@ def create_desktop_export_plan(bundle, *, format=None):
             plan["seedDigest"] = digest_json(deployed)
     if locked:
         plan["dependencyLock"] = locked
+    if format == "flatpak" and (manifest.runtime_target or {}).get("flatpakMultiarchFor"):
+        plan["multiarchFor"] = manifest.runtime_target["flatpakMultiarchFor"]
     if manifest.schema_version == 'cage.app/v1':
         if target.get('architecture') != 'x86_64' or manifest.runtime.provider != 'wine' or manifest.runtime.version != '11.0':
             raise DesktopError('managed v1 desktop exports initially require native x86_64 Wine 11.0')

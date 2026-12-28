@@ -423,7 +423,9 @@ class Manifest:
             if not isinstance(data["execution"], dict) or set(data["execution"]) != {"runtimeTargets"}:
                 raise ManifestError("v0 execution only accepts runtimeTargets")
             try:
-                execution["runtimeTargets"] = normalize_runtime_targets(data["execution"]["runtimeTargets"])
+                desktop = data.get("desktop")
+                execution["runtimeTargets"] = normalize_runtime_targets(
+                    data["execution"]["runtimeTargets"], desktop_id=desktop.get("id") if isinstance(desktop, dict) else None)
             except ValueError as exc:
                 raise ManifestError(str(exc)) from exc
         if v1:

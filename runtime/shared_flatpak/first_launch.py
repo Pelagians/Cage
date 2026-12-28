@@ -58,7 +58,8 @@ def _authorize(manifest, target, multiarch_for):
             raise DesktopError("shared construction requires local Flatpak X11 and only required capabilities")
         if not manifest.runtime_target and target["version"] != manifest.runtime.version:
             raise DesktopError("selected runtime target was not requested")
-    requested = any(r["kind"] == "multiarch" for r in requests)
+    requested = (any(r["kind"] == "multiarch" for r in requests)
+                 or "flatpakMultiarchFor" in (manifest.runtime_target or {}))
     if multiarch_for != (manifest.desktop["id"] if requested else None):
         raise DesktopError("multiarch needs both a recipe request and matching publisher approval")
     return gpu

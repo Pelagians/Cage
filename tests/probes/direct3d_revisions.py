@@ -158,6 +158,8 @@ def main():
             package = work / (label + (".flatpak" if target == "flatpak" else ".AppImage"))
             extra = (["--allow-host-access", "--tool-cache", os.environ.get("CAGE_TEST_TOOLS", work / "tools")]
                      if target == "appimage" else [])
+            if target == "flatpak" and os.uname().machine == "x86_64":
+                extra = ["--multiarch-for", app]
             receipt = capture(label + "-export", [*cage, "export", target, bundle, "--output", package,
                                                  "--context-dir", directory / "export", "--flatpak-store", store,
                                                  "--timeout", "1800", *extra], timeout=1900)

@@ -122,22 +122,28 @@ def check_graphics_environment(env):
             raise CapabilityError('renderer selection conflicts with environment key: ' + key)
 
 
-def normalize_runtime_targets(value):
+def normalize_runtime_targets(value, *, desktop_id=None):
     from runtime.catalog import host_architecture
 
     if not isinstance(value, list) or not 1 <= len(value) <= 16:
         raise CapabilityError('expected a bounded nonempty runtimeTargets list')
     rows = []
     for item in value:
-        row = _object(item, TARGET_FIELDS | {'channel'}, 'runtime target', TARGET_FIELDS)
+        fields = TARGET_FIELDS | {'channel'}
+        if desktop_id:
+            fields.add('flatpakMultiarchFor')
+        row = _object(item, fields, 'runtime target', TARGET_FIELDS)
         for key, field in row.items():
-            _string(field, key, r'[a-zA-Z0-9._-]+', limit=64)
+            _string(field, key, r'[a-zA-Z0-9._-]+', limit=180 if key == 'flatpakMultiarchFor' else 64)
         try:
             row['architecture'] = host_architecture(row['architecture'])
         except ValueError as exc:
             raise CapabilityError(str(exc)) from exc
         _enum(row['windowsArchitecture'], {'x86_64', 'i386'}, 'Windows PE architecture')
         _enum(row['prefixArchitecture'], {'win64'}, 'Wine prefix architecture')
+        if 'flatpakMultiarchFor' in row and (row['architecture'] != 'x86_64' or row['provider'] != 'wine'
+                or row['flatpakMultiarchFor'] != desktop_id):
+            raise CapabilityError('Flatpak multiarch must name this AMD64 Wine application')
         rows.append(row)
     if len({digest(row) for row in rows}) != len(rows):
         raise CapabilityError('duplicate runtime target')

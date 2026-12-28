@@ -55,7 +55,9 @@ else
     export CAGE_RENDERER=software CAGE_GRAPHICS_DIAGNOSTICS=1
     case $target in
         flatpak)
-            python3 -m cage export flatpak "$bundle" --flatpak-store "$store" --timeout 1800 \
+            approval=()
+            if [[ "$(uname -m)" == x86_64 ]]; then approval=(--multiarch-for local.cage.Direct3DQualification); fi
+            python3 -m cage export flatpak "$bundle" "${approval[@]}" --flatpak-store "$store" --timeout 1800 \
                 --output probe.flatpak >export.json
             export FLATPAK_USER_DIR="$store"
             branch=$(python3 -c 'import json; print(json.load(open("export.json"))["plan"]["target"]["branch"])')

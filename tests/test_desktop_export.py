@@ -245,6 +245,41 @@ def bundle_at(directory, machine=b"\x64\x86", *, target=None):
     return bundle
 
 
+def test_multiarch_needs_both_target_request_and_matching_flatpak_publisher(tmp_path, monkeypatch):
+    from tests.test_first_launch import APP, COMMIT, REF, recipe
+    from runtime.shared_flatpak.first_launch import compile_plan
+
+    raw = recipe()[0]
+    rows = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml").to_dict()["execution"]["runtimeTargets"]
+    raw["execution"] = dict(runtimeTargets=rows)
+    amd = next(row for row in rows if row["architecture"] == "x86_64")
+    arm = next(row for row in rows if row["architecture"] == "aarch64")
+    amd["windowsArchitecture"] = arm["windowsArchitecture"] = "i386"
+    assert "multiarchFor" not in compile_plan(raw, REF, COMMIT)[0]
+    with pytest.raises(DesktopError, match="multiarch"):
+        compile_plan(raw, REF, COMMIT, multiarch_for=APP)
+    amd["flatpakMultiarchFor"] = APP
+    for approval in (None, APP + "Other"):
+        with pytest.raises(DesktopError, match="multiarch"):
+            compile_plan(raw, REF, COMMIT, multiarch_for=approval)
+    assert compile_plan(raw, REF, COMMIT, multiarch_for=APP)[0]["multiarchFor"] == APP
+    assert "multiarchFor" not in compile_plan(raw, REF.replace("x86_64", "aarch64"), COMMIT)[0]
+    arm["flatpakMultiarchFor"] = APP
+    with pytest.raises(ManifestError, match="multiarch"):
+        Manifest.from_dict(raw)
+    del arm["flatpakMultiarchFor"]
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    fixture = app()
+    amd["flatpakMultiarchFor"] = name = fixture["desktop"]["id"]
+    fixture["execution"] = raw["execution"]
+    monkeypatch.setattr("tests.test_desktop_export.app", lambda: fixture)
+    bundle = bundle_at(tmp_path, b"\x4c\x01")
+    for approval in (None, name + "Other"):
+        with pytest.raises(DesktopError, match="multiarch"):
+            create_flatpak_export_plan(bundle, multiarch_for=approval)
+    assert "--allow=multiarch" in create_flatpak_export_plan(bundle, multiarch_for=name)["permissions"]
+
+
 def test_flatpak_metainfo_and_shared_catalog(tmp_path):
     from datetime import date
     import gzip

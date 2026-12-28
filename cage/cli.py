@@ -896,12 +896,12 @@ def cmd_export_flatpak(args):
     from artifact.flatpak import create_flatpak_export_plan, export_flatpak
     bundle = resolve_bundle_reference(args.bundle, index_path=args.artifact_index)
     if args.dry_run:
-        result = create_flatpak_export_plan(bundle, allow_gpu=args.allow_gpu)
+        result = create_flatpak_export_plan(bundle, allow_gpu=args.allow_gpu, multiarch_for=args.multiarch_for)
     else:
         if not args.output:
             raise DesktopError("--output is required unless --dry-run")
         result = export_flatpak(bundle, output=args.output, store=args.flatpak_store, allow_gpu=args.allow_gpu,
-                                context_dir=args.context_dir, timeout=args.timeout)
+                                multiarch_for=args.multiarch_for, context_dir=args.context_dir, timeout=args.timeout)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 
@@ -1470,6 +1470,7 @@ def build_parser():
     ep.add_argument("bundle", help="Desktop-target bundle path")
     ep.add_argument("--artifact-index", default=None)
     ep.add_argument("--output", help="Output .flatpak file")
+    ep.add_argument("--multiarch-for", metavar="APP_ID", help="Approve the exact v0 target's Flatpak multiarch request")
     ep.add_argument("--allow-gpu", action="store_true", help="Declare native DRI in a standalone v0 Flatpak")
     ep.add_argument("--context-dir", help="New staging directory retained for inspection")
     ep.add_argument("--flatpak-store", default=".cage/flatpak", help="Isolated build-time Flatpak store")
