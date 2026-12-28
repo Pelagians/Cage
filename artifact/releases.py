@@ -183,10 +183,10 @@ def verify_manifest(data, signature, key_path):
                 from core.manifest import Manifest
                 payload = dict(plan['recipe'])
                 if 'compatibility' in payload:payload['compatibility']={k:v for k,v in payload['compatibility'].items() if k!='schemaVersion'}
-                recipe = Manifest.from_dict(payload, stored=True)
+                recipe = Manifest.from_dict(payload, stored=True).for_target(arch)
                 if recipe.schema_version != 'cage.app/v1' or recipe.application_id != app['id']:raise ValueError()
                 if digest_json(recipe.to_dict()) != entry['recipeDigest']:raise ValueError()
-                capabilities = compile_capabilities(recipe, kind)
+                capabilities = compile_capabilities(recipe, kind, execution_target=plan['target'])
                 require_supported(capabilities)
                 if plan.get('capabilities') != capabilities:raise ValueError()
                 if arch != 'x86_64' or recipe.runtime.provider != 'wine' or recipe.runtime.version != '11.0':raise ValueError()
@@ -410,7 +410,8 @@ def verify_evidence(entry, proof):
 def verify_capability_evidence(entry, proof):
     """Source/schema success cannot be signed as native runtime qualification."""
     from core.capabilities import compile_capabilities
-    capabilities=compile_capabilities(entry['plan']['recipe'],entry['format'])
+    plan = entry['plan']
+    capabilities = compile_capabilities(plan['recipe'], entry['format'], execution_target=plan.get('target'))
     evidence=proof.get('capabilityQualification',{})
     host=evidence.get('host',{})
     required={'baseline','filesystem','network'}
@@ -514,7 +515,8 @@ def oci_metadata(image, engine):
                 command([engine,'cp',cid+':'+path,str(destination)],capture_output=True)
                 data=small(destination);destination.unlink();return parse(data)
             manifest=read('/opt/cage/bundle/manifest.cage.json')
-            native=manifest['runtime']['provider']=='wine-arm64ec'
+            # A multi-target recipe's primary provider need not match this image.
+            native = arch == 'aarch64'
             plan=read('/opt/cage/bundle/metadata/native-launch.json' if native else '/opt/cage-lifecycle/plan.json')
     finally:command([engine,'rm',cid],capture_output=True)
     return plan,arch,image_id,digest_json(manifest)

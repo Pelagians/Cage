@@ -370,7 +370,7 @@ class Manifest:
     def for_target(self, architecture=None, *, wine_version=None):
         """Bind a build or replay a seal without rewriting the authored runtime."""
         import platform
-        from runtime.catalog import select_runtime_target
+        from runtime.catalog import desktop_target, select_runtime_target
 
         rows = self.execution.get("runtimeTargets")
         if not rows or self.runtime_target is not None and architecture is None and wine_version is None:
@@ -388,7 +388,7 @@ class Manifest:
         # Signed Wine alternates use the same qualified construction tools.
         # The exact runtime version is bound by the shared plan.
         selected = replace(declared, provider=row["provider"],
-                           version=declared.version if wine_version is not None else row["version"],
+                           version=desktop_target()["version"] if wine_version is not None else row["version"],
                            channel=row.get("channel"))
         return replace(self, runtime=selected, declared_runtime=declared, runtime_target=row)
 

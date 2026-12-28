@@ -13,6 +13,7 @@ from artifact.graph import DESKTOP_SCHEMA_VERSION
 from artifact.linux_state import declared_outputs
 from core.compatibility import compatibility_environment, compile_wine_dll_overrides
 from core.manifest import Manifest
+from runtime.catalog import desktop_target
 from runtime.desktop_launch import DesktopError, copy_file, digest_json, inventory_tree, verify_inventory, windows_path
 
 
@@ -54,13 +55,6 @@ def stage_desktop_fonts(destination, platform_root):
         '<alias><family>Lucida Console</family><prefer><family>DejaVu Sans Mono</family></prefer></alias>'
         '<alias><family>Segoe UI</family><prefer><family>Carlito</family></prefer></alias>'
         '</fontconfig>\n')
-
-
-def desktop_target(provider="wine"):
-    if provider == "wine-arm64ec":
-        from runtime.arm64ec import runtime_target
-        return runtime_target()
-    return json.loads((Path(__file__).resolve().parents[1] / "runtime/desktop-wine-11.0.json").read_text())
 
 
 def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, stored=False):
@@ -137,10 +131,17 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
     return target
 
 
+def _stored_manifest(manifest, sealed):
+    if manifest.runtime_target or not manifest.execution.get("runtimeTargets"):
+        return manifest
+    if not isinstance(sealed, dict) or not sealed.get("architecture"):
+        raise DesktopError("missing desktop execution architecture")
+    return manifest.for_target(sealed["architecture"])
+
+
 def stored_desktop_target(manifest, sealed, *, mono=False, locked_dependencies=False):
     """Admit an exact beta seal for export without rebinding it to today's pins."""
-    if not manifest.runtime_target and manifest.execution.get("runtimeTargets") and isinstance(sealed, dict):
-        manifest = manifest.for_target(sealed.get("architecture"))
+    manifest = _stored_manifest(manifest, sealed)
     current = validate_desktop_recipe(manifest, mono=mono, locked_dependencies=locked_dependencies, stored=True)
     if sealed == current:
         return current
@@ -258,7 +259,7 @@ def create_desktop_export_plan(bundle, *, format=None):
     parse_payload, graph, _, fields = read_build(bundle)
     if "compatibility" in parse_payload:
         parse_payload["compatibility"] = {k: v for k, v in parse_payload["compatibility"].items() if k != "schemaVersion"}
-    manifest = Manifest.from_dict(parse_payload, stored=True).for_target(graph.get("executionTarget", {}).get("architecture"))
+    manifest = _stored_manifest(Manifest.from_dict(parse_payload, stored=True), graph.get("executionTarget"))
     if declared_outputs(bundle):
         raise DesktopError("absolute Linux-state outputs are not portable desktop assets")
     path = bundle / "metadata/desktop-build.json"

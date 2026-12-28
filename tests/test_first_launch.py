@@ -1063,6 +1063,42 @@ def test_shared_pe32_needs_installed_wow64(tmp_path, monkeypatch):
     assert pilot.authenticate(mounted())[1]["target"]["windowsArchitecture"] == "i386"
 
 
+@pytest.mark.parametrize("arm_primary", [False, True])
+def test_shared_wine_selection_preserves_recipe_and_reconstructs(arm_primary):
+    from artifact.desktop import desktop_target
+    from artifact.revisions import identity
+    from core.capabilities import CapabilityError, compile_capabilities
+    from core.manifest import Manifest
+
+    raw = _shared(recipe()[0])
+    rows = raw["execution"]["runtimeTargets"]
+    if arm_primary:
+        raw["runtime"].update(provider=rows[1]["provider"], version=rows[1]["version"])
+    pin = desktop_target()["version"]
+    implicit = pilot.compile_plan(raw, REF, COMMIT)[2]
+    assert pilot.compile_plan(raw, REF, COMMIT, wine_version=pin)[2] == implicit
+    with pytest.raises(DesktopError, match="not requested"):
+        pilot.compile_plan(raw, REF, COMMIT, wine_version="11.22")
+    rows.append(dict(rows[0], version="11.22"))
+    declared = Manifest.from_dict(raw)
+    for version in (pin, "11.22"):
+        rows.reverse()
+        envelope, bound, plan, script = pilot.compile_plan(raw, REF, COMMIT, wine_version=version)
+        assert bound.runtime.version == pin
+        assert bound.runtime_target["version"] == plan["target"]["version"] == version
+        assert bound.to_dict() == declared.to_dict() and identity(bound) == identity(declared)
+        assert pilot.verify_delivery(pilot.canonical(envelope), mounted()) == (bound, plan, script, None)
+        with pytest.raises(ValueError, match="conflicting"):
+            bound.for_target("arm64")
+    with pytest.raises(CapabilityError):
+        compile_capabilities(bound, "flatpak")  # A signed alternate is not an eager carrier.
+    if arm_primary:
+        with pytest.raises(DesktopError, match="ambiguous"):
+            pilot.compile_plan(raw, REF, COMMIT)
+    else:
+        assert pilot.compile_plan(raw, REF, COMMIT)[2]["target"]["version"] == pin
+
+
 def test_explicit_execution_targets_and_portable_grant():
     from core.capabilities import CapabilityError, compile_capabilities
     raw = _shared(recipe()[0], True)

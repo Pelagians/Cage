@@ -27,6 +27,13 @@ def host_architecture(value: str) -> str:
     return aliases[value.lower()]
 
 
+def desktop_target(provider="wine"):
+    if provider == "wine-arm64ec":
+        from runtime.arm64ec import runtime_target
+        return runtime_target()
+    return json.loads(Path(__file__).with_name("desktop-wine-11.0.json").read_text())
+
+
 def guest_machine(target):
     """The launch program's COFF machine is independent of the Wine prefix."""
     return 0x14C if target and target["windowsArchitecture"] == "i386" else 0x8664

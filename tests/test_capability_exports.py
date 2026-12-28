@@ -69,9 +69,10 @@ class CapabilityExportTests(unittest.TestCase):
             self.assertEqual(p['recipe']['schemaVersion'],'cage.app/v1')
             self.assertTrue(p['capabilities']['launchAllowed'])
 
-    def signed_fixture(self,root):
+    def signed_fixture(self,root,source=None):
         if importlib.util.find_spec('cryptography') is None:self.skipTest('install cage[releases] for signature tests')
-        source=plan();source['state']['namespace']='cage/appimage';source['layout']={'runtime':'/run/cage/native/usr/wine'}
+        source = plan() if source is None else source
+        source['state']['namespace']='cage/appimage';source['layout']={'runtime':'/run/cage/native/usr/wine'}
         package=root/'fixture.AppImage';package.write_bytes(b'\x7fELF synthetic unit fixture')
         receipt={'schemaVersion':'cage.appimage-export-result/v0','sha256':r.hash_file(package),'plan':source}
         Path(str(package)+'.json').write_text(json.dumps(receipt))
@@ -85,6 +86,26 @@ class CapabilityExportTests(unittest.TestCase):
         spec=root/'spec.json';spec.write_text(json.dumps({'sequence':1,'sourceRevision':'a'*40,'artifacts':[{'format':'appimage','path':package.name,'evidence':evidence.name}]}))
         private=root/'private.pem';public=root/'public.pem';r.generate_key(private,public)
         return source,proof,spec,private,public
+
+    def test_signed_v2_replays_selected_wine_on_a_different_host(self):
+        from core.capabilities import TARGET_FIELDS, compile_capabilities
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = plan()
+            raw = source["recipe"]
+            raw["runtime"].update(provider="wine-arm64ec", version="11.20")
+            raw["execution"]["runtimeTargets"] = [
+                {k: row[k] for k in TARGET_FIELDS} for row in (desktop_target(), desktop_target("wine-arm64ec"))]
+            bound = Manifest.from_dict(raw).for_target("amd64")
+            source.update(recipe=bound.to_dict(), target=desktop_target(),
+                          sourceManifestDigest=digest_json(bound.to_dict()), capabilities=compile_capabilities(bound, "appimage"))
+            _, _, spec, private, public = self.signed_fixture(root, source)
+            output = root / "release.json"
+            with patch("platform.machine", return_value="aarch64"):
+                r.create_release(spec, private, output)
+                signed = r.verify_manifest(output.read_bytes(), Path(str(output)+".sig").read_bytes(), public)
+            self.assertEqual(signed["artifacts"][0]["plan"], source)
 
     def test_signed_v2_contract_is_separate_and_v1_domain_cannot_authorize_it(self):
         with tempfile.TemporaryDirectory() as temp:

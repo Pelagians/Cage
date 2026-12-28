@@ -276,16 +276,35 @@ def require_standard_execution(permissions, manifest=None):
         raise CapabilityError('multiarch requires shared Flatpak construction')
     if manifest is None:
         return
-    runtime = manifest.runtime
-    if runtime.provider == 'wine-arm64ec' or manifest.runtime_target and (runtime.provider, runtime.version) != ('wine', '11.0'):
+    row = manifest.runtime_target
+    if manifest.runtime.provider == 'wine-arm64ec' or row and (row['provider'], row['version']) != ('wine', '11.0'):
         raise CapabilityError('managed v1 builds require native x86_64 Wine 11.0')
 
 
-def compile_capabilities(manifest, target, *, decisions=None, bindings=None):
+def compile_capabilities(manifest, target, *, decisions=None, bindings=None, execution_target=None):
     """Compile intent only. Successful host preflight is still required to run."""
-    bound = manifest.for_target() if hasattr(manifest, 'for_target') else None
+    bound = manifest if hasattr(manifest, 'for_target') else None
     manifest = bound.to_dict() if bound else manifest
     contract = normalize(manifest.get('id'), manifest.get('execution'), manifest.get('permissions'), manifest.get('desktop', {}).get('id'))
+    # Only new builds can select by host. Replay uses the sealed desktop
+    # target or the OCI runner, whose AMD64 records omit architecture.
+    if 'runtimeTargets' in contract['execution'] and execution_target is not None:
+        from core.manifest import Manifest
+        runner = execution_target
+        if target == 'oci' and isinstance(runner, dict):
+            runner = runner.get('runtime')
+        if not isinstance(runner, dict):
+            raise CapabilityError('missing execution runtime')
+        arch = runner.get('architecture', 'x86_64' if target == 'oci' else None)
+        if not arch:
+            raise CapabilityError('missing execution architecture')
+        bound = (bound or Manifest.from_dict(manifest, stored=True)).for_target(arch)
+        if (runner.get('provider'), runner.get('version')) != (bound.runtime.provider, bound.runtime.version):
+            raise CapabilityError('execution runtime differs from the selected target')
+    elif bound:
+        bound = bound.for_target()
+    elif 'runtimeTargets' in contract['execution']:
+        raise CapabilityError('a stored recipe with runtime targets needs its execution target')
     require_standard_execution(contract['permissions'], bound)
     if target not in contract['execution']['targets']:
         raise CapabilityError('target not selected by recipe')
@@ -294,7 +313,7 @@ def compile_capabilities(manifest, target, *, decisions=None, bindings=None):
     if set(decisions) - ids or set(bindings) - ids or any(v not in ('allow', 'deny') for v in decisions.values()):
         raise CapabilityError('unresolved local decision/binding')
     network = any(r['kind'] == 'network' and decisions.get(r['id']) != 'deny' for r in contract['permissions']['requests'])
-    runtime = manifest.get('runtime', {})
+    runtime = bound.runtime.to_dict() if bound else manifest.get('runtime', {})
     if 'renderer' in contract['execution']:
         check_graphics_environment(manifest.get('launch', {}).get('env', {}))
         check_graphics_environment(manifest.get('compatibility', {}).get('env', {}))

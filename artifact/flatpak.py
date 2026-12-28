@@ -24,7 +24,7 @@ def create_flatpak_export_plan(bundle, *, allow_gpu=False, multiarch_for=None):
         if allow_gpu:
             raise DesktopError('v1 requires GPU permission in the recipe')
         from core.capabilities import compile_capabilities, flatpak_permissions
-        capabilities = compile_capabilities(plan['recipe'], 'flatpak')
+        capabilities = compile_capabilities(plan['recipe'], 'flatpak', execution_target=plan['target'])
         plan['capabilities'] = capabilities
         permissions = flatpak_permissions(capabilities)
     else:

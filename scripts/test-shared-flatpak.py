@@ -129,12 +129,21 @@ def publish_app(app, ref, commit, histories=(), *, reuse=None, version="1", adop
                   modules=[dict(type="files", mappings=[dict(source="sources/local/media",
                                 target="C:/Program Files/Portable", mode="merge")]),
                            dict(type="check", file=dict(path=exe, sha256=sha(program)))])
+    wine_version = "11.22" if ref == special else None
     if not archive:
         recipe["execution"] = dict(runtimeTargets=[
             dict(architecture=row["architecture"], provider=row["provider"], version=row["version"],
                  windowsArchitecture="i386", prefixArchitecture="win64")
             for row in (desktop_target(), desktop_target("wine-arm64ec"))])
-        recipe["execution"]["runtimeTargets"][0]["flatpakMultiarchFor"] = app
+        amd, arm = recipe["execution"]["runtimeTargets"]
+        amd["flatpakMultiarchFor"] = app
+        if app == apps[1]:
+            # Exercise explicit AMD64 Wine selection with ARM as the primary.
+            recipe["runtime"].update(provider=arm["provider"], version=arm["version"])
+            if arch == amd["architecture"]:
+                wine_version = amd["version"]
+        if ref == special:
+            recipe["execution"]["runtimeTargets"].append(dict(amd, version=wine_version))
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         path = Path(tmp) / "app"
         proposal = revision_ledger.plan(Manifest.from_dict(recipe)) if adopt else None
@@ -143,7 +152,7 @@ def publish_app(app, ref, commit, histories=(), *, reuse=None, version="1", adop
                                          reviewer=reviewer, release_date=date.today(),
                                          updates=dict(profile="archive/v1", settings=[], documents=[]),
                                          multiarch_for=app if not archive and arch == "x86_64" else None,
-                                         wine_version="11.22" if ref == special else None)
+                                         wine_version=wine_version)
         run("appstreamcli", "validate", "--no-net", path / "files/share/metainfo" / (app + ".metainfo.xml"))
         return contract, export("applications", path, app + f"/{arch}/stable")
 

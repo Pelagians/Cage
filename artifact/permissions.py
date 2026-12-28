@@ -146,12 +146,13 @@ def overlapping_native_grants(snapshot, path):
 
 def inspect(app, kind):
     _, release, _ = installed(app, kind)
-    recipe = release['entry']['plan'].get('recipe')
+    plan = release['entry']['plan']
+    recipe = plan.get('recipe')
     if not recipe or recipe.get('schemaVersion') != 'cage.app/v1':
         raise r.ReleaseError('permissions commands require a managed v1 recipe')
     local = local_bindings(app, kind)
     inputs = applicable_inputs(recipe, local)
-    capabilities = compile_capabilities(recipe, kind, **inputs)
+    capabilities = compile_capabilities(recipe, kind, execution_target=plan['target'], **inputs)
     result = {'applicationId':app,'format':kind,'capabilities':capabilities,'activeReleaseSha256':release['digest'],
               'nativeOverridesWritten':False}
     result['inactiveRetainedInputs'] = {
@@ -168,15 +169,16 @@ def bind(app, kind, request_id, new_location):
     from artifact.capability_runtime import overlaps, resolve_files
 
     record, release, ledger_root = installed(app, kind)
-    recipe = release['entry']['plan'].get('recipe',{})
+    plan = release['entry']['plan']
+    recipe = plan.get('recipe', {})
     local = local_bindings(app,kind)
-    before = compile_capabilities(recipe,kind,**applicable_inputs(recipe,local))
+    before = compile_capabilities(recipe, kind, execution_target=plan['target'], **applicable_inputs(recipe, local))
     request = next((x['resolved'] for x in before['requests'] if x['id']==request_id),None)
     if not request or request['kind']!='filesystem':raise r.ReleaseError('binding requires an existing filesystem request')
     new_location = location(new_location)
     next_bindings = {**local.get('bindings',{}),request_id:new_location}
     inputs = applicable_inputs(recipe, {**local, 'bindings': next_bindings})
-    after = compile_capabilities(recipe, kind, **inputs)
+    after = compile_capabilities(recipe, kind, execution_target=plan['target'], **inputs)
     resolve_files(after, app, ledger_root)
     old_path,new_path = resolve_location(request['location']),resolve_location(new_location)
     independent=[item['id'] for item in after['requests'] if item['id']!=request_id and item['grant']
