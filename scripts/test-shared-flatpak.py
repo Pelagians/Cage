@@ -203,7 +203,7 @@ def check_launch(app, deny=False, *, rollback=False):
                 except BaseException:
                     process.kill()
                     raise
-                assert process.returncode == 0, output[-2000:]
+                assert process.returncode == 0, (app, process.returncode, output[-2000:])
                 print("inspected", app, "busy during construction")
         else:
             output = fp("run", app, *(["--cage-rollback"] if rollback else []), failure=deny)
