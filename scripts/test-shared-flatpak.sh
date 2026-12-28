@@ -3,6 +3,7 @@
 set -euo pipefail
 store=$(realpath -e "${1:?pass the pinned Flatpak build store}")
 tools=$(realpath -e "${2:-/usr/bin}")
+LC_ALL=C lscpu | grep -E "^(Architecture|Model name|Vendor ID):"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 python -m pip install --no-build-isolation --no-deps --target "$tmp/wheel" .
@@ -97,11 +98,14 @@ mask=()
 for path in /etc/flatpak /usr/share/flatpak/{remotes,preinstall}.d; do
     if [[ -d $path ]]; then mask+=(--tmpfs "$path"); fi
 done
-# Flatpak 1.14 binds these five paths unconditionally. Keep them empty.
+# Flatpak binds these five sysfs paths. FEX reads native CPU topology.
+if [[ $(uname -m) == aarch64 ]]; then
+    mask+=(--ro-bind /sys/devices/system/cpu /sys/devices/system/cpu)
+fi
 bwrap --unshare-user --unshare-net --unshare-pid --unshare-ipc --die-with-parent \
     --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/bin /bin --symlink usr/lib64 /lib64 \
-    --symlink usr/lib /lib "${mask[@]}" --proc /proc --dev /dev --dir /tmp --dir /run \
-    --dir /sys/block --dir /sys/bus --dir /sys/class --dir /sys/dev --dir /sys/devices \
+    --symlink usr/lib /lib --proc /proc --dev /dev --dir /tmp --dir /run \
+    --dir /sys/block --dir /sys/bus --dir /sys/class --dir /sys/dev --dir /sys/devices "${mask[@]}" \
     --dir /var/lib/flatpak --dir /var/tmp --bind "$tmp/work" /work --chdir /work \
     --ro-bind "$(realpath -e "$tmp/platform")" /platform --ro-bind "$tmp/inputs" /inputs \
     --ro-bind "$(realpath -e "$tmp/stable")" /stable --ro-bind "$tools" /tools --ro-bind "$tmp/wheel" /wheel --ro-bind scripts/test-shared-flatpak.py /proof/test.py \

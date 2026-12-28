@@ -206,7 +206,8 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         if target.get("payload") == "rpm":
             # The extracted RPM lacks the alternatives links set up by RPM
             # installation. Let wineboot seed Wine's own DLLs under both names.
-            _wine_graphics_names(build_dir / "files/lib64/wine-wow64/wine")
+            from runtime.arm64ec import WINE_DLL_DIRECTORY
+            _wine_graphics_names(build_dir / "files" / WINE_DLL_DIRECTORY)
         if target['graphics'] == 'wayland':
             from runtime.desktop_launch import verify_wayland_driver
             verify_wayland_driver(build_dir/'files/bin/wine', target)

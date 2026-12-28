@@ -9,6 +9,7 @@ import tempfile
 from artifact.desktop import desktop_target
 from artifact.storage import real_path
 from compat.static_analysis import AnalysisError, pe_file_machine
+from runtime.arm64ec import WINE_DLL_DIRECTORY
 from runtime.desktop_launch import DesktopError, copy_file, digest_json, inventory_tree, verify_inventory
 from runtime.shared_flatpak import REF, WINE_VERSION
 from runtime.shared_flatpak.policy import EXTENSION
@@ -84,7 +85,7 @@ def _wine_files(wine, expected, *, mono=False, arm=False):
 
 def _check_executables(files, arch):
     arm = arch == "aarch64"
-    root = files / "cage" / ("lib64/wine-wow64/wine" if arm else "lib/wine")
+    root = files / "cage" / (WINE_DLL_DIRECTORY if arm else "lib/wine")
     machine = 183 if arm else 62
     programs = ("wine64", "wineserver64") if arm else ("wine", "wineserver")
     for name in ("bin/bash", "bin/gpgv", "bin/python3", "bin/zenity", *(f"cage/bin/{p}" for p in programs)):
@@ -152,7 +153,7 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
             for member in (staged / "bin").iterdir():
                 if member.name not in {"wine", "wineserver", "wine64", "wineserver64", "wineboot", "winecfg"}:
                     member.unlink()
-            _wine_graphics_names(staged / "lib64/wine-wow64/wine")
+            _wine_graphics_names(staged / WINE_DLL_DIRECTORY)
             runner = inventory_tree(staged)
         _check_executables(files, arch)
         output.mkdir(mode=0o700)

@@ -107,7 +107,8 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
     if manifest.runtime_target:
         target["windowsArchitecture"] = manifest.runtime_target["windowsArchitecture"]
     if match["architecture"] == "aarch64":
-        target.update(wineDllDirectory="lib64/wine-wow64/wine", payloadDigest=plan["target"]["payloadDigest"])
+        from runtime.arm64ec import WINE_DLL_DIRECTORY
+        target.update(wineDllDirectory=WINE_DLL_DIRECTORY, payloadDigest=plan["target"]["payloadDigest"])
     gpu = _authorize(manifest, target, multiarch_for)
     approval = {"multiarchFor": multiarch_for} if multiarch_for is not None else {}
     if gpu:
