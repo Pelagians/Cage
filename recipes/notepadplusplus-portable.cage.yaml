@@ -20,6 +20,10 @@ modules:
         target: C:/Program Files/Notepad++
         mode: merge
         exclude: [updater]
+  - type: check
+    file:
+      path: C:/Program Files/Notepad++/notepad++.exe
+      sha256: 2eb210e12403b121eb5bd02aaf10e5bcd816d82abad13e785e23c7be245843a6
 launch:
   entrypoint: C:/Program Files/Notepad++/notepad++.exe
   workingDirectory: C:/Program Files/Notepad++

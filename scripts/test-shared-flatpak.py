@@ -3,6 +3,7 @@
 Use an installed wheel, X11 and prepared, independently verified input trees.
 The optional specialist pair stays out of public CI and production catalogues.
 """
+import contextlib
 import ctypes
 from datetime import date
 import json
@@ -212,6 +213,168 @@ def commits():
     return {name: fp("info", "--show-commit", name) for name in [*apps, ordinary, *([special] if specialist else [])]}
 
 
+def editor_proof():
+    """Publish to private remotes only after exercising the installed editor."""
+    import xml.etree.ElementTree as ET
+    import gui
+    from artifact import revision_ledger
+    from core.manifest import Manifest
+
+    inputs = Path("/inputs")
+    recipe = json.loads((inputs / "editor.json").read_text())
+    app = recipe["desktop"]["id"]
+    state = data(app) / app
+    ledger = state / "state.json"
+    run("git", "init", "-q", "--bare", "qa.git")
+    run("git", "init", "-q")
+    run("git", "remote", "add", "origin", str(root / "qa.git"))
+    wm = sp.Popen(["openbox"])
+    ref = app + "/x86_64/stable"
+
+    def observe(deployed, committed, expected="initialized"):
+        observed = inspect_app(app, expected)
+        report = json.loads(run("python3", "-m", "cage", "components", "check", app, "--format", "flatpak"))
+        assert report["revision"] == deployed and report["committedRevision"] == committed, report
+        assert not report["updatesAvailable"] and not report["components"]
+        assert report["matchesActiveState"] is (None if committed is None else deployed == committed)
+        print("editor metadata", report)
+        return observed
+
+    def stage(recipe, proposal, history):
+        source, = recipe["sources"]
+        archive = inputs / Path(source["path"]).name
+        # Use Flatpak's verified local extra-data cache in the disconnected store.
+        cache = Path(os.environ["FLATPAK_USER_DIR"]) / "extra-data" / source["sha256"]
+        cache.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(archive, cache / archive.name)
+        path = Path(tempfile.mkdtemp(dir=root)) / "app"
+        plan = path.parent / "plan.json"
+        plan.write_text(json.dumps(proposal))
+        os.environ["CAGE_REVISION_PLAN"] = str(plan)
+        try:
+            launch = stage_application(path, recipe, ordinary, stable, histories=history, sign=sign,
+                                       reviewer=Path("reviewer.gpg").read_bytes(), release_date=date.today(),
+                                       updates=recipe["desktop"]["updates"], portable=archive)
+        finally:
+            del os.environ["CAGE_REVISION_PLAN"]
+        for key in ("appRevision", "inputsSha256"):
+            assert launch["application"][key] == proposal[key]
+        return launch, path
+
+    saved = ""
+    zoom = None
+
+    def edit(label, revision, count, *, interrupt=False, rollback=False):
+        nonlocal saved, zoom
+        before = ledger.read_bytes() if ledger.exists() else None
+        process = sp.Popen(["flatpak", "run", "--user", app, *(["--cage-rollback"] if rollback else [])])
+        def opened():
+            assert process.poll() is None, f"launcher exited {process.returncode}"
+            dialog = sp.run(["xdotool", "search", "--onlyvisible", "--name", "^Create new file$"],
+                            capture_output=True, text=True)
+            if not dialog.returncode:
+                assert not saved
+                gui.command("xdotool", "windowactivate", "--sync", dialog.stdout.splitlines()[-1])
+                gui.command("xdotool", "key", "--clearmodifiers", "alt+y")
+                return
+            handle = gui.window()
+            if "proof.txt" in gui.command("xdotool", "getwindowname", handle):
+                return handle
+
+        handle = gui.wait_for(opened, label, seconds=180)
+        gui.focus_editor(handle)
+        if count > 1 or interrupt:
+            assert ledger.read_bytes() == before
+        if interrupt:
+            run("flatpak", "kill", app)
+            assert process.wait(timeout=60) != 0 and ledger.read_bytes() == before
+            observe(2, 1, "recovery")
+            return
+        gui.command("xdotool", "key", "--clearmodifiers", "ctrl+End")
+        gui.command("xdotool", "type", "--clearmodifiers", "--delay", "15", label)
+        gui.command("xdotool", "key", "--clearmodifiers", "ctrl+s")
+        saved += label
+        gui.wait_for(lambda: not gui.command("xdotool", "getwindowname", handle).startswith("*"), "save")
+        if zoom is None:
+            gui.command("xdotool", "key", "--clearmodifiers", "alt+v")
+            gui.command("xdotool", "key", "--delay", "80", "Home", *(["Down"] * 6), "Right", "Home", "Return")
+        gui.close_application()
+        assert process.wait(timeout=60) == 0
+        record = json.loads(ledger.read_text())
+        assert len(record["generations"]) == count
+        prefix = state / record["active"]
+        document = prefix / "drive_c/users/Public/Documents/proof.txt"
+        assert document.read_bytes() == saved.encode(), document.read_bytes()
+        config, = prefix.glob("drive_c/users/*/AppData/Roaming/Notepad++/config.xml")
+        actual = ET.parse(config).find(".//GUIConfig[@name='ScintillaPrimaryView']").attrib["zoom"]
+        assert actual != "0" and zoom in (None, actual)
+        zoom = actual
+        exe = prefix / "drive_c/Program Files/Notepad++/notepad++.exe"
+        assert sha(exe) == recipe["modules"][-1]["file"]["sha256"]
+        observed = observe(revision, revision)
+        assert observed["appCommit"] == fp("info", "--show-commit", app)
+        assert stable == fp("info", "--show-commit", ordinary)
+        print("editor GUI", label, recipe["version"], revision, prefix, count, sha(exe), sha(document),
+              saved, "zoom", zoom, "runtime", stable, "app", observed["appCommit"])
+        return ledger.read_bytes()
+
+    def publish(proposal, changed=True):
+        result = revision_ledger.publish(Manifest.from_dict(recipe), proposal)
+        assert result["changed"] is changed
+        print("editor Git", result)
+        return result["commit"]
+
+    first = json.loads((inputs / "plan.json").read_text())
+    assert revision_ledger.plan(Manifest.from_dict(recipe), initialize=True) == first
+    one, path = stage(recipe, first, [])
+    base = export("applications", path, ref)
+    fp("install", "-y", "applications", app)
+    observe(1, None, "uninitialized")
+    initial = edit("first", 1, 1)
+    assert edit("reopen", 1, 1) == initial
+    publish(first)
+
+    recipe["desktop"]["summary"] += " (revised)"
+    second = revision_ledger.plan(Manifest.from_dict(recipe))
+    assert second["appRevision"] == 2 and first["inputsSha256"] != second["inputsSha256"]
+    history = [([one], [base])]
+    two, path = stage(recipe, second, history)
+    assert ledger.read_bytes() == initial and fp("info", "--show-commit", app) == base
+    candidate = export("applications", path, ref)
+    fp("update", "-y", app)
+    observe(2, 1)
+    edit("interrupted", 2, 2, interrupt=True)
+    updated = edit("update", 2, 2)
+    tip = publish(second)
+
+    # A fresh publisher reproduces the package contract. Skip exporting a duplicate.
+    run("git", "clone", "-q", "--no-checkout", "qa.git", "repeat")
+    with contextlib.chdir(root / "repeat"):
+        repeat = revision_ledger.plan(Manifest.from_dict(recipe))
+        assert repeat == dict(second, baseCommit=tip)
+        assert stage(recipe, repeat, history)[0] == two
+        assert publish(repeat, changed=False) == tip
+    assert edit("repeat", 2, 2) == updated
+    fp("update", "-y", "--commit=" + base, app)
+    observe(1, 2)
+    edit("rollback", 1, 3, rollback=True)
+    assert run("git", "--git-dir=qa.git", "rev-parse", "cage-revisions") == tip
+    fp("update", "-y", "--commit=" + candidate, app)
+    edit("reapply", 2, 4)
+
+    recipe = json.loads((inputs / "next.json").read_text())
+    next_plan = revision_ledger.plan(Manifest.from_dict(recipe))
+    assert next_plan["appRevision"] == 1 and next_plan["key"] != first["key"]
+    _, path = stage(recipe, next_plan, [([one, two], [base, candidate])])
+    export("applications", path, ref)
+    fp("update", "-y", app)
+    observe(1, 2)
+    edit("version", 1, 5)
+    publish(next_plan)
+    wm.terminate()
+    wm.wait(timeout=10)
+
+
 # Ubuntu's Flatpak queries system services even for a private user install.
 # Supply only a disposable bus inside the test PID and network namespaces.
 # The outer namespace has no host bus, and ends all test processes on exit.
@@ -271,6 +434,8 @@ for i, app in enumerate(apps):
     shutil.copyfile(payload, data(app) / "payload.zip")
     (data(app) / "document.txt").write_text("retained")
     print(run("du", "-sk", data(app), "FLATPAK_USER_DIR"), "peak", peak)
+if Path("/inputs/editor.json").exists():
+    editor_proof()
 # Consecutive signed platform deployments reuse the original Wine payload.
 # Each one names both its immediate application predecessor and its physical builder.
 app = apps[0]
