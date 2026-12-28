@@ -78,6 +78,45 @@ jobs:
             --target "$TARGET" "${args[@]}"
           SH
 
+  soda:
+    if: ${{ !inputs.upstream }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/direct3d
+        with:
+          target: soda
+      - name: Match the reviewed stable Soda tag and native asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import os, platform
+          from runtime.release_candidate import capture_release_metadata, write_json
+          from runtime.release_discovery import discover
+
+          target = {"aarch64": "linux/arm64", "x86_64": "linux/amd64"}[platform.machine()]
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          source = tmp / "discovery.json"
+          write_json(source, discover(family="soda", paired_platform=target))
+          capture_release_metadata(source, "soda", os.environ["GITHUB_SHA"], tmp / "release.json")
+          PY
+      - name: Exercise the isolated candidate with both guest widths
+        run: |
+          candidate="$RUNNER_TEMP/candidate"
+          python -m runtime.release_candidate prepare "$RUNNER_TEMP/discovery.json" "$candidate" soda \
+            "$GITHUB_SHA" "$RUNNER_TEMP/release.json"
+          bash container/runtimes/candidate/build.sh "$candidate"
+          bash tests/smoke-direct3d.sh --soda "$candidate"
+
   confirm:
     needs: [discover, qualify]
     if: needs.qualify.result == 'success' && needs.discover.outputs.id != ''

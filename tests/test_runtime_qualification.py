@@ -67,6 +67,62 @@ def test_soda_locks_wayland_dependencies_for_both_unix_loaders(tmp_path, monkeyp
     assert {"libxkbregistry0", "libxkbregistry0:i386"} <= set(packages)
 
 
+def test_paired_soda_selection_binds_platform_and_revision(tmp_path, monkeypatch):
+    from runtime import release_candidate as rc, release_discovery as discovery
+
+    pin = rc.load_catalog()["releaseSources"]["soda"]["paired"]
+    tags = f"{pin['revision']}\trefs/tags/{pin['tag']}\n{REVISION}\trefs/tags/soda-99.0-1\n"
+    monkeypatch.setattr(rc.subprocess, "check_output", lambda command, **kwargs: tags if "ls-remote" in command else "tree")
+    path = tmp_path / "source.json"
+    keys = set()
+    candidates = []
+    for target in ("linux/amd64", "linux/arm64"):
+        observed = discovery.discover(family="soda", paired_platform=target)
+        write_json(path, observed)
+        source, key = select(path, "soda", REVISION)
+        keys.add(key)
+        candidates.extend(observed["candidates"])
+        assert (source["platform"], source["tag"]) == (target, pin["tag"])
+    assert len(keys) == len({c["id"] for c in candidates}) == 2
+    write_json(path, dict(schemaVersion=DISCOVERY, candidates=candidates))
+    with pytest.raises(ValueError, match="ambiguous"):
+        select(path, "soda", REVISION)
+    tags = tags.replace(pin["revision"], REVISION)
+    with pytest.raises(ValueError, match="moved"):
+        discovery.discover(family="soda", paired_platform="linux/arm64")
+    with pytest.raises(ValueError, match="unsupported"):
+        discovery.discover(family="soda-experimental", paired_platform="linux/arm64")
+
+
+def test_paired_soda_rejects_mismatched_asset_prior_to_download(tmp_path, monkeypatch):
+    from runtime import release_candidate as rc
+
+    policy = rc.load_catalog()["releaseSources"]["soda"]
+    pin = policy["paired"]
+    asset = pin["assets"]["linux/arm64"]
+    source = dict(family="soda", version="11.0-10", tag=pin["tag"], repository=policy["repository"],
+                  tagObject=pin["revision"], sourceRevision=pin["revision"], platform="linux/arm64")
+    name = pin["tag"] + "-aarch64.tar.xz"
+    provider = dict(repository="bottlesdevs/wine")
+    url = f"https://github.com/bottlesdevs/wine/releases/download/{pin['tag']}/{name}"
+    metadata = tmp_path / "release.json"
+    monkeypatch.setattr(rc, "fetch", lambda *a, **k: pytest.fail("must not fetch"))
+    for damage in [dict(id=1), dict(size=1), dict(digest="sha256:" + "0"*64), dict(name=name.replace("aarch64", "x86_64"))]:
+        uploaded = dict(name=name, state="uploaded", id=asset["id"], browser_download_url=url,
+                        size=asset["size"], digest="sha256:" + asset["sha256"])
+        write_json(metadata, dict(id=pin["releaseId"], tag_name=pin["tag"], target_commitish=pin["revision"],
+                                  draft=False, prerelease=False, assets=[{**uploaded, **damage}]))
+        with pytest.raises(ValueError):
+            rc.soda_asset(provider, source, tmp_path, tmp_path, metadata)
+    required = rc.soda_inventory("aarch64")
+    assert required["lib/wine/aarch64-unix/libwow64fex.so"] == 183
+    assert required["lib/wine/aarch64-windows/libarm64ecfex.dll"] == 0x8664
+    with pytest.raises(ValueError, match="ELF"):
+        rc.soda_member("bin/wine", b"\x7fELF\x02\x01" + bytes(12) + b">\0", 183)
+    with pytest.raises(ValueError, match="FEX"):
+        rc.soda_member("Config.json", b"{}", None)
+
+
 def test_existing_catalog_alias_does_not_follow_qualified_channels():
     manifest = Manifest.from_dict(recipe(version="latest", image=None, channel=None))
     binding = resolve_runtime(manifest.runtime)

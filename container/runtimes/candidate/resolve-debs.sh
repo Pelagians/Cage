@@ -15,7 +15,7 @@ apt_config=(
     -o Acquire::http::Timeout=30
     -o Acquire::https::Timeout=30
 )
-dpkg --add-architecture i386
+if [[ $(dpkg --print-architecture) == amd64 ]]; then dpkg --add-architecture i386; fi
 apt-get "${apt_config[@]}" update
 mapfile -t releases < <(find /tmp/cage-apt/lists -maxdepth 1 -type f -name '*_InRelease')
 test "${#releases[@]}" -eq 1

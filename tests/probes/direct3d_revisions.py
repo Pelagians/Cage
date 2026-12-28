@@ -68,7 +68,7 @@ def main():
     release_number = args.prepare_release or args.release
     app = ("local.cage.Direct3DRelease" if release_number else
            "local.cage.Direct3DRevision" + work.name.split(".")[-1])
-    recipe = probe_recipe(revision_app_id=app)
+    recipe = probe_recipe(revision_app_id=app, installer=target == "oci" and not release_number)
     pinned = {"dxvk"} if release_number == 1 else set()
     if release_number:
         # Only the choice to pin changes. The official DLLs stay identical.

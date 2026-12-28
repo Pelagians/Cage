@@ -12,7 +12,7 @@ def wine_runtime():
     return ("wine-arm64ec", "11.20") if host_architecture(platform.machine()) == "aarch64" else ("wine", "11.0")
 
 
-def probe_recipe(*, revision_app_id=None):
+def probe_recipe(*, revision_app_id=None, installer=False):
     programs = ["direct3d.exe", "direct3d32.exe"]
     hashes = {path: hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in programs}
     recipe = dict(
@@ -41,6 +41,18 @@ def probe_recipe(*, revision_app_id=None):
     # The Freedesktop AMD64 sandbox needs an explicit deployment-wide
     # grant for this mixed-width child. ARM FEX uses native ARM syscalls.
     recipe["execution"]["runtimeTargets"][0]["flatpakMultiarchFor"] = recipe["desktop"]["id"]
+    if installer:
+        from compat.static_analysis import pe_file_machine
+        path = Path("installer.exe")
+        if pe_file_machine(path) != 0x14C:
+            raise ValueError("expected i686 installer")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        recipe["sources"].append(dict(id="setup", path=path.name, type="installer", sha256=digest,
+                                      policy="synthetic-fixture"))
+        recipe["modules"][:0] = [
+            dict(type="install", source=path.name, sha256=digest,
+                 args=["-", r"C:\installed.txt", "i686"], timeout=90, settleWine=True),
+            dict(type="check", file=dict(path="C:/installed.txt", sha256=hashlib.sha256(b"i686").hexdigest()))]
     return recipe
 
 

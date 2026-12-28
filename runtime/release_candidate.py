@@ -14,6 +14,8 @@ import tarfile
 from urllib.request import Request, urlopen
 from urllib.parse import urljoin
 
+from compat.static_analysis import pe_identity
+from runtime.catalog import host_architecture, load_catalog
 from runtime.release_discovery import SCHEMA
 
 
@@ -41,7 +43,10 @@ def select(discovery: Path, family: str, cage_revision: str) -> tuple[dict, str]
     observed = json.loads(discovery.read_text())
     if observed["schemaVersion"] != SCHEMA or not re.fullmatch(r"[a-f0-9]{40}", cage_revision):
         raise ValueError("unsupported discovery or Cage revision")
-    candidate = next((entry for entry in observed["candidates"] if entry["family"] == family), None)
+    releases = [entry for entry in observed["candidates"] if entry["family"] == family]
+    if len({entry["platform"] for entry in releases}) > 1:
+        raise ValueError("ambiguous candidate platform")
+    candidate = next(iter(releases), None)
     if candidate is None:
         raise ValueError(f"no release observed for {family}")
     source = {key: candidate[key] for key in ("family", "version", "tag", "tagObject", "sourceRevision",
@@ -164,6 +169,37 @@ def uploaded_asset(release: dict, repository: str, tag: str, name: str) -> dict:
     return asset
 
 
+def soda_inventory(arch: str) -> dict[str, int | None]:
+    """Expected ELF e_machine and PE Machine of the paired producer's own files."""
+    native = 183 if arch == "aarch64" else 62
+    files = {"bin/wine": native, "bin/wineserver": native,
+             "lib/wine/x86_64-windows/ntdll.dll": 0x8664, "lib/wine/i386-windows/ntdll.dll": 0x14c,
+             f"lib/wine/{arch}-unix/ntdll.so": native, f"lib/wine/{arch}-unix/winex11.so": native}
+    if arch == "aarch64":
+        files.update({"lib/wine/aarch64-windows/ntdll.dll": 0xaa64,
+                      "lib/wine/aarch64-windows/libarm64ecfex.dll": 0x8664,
+                      "lib/wine/aarch64-windows/libwow64fex.dll": 0xaa64,
+                      "lib/wine/aarch64-unix/libarm64ecfex.so": native,
+                      "lib/wine/aarch64-unix/libwow64fex.so": native,
+                      "share/fex-emu/Config.json": None})
+    else:
+        files.update({"lib/wine/i386-unix/ntdll.so": 3, "lib/wine/i386-unix/winex11.so": 3})
+    return files
+
+
+def soda_member(path: str, data: bytes, machine: int | None) -> str:
+    if machine is None:
+        if not json.loads(data).get("Config"):
+            raise ValueError("missing Soda FEX configuration")
+    elif path.endswith(".dll"):
+        if pe_identity(data)[1] != machine:
+            raise ValueError(f"wrong Soda PE machine in {path}")
+    elif (data[:6] != b"\x7fELF" + bytes([1 if machine == 3 else 2, 1])
+          or int.from_bytes(data[18:20], "little") != machine):
+        raise ValueError(f"wrong Soda ELF machine in {path}")
+    return hashlib.sha256(data).hexdigest()
+
+
 def soda_asset(provider: dict, source: dict, evidence: Path, inputs: Path,
                release_metadata: Path | None = None) -> dict:
     repository = provider["repository"]
@@ -180,8 +216,24 @@ def soda_asset(provider: dict, source: dict, evidence: Path, inputs: Path,
     target = release["target_commitish"]
     if release["tag_name"] != tag or release["draft"] or target != source["sourceRevision"]:
         raise ValueError("Soda release does not bind the observed build revision")
-    archive_name = f"{tag}-x86_64.tar.xz"
+    policy = load_catalog()["releaseSources"]["soda"]
+    pin = policy["paired"]
+    platform = source["platform"]
+    if platform != "linux/amd64" and (platform != "linux/arm64" or tag != pin["tag"]):
+        raise ValueError("unsupported Soda platform or release")
+    arch = host_architecture(platform.split("/")[1])
+    archive_name = f"{tag}-{arch}.tar.xz"
     asset = uploaded_asset(release, repository, tag, archive_name)
+    required = {}
+    if tag == pin["tag"]:
+        locked = pin["assets"][platform]
+        if (source["family"] != "soda" or source["repository"] != policy["repository"]
+                or tag != f"soda-{source['version']}" or source["tagObject"] != pin["revision"]
+                or target != pin["revision"] or release["prerelease"] or release["id"] != pin["releaseId"]
+                or asset["id"] != locked["id"] or asset["size"] != locked["size"]
+                or asset["digest"] != "sha256:" + locked["sha256"]):
+            raise ValueError("paired Soda release identity mismatch")
+        required = soda_inventory(arch)
     expected = asset["browser_download_url"]
     tar = inputs / "runner.tar.xz"
     downloaded = fetch(expected, tar, limit=384 * 1024**2, sha256=asset["digest"][7:], size=asset["size"])
@@ -189,6 +241,7 @@ def soda_asset(provider: dict, source: dict, evidence: Path, inputs: Path,
     with tarfile.open(tar, "r:xz") as archive:
         total = 0
         members = set()
+        inventory = {}
         for member in archive:
             path = Path(member.name)
             total += member.size
@@ -196,13 +249,21 @@ def soda_asset(provider: dict, source: dict, evidence: Path, inputs: Path,
                     or total > 2 * 1024**3 or len(members) >= 30_000):
                 raise ValueError("unexpected Soda archive layout or size")
             members.add(member.name)
+            relative = str(path.relative_to(top))
+            if relative in required:
+                if not member.isfile() or member.size > 64 * 1024**2 or relative in inventory:
+                    raise ValueError(f"invalid Soda member {relative}")
+                with archive.extractfile(member) as stream:
+                    inventory[relative] = soda_member(relative, stream.read(), required[relative])
+        if inventory.keys() != required.keys():
+            raise ValueError("missing required Soda runner files")
         mono = [name for name in members if re.fullmatch(
             rf"{re.escape(top)}/share/wine/mono/wine-mono-\d+\.\d+\.\d+-x86\.msi", name)]
         if len(mono) != 1:
             raise ValueError("no unique bundled Mono installer in Soda")
         with archive.extractfile(mono[0]) as stream:
             bundled = {"member": mono[0], "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
-    return {**downloaded, "releaseId": release["id"], "assetId": asset["id"], "bundledMono": bundled}
+    return {**downloaded, "platform": platform, "inventory": inventory, "releaseId": release["id"], "assetId": asset["id"], "bundledMono": bundled}
 
 
 def prepare(discovery: Path, destination: Path, family: str, cage_revision: str,
@@ -211,7 +272,8 @@ def prepare(discovery: Path, destination: Path, family: str, cage_revision: str,
     source, selection_key = select(discovery, family, cage_revision)
     provider = policy["producers"][family]
     revision = source["sourceRevision"]
-    if (not re.fullmatch(r"[a-f0-9]{40}", revision) or source["platform"] != "linux/amd64"
+    arm = source["platform"] == "linux/arm64" and family == "soda"
+    if (not re.fullmatch(r"[a-f0-9]{40}", revision) or (source["platform"] != "linux/amd64" and not arm)
             or not re.fullmatch(r"\d+\.\d+(?:-\d+)?", source["version"])):
         raise ValueError("invalid upstream release identity")
     destination.mkdir()
@@ -222,6 +284,9 @@ def prepare(discovery: Path, destination: Path, family: str, cage_revision: str,
     evidence.mkdir(mode=0o700)
     dependency_policy = policy["producers"][provider.get("dependencyPolicy", family)]
     package_names = policy["debianPackages"] + dependency_policy.get("debianPackages", [])
+    if arm:
+        policy = {**policy, **provider["arm64"]}
+        package_names = policy["debianPackages"]
     if provider["format"] == "winehq-deb":
         packages = winehq_packages(policy, source["version"], evidence / "winehq", inputs / "wine")
         source_file = fetch(f"https://raw.githubusercontent.com/wine-mirror/wine/{revision}/dlls/appwiz.cpl/addons.c",
@@ -250,7 +315,10 @@ def prepare(discovery: Path, destination: Path, family: str, cage_revision: str,
     winetricks = policy["winetricks"]
     script = fetch(f"https://raw.githubusercontent.com/Winetricks/winetricks/{winetricks['revision']}/src/winetricks",
                    inputs / "winetricks", limit=4_000_000, sha256=winetricks["sha256"])
-    shutil.copytree(ROOT / "container/selkies/root", context / "root", symlinks=True)
+    if arm:
+        shutil.copy2(ROOT / "runtime/container_init.py", context)
+    else:
+        shutil.copytree(ROOT / "container/selkies/root", context / "root", symlinks=True)
     shutil.copy2(ROOT / "container/common/wine-env.sh", context)
     shutil.copy2(ROOT / "runtime/pixelflux.py", context)
     shutil.copy2(BUILD / "Dockerfile", context)
@@ -270,10 +338,13 @@ def finalize(destination: Path) -> None:
     inputs = destination / "context/inputs"
     dependencies = []
     listed = set()
+    allowed = {"arm64", "all"} if definition["source"]["platform"] == "linux/arm64" else {"amd64", "i386", "all"}
     for line in (inputs / "dependencies.tsv").read_text().splitlines():
         filename, name, architecture, version = line.split("\t")
         if not re.fullmatch(r"[A-Za-z0-9.%+_~:-]+\.deb", filename) or filename in listed:
             raise ValueError("invalid resolved dependency filename")
+        if architecture not in allowed:
+            raise ValueError("wrong native dependency architecture")
         listed.add(filename)
         package = inputs / "debs" / filename
         dependencies.append({"package": name, "architecture": architecture, "version": version,
