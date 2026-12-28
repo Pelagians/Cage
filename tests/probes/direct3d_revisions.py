@@ -207,6 +207,8 @@ def main():
         record = _read_generations(state)
         prefix = state / record["active"]
         verify_files(prefix, releases[revision])
+        if target == "oci" and not release_number:
+            assert prefix_target(prefix, "C:/installed.txt").read_bytes() == b"i686"
         if target != "oci":
             report(label + "-installed", [app, "--format", target], revision)
         print(f"{target} {label} passed revision {revision} at {prefix}", flush=True)

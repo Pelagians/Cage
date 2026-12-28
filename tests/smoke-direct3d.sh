@@ -31,7 +31,7 @@ if [[ ${1:-} == --soda || (${1:-} == --revisions && " $* " == *" --target oci "*
     i686-w64-mingw32-gcc -s -Wl,--no-insert-timestamp "$root/tests/probes/dependency_order.c" -o installer.exe
     sha256sum installer.exe
 fi
-uname -m
+LC_ALL=C lscpu | grep -E "^(Architecture|Model name|Vendor ID):"
 getconf PAGE_SIZE
 sha256sum direct3d.exe direct3d32.exe
 if [[ ${1:-} == --soda ]]; then
@@ -74,6 +74,7 @@ Xvfb "$DISPLAY" -screen 0 1280x900x24 -ac -noreset -nolisten tcp >/tmp/xvfb.log 
 for i in {1..100}; do [[ -S /tmp/.X11-unix/X73 ]] && break; sleep .1; done
 bash /workspace/build.sh
 export WINEPREFIX=/opt/cage/prefix
+test "$(cat "$WINEPREFIX/drive_c/installed.txt")" = i686
 export WINEDLLOVERRIDES="$(cat /workspace/overrides)"
 for round in 1 2; do
     log=/opt/cage/logs/run-$round.log
