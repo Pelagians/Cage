@@ -67,6 +67,7 @@ class ModuleCacheExecutionTests(unittest.TestCase):
         )
         self.assertIn(f"PUID={os.getuid()}", argv)
         self.assertIn(f"PGID={os.getgid()}", argv)
+        self.assertIn(f"{tmp.resolve()}:/workspace:ro,z", argv)
         self.assertIn(f"{cache.resolve()}:/opt/cage-module-cache:z", argv)
         self.assertIn("CAGE_MODULE_CACHE_DIR=/opt/cage-module-cache", argv)
         self.assertIn(f"CAGE_RUNTIME_IMAGE={runtime_image}", argv)

@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from artifact import storage
-from artifact.revisions import app_id, build_fields
+from artifact.revisions import app_id, read_build
 from core.component_updates import check_components, resolved_components
 from core.manifest import Manifest
 from core.manifest.desktop import APP_ID
@@ -16,11 +16,9 @@ from runtime.desktop_launch import DesktopError, _generation, _read_generations
 
 
 def _bundle(bundle):
-    recipe = storage.read_json(bundle / "manifest.cage.json")
-    fields = build_fields(bundle)
+    recipe, graph, _, fields = read_build(bundle)
     if not fields:
         manifest = Manifest.from_dict(recipe, stored=True)
-        graph = storage.read_json(bundle / "metadata/graph.json")
         fields = dict(components=resolved_components(manifest, graph=graph))
     return dict(appId=app_id(recipe), name=recipe["name"], version=recipe["version"], **fields)
 

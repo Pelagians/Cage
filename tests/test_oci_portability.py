@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import pytest
 
-from container.oci_transport import import_image, verify_archive
+from container.oci_transport import digest, import_image, verify_archive
 
 
-def archive(path, *, omit_layer=False, corrupt=False, reference="", wrong_diff=False):
+def archive(path, *, compressed=True, omit_layer=False, corrupt=False, reference="", wrong_diff=False):
     files = {"oci-layout": b'{"imageLayoutVersion":"1.0.0"}'}
 
     def descriptor(content, media_type):
@@ -19,7 +19,8 @@ def archive(path, *, omit_layer=False, corrupt=False, reference="", wrong_diff=F
         return {"digest": "sha256:" + digest, "size": len(content), "mediaType": media_type}
 
     body = b"synthetic uncompressed layer"
-    layer = descriptor(gzip.compress(body), "application/vnd.oci.image.layer.v1.tar+gzip")
+    media_type = "application/vnd.oci.image.layer.v1.tar"
+    layer = descriptor(gzip.compress(body), media_type + "+gzip") if compressed else descriptor(body, media_type)
     diff_id = "sha256:" + hashlib.sha256(body if not wrong_diff else b"different").hexdigest()
     config = descriptor(json.dumps({"os": "linux", "architecture": "amd64", "config": {},
                                     "rootfs": {"type": "layers", "diff_ids": [diff_id]}}).encode(),
@@ -42,11 +43,15 @@ def archive(path, *, omit_layer=False, corrupt=False, reference="", wrong_diff=F
     return config["digest"], manifest["digest"], layer["digest"], diff_id
 
 
-def test_records_separate_identities(tmp_path):
+@pytest.mark.parametrize("compressed", [False, True])
+def test_records_separate_identities(tmp_path, compressed):
     path = tmp_path / "image.tar"
-    config, manifest, layer, diff_id = archive(path)
+    config, manifest, layer, diff_id = archive(path, compressed=compressed)
     checksum = hashlib.sha256(path.read_bytes()).hexdigest()
-    result = verify_archive(path, expected_config=config, architecture="amd64", expected_sha256=checksum)
+    with patch("container.oci_transport.digest", wraps=digest) as hashed:
+        result = verify_archive(path, expected_config=config, architecture="amd64", expected_sha256=checksum)
+    # Archive, manifest, config and layer, plus the decoded stream only for gzip.
+    assert hashed.call_count == (5 if compressed else 4)
     assert result["archiveSha256"] == checksum
     assert result["configId"] == config
     assert result["transportManifest"] == manifest
@@ -54,15 +59,16 @@ def test_records_separate_identities(tmp_path):
     assert result["layers"][0]["diffId"] == diff_id
 
 
+@pytest.mark.parametrize("compressed", [False, True])
 @pytest.mark.parametrize(("options", "error"), [
     ({"omit_layer": True}, "missing OCI blob"),
     ({"corrupt": True}, "blob checksum"),
     ({"wrong_diff": True}, "diff-id mismatch"),
     ({"reference": "localhost/cage@sha256:" + "0" * 64}, "digest-name annotation"),
 ])
-def test_refuses_incomplete_or_inconsistent_transport(tmp_path, options, error):
+def test_refuses_incomplete_or_inconsistent_transport(tmp_path, compressed, options, error):
     path = tmp_path / "image.tar"
-    config, _, _, _ = archive(path, **options)
+    config, _, _, _ = archive(path, compressed=compressed, **options)
     with pytest.raises(ValueError, match=error):
         verify_archive(path, expected_config=config, architecture="amd64")
 

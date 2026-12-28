@@ -152,12 +152,12 @@ JSON_FILES = [
 
 def inspect_bundle(bundle_path: Path | str) -> dict[str, Any]:
     """Return a structured summary for a valid-enough Cage bundle."""
+    from artifact.revisions import read_build
+
     bundle = Path(bundle_path)
-    manifest = _load_json(bundle, "manifest.cage.json")
+    manifest, graph, provenance, fields = read_build(bundle)
     runtime = _load_json(bundle, "runtime/runtime.json")
     launch = _load_json(bundle, "launch/entrypoint.json")
-    provenance = _load_json(bundle, "metadata/provenance.json")
-    graph = _load_json(bundle, "metadata/graph.json")
     status = _load_json(bundle, "metadata/status.json")
     step_evidence = _load_json(bundle, "metadata/step-evidence.json")
     build_plan = _load_json(bundle, "build/build-plan.json")
@@ -167,9 +167,8 @@ def inspect_bundle(bundle_path: Path | str) -> dict[str, Any]:
         "version": manifest.get("version"),
     }
 
-    from artifact.revisions import build_fields
     return {
-        **build_fields(bundle),
+        **fields,
         "schemaVersion": INSPECTION_SCHEMA_VERSION,
         "bundle": str(bundle),
         "application": application,
@@ -402,6 +401,11 @@ def archive_runner_declared(manifest, runtime, graph):
 
 def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
     """Validate a Cage bundle and return machine-readable results."""
+    return verify_bundle_with_native_plan(bundle_path)[0]
+
+
+def verify_bundle_with_native_plan(bundle_path: Path | str) -> tuple[dict[str, Any], dict | None]:
+    """Keep the verified ARM launch plan available to the caller without publishing it in the report."""
     bundle = Path(bundle_path)
     checks: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -877,10 +881,11 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
         error=("graph graphics must match its desktop contract" if desktop_graph
                else "graph graphics must include defaultMode and support headless and selkies"),
     )
+    native_plan = None
     if native_graph and status.get("runnable") is True:
         try:
-            from runtime.arm64ec import native_launch_script
-            native_launch_script(bundle, [])
+            from runtime.arm64ec import verified_native_plan
+            native_plan = verified_native_plan(bundle)
             native_seal_ok = True
             native_seal_error = None
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -1002,7 +1007,7 @@ def verify_bundle(bundle_path: Path | str) -> dict[str, Any]:
         },
         "errors": errors,
         "warnings": warnings,
-    }
+    }, native_plan if runnable else None
 
 
 def _load_json(bundle: Path, rel: str) -> dict[str, Any]:

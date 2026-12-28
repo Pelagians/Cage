@@ -452,8 +452,9 @@ class ArtifactAndSourceTests(unittest.TestCase):
             base = build_execution_graph(recipe)["runnerRuntime"]["image"]
             identity = linux_state_identity(bundle, base)
             self.assertIsNotNone(identity)
-            with patch("runtime.launcher.verify_bundle", return_value={"valid": True, "runnable": True}), \
-                 patch("artifact.oci.verify_bundle", return_value={"valid": True, "runnable": True}):
+            verified = ({"valid": True, "runnable": True}, None)
+            with patch("runtime.launcher.verify_bundle_with_native_plan", return_value=verified), \
+                 patch("artifact.oci.verify_bundle_with_native_plan", return_value=verified):
                 run = build_run_plan(bundle, engine="docker")
                 export = create_oci_export_plan(bundle, tag="test:latest")
             self.assertIn(identity, run["container"]["image"])

@@ -1,11 +1,14 @@
+import json
 from pathlib import Path
 import runpy
+import sys
 
 import pytest
 
+from foundations.identity import definitions
 from foundations.mono.qualification import construction_index
 from foundations.mono.producer import plan
-from foundations.runner_contracts import promoted_definitions
+from foundations.runner_contracts import STABLE_MONO_IMAGE
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/mono-maintenance-selection.py"
@@ -19,40 +22,83 @@ def audit_for(construction):
     }}]}
 
 
+def current_plan(family):
+    reviewed = construction_index(include_experimental=True)["foundations"]
+    current, = (row for row in reviewed if row["target"]["family"] == family)
+    return current
+
+
 @pytest.mark.parametrize("family", ("wine", "wine-staging", "wine-development", "soda", "soda-experimental"))
 def test_selects_exact_current_carrier_and_keeps_historical_mode(family):
+    original, = (plan(row) for row in definitions() if row["target"]["family"] == family)
     historical = select(family, experimental=True)
-    if family == "wine-staging":
-        current = next(row for row in construction_index()["foundations"] if row["target"]["family"] == family)
-    else:
-        current = plan(next(row for row in promoted_definitions() if row["target"]["family"] == family))
+    assert historical["mode"] == "historical"
+    assert historical["image"] == original["target"]["image"]
+    assert historical["constructionSha256"] == original["constructionSha256"]
+    current = current_plan(family)
     selected = select(family, audit_for(current), experimental=True)
+    assert selected["mode"] == "current-promoted"
+    assert selected["image"] == current["target"]["image"]
     assert selected["constructionSha256"] == current["constructionSha256"]
     assert selected["qualification"] == "requires-private-proof-verification"
-    assert (selected["image"] == historical["image"]) == (family == "wine-staging")
+    with pytest.raises(ValueError, match="no reviewed exact maintenance definition"):
+        select(family, audit_for(original), experimental=True)
 
 
-@pytest.mark.parametrize("fault", ("unknown", "config", "lock"))
+def test_superseded_promotion_is_rejected_by_audit_and_maintenance(monkeypatch, capsys):
+    retired, = construction_index(exact_image=STABLE_MONO_IMAGE)["foundations"]
+    target = retired["target"]
+    script = SCRIPT.with_name("audit-promoted-mono.py")
+    monkeypatch.setenv("GH_REPO", "Pelagians/Cage")
+    monkeypatch.setattr(sys, "argv", [str(script), "--family", "wine"])
+    monkeypatch.setattr("runtime.release_publish.registry_manifest", lambda reference: (
+        target["image"].split("@")[1], {"config": {"digest": target["configId"]}},
+    ))
+    monkeypatch.setattr("subprocess.check_output", lambda *args, **kwargs: json.dumps({
+        "os": "linux", "architecture": "amd64",
+        "config": {"Labels": {"org.pelagian.cage.session-contract": target["sessionContract"]}},
+    }))
+    runpy.run_path(str(script), run_name="__main__")
+    carrier, = json.loads(capsys.readouterr().out)["carriers"]
+    assert carrier["image"] == target["image"]
+    assert carrier["mono"]["status"] == "no-exact-construction-definition"
+    # Even a previous successful audit cannot re-admit this exact image.
+    with pytest.raises(ValueError, match="no reviewed exact maintenance definition"):
+        select("wine", audit_for(retired))
+
+
+@pytest.mark.parametrize("fault", (
+    "image", "configId", "version", "sessionContract", "platform", "constructionSha256", "status",
+))
 def test_does_not_fall_back_to_historical_on_unreviewed_change(fault):
-    audit = audit_for(plan(promoted_definitions()[0]))
+    audit = audit_for(current_plan("wine"))
     row = audit["carriers"][0]
-    if fault == "unknown":
-        row["image"] = row["image"].split("@")[0] + "@sha256:" + "a" * 64
-    elif fault == "config":
-        row["configId"] = "sha256:" + "b" * 64
-    else:
-        row["mono"]["constructionSha256"] = "c" * 64
+    if fault in row["mono"]:
+        row = row["mono"]
+    row[fault] += "-changed"
     with pytest.raises(ValueError, match="no reviewed exact maintenance definition"):
         select("wine", audit)
+
+
+def test_null_audit_cannot_request_historical_mode(tmp_path, monkeypatch, capsys):
+    audit = tmp_path / "audit.json"
+    audit.write_text("null")
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "wine", "--audit", str(audit)])
+    with pytest.raises(SystemExit) as error:
+        runpy.run_path(str(SCRIPT), run_name="__main__")
+    assert error.value.code == 1
+    assert "expected a carrier audit object" in capsys.readouterr().err
 
 
 def test_experimental_must_be_enabled_even_for_historical_mode():
     with pytest.raises(ValueError, match="requires explicit opt-in"):
         select("soda-experimental")
+    with pytest.raises(ValueError, match="requires explicit opt-in"):
+        select("soda-experimental", audit_for(current_plan("soda-experimental")))
 
 
 def test_recovery_retains_damaged_cache_without_reusing_it(tmp_path):
-    requested = plan(promoted_definitions()[0])
+    requested = current_plan("wine")
     index = {"foundations": [requested]}
     key = requested["constructionSha256"]
     entry = tmp_path / key
@@ -69,7 +115,7 @@ def test_recovery_retains_damaged_cache_without_reusing_it(tmp_path):
 
 
 def test_cache_recovery_will_not_move_an_unreviewed_entry(tmp_path):
-    requested = plan(promoted_definitions()[0])
+    requested = current_plan("wine")
     key = requested["constructionSha256"]
     entry = tmp_path / key
     entry.mkdir(mode=0o700)

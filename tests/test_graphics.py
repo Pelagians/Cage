@@ -161,9 +161,10 @@ def test_native_override(monkeypatch):
     snapshot = {"policy":{"Context":context}}
     monkeypatch.setattr(host,"native_snapshot",lambda release:snapshot)
     host.native_policy({},caps,[])
-    context["devices"] = "all;"
-    with pytest.raises(releases.ReleaseError):
-        host.native_policy({},caps,[])
+    for devices in ("all;", "dri;shm;"):
+        context["devices"] = devices
+        with pytest.raises(releases.ReleaseError, match="device/shared-memory"):
+            host.native_policy({},caps,[])
     context["devices"] = ""
     host.native_policy({},caps,[])
     effective = dict(capabilities=caps,native=snapshot)
@@ -240,12 +241,23 @@ def test_standalone_appimage_and_legacy_launch(monkeypatch):
     assert env["GALLIUM_DRIVER"] == "llvmpipe"
 
 
+def test_shared_gpu_requires_renderer_and_startup_only():
+    raw = _shared(portable()[0])
+    raw["permissions"]["requests"].append(GPU.copy())
+    with pytest.raises(desktop.DesktopError):
+        first_launch.compile_plan(raw, REF, COMMIT)
+    raw["execution"]["renderer"] = "auto"
+    raw["permissions"]["requests"][-1]["hotplug"] = "required"
+    with pytest.raises(desktop.DesktopError):
+        first_launch.compile_plan(raw, REF, COMMIT)
+
+
 def test_shared_gpu_delivery():
     raw = _shared(portable()[0],True)
     raw["execution"]["renderer"] = "auto"
     raw["permissions"]["requests"].append(GPU.copy())
     envelope, _, plan, _ = first_launch.compile_plan(raw, REF, COMMIT, multiarch_for=raw["id"])
-    assert plan["gpu"]["class"] == "gpu"
+    assert plan["gpu"] == dict(GPU, required=False, hotplug="startup-only")
     payload = first_launch.canonical(envelope)
     info = mounted() + "[Context]\nfeatures=multiarch;\n"
     first_launch.verify_delivery(payload,info)

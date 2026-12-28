@@ -11,7 +11,6 @@ import hashlib
 import json
 import os, re, shutil, subprocess, sys, tempfile, time
 import selectors
-import urllib.parse
 import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
@@ -24,18 +23,12 @@ from artifact.inspection import _has_symlink_ancestor, verify_bundle, verify_pre
 from core.chocolatey.assets import load_asset, load_asset_bytes
 from builder.pipeline import generate_build_script, requires_root_build
 from core.manifest import Manifest, ManifestError
+from core.modules.chocolatey import DEFAULT_CHOCOLATEY_PACKAGE_SOURCE
 from runtime.providers import required_foundation_artifact, resolve_manifest_runtime, resolve_runtime
 from runtime.task_status import cancel_container, read_status, wrap_script
 
 
-@dataclass
-class _CommandResult:
-    returncode: int
-    stdout: str
-    stderr: str = ""
-
-
-def _run_container_command(cmd: list[str], *, timeout: int, log=None) -> _CommandResult:
+def _run_container_command(cmd: list[str], *, timeout: int, log=None) -> subprocess.CompletedProcess[str]:
     """Run a container command while streaming combined output to stderr.
 
     The CLI's stdout is reserved for machine-readable JSON. Progress therefore
@@ -88,9 +81,7 @@ def _run_container_command(cmd: list[str], *, timeout: int, log=None) -> _Comman
             if proc.poll() is None:
                 proc.kill()
             record(decoder.decode(b"", final=True))
-    return _CommandResult(proc.returncode, tail, "")
-
-
+    return subprocess.CompletedProcess(cmd, proc.returncode, tail, "")
 
 
 @dataclass
@@ -261,34 +252,17 @@ def _resolve_image_ref(manifest: Manifest, engine: str) -> str | None:
 MODULE_CACHE_CONTAINER_DIR = "/opt/cage-module-cache"
 
 
-
-def _volume_mount(source: Path | str, target: str, *, engine: str, read_only: bool = False) -> str:
-    """Return a Docker/Podman bind mount string.
-
-    Rootless Podman on SELinux-enforcing hosts needs an SELinux label option
-    for bind-mounted source trees, otherwise scripts such as
-    /opt/cage/build/run.sh can exist but be unreadable inside the
-    container ("Permission denied"). Use the shared label so the same bundle,
-    and workspace can be reused by build and run containers.
-    """
-    options: list[str] = []
-    if read_only:
-        options.append("ro")
-    if engine == "podman":
-        options.append("z")
-    suffix = f":{','.join(options)}" if options else ""
-    return f"{Path(source).resolve()}:{target}{suffix}"
-
-
 def _prepare_module_cache(cache_dir: Path | str | None, *, engine: str) -> dict[str, Any] | None:
     if cache_dir is None:
         return None
+    from runtime.launcher import volume_mount
+
     module_cache_dir = Path(cache_dir).resolve()
     module_cache_dir.mkdir(parents=True, exist_ok=True)
     return {
         "cacheDir": str(module_cache_dir),
         "containerDir": MODULE_CACHE_CONTAINER_DIR,
-        "mount": _volume_mount(module_cache_dir, MODULE_CACHE_CONTAINER_DIR, engine=engine),
+        "mount": volume_mount(module_cache_dir, MODULE_CACHE_CONTAINER_DIR, engine=engine),
         "environment": {
             "CAGE_MODULE_CACHE_DIR": MODULE_CACHE_CONTAINER_DIR,
         },
@@ -301,109 +275,44 @@ _ODATA_DATA_NS = "http://schemas.microsoft.com/ado/2007/08/dataservices"
 
 
 def _resolve_public_chocolatey_package_receipt(
-    source_url: str, package_id: str, version: str | None = None, *, fetch_bytes=None,
+    source_url: str, package_id: str, version: str, *, fetch_bytes=None,
 ) -> dict[str, str] | None:
-    if source_url != "https://community.chocolatey.org/api/v2/":
+    """Check the requested or observed package version against its exact feed entry."""
+    if (source_url != DEFAULT_CHOCOLATEY_PACKAGE_SOURCE
+            or not isinstance(version, str) or not _CHOCOLATEY_VERSION_RE.fullmatch(version)):
         return None
-
-    def fetch(path: str, query: dict[str, str]) -> ET.Element | None:
-        request = urllib.request.Request(
-            source_url.rstrip("/") + path + "?" + urllib.parse.urlencode(query),
-            headers={
-                "Accept": "application/atom+xml,application/xml",
-                "User-Agent": "Cage/0.1 package-receipt",
-            },
-        )
-        try:
-            if fetch_bytes is None:
-                with urllib.request.urlopen(request, timeout=120) as response:
-                    payload = response.read(2_000_000)
-            else:
-                payload = fetch_bytes(request)
-            return ET.fromstring(payload)
-        except (OSError, ET.ParseError, ValueError, subprocess.SubprocessError):
-            return None
-
-    if version is not None:
-        if _CHOCOLATEY_VERSION_RE.fullmatch(version) is None:
-            return None
-        primary = fetch(
-            f"/Packages(Id='{package_id}',Version='{version}')", {}
-        )
-    else:
-        primary = fetch("/Packages()", {
-            "$filter": f"Id eq '{package_id}' and IsLatestVersion",
-            "$select": "Id,Version,IsLatestVersion,PackageHash,PackageHashAlgorithm",
-        })
-    if primary is None:
-        return None
-    if version is not None:
-        exact_title = _feed_exact_value(primary, "title", namespace=_ATOM_NS)
-        exact_version = _feed_exact_value(primary, "Version", namespace=_ODATA_DATA_NS)
-        if (
-            primary.tag != f"{{{_ATOM_NS}}}entry"
-            or exact_title is None
-            or exact_title.casefold() != package_id.casefold()
-            or exact_version != version
-        ):
-            return None
-        entries = [primary]
-    else:
-        if primary.tag != "{http://www.w3.org/2005/Atom}feed":
-            return None
-        primary_entries = [
-            node for node in primary
-            if node.tag.rsplit("}", 1)[-1] == "entry"
-        ]
-        primary_matches = _matching_feed_entries(primary, package_id)
-        if primary_entries:
-            if len(primary_matches) != len(primary_entries):
-                return None
-            entries = [
-                entry for entry in primary_matches
-                if _feed_value(entry, "IsLatestVersion").casefold() == "true"
-            ]
-            if len(entries) != 1:
-                return None
+    request = urllib.request.Request(
+        f"{source_url}Packages(Id='{package_id}',Version='{version}')",
+        headers={
+            "Accept": "application/atom+xml,application/xml",
+            "User-Agent": "Cage/0.1 package-receipt",
+        },
+    )
+    try:
+        if fetch_bytes is None:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                payload = response.read(2_000_000)
         else:
-            root = fetch("/Search()", {
-                "searchTerm": f"'{package_id}'",
-                "targetFramework": "''",
-                "includePrerelease": "false",
-                "$skip": "0",
-                "$top": "50",
-            })
-            entries = _matching_feed_entries(root, package_id) if root is not None else []
-            entries = [entry for entry in entries if _feed_value(entry, "IsLatestVersion").casefold() == "true"]
-    if len(entries) != 1:
+            payload = fetch_bytes(request)
+        entry = ET.fromstring(payload)
+    except (OSError, ET.ParseError, ValueError, subprocess.SubprocessError):
         return None
-    node = entries[0]
-    if version is not None:
-        authority_fields = {
-            name: _feed_exact_value(node, name, namespace=_ODATA_DATA_NS)
-            for name in ("Version", "PackageHash", "PackageHashAlgorithm")
-        }
-        if any(value is None for value in authority_fields.values()):
-            return None
-        values = {name: value or "" for name, value in authority_fields.items()}
-    else:
-        values = {
-            name: _feed_value(node, name, namespace=_ODATA_DATA_NS)
-            for name in ("Version", "PackageHash", "PackageHashAlgorithm")
-        }
-    if values["PackageHashAlgorithm"].upper() != "SHA512" or not values["Version"]:
+    if entry.tag != f"{{{_ATOM_NS}}}entry":
+        return None
+    title = _feed_exact_value(entry, "title", namespace=_ATOM_NS)
+    observed = _feed_exact_value(entry, "Version", namespace=_ODATA_DATA_NS)
+    algorithm = _feed_exact_value(entry, "PackageHashAlgorithm", namespace=_ODATA_DATA_NS)
+    encoded = _feed_exact_value(entry, "PackageHash", namespace=_ODATA_DATA_NS)
+    if (not title or title.casefold() != package_id.casefold() or observed != version
+            or not algorithm or algorithm.upper() != "SHA512" or not encoded):
         return None
     try:
-        package_hash = base64.b64decode(values["PackageHash"], validate=True).hex()
-    except (KeyError, ValueError):
+        package_hash = base64.b64decode(encoded, validate=True).hex()
+    except ValueError:
         return None
     if len(package_hash) != 128:
         return None
-    return {
-        "version": values["Version"],
-        "packageHashAlgorithm": "SHA512",
-        "packageHash": package_hash,
-    }
+    return {"version": version, "packageHashAlgorithm": "SHA512", "packageHash": package_hash}
 
 
 def _feed_exact_value(node: ET.Element, name: str, *, namespace: str) -> str | None:
@@ -417,29 +326,6 @@ def _feed_exact_value(node: ET.Element, name: str, *, namespace: str) -> str | N
         return None
     text = same_local_name[0].text
     return text.strip() if text else ""
-
-
-def _feed_value(node: ET.Element, name: str, *, namespace: str | None = None) -> str:
-    expected = f"{{{namespace}}}{name}" if namespace is not None else None
-    return next(
-        (
-            child.text.strip()
-            for child in node.iter()
-            if child.text
-            and (child.tag == expected if expected is not None else child.tag.rsplit("}", 1)[-1] == name)
-        ),
-        "",
-    )
-
-
-def _matching_feed_entries(root: ET.Element, package_id: str) -> list[ET.Element]:
-    entries: list[ET.Element] = []
-    for node in root:
-        if node.tag.rsplit("}", 1)[-1] != "entry":
-            continue
-        if _feed_value(node, "title").casefold() == package_id.casefold():
-            entries.append(node)
-    return entries
 
 
 def _has_symlink_component(path: Path, root: Path) -> bool:
@@ -488,7 +374,7 @@ def _write_host_chocolatey_package_evidence(manifest: Manifest, bundle_path: Pat
         return False
     if not packages:
         return True
-    sources = {getattr(module, "package_source", None) or "https://community.chocolatey.org/api/v2/" for module in modules}
+    sources = {getattr(module, "package_source", None) or DEFAULT_CHOCOLATEY_PACKAGE_SOURCE for module in modules}
     if len(sources) != 1:
         return False
     source_url = sources.pop()
@@ -536,7 +422,7 @@ def _write_host_chocolatey_package_evidence(manifest: Manifest, bundle_path: Pat
             else:
                 receipt = _resolve_public_chocolatey_package_receipt(source_url, package, item["version"])
                 authority = "host-resolved-public-feed-receipt"
-                if receipt is None and checksum is not None and source_url != "https://community.chocolatey.org/api/v2/":
+                if receipt is None and checksum is not None and source_url != DEFAULT_CHOCOLATEY_PACKAGE_SOURCE:
                     receipt = {"version": version, "packageHashAlgorithm": "SHA512", "packageHash": checksum}
                     authority = "recipe-pinned-sha512"
             if receipt is None:
@@ -614,6 +500,8 @@ def execute_inside_container(
     Returns:
         BuildResult with success/failure and metadata.
     """
+    from runtime.launcher import volume_mount
+
     manifest.require_container_build()
     runtime = resolve_manifest_runtime(manifest)
 
@@ -649,7 +537,7 @@ def execute_inside_container(
             directory = bound_directory(foundation_artifact, foundation_cache_dir)
         except (OSError, ValueError, KeyError, StorageError, subprocess.SubprocessError) as error:
             raise ManifestError(f"Cannot mount the verified local foundation: {error}") from error
-        foundation_mount = _volume_mount(directory, MOUNT, engine=engine, read_only=True)
+        foundation_mount = volume_mount(directory, MOUNT, engine=engine, read_only=True)
     img = image_ref or foundation_image or _resolve_image_ref(manifest, engine)
     if not img:
         # Fallback: construct a ref for the user's information
@@ -734,8 +622,8 @@ def execute_inside_container(
     host_workspace = Path(workspace or Path.cwd()).resolve()
     _verify_iso_host_mounts(manifest, host_workspace)
     mounts = [
-        _volume_mount(host_bundle, "/opt/cage", engine=engine),
-        _volume_mount(host_workspace, "/workspace", engine=engine, read_only=True),
+        volume_mount(host_bundle, "/opt/cage", engine=engine),
+        volume_mount(host_workspace, "/workspace", engine=engine, read_only=True),
     ]
     if foundation_mount:
         mounts.append(foundation_mount)
@@ -816,7 +704,7 @@ def execute_inside_container(
                     stage(manifest, directory, module_cache_dir)
                 except (OSError, ValueError) as exc:
                     raise RuntimeError(f"Direct3D preparation failed: {exc}") from exc
-                build_cmd.extend(["-v", _volume_mount(directory, direct3d.MOUNT, engine=engine, read_only=True)])
+                build_cmd.extend(["-v", volume_mount(directory, direct3d.MOUNT, engine=engine, read_only=True)])
             if verified_chocolatey_inputs:
                 from builder.chocolatey_inputs import MOUNT, acquire
 
@@ -835,7 +723,7 @@ def execute_inside_container(
                                        image_ref=img, engine=engine, error=error, exit_code=1)
                 (bundle_path / "metadata/chocolatey-verified-inputs.json").write_text(
                     json.dumps(verified_inputs, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-                build_cmd = [*build_cmd, "-v", _volume_mount(feed, MOUNT, engine=engine, read_only=True),
+                build_cmd = [*build_cmd, "-v", volume_mount(feed, MOUNT, engine=engine, read_only=True),
                              "-e", f"CAGE_CHOCOLATEY_VERIFIED_FEED={MOUNT}"]
             try:
                 with log_path.open("a", encoding="utf-8") as log:
@@ -861,8 +749,6 @@ def execute_inside_container(
             from artifact.desktop import normalize_seed
             normalize_seed(bundle_path / 'prefix')
         log_lines.append(result.stdout or "")
-        if result.stderr:
-            log_lines.append("--- stderr ---")
 
         log_text = "\n".join(log_lines)
 

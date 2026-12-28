@@ -22,7 +22,7 @@ version: "1"
 runtime:
   provider: wine
   version: "11.0"
-  image: ghcr.io/pelagians/cage-wine@sha256:5515773f552f8f5a1f5d897c0f4caa9c4a1add745818eb26133d7c52c61dee18
+  image: ghcr.io/pelagians/cage-wine@sha256:9f6103e2c33d00ecde8648edb81ae3c3bf0c9bf11589fe17db174e7be472efdd
 build:
   network: bridge
 modules:
@@ -64,16 +64,22 @@ locally. `--foundation-offline` governs the separate foundation producer.
 
 ## Build inputs and reproducibility
 
-List the supported construction **candidates** with
-`cage foundations --mono-foundation`. `--include-experimental` lists the
-separate opt-in Experimental runner. Candidate definitions are not
-qualification claims. `cage plan RECIPE --mono-foundation` exposes the
-exact runner and complete input lock without contacting a registry.
+`cage foundations --mono-foundation` lists the current reviewed qualification
+target for Stable, Staging, Development and Soda. Add `--include-experimental`
+for Soda Experimental. This offline list records candidates. The
+[maintenance audit](mono-worker-runbook.md#current-and-historical-images)
+checks the live registry separately.
 
-For a reviewed channel rebuild, pass the full repository and manifest
-digest to `cage foundations --mono-foundation --exact-image "$IMAGE"`.
-A new manifest gets its own construction key even when the Wine version
-and loader inventory match. Moving tags cannot select a replacement.
+Use `cage plan RECIPE --mono-foundation` to see the exact runner and input
+lock for a build. To use a listed target, pin its full `target.image` in the
+recipe with the matching provider, channel and version. Updating the
+qualification list leaves existing recipe pins and the implicit Stable
+Chocolatey default unchanged.
+
+To inspect a previous definition, use
+`cage foundations --mono-foundation --exact-image "$IMAGE"`. Each reviewed
+manifest has its own construction key. An older build still needs its
+original image, even if the newer one has identical Wine binaries.
 
 [`inputs.json`](../foundations/mono/inputs.json) binds the Mono-specific inputs.
 [PowerShell and Synchro](../foundations/synchro.py) supply the shared pins.

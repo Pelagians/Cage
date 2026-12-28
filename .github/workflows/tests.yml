@@ -8,6 +8,10 @@ on:
         description: Run PowerShell and Mono qualification
         type: boolean
         default: false
+      include_experimental:
+        description: Include Soda Experimental in management Mono qualification
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -86,10 +90,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        family: [wine, wine-staging, soda]
-        probe: [powershell]
+        family: ${{ fromJSON(inputs.include_experimental && '["wine","wine-staging","wine-development","soda","soda-experimental"]' || '["wine","wine-staging","wine-development","soda"]') }}
+        probe: [mono]
         include:
-          - {family: wine, probe: mono}
+          - {family: wine, probe: powershell}
+          - {family: wine-staging, probe: powershell}
+          - {family: soda, probe: powershell}
           - {family: wine, probe: native-mono}
     steps:
       - uses: actions/checkout@v4

@@ -20,7 +20,7 @@ except ImportError:
     import desktop_launch as state
 
 
-def managed_plan(bundle, image=None):
+def managed_plan(bundle, image=None, *, seed_inventory=None):
     bundle = Path(bundle)
     manifest = json.loads((bundle / 'manifest.cage.json').read_text())
     graph = json.loads((bundle / 'metadata/graph.json').read_text())
@@ -48,14 +48,15 @@ def managed_plan(bundle, image=None):
     import re
     if not re.search(r'(?:@|^)sha256:[a-f0-9]{64}$', selected_image):
         raise state.DesktopError('managed updates require a digest-pinned container image')
-    inventory = state.inventory_tree(bundle / 'prefix')
+    if seed_inventory is None:
+        seed_inventory = state.inventory_tree(bundle / 'prefix')
     plan = {'schemaVersion': 'cage.desktop-export-plan/v0', 'desktop': desktop,
             'state': {'managerVersion': 1,
                       'launcherSha256': hashlib.sha256(Path(state.__file__).read_bytes()).hexdigest(),
                       'initSha256': hashlib.sha256(Path(__file__).with_name('container_init.py').read_bytes()).hexdigest(),
                       'adapterSha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()},
             'application': graph.get('application', {}), 'launch': graph['launch'],
-            'seedDigest': state.digest_json(inventory),
+            'seedDigest': state.digest_json(seed_inventory),
             'target': {'runtime': runtime, 'image': image or runtime['image']}}
     if managed_v1:
         from core.capabilities import compile_capabilities, require_supported

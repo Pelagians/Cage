@@ -46,14 +46,14 @@ def canonical(value):
 def _authorize(manifest, target, multiarch_for):
     execution = manifest.execution
     requests = manifest.permissions.get("requests", [])
+    gpu = next((r for r in requests if r.get("class") == "gpu"), None)
     if execution:
-        required = [r for r in requests if r.get("class") != "gpu"]
-        if (len(required) != len(requests) and "renderer" not in execution
-                or execution["targets"] != ["flatpak"] or execution["environment"] != "local-desktop"
+        required = [r for r in requests if r is not gpu]
+        if (execution["targets"] != ["flatpak"] or execution["environment"] != "local-desktop"
                 or execution["fallbacks"] or manifest.runtime.wine_graphics != "xwayland"
+                or (gpu and ("renderer" not in execution or gpu["hotplug"] != "startup-only"))
                 or {r["kind"] for r in required} - {"multiarch"} != {"display"}
-                or any(not r["required"] or r.get("backend", "x11") != "x11" for r in required)
-                or any(r.get("class") == "gpu" and r["hotplug"] != "startup-only" for r in requests)):
+                or any(not r["required"] or r.get("backend", "x11") != "x11" for r in required)):
             raise DesktopError("shared construction requires local Flatpak X11 and only required capabilities")
         rows = execution.get("runtimeTargets", [])
         for row in rows:
@@ -68,6 +68,7 @@ def _authorize(manifest, target, multiarch_for):
     requested = any(r["kind"] == "multiarch" for r in requests)
     if multiarch_for != (manifest.desktop["id"] if requested else None):
         raise DesktopError("multiarch needs both a recipe request and matching publisher approval")
+    return gpu
 
 
 def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch_for=None, portable_size=None):
@@ -104,9 +105,8 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
         raise DesktopError("runtime target does not match the qualified Flatpak architecture")
     if manifest.execution:
         target.update({k: plan["target"][k] for k in TARGET_FIELDS - target.keys()})
-    _authorize(manifest, target, multiarch_for)
+    gpu = _authorize(manifest, target, multiarch_for)
     approval = {"multiarchFor": multiarch_for} if multiarch_for is not None else {}
-    gpu = next((r for r in manifest.permissions.get("requests", []) if r.get("class") == "gpu"), None)
     if gpu:
         plan["gpu"] = gpu
     plan.update(approval)

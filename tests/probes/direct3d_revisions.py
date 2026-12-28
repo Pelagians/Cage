@@ -12,7 +12,9 @@ from core.modules.direct3d import CATALOG, RELEASES, Release
 from core.sources import sha256_file
 from core.windows_paths import prefix_target
 from runtime.desktop_launch import _read_generations
+from runtime.release_candidate import write_json
 from direct3d_check import check
+from direct3d_recipe import probe_recipe
 
 
 def catalogs(previous):
@@ -63,25 +65,23 @@ def main():
         proposal = json.loads(plan_file.read_text())
     target = args.target
     work = Path.cwd()
-    recipe = json.loads(Path("proof.json").read_text())
     release_number = args.prepare_release or args.release
+    app = ("local.cage.Direct3DRelease" if release_number else
+           "local.cage.Direct3DRevision" + work.name.split(".")[-1])
+    recipe = probe_recipe(revision_app_id=app)
     pinned = {"dxvk"} if release_number == 1 else set()
     if release_number:
         # Only the choice to pin changes. The official DLLs stay identical.
-        app = "local.cage.Direct3DRelease"
         releases = {1: RELEASES, 2: RELEASES}
-        dxvk, = (m for m in recipe["modules"] if m["type"] == "dxvk")
-        pin = {"version": RELEASES["dxvk"].version} if pinned else {}
-        if args.prepare_release:
-            dxvk.update(pin)
-        assert dxvk == {"type": "dxvk", **pin}
+        if pinned:
+            dxvk, = (m for m in recipe["modules"] if m["type"] == "dxvk")
+            dxvk["version"] = RELEASES["dxvk"].version
         print(f'revision={release_number} DXVK={RELEASES["dxvk"].version} pinned={bool(pinned)} '
               f'VKD3D-Proton={RELEASES["vkd3d-proton"].version} exeSha256={sha256_file(Path("direct3d.exe"))}')
         os.environ.pop("PYTHONPATH", None)
         cage = ["cage"]
     else:
         # Only the private copy of the catalog may contain the test release.
-        app = "local.cage.Direct3DRevision" + work.name.split(".")[-1]
         old, current = catalogs(args.baseline)
         releases = {1: {p: Release(**rows[-1]) for p, rows in old.items()}, 2: RELEASES}
         assert releases[1] != releases[2]
@@ -90,14 +90,10 @@ def main():
         os.environ["PYTHONPATH"] = str(work) + os.pathsep + os.environ["PYTHONPATH"]
         cage = [sys.executable, "-m", "cage"]
 
-        def select(revision):
-            catalog.write_text(json.dumps(old if revision == 1 else current, sort_keys=True, indent=2) + "\n")
-
     if args.release:
-        assert recipe["desktop"]["id"] == app
+        assert json.loads(Path("proof.json").read_text()) == recipe
     else:
-        recipe["desktop"].update(id=app, updates=dict(profile="direct3d/v1", settings=[], documents=[]))
-        Path("proof.json").write_text(json.dumps(recipe, indent=2))
+        write_json(Path("proof.json"), recipe)
         if args.prepare_release:
             return
     if target == "oci":
@@ -133,8 +129,6 @@ def main():
 
     def build(revision):
         label = f"r{revision}"
-        if not args.release:
-            select(revision)
         directory = work / label
         directory.mkdir()
         result = capture(label + "-build", [*cage, "build", "proof.json", "--workspace", work,
@@ -178,8 +172,8 @@ def main():
                 capture("install", [package, "--cage-install"], timeout=300)
         assert plan["appRevision"] == revision
         assert plan["components"] == recorded["components"]
-        if not args.release:
-            select(2)
+        if not args.release and revision == 1:
+            write_json(catalog, current)
         report(label + "-components", [bundle], revision)
         if target == "oci":
             report(label + "-image", [image, "--format", "oci", "--engine", "podman"], revision)
@@ -219,6 +213,7 @@ def main():
     if args.release:
         launch("release", args.release, build(args.release))
         return
+    write_json(catalog, old)
     baseline = build(1)
     original = launch("baseline", 1, baseline)
     ledger = state / "state.json"

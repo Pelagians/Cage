@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
+import io
 import json
 import os
 import subprocess
@@ -148,6 +149,25 @@ class ContainerManagerTests(unittest.TestCase):
 
 
 class RuntimeCatalogTests(unittest.TestCase):
+    def test_bulk_commands_each_read_one_catalog_and_keep_row_order(self):
+        from runtime import catalog
+
+        def output(option):
+            with patch.object(catalog, "load_catalog", wraps=catalog.load_catalog) as load, \
+                    patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                self.assertEqual(catalog.main([option]), 0)
+                load.assert_called_once_with()
+                return stdout.getvalue()
+
+        entries = json.loads(output("--list"))
+        expected = [(e["provider"], e["version"]) for e in entries if e["ciBuild"]]
+        self.assertEqual(expected, sorted(expected))
+        self.assertLess(len(expected), len(entries))
+        matrix = json.loads(output("--ci-matrix"))["include"]
+        self.assertEqual([(e["provider"], e["version"]) for e in matrix], expected)
+        rows = output("--shell-build-list").splitlines()
+        self.assertEqual([tuple(row.split("\t")[:2]) for row in rows], expected)
+
     def test_catalog_ci_matrix_contains_build_entries(self):
         from runtime.catalog import ci_matrix
 

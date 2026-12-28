@@ -393,7 +393,8 @@ def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace, *, targ
     for event in events:
         _verify_architecture(modules[event['moduleStart']:event['moduleEnd']],
                              _ref(event['dependency'])[2], workspace, architecture)
-    for op in modules:
+    # Dependency events cover the expanded services. Check recipe services separately.
+    for op in ordered:
         if op['type'] == 'windows-service':
             _verify_architecture([op], op['architecture'], workspace, architecture)
     # PE and MSI inspection reads mutable workspace files. Recheck after those probes.

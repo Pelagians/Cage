@@ -3,28 +3,26 @@ import argparse
 import json
 from pathlib import Path
 
+from foundations.identity import definitions
 from foundations.mono.producer import plan
 from foundations.mono.qualification import construction_index
-from foundations.runner_contracts import promoted_definitions
 
 
 def select(family, audit=None, *, experimental=False):
     if family == "soda-experimental" and not experimental:
         raise ValueError("Experimental requires explicit opt-in")
-    historical = construction_index(include_experimental=experimental)["foundations"]
     if audit is None:
-        candidates = [row for row in historical if row["target"]["family"] == family]
+        original, = (row for row in definitions() if row["target"]["family"] == family)
+        selected = plan(original)
     else:
-        current, = [row for row in audit["carriers"] if row["family"] == family]
-        reviewed = historical + [plan(row) for row in promoted_definitions()
-                                 if row["target"]["family"] == family]
-        pinned_fields = {"image", "configId", "version", "sessionContract", "platform"}
-        candidates = [row for row in reviewed if row["target"]["family"] == family
-                      and all(row["target"][field] == current[field] for field in pinned_fields)]
-        if (len(candidates) != 1 or current["mono"]["status"] != "exact-definition-matched"
-                or candidates[0]["constructionSha256"] != current["mono"]["constructionSha256"]):
+        current, = (row for row in audit["carriers"] if row["family"] == family)
+        reviewed = construction_index(include_experimental=experimental)["foundations"]
+        selected, = (row for row in reviewed if row["target"]["family"] == family)
+        pinned_fields = ("image", "configId", "version", "sessionContract", "platform")
+        if (any(selected["target"][field] != current[field] for field in pinned_fields)
+                or current["mono"]["status"] != "exact-definition-matched"
+                or selected["constructionSha256"] != current["mono"]["constructionSha256"]):
             raise ValueError(f"current promoted carrier has no reviewed exact maintenance definition: {current['image']}")
-    selected, = candidates
     return {"mode": "historical" if audit is None else "current-promoted",
             "family": family, "image": selected["target"]["image"],
             "configId": selected["target"]["configId"], "constructionSha256": selected["constructionSha256"],
@@ -40,7 +38,9 @@ if __name__ == "__main__":
     parser.add_argument("--include-experimental", action="store_true")
     args = parser.parse_args()
     try:
-        print(json.dumps(select(args.family, json.loads(args.audit.read_bytes()) if args.audit else None,
-                                experimental=args.include_experimental), sort_keys=True))
+        audit = json.loads(args.audit.read_bytes()) if args.audit else None
+        if args.audit and not isinstance(audit, dict):
+            raise ValueError("expected a carrier audit object")
+        print(json.dumps(select(args.family, audit, experimental=args.include_experimental), sort_keys=True))
     except (ValueError, KeyError, OSError) as exc:
         parser.exit(1, f"Mono maintenance blocked: {exc}\n")

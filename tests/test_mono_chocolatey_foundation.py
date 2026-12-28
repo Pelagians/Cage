@@ -17,7 +17,7 @@ from foundations.service import bind, select
 from foundations.producer import acquire
 from foundations.mono.producer import plan, record, verify_open_shim
 from foundations.identity import definitions
-from foundations.runner_contracts import promoted_definitions
+from foundations.runner_contracts import STABLE_MONO_IMAGE, promoted_definitions
 from tests.test_capability_contract import recipe as native_recipe
 
 
@@ -51,7 +51,7 @@ def test_stable_mono_default_preserves_explicit_runner_choices(tmp_path: Path):
               "modules": [{"type": "chocolatey", "install": {"packages": ["jq"]}}]}
     path.write_text(json.dumps(recipe))
     manifest = load_manifest(path)
-    stable = next(row for row in promoted_definitions() if row["target"]["family"] == "wine")
+    stable = next(row for row in promoted_definitions() if row["target"]["image"] == STABLE_MONO_IMAGE)
     assert select(manifest) == plan(stable)
     with pytest.raises(ManifestError, match="Chocolatey requires"):
         select(manifest, runtime_image=target["image"])

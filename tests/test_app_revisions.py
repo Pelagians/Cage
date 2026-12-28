@@ -90,6 +90,17 @@ def test_no_counter_for_dry_run_failed_build_or_unrelated_folder(tmp_path):
     assert not store_path(manifest.to_dict()).exists()
 
 
+def test_bad_graph_rejected_before_locking_revision_store(tmp_path):
+    manifest = recipe()
+    bundle = create_bundle(manifest, tmp_path, dry_run=False)
+    materialize_runnable_prefix(bundle, entrypoint=manifest.launch.entrypoint)
+    (bundle / "metadata/graph.json").write_text('{"nodes":[]}')
+    with pytest.raises(DesktopError, match="Direct3D build inputs"):
+        record_build(bundle, manifest)
+    assert not store_path(manifest.to_dict()).parent.exists()
+    assert "appBuild" not in json.loads((bundle / "metadata/provenance.json").read_text())
+
+
 def test_bad_counter_fails_closed_and_bad_archive_invalidates_bundle(tmp_path):
     manifest = recipe()
     bundle = build(tmp_path, manifest)

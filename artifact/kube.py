@@ -189,7 +189,9 @@ def export_kube_manifest(
 
 def render_kube_yaml(resources: list[dict[str, Any]]) -> str:
     """Render Kubernetes resources as simple YAML documents."""
-    return '\n---\n'.join(_dump_yaml(resource) for resource in resources) + '\n'
+    import yaml
+
+    return yaml.safe_dump_all(resources, sort_keys=False)
 
 
 def _pvc(
@@ -320,8 +322,9 @@ def _deployment(
             },
             'template': {
                 'metadata': {
-                    'labels': labels,
-                    'annotations': annotations,
+                    # Keep pod metadata independent of the Deployment in YAML.
+                    'labels': labels.copy(),
+                    'annotations': annotations.copy(),
                 },
                 'spec': {
                     'hostNetwork': network == 'host',
@@ -469,77 +472,3 @@ def _verification_error_text(verification: dict[str, Any]) -> str:
     if errors:
         return '; '.join(str(error) for error in errors)
     return 'verification failed'
-
-
-def _dump_yaml(value: Any, indent: int = 0) -> str:
-    lines: list[str] = []
-    _emit_yaml(value, lines, indent)
-    return '\n'.join(lines)
-
-
-def _emit_yaml(value: Any, lines: list[str], indent: int) -> None:
-    prefix = ' ' * indent
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if item == {}:
-                lines.append(f'{prefix}{key}: {{}}')
-            elif item == []:
-                lines.append(f'{prefix}{key}: []')
-            elif isinstance(item, (dict, list)):
-                lines.append(f'{prefix}{key}:')
-                _emit_yaml(item, lines, indent + 2)
-            else:
-                lines.append(f'{prefix}{key}: {_yaml_scalar(item)}')
-    elif isinstance(value, list):
-        for item in value:
-            if isinstance(item, dict):
-                if not item:
-                    lines.append(f'{prefix}- {{}}')
-                    continue
-                first = True
-                for key, nested in item.items():
-                    if first:
-                        if nested == {}:
-                            lines.append(f'{prefix}- {key}: {{}}')
-                        elif nested == []:
-                            lines.append(f'{prefix}- {key}: []')
-                        elif isinstance(nested, (dict, list)):
-                            lines.append(f'{prefix}- {key}:')
-                            _emit_yaml(nested, lines, indent + 4)
-                        else:
-                            lines.append(f'{prefix}- {key}: {_yaml_scalar(nested)}')
-                        first = False
-                    else:
-                        if nested == {}:
-                            lines.append(f'{prefix}  {key}: {{}}')
-                        elif nested == []:
-                            lines.append(f'{prefix}  {key}: []')
-                        elif isinstance(nested, (dict, list)):
-                            lines.append(f'{prefix}  {key}:')
-                            _emit_yaml(nested, lines, indent + 4)
-                        else:
-                            lines.append(f'{prefix}  {key}: {_yaml_scalar(nested)}')
-            elif isinstance(item, list):
-                lines.append(f'{prefix}-')
-                _emit_yaml(item, lines, indent + 2)
-            else:
-                lines.append(f'{prefix}- {_yaml_scalar(item)}')
-    else:
-        lines.append(f'{prefix}{_yaml_scalar(value)}')
-
-
-def _yaml_scalar(value: Any) -> str:
-    if value is True:
-        return 'true'
-    if value is False:
-        return 'false'
-    if value is None:
-        return 'null'
-    text = str(value)
-    # Keep common Kubernetes strings readable. Quote only problematic YAML scalars.
-    if text == '' or text[0] in '{[&*#?|-<>=!%@`' or text.strip() != text or ': ' in text:
-        return json.dumps(text)
-    lowered = text.lower()
-    if lowered in {'true', 'false', 'null', '~'}:
-        return json.dumps(text)
-    return text

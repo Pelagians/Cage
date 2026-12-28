@@ -168,23 +168,16 @@ def cmd_plan(args):
 def cmd_foundations(args):
     if args.mono_foundation:
         from foundations.mono.qualification import construction_index
+
+        index = construction_index(include_experimental=args.include_experimental, exact_image=args.exact_image)
+        if args.exact_image is not None and len(index["foundations"]) != 1:
+            raise ManifestError("no unique reviewed Mono definition for the exact image")
     else:
         from foundations.framework.qualification import construction_index
 
-    index = construction_index(include_experimental=args.include_experimental)
-    if args.exact_image:
-        if not args.mono_foundation:
+        if args.exact_image is not None:
             raise ManifestError("--exact-image currently requires --mono-foundation")
-        from foundations.mono.producer import plan
-        from foundations.runner_contracts import promoted_definitions
-
-        matches = [row for row in index["foundations"] if row["target"]["image"] == args.exact_image]
-        matches += [plan(row) for row in promoted_definitions()
-                    if row["target"]["image"] == args.exact_image
-                    and (args.include_experimental or row["target"]["family"] != "soda-experimental")]
-        if len(matches) != 1:
-            raise ManifestError("no unique reviewed Mono definition for the exact image")
-        index["foundations"] = matches
+        index = construction_index(include_experimental=args.include_experimental)
     print(json.dumps(index, indent=2, sort_keys=True))
     return 0
 
@@ -404,7 +397,8 @@ def cmd_build(args):
             "local_foundation", "foundation_authorization",
         )):
             raise DesktopError("container runtime/cache options do not apply to desktop build targets")
-        if getattr(args, "module_cache_dir", None) and not direct3d.requested(manifest):
+        module_cache_dir = getattr(args, "module_cache_dir", None)
+        if module_cache_dir and not direct3d.requested(manifest):
             raise DesktopError("desktop --module-cache-dir requires dxvk or vkd3d-proton")
         if mono:
             if not verified_inputs or not args.foundation_offline:
@@ -427,14 +421,11 @@ def cmd_build(args):
                     "constructionSha256": digest_json(native_construction(target, args.target)),
                 }
         else:
-            lock_options = {'dependency_lock': desktop_lock} if desktop_lock is not None else {}
-            if getattr(args, "module_cache_dir", None):
-                lock_options["module_cache_dir"] = args.module_cache_dir
             result = build_flatpak_bundle(manifest, Path(args.output),
                         workspace=Path(args.workspace or Path.cwd()), store=args.flatpak_store,
                         timeout=min(args.build_timeout, 900), mono_inputs=args.foundation_inputs,
                         mono_feed=args.chocolatey_feed_dir, format=args.target, foundation_cache=args.foundation_cache_dir,
-                        **lock_options)
+                        dependency_lock=desktop_lock, module_cache_dir=module_cache_dir)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     if args.chocolatey_feed_dir:
@@ -1119,7 +1110,7 @@ def build_parser():
         p.set_defaults(func=cmd_prefix_audit)
 
     p = sub.add_parser("foundations", help="List exact local foundation construction definitions offline")
-    p.add_argument("--mono-foundation", action="store_true", help="List local Wine Mono candidates instead")
+    p.add_argument("--mono-foundation", action="store_true", help="List current reviewed Wine Mono qualification targets")
     p.add_argument("--include-experimental", action="store_true", help="Include the Soda Experimental definition")
     p.add_argument("--exact-image", help="Select one reviewed Mono carrier by its immutable OCI reference")
     p.set_defaults(func=cmd_foundations)

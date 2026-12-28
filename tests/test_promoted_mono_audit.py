@@ -9,10 +9,12 @@ import pytest
 
 from cage.cli import main
 from core.manifest import Manifest, ManifestError
+from foundations.identity import definitions
 from foundations.service import select
 from foundations.mono.producer import plan as mono_plan
 from foundations.mono.qualification import construction_index
-from foundations.runner_contracts import promoted_definitions
+from foundations.runner_contracts import STABLE_MONO_IMAGE, current_definitions, promoted_definitions
+from runtime.catalog import CANDIDATE_CHANNELS
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/audit-promoted-mono.py"
@@ -20,7 +22,7 @@ classify = runpy.run_path(str(SCRIPT))["classify"]
 
 
 def test_promoted_stable_default_and_explicit_plan_bind_the_same_exact_reference(capsys):
-    exact = promoted_definitions()[0]["target"]["image"]
+    exact = STABLE_MONO_IMAGE
     recipe = {"schemaVersion": "cage.app/v0", "name": "test", "version": "1",
               "runtime": {"provider": "wine", "version": "11.0", "image": exact},
               "modules": [{"type": "chocolatey", "install": {"packages": ["jq"]}}]}
@@ -39,6 +41,42 @@ def test_promoted_stable_default_and_explicit_plan_bind_the_same_exact_reference
     recipe["runtime"]["digest"] = "sha256:" + "a" * 64
     with pytest.raises(ManifestError, match="No local foundation construction"):
         select(Manifest.from_dict(recipe), mono=True)
+
+
+def test_mono_index_only_lists_current_reviewed_targets(capsys):
+    args = ["foundations", "--mono-foundation"]
+    assert main(args) == 0
+    regular = json.loads(capsys.readouterr().out)["foundations"]
+    assert main([*args, "--include-experimental"]) == 0
+    all_targets = json.loads(capsys.readouterr().out)["foundations"]
+    assert len(all_targets) == len({row["target"]["family"] for row in all_targets}) == 5
+    assert regular == [row for row in all_targets if row["target"]["family"] != "soda-experimental"]
+    assert len(regular) == 4
+    assert all_targets == [mono_plan(row) for row in current_definitions()]
+    old_images = {row["target"]["image"] for row in definitions()}
+    for row in all_targets:
+        target = row["target"]
+        family, image = target["family"], target["image"]
+        assert image not in old_images
+        assert construction_index(exact_image=image, include_experimental=True)["foundations"] == [row]
+        runtime = {"provider": "staging" if family == "wine-staging" else "wine",
+                   "version": target["version"], "image": image, "foundation": "mono-chocolatey"}
+        if family in CANDIDATE_CHANNELS:
+            runtime["channel"] = CANDIDATE_CHANNELS[family]
+        recipe = {"schemaVersion": "cage.app/v0", "name": "pinned", "version": "1", "runtime": runtime,
+                  "modules": [{"type": "chocolatey", "install": {"packages": ["jq"]}}]}
+        assert select(Manifest.from_dict(recipe)) == row
+
+
+@pytest.mark.parametrize("family", ["wine-development", "soda", "soda-experimental"])
+def test_private_carrier_lookup_preserves_exact_original_without_fallback(family, capsys):
+    original, = (row for row in definitions() if row["target"]["family"] == family)
+    image = original["target"]["image"]
+    args = ["foundations", "--mono-foundation", "--include-experimental", "--exact-image"]
+    assert main([*args, image]) == 0
+    assert json.loads(capsys.readouterr().out)["foundations"] == [mono_plan(original)]
+    assert main([*args, image.split("@")[0] + "@sha256:" + "0" * 64]) != 0
+    assert "no unique reviewed Mono definition" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("field", ["image", "configId", "version", "sessionContract"])

@@ -119,6 +119,19 @@ class CapabilityDeliveryTests(unittest.TestCase):
         self.assertIsNone(permissions.path_access(s,old))
         self.assertEqual(len(permissions.overlapping_native_grants(s,old)),1)
 
+    def test_inspection_reports_inactive_inputs_without_applying_them(self):
+        release = {'digest': 'd'*64, 'entry': {'plan': plan()}}
+        local = {'decisions': {'test-network': 'deny', 'retired-network': 'allow'},
+                 'bindings': {'retired-folder': {'base': 'home', 'path': 'old'}}}
+        with (patch.object(permissions, 'installed', return_value=({}, release, self.root)),
+              patch.object(permissions, 'local_bindings', return_value=local),
+              patch.object(permissions, 'applicable_inputs', wraps=permissions.applicable_inputs) as inputs):
+            result = permissions.inspect(self.app, 'appimage')
+        inputs.assert_called_once_with(release['entry']['plan']['recipe'], local)
+        self.assertFalse(result['capabilities']['launchAllowed'])
+        self.assertEqual(result['inactiveRetainedInputs'],
+                         {'decisions': ['retired-network'], 'bindings': ['retired-folder']})
+
     def test_flatpak_bind_previews_then_adopts_only_its_receipt(self):
         p=plan('flatpak');rel={'digest':'d'*64,'entry':{'plan':p,'format':'flatpak'},'manifest':{'application':{'id':self.app}}}
         old=self.root/'old';new=self.root/'new';old.mkdir();new.mkdir()
@@ -127,7 +140,10 @@ class CapabilityDeliveryTests(unittest.TestCase):
         before=self.snapshot(str(old)+':rw;');after=self.snapshot(str(new)+':rw;')
         record={'format':'flatpak'}
         with patch.object(permissions,'installed',return_value=(record,rel,self.root/'cache')),patch.object(permissions,'native_snapshot',return_value=before),patch('artifact.managed_launch.state_root',return_value=self.root/'state'):
-            result=permissions.bind(self.app,'flatpak',request['id'],newloc)
+            with patch.object(permissions, 'compile_capabilities', wraps=compile_capabilities) as compile_plan:
+                result=permissions.bind(self.app,'flatpak',request['id'],newloc)
+            self.assertEqual([call.kwargs['bindings'] for call in compile_plan.call_args_list],
+                             [{}, {request['id']: newloc}])
             self.assertFalse(result['adopted']);self.assertIn('--nofilesystem='+str(old),result['nativeCommand'])
             self.assertFalse(permissions.bindings_path(self.app,'flatpak').exists())
         with patch.object(permissions,'installed',return_value=(record,rel,self.root/'cache')),patch.object(permissions,'native_snapshot',return_value=after),patch('artifact.managed_launch.state_root',return_value=self.root/'state'):

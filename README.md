@@ -70,7 +70,9 @@ to share app revision numbers across OCI, Flatpak and AppImage builds.
 - On OCI, Selkies uses the pinned Pelagian Shell carrier. X11, XWayland, and
   native Wine Wayland are separate paths; use the
   [capability and display documentation](docs/desktop-exports.md) for per-target
-  limits. Cage does not select or install a graphics renderer from a recipe.
+  limits. Local X11 and XWayland v1 recipes can select `execution.renderer`
+  independently of GPU permissions. See the [graphics guide](docs/capabilities/README.md#mesa-opengl-on-x11-and-xwayland)
+  for Mesa selection and the optional DXVK and VKD3D-Proton modules.
 - Kubernetes export uses one replica and `Recreate` when using persistent
   volumes. See [signed releases](docs/trusted-releases.md) for publisher
   verification, update, recovery, and rollback, and

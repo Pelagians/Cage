@@ -3,6 +3,7 @@ import io
 import hashlib
 import json
 import os
+import shlex
 from tests.bundle_fixtures import synthetic_foundation_profile
 
 from pathlib import Path
@@ -67,6 +68,66 @@ class ARMRuntimeTests(unittest.TestCase):
                 acquire.assert_not_called()
                 (payload/'canary').write_bytes(b'changed')
                 with self.assertRaises(DesktopError):materialize_payload(root)
+
+    def test_original_payload_is_verified_and_repaired_offline_in_a_private_copy(self):
+        from runtime.arm64ec import materialize_payload
+        from runtime.desktop_launch import inventory_tree
+
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td)
+            base = cache / "files"
+            base.mkdir()
+            marker = base / "marker"
+            marker.write_bytes(b"original")
+            inventory = inventory_tree(base)
+            (cache / "inventory.json").write_text(json.dumps(inventory))
+            marker.write_bytes(b"repaired")
+            pin = {"rpmPayloadDigest": digest_json(inventory), "payloadDigest": digest_json(inventory_tree(base))}
+
+            def apply_guard(root):
+                self.assertEqual((root / "marker").read_bytes(), b"original")
+                (root / "marker").write_bytes(b"guard")
+
+            def apply_exit_order(root):
+                self.assertEqual((root / "marker").read_bytes(), b"guard")
+                (root / "marker").write_bytes(b"repaired")
+
+            with (patch("runtime.arm64ec.runtime_target", return_value=pin),
+                  patch("runtime.arm64ec.acquire_packages") as acquire,
+                  patch("runtime.arm64ec.shutil.which", return_value=None) as which,
+                  patch("runtime.arm64ec.install_termination_guard", side_effect=apply_guard),
+                  patch("runtime.arm64ec.install_native_exit_order", side_effect=apply_exit_order)):
+                with self.assertRaisesRegex(DesktopError, "inventory mismatch"):
+                    materialize_payload(cache)
+                marker.write_bytes(b"original")
+                result = materialize_payload(cache)
+                self.assertEqual((result / "marker").read_bytes(), b"repaired")
+                self.assertEqual(inventory_tree(base), inventory)
+                which.assert_not_called()
+                acquire.assert_not_called()
+
+    def test_uncached_payload_requires_rpm2cpio_and_verifies_extraction(self):
+        from runtime.arm64ec import materialize_payload
+
+        with (tempfile.TemporaryDirectory() as td,
+              patch("runtime.arm64ec.shutil.which", return_value=None) as which,
+              patch("runtime.arm64ec.acquire_packages", return_value=["input.rpm"]) as acquire,
+              patch("runtime.arm64ec.subprocess.Popen") as popen,
+              patch("runtime.arm64ec.install_termination_guard") as repair):
+            cache = Path(td)
+            with self.assertRaisesRegex(DesktopError, "requires rpm2cpio"):
+                materialize_payload(cache)
+            acquire.assert_not_called()
+            which.return_value = "/usr/bin/rpm2cpio"
+            process = popen.return_value.__enter__.return_value
+            process.stdout = cpio([("usr/bin/" + name, stat.S_IFREG | 0o755, b"fixture", i, 1)
+                                   for i, name in enumerate(("wine64", "wineserver64"))])
+            process.wait.return_value = 0
+            with self.assertRaisesRegex(DesktopError, "differs from pinned RPM payload"):
+                materialize_payload(cache)
+            acquire.assert_called_once_with(cache / "packages")
+            popen.assert_called_once_with(["rpm2cpio", "input.rpm"], stdout=subprocess.PIPE)
+            repair.assert_not_called()
 
     def test_legacy_wayland_flatpak_uses_native_socket_without_x11(self):
         from artifact.flatpak import create_flatpak_export_plan
@@ -203,13 +264,15 @@ class ARMRuntimeTests(unittest.TestCase):
             seal_native_bundle(bundle, manifest, build_execution_graph(manifest)["runnerRuntime"]["image"])
             self.assertTrue(verify_bundle(bundle)["valid"])
             from runtime.launcher import build_run_plan
-            document = Path(td) / "document.txt"
+            document = Path(td) / "reader's notes.txt"
             document.write_text("document")
             state = Path(td) / "new-state"
             run = build_run_plan(bundle, engine="podman", files=[document], state_dir=state,
                                  writable_files=True)
             self.assertFalse(state.exists(), "planning must not initialize persistent state")
             self.assertNotIn(":ro", run["fileArguments"][0]["mount"])
+            self.assertEqual(shlex.split(run["container"]["script"])[-2:],
+                             ["--", run["fileArguments"][0]["containerPath"]])
             info = build_run_plan(bundle, engine="podman", state_dir=state, state_action="state-info")
             self.assertTrue(info["container"]["script"].endswith("native-launch.json --cage-state-info\n"))
             import os, sys
@@ -229,7 +292,7 @@ class ARMRuntimeTests(unittest.TestCase):
 
     def test_native_oci_copy_reseals_private_files_for_nonroot_wine(self):
         from artifact.oci import create_oci_export_plan, prepare_oci_build_context, OCIExportError
-        from runtime.arm64ec import seal_native_bundle, native_launch_script
+        from runtime.arm64ec import seal_native_bundle, verified_native_plan
         manifest = self.recipe()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -244,13 +307,27 @@ class ARMRuntimeTests(unittest.TestCase):
             metadata = bundle / "metadata/native-launch.json"
             metadata.chmod(0o600)
             original = metadata.read_bytes()
-            plan = create_oci_export_plan(bundle, tag="local:test", graphics="desktop")
-            staged = prepare_oci_build_context(bundle, plan, root / "context") / "bundle"
+            with patch("runtime.arm64ec.verified_native_plan", wraps=verified_native_plan) as verify:
+                plan = create_oci_export_plan(bundle, tag="local:test", graphics="desktop")
+                verify.assert_called_once_with(bundle)
+                verify.reset_mock()
+                staged = prepare_oci_build_context(bundle, plan, root / "context") / "bundle"
+                verify.assert_called_once_with(staged)
+            self.assertEqual(plan["nativeLaunch"], json.loads(original))
+            script = (root / "context/cage-app-launch").read_text()
+            self.assertIn("/opt/cage/bundle/metadata/cage-desktop-launch.py", script)
+            self.assertTrue(script.endswith('native-launch.json "$@"\n'))
             self.assertEqual(program.stat().st_mode & 0o777, 0o700)
             self.assertEqual(metadata.read_bytes(), original)
             self.assertEqual((staged / program.relative_to(bundle)).stat().st_mode & 0o777, 0o744)
             self.assertEqual((staged / "metadata/native-launch.json").stat().st_mode & 0o777, 0o644)
-            native_launch_script(staged, [])
+            legacy = json.loads(original)
+            del legacy["launcherSha256"]
+            metadata.write_text(json.dumps(legacy))
+            old = create_oci_export_plan(bundle, tag="local:legacy", graphics="desktop")
+            context = prepare_oci_build_context(bundle, old, root / "legacy")
+            self.assertIn("/usr/lib/cage-runtime/runtime/desktop_launch.py", (context / "cage-app-launch").read_text())
+            metadata.write_bytes(original)
             program.write_bytes(b"changed")
             with self.assertRaisesRegex(OCIExportError, "seed changed"):
                 prepare_oci_build_context(bundle, plan, root / "changed")

@@ -264,49 +264,46 @@ def materialize_payload(cache):
 def _materialize_payload(cache):
     from runtime.desktop_launch import digest_json
     cache = Path(cache).resolve()
+    pin = runtime_target()
     # Retain the original immutable cache: old export contexts may still use it.
     payload, receipt = cache / "files-fex-cage1-wine-exit1", cache / "inventory-fex-cage1-wine-exit1.json"
     if payload.exists():
         inventory = json.loads(receipt.read_text())
-        if digest_json(inventory) != runtime_target()["payloadDigest"]:
+        if digest_json(inventory) != pin["payloadDigest"]:
             raise DesktopError("ARM runtime inventory does not match pinned payload identity")
         verify_inventory(payload, inventory)
         return payload
-    packages = acquire_packages(cache / "packages")
-    if not shutil.which("rpm2cpio"):
-        raise DesktopError("ARM runtime preparation requires rpm2cpio (build dependency only)")
     with tempfile.TemporaryDirectory(dir=cache) as td:
         root = Path(td) / "files"
-        root.mkdir()
-        base, base_receipt = cache / 'files', cache / 'inventory.json'
-        reused = False
-        if base.is_dir() and base_receipt.is_file():
-            inventory = json.loads(base_receipt.read_text())
-            if digest_json(inventory) == runtime_target()['rpmPayloadDigest']:
-                verify_inventory(base, inventory)
-                shutil.copytree(base, root, symlinks=True, dirs_exist_ok=True, copy_function=copy_file)
-                reused = True
-        for package in ([] if reused else packages):
-            with subprocess.Popen(["rpm2cpio", str(package)], stdout=subprocess.PIPE) as process:
-                try:
-                    extract_cpio(process.stdout, root)
-                    # Drain padding so the producer cannot block on a full pipe.
-                    while process.stdout.read(1024 * 1024):
-                        pass
-                except BaseException:
-                    process.kill()
-                    raise
-                if process.wait(timeout=30):
-                    raise DesktopError("rpm2cpio failed")
-        if not reused:
+        base, base_receipt = cache / "files", cache / "inventory.json"
+        inventory = json.loads(base_receipt.read_text()) if base.is_dir() and base_receipt.is_file() else None
+        if inventory is not None and digest_json(inventory) == pin["rpmPayloadDigest"]:
+            verify_inventory(base, inventory)
+            shutil.copytree(base, root, symlinks=True, copy_function=copy_file)
+        else:
+            if not shutil.which("rpm2cpio"):
+                raise DesktopError("ARM runtime preparation requires rpm2cpio (build dependency only)")
+            root.mkdir()
+            for package in acquire_packages(cache / "packages"):
+                with subprocess.Popen(["rpm2cpio", str(package)], stdout=subprocess.PIPE) as process:
+                    try:
+                        extract_cpio(process.stdout, root)
+                        # Drain padding so the producer cannot block on a full pipe.
+                        while process.stdout.read(1024 * 1024):
+                            pass
+                    except BaseException:
+                        process.kill()
+                        raise
+                    if process.wait(timeout=30):
+                        raise DesktopError("rpm2cpio failed")
             for name, target in (("wine", "wine64"), ("wineserver", "wineserver64")):
                 (root / "bin" / name).symlink_to(target)
-        if digest_json(inventory_tree(root)) != runtime_target()['rpmPayloadDigest']:
+        if digest_json(inventory_tree(root)) != pin["rpmPayloadDigest"]:
             raise DesktopError('extracted ARM runtime differs from pinned RPM payload')
         install_termination_guard(root)
         install_native_exit_order(root)
         inventory = inventory_tree(root)
-        if digest_json(inventory) != runtime_target()["payloadDigest"]:
+        if digest_json(inventory) != pin["payloadDigest"]:
             raise DesktopError("extracted ARM runtime payload differs from the pinned inventory")
         receipt.write_text(json.dumps(inventory, sort_keys=True) + "\n")
         root.rename(payload)
@@ -359,8 +356,8 @@ def seal_native_bundle(bundle, manifest, image):
     (bundle / "metadata/native-launch.json").write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n")
 
 
-def native_launch_script(bundle, file_arguments, state_action=None):
-    import shlex
+def verified_native_plan(bundle):
+    """Read the launch plan and verify it against this bundle's sealed files."""
     from runtime.desktop_launch import digest_json
     bundle = Path(bundle)
     plan = json.loads((bundle / "metadata/native-launch.json").read_text())
@@ -376,18 +373,31 @@ def native_launch_script(bundle, file_arguments, state_action=None):
     helper = bundle / "metadata/cage-desktop-launch.py"
     if plan.get("launcherSha256") and (helper.is_symlink() or not helper.is_file() or hashlib.sha256(helper.read_bytes()).hexdigest() != plan["launcherSha256"]):
         raise DesktopError("native lifecycle helper seal mismatch")
-    launcher = "/opt/cage/bundle/metadata/cage-desktop-launch.py" if plan.get("launcherSha256") else "/usr/lib/cage-runtime/runtime/desktop_launch.py"
+    verify_inventory(bundle / "prefix", inventory)
+    return plan
+
+
+def native_launch_prefix(plan):
+    helper = ("/opt/cage/bundle/metadata/cage-desktop-launch.py" if plan.get("launcherSha256")
+              else "/usr/lib/cage-runtime/runtime/desktop_launch.py")
+    return ('export XDG_DATA_HOME="${CAGE_STATE:-/var/lib/cage/state}"\n'
+            f'exec /usr/bin/python3 -I {helper} /opt/cage/bundle/metadata/native-launch.json')
+
+
+def native_launch_script(bundle, file_arguments, state_action=None):
+    return native_command(verified_native_plan(bundle), file_arguments, state_action)
+
+
+def native_command(plan, file_arguments, state_action=None):
+    import shlex
     if state_action and not plan.get("launcherSha256"):
         raise DesktopError("rebuild the bundle to enable safe update/rollback controls")
-    verify_inventory(bundle / "prefix", inventory)
     if state_action == "state-info" and file_arguments:
         raise DesktopError("state-info does not open application documents")
-    arguments = " ".join(shlex.quote(a) for a in
-                         (["--cage-" + state_action] if state_action else [])
-                         + (["--"] if plan.get("state", {}).get("managerVersion") == 1 and state_action != "state-info" else []) + file_arguments)
-    return ('export XDG_DATA_HOME="${CAGE_STATE:-/var/lib/cage/state}"\n'
-            'exec /usr/bin/python3 -I ' + launcher + ' '
-            '/opt/cage/bundle/metadata/native-launch.json ' + arguments + '\n')
+    arguments = ["--cage-" + state_action] if state_action else []
+    if plan.get("state", {}).get("managerVersion") == 1 and state_action != "state-info":
+        arguments.append("--")
+    return native_launch_prefix(plan) + " " + shlex.join(arguments + file_arguments) + "\n"
 
 
 if __name__ == "__main__":

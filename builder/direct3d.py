@@ -48,16 +48,15 @@ def _archive(release, cache):
 
 def stage(manifest, directory, cache_dir=None):
     """Keep the host cache out of the build sandbox. Never run upstream setup scripts."""
-    wanted, releases = {}, {}
+    wanted = {}
     for module in manifest.modules:
         if isinstance(module, Direct3DModule):
-            for project, member, spec in module.payloads():
-                releases[project] = module.release(project)
-                wanted.setdefault(project, {})[member] = spec["sha256"]
+            for project, release, member, spec in module.payloads():
+                _, members = wanted.setdefault(project, (release, {}))
+                members[member] = spec["sha256"]
 
     root = Path(cache_dir) if cache_dir else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "cage"
-    for project, members in wanted.items():
-        release = releases[project]
+    for project, (release, members) in wanted.items():
         data = _archive(release, root / "direct3d")
         for member, payload in dlls(data, project, release, members):
             if hashlib.sha256(payload).hexdigest() != members[member]:
@@ -125,14 +124,18 @@ def verify_install(manifest, prefix):
     if manifest.launch:
         executables.append(manifest.launch.entrypoint)
     app_dirs = {path.replace("\\", "/").rsplit("/", 1)[0] for path in executables if path[:2].lower() == "c:"}
+    checked_local = set()
     for module in manifest.modules:
         if not isinstance(module, Direct3DModule):
             continue
-        for _, member, spec in module.payloads():
+        for _, _, member, spec in module.payloads():
             name = member.split("/")[1]
             target = prefix_target(prefix, f"C:/windows/{spec['target']}/{name}")
             if not target.is_file() or sha256_file(target) != spec["sha256"]:
                 raise ValueError(f"missing or changed Direct3D DLL: {target}")
+            if name in checked_local:
+                continue
+            checked_local.add(name)
             for directory in app_dirs:
                 local = prefix_target(prefix, f"{directory}/{name}")
                 if local.exists() and directory.lower() not in {"c:/windows/system32", "c:/windows/syswow64"}:

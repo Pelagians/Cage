@@ -57,8 +57,6 @@ def revise_fixture_policy(h, bundle):
     from artifact.revisions import record_build
     raw = json.loads((bundle/'manifest.cage.json').read_text())
     raw['permissions']['requests'][0]['reason'] += ' (reviewed policy revision)'
-    if 'compatibility' in raw:
-        raw['compatibility'].pop('schemaVersion', None)
     manifest = Manifest.from_dict(raw)
     raw = manifest.to_dict()
     h.write(bundle/'manifest.cage.json', raw)
