@@ -20,7 +20,7 @@ case "$platform/$(uname -m)" in
     linux/amd64/x86_64) ;;
     linux/arm64/aarch64)
         # The minimal ARM base has the Debian signing keyring but no TLS roots.
-        cp "$(python3 -c 'import ssl; print(ssl.get_default_verify_paths().cafile)')" "$candidate/roots.crt"
+        cp -L /etc/ssl/certs/ca-certificates.crt "$candidate/roots.crt"
         certs=(--volume "$candidate/roots.crt:/etc/ssl/certs/ca-certificates.crt:ro,Z") ;;
     *) echo "Candidate requires a native $platform worker" >&2; exit 1 ;;
 esac

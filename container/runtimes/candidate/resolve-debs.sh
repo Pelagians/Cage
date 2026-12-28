@@ -15,7 +15,11 @@ apt_config=(
     -o Acquire::http::Timeout=30
     -o Acquire::https::Timeout=30
 )
-if [[ $(dpkg --print-architecture) == amd64 ]]; then dpkg --add-architecture i386; fi
+if [[ $(dpkg --print-architecture) == amd64 ]]; then
+    dpkg --add-architecture i386
+else
+    apt_config+=(-o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt)
+fi
 apt-get "${apt_config[@]}" update
 mapfile -t releases < <(find /tmp/cage-apt/lists -maxdepth 1 -type f -name '*_InRelease')
 test "${#releases[@]}" -eq 1
