@@ -61,7 +61,10 @@ def select_runtime_target(rows, runtime, architecture, *, wine_version=None):
         matches = primary
     if len(matches) != 1:
         raise ValueError(f"runtime target for {arch} was not requested or is ambiguous")
-    return matches[0]
+    chosen = matches[0]
+    if wine_version is None and not resolve_catalog_version(chosen["provider"], chosen["version"]):
+        raise ValueError("uncatalogued Wine version needs explicit signed shared construction")
+    return chosen
 
 
 def execution_error(runtime: dict[str, Any]) -> str | None:

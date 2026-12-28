@@ -546,7 +546,8 @@ def verify_bundle_with_native_plan(bundle_path: Path | str) -> tuple[dict[str, A
 
     graph_builder = graph.get("builderRuntime", {})
     graph_runner = graph.get("runnerRuntime", {})
-    if "runtimeTargets" in (manifest.get("execution") or {}) or "runtimeTarget" in provenance:
+    execution = manifest.get("execution")
+    if (isinstance(execution, dict) and "runtimeTargets" in execution) or "runtimeTarget" in provenance:
         from core.manifest import Manifest
         try:
             selected = provenance["runtimeTarget"]

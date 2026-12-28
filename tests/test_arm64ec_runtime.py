@@ -264,6 +264,34 @@ class ARMRuntimeTests(unittest.TestCase):
         with self.assertRaises(ManifestError):
             Manifest.from_dict(raw).for_target("riscv64")
 
+    def test_arm_oci_installer_requires_matching_offline_pe32_input(self):
+        from builder.executor import _check_arm_modules
+        from core.manifest import Manifest
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            raw = self.recipe().to_dict()
+            raw["build"] = {"network": "none"}
+            for machine in (0x14c, 0x8664):
+                data = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0" + machine.to_bytes(2, "little") + bytes(18)
+                (root / "setup.exe").write_bytes(data)
+                digest = hashlib.sha256(data).hexdigest()
+                raw["sources"] = [dict(id="setup", type="installer", path="setup.exe", sha256=digest,
+                                       policy="synthetic-fixture")]
+                operation = dict(type="install", source="setup.exe", sha256=digest, settleWine=True)
+                raw["modules"] = [operation]
+                def check():
+                    _check_arm_modules(Manifest.from_dict(raw).for_target("aarch64"), root)
+                if machine == 0x14C:
+                    check()
+                    for change in (dict(settleWine=False), dict(sha256="a"*64)):
+                        raw["modules"] = [{**operation, **change}]
+                        with self.assertRaises(ManifestError):
+                            check()
+                else:
+                    with self.assertRaises(ManifestError):
+                        check()
+
     def test_recipe_resolves_same_native_lock_for_both_adapters(self):
         manifest = self.recipe()
         binding = resolve_runtime(manifest.runtime)

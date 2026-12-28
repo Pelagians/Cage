@@ -470,6 +470,25 @@ def _write_host_chocolatey_package_evidence(manifest: Manifest, bundle_path: Pat
 # Container execution
 # ---------------------------------------------------------------------------
 
+def _check_arm_modules(manifest, workspace):
+    from compat.static_analysis import pe_file_machine
+    from core.modules.direct3d import Direct3DModule
+    from core.sources import resolve_source_path, sha256_file
+
+    for module in manifest.modules:
+        if module.type in {"files", "registry", "check"} or isinstance(module, Direct3DModule):
+            continue
+        if (module.type == "install" and manifest.runtime_target and module.mechanism() == "exe"
+                and module.sha256 and module.settle_wine and manifest.build.network == "none"
+                and any(s.type == "installer" and s.path == module.source and s.sha256 == module.sha256
+                        for s in manifest.sources)):
+            path = resolve_source_path(module.source, workspace)
+            if (path.resolve().is_relative_to(Path(workspace or Path.cwd()).resolve())
+                    and sha256_file(path) == module.sha256 and pe_file_machine(path) == 0x14C):
+                continue
+        raise ManifestError("unsupported ARM64EC operation or unverified i686 installer")
+
+
 def execute_inside_container(
     manifest: Manifest,
     bundle_path: Path,
@@ -502,6 +521,7 @@ def execute_inside_container(
     """
     from runtime.launcher import volume_mount
 
+    manifest = manifest.for_target()
     manifest.require_container_build()
     runtime = resolve_manifest_runtime(manifest)
 
@@ -560,9 +580,7 @@ def execute_inside_container(
     if manifest.runtime.provider == "wine-arm64ec":
         from runtime.arm64ec import verify_container_runtime
         verify_container_runtime(engine, img)
-        if any(module.type not in {"files", "registry", "check"} and not isinstance(module, direct3d.Direct3DModule)
-               for module in manifest.modules):
-            raise RuntimeError("ARM64EC initial container support qualifies files, registry, Direct3D and check modules only")
+        _check_arm_modules(manifest, workspace)
 
     root_build = requires_root_build(manifest)
     if root_build:
@@ -737,6 +755,13 @@ def execute_inside_container(
         except (OSError, ValueError):
             task_exit_code = None
         exit_code = result.returncode or (1 if task_exit_code is None else task_exit_code)
+        if exit_code == 0 and manifest.runtime_target and manifest.launch:
+            from artifact.desktop import guest_machine
+            from compat.static_analysis import pe_file_machine
+            from core.windows_paths import prefix_target
+            path = prefix_target(bundle_path / "prefix", manifest.launch.entrypoint)
+            if pe_file_machine(path) != guest_machine(manifest):
+                raise RuntimeError("built entrypoint does not match the declared PE machine")
         if exit_code == 0 and translators:
             try:
                 verify_install(manifest, bundle_path / "prefix")
