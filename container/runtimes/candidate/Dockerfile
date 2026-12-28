@@ -9,8 +9,7 @@ ARG PRODUCER_FORMAT
 ARG INSTALL_PACKAGES
 LABEL org.opencontainers.image.revision="${SOURCE_REVISION}" \
     io.cage.runtime.candidate="${CANDIDATE_ID}"
-RUN --mount=type=bind,source=inputs,target=/inputs,readonly \
-    set -eux; \
+RUN set -eux; \
     cd /inputs; sha256sum -c SHA256SUMS; \
     if [ "$(dpkg --print-architecture)" = amd64 ]; then dpkg --add-architecture i386; fi; \
     mkdir -p /tmp/cage-apt/lists /tmp/cage-apt/sources; \

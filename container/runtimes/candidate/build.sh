@@ -37,6 +37,7 @@ timeout 15m podman run --rm --name "$name" --pull never --userns=keep-id --user 
 python3 -m runtime.release_candidate finalize "$candidate"
 id="$(jq -er .id "$candidate/candidate.json")"
 timeout 25m podman build --target "${platform#linux/}" --pull=never --format oci --network none --http-proxy=false \
+    --volume "$candidate/context/inputs:/inputs:ro,Z" \
     --build-arg "BASE_IMAGE=$base" --build-arg "CANDIDATE_ID=$id" \
     --build-arg "SOURCE_REVISION=$revision" --build-arg "WINE_VERSION=$version" \
     --build-arg "UPSTREAM_TAG=$tag" \
