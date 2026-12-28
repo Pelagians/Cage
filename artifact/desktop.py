@@ -63,11 +63,6 @@ def desktop_target(provider="wine"):
     return json.loads((Path(__file__).resolve().parents[1] / "runtime/desktop-wine-11.0.json").read_text())
 
 
-def guest_machine(manifest):
-    """The launch program's COFF machine is independent of the Wine prefix."""
-    return 0x14C if (manifest.runtime_target or {}).get("windowsArchitecture") == "i386" else 0x8664
-
-
 def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, stored=False):
     manifest = manifest.for_target()
     target = desktop_target(manifest.runtime.provider)
@@ -144,8 +139,8 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
 
 def stored_desktop_target(manifest, sealed, *, mono=False, locked_dependencies=False):
     """Admit an exact beta seal for export without rebinding it to today's pins."""
-    if manifest.execution.get("runtimeTargets") and isinstance(sealed, dict):
-        manifest = manifest.for_target(sealed["architecture"])
+    if not manifest.runtime_target and manifest.execution.get("runtimeTargets") and isinstance(sealed, dict):
+        manifest = manifest.for_target(sealed.get("architecture"))
     current = validate_desktop_recipe(manifest, mono=mono, locked_dependencies=locked_dependencies, stored=True)
     if sealed == current:
         return current
@@ -311,21 +306,16 @@ def create_desktop_export_plan(bundle, *, format=None):
     if not inventory or digest_json(inventory) != receipt.get("seedDigest"):
         raise DesktopError("desktop inventory seal is invalid")
     verify_inventory(bundle / "prefix", inventory)
-    executable = windows_path(bundle / "prefix", manifest.launch.entrypoint)
-    if not executable.is_file():
-        raise DesktopError("desktop entrypoint is missing")
-    from compat.static_analysis import AnalysisError, pe_file_machine
+    if not manifest.runtime_target:
+        # Declared widths were checked by verify_bundle. Legacy AMD64 also accepts WoW64.
+        from compat.static_analysis import AnalysisError, pe_file_machine
 
-    try:
-        machine = pe_file_machine(executable)
-    except AnalysisError as exc:
-        raise DesktopError("desktop entrypoint is not a Windows PE executable") from exc
-    machines = {guest_machine(manifest)}
-    # The pinned native Wine 11 runtime includes its i386 WoW64 modules.
-    if not manifest.runtime_target and target["provider"] == "wine" and target["architecture"] == "x86_64":
-        machines.add(0x14C)
-    if machine not in machines:
-        raise DesktopError("desktop entrypoint architecture is unsupported by the pinned Wine target")
+        try:
+            machine = pe_file_machine(windows_path(bundle / "prefix", manifest.launch.entrypoint))
+        except (OSError, AnalysisError) as exc:
+            raise DesktopError("desktop entrypoint is not a Windows PE executable") from exc
+        if machine != 0x8664 and not (machine == 0x14C and target["architecture"] == "x86_64"):
+            raise DesktopError("desktop entrypoint architecture is unsupported by the pinned Wine target")
     from runtime import desktop_launch
     launcher_hash = hashlib.sha256(Path(desktop_launch.__file__).read_bytes()).hexdigest()
     environment = {**compatibility_environment(manifest.compatibility), **manifest.launch.env}

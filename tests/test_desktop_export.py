@@ -31,6 +31,7 @@ from runtime import desktop_launch
 from runtime.desktop_launch import DesktopError, digest_json, initialize_state, inventory_tree, verify_inventory, windows_path, _run_application
 from runtime.launcher import build_run_plan, RunError
 from tests.bundle_fixtures import materialize_runnable_prefix
+from tests.test_static_analysis import pe
 
 ROOT = Path(__file__).resolve().parents[1]
 FLATHUB = "flathub\thttps://dl.flathub.org/repo/"
@@ -236,13 +237,28 @@ def bundle_at(directory, machine=b"\x64\x86", *, target=None):
     (prefix / "dosdevices").mkdir()
     (prefix / "dosdevices/c:").symlink_to("../drive_c")
     executable = windows_path(prefix, manifest.launch.entrypoint)
-    pe = bytearray(128)
-    pe[:2], pe[60:64], pe[64:70] = b"MZ", (64).to_bytes(4, "little"), b"PE\0\0" + machine
-    executable.write_bytes(pe)
+    executable.write_bytes(pe(int.from_bytes(machine, "little")))
     target = target or desktop_target()
     seal_desktop_bundle(bundle, target, {"wineVersion": "wine-11.0"})
     (bundle / "metadata/execution-target.json").write_text(json.dumps(target))
     return bundle
+
+
+@pytest.mark.parametrize("mismatch", ["exe", "prefix"])
+def test_declared_width_is_required_for_runnable_bundle(tmp_path, monkeypatch, mismatch):
+    fixture = app()
+    fixture["execution"] = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml").execution
+    monkeypatch.setattr("platform.machine", lambda: "AMD64")
+    monkeypatch.setattr("tests.test_desktop_export.app", lambda: fixture)
+    bundle = bundle_at(tmp_path, b"\x4c\x01" if mismatch == "exe" else b"\x64\x86")
+    if mismatch == "prefix":
+        assert verify_bundle(bundle)["runnable"]
+        for hive in (bundle / "prefix").glob("*.reg"):
+            hive.write_bytes(hive.read_bytes().replace(b"win64", b"win32"))
+        seal_desktop_bundle(bundle, desktop_target(), {"wineVersion": "wine-11.0"})
+    assert not verify_bundle(bundle)["runnable"]
+    with pytest.raises(DesktopError):
+        create_desktop_export_plan(bundle)
 
 
 def test_multiarch_needs_both_target_request_and_matching_flatpak_publisher(tmp_path, monkeypatch):

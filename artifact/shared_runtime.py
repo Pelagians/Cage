@@ -78,7 +78,7 @@ def _wine_files(wine, expected, *, mono=False, arm=False):
             raise DesktopError(f"unexpected Wine payload member: {name}")
     if not (directories | aliases | files) <= {item["path"] for item in rows}:
         raise DesktopError("incomplete Wine payload")
-    if not any(row["path"] == optional + "/ntdll.dll" and row["type"] == "file" for row in rows):
+    if mono and not any(row["path"] == optional + "/ntdll.dll" and row["type"] == "file" for row in rows):
         raise DesktopError("expected the mixed-architecture Wine distribution")
     return rows
 
@@ -98,8 +98,10 @@ def _check_executables(files, arch):
             header = stream.read(20)
         if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != machine.to_bytes(2, "little"):
             raise DesktopError(f"expected {arch} ELF executable: {name}")
-    for path, expected in [(root / (arch + "-windows/ntdll.dll"), 0xAA64 if arm else 0x8664),
-                           (root / "i386-windows/ntdll.dll", 0x14C)]:
+    modules = [(root / (arch + "-windows/ntdll.dll"), 0xAA64 if arm else 0x8664)]
+    if arm or (root / "i386-windows").exists():
+        modules.append((root / "i386-windows/ntdll.dll", 0x14C))
+    for path, expected in modules:
         try:
             if path.is_symlink() or pe_file_machine(path) != expected:
                 raise DesktopError("unexpected Wine module architecture")

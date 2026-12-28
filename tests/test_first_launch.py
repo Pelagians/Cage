@@ -1045,6 +1045,24 @@ def _shared(item, grant=False):
     return item
 
 
+def test_shared_pe32_needs_installed_wow64(tmp_path, monkeypatch):
+    from tests.test_static_analysis import pe
+    raw = _shared(recipe()[0])
+    raw["execution"]["runtimeTargets"][0]["windowsArchitecture"] = "i386"
+    envelope = pilot.compile_plan(raw, REF, COMMIT)[0]
+    monkeypatch.setattr(pilot, "RUNTIME", tmp_path)
+    monkeypatch.setattr(pilot, "_signed_bytes", lambda _: pilot.canonical(envelope))
+    dll = tmp_path / "lib/wine/i386-windows/ntdll.dll"
+    with pytest.raises(DesktopError, match="i386"):
+        pilot.authenticate(mounted())
+    dll.parent.mkdir(parents=True)
+    dll.write_bytes(pe(dll=True))
+    with pytest.raises(DesktopError, match="i386"):
+        pilot.authenticate(mounted())
+    dll.write_bytes(pe(0x14C, dll=True))
+    assert pilot.authenticate(mounted())[1]["target"]["windowsArchitecture"] == "i386"
+
+
 def test_explicit_execution_targets_and_portable_grant():
     from core.capabilities import CapabilityError, compile_capabilities
     raw = _shared(recipe()[0], True)
@@ -1268,6 +1286,11 @@ def test_portable_publisher_rejects_substitution_before_signing(tmp_path, public
 
 
 @pytest.mark.parametrize("case,target,reason", [
+    ("arm", "flatpak", "native x86_64 Wine 11.0"),
+    ("arm", "appimage", "native x86_64 Wine 11.0"),
+    ("arm", "container", "native x86_64 Wine 11.0"),
+    ("arm-direct", "container", "native x86_64 Wine 11.0"),
+    ("arm-direct", "flatpak", "native x86_64 Wine 11.0"),
     ("targets", "flatpak", "unknown runtime target"),
     ("mixed", "flatpak", "shared Flatpak"),
     ("targets", "container", "unknown runtime target"),
@@ -1275,11 +1298,17 @@ def test_portable_publisher_rejects_substitution_before_signing(tmp_path, public
     ("eager", "appimage", "not selected"),
 ])
 @pytest.mark.parametrize("dry", [False, True])
-def test_eager_preflight_before_sources(tmp_path, capsys, case, target, reason, dry):
+def test_eager_preflight_before_sources(tmp_path, capsys, case, target, reason, dry, monkeypatch):
     from cage.cli import main
 
     raw = _shared(recipe()[0], case == "mixed")
-    if case == "targets":
+    if case.startswith("arm"):
+        monkeypatch.setattr("platform.machine", lambda: "aarch64")
+        raw["execution"]["targets"] = ["oci" if target == "container" else target]
+        if case == "arm-direct":
+            del raw["execution"]["runtimeTargets"]
+            raw["runtime"].update(provider="wine-arm64ec", version="11.20")
+    elif case == "targets":
         raw["execution"]["runtimeTargets"][1]["provider"] = "unknown"
     else:
         del raw["execution"]["runtimeTargets"]

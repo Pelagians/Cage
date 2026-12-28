@@ -299,7 +299,7 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
                           notes=["Built by the existing ordered pipeline under the pinned desktop target; OCI binding describes recipe intent only."])
         (bundle / "metadata/provenance.json").write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
         verification = verify_bundle(bundle)
-        if not verification["valid"] or (mono and not verification["runnable"]):
+        if not verification["valid"] or ((mono or manifest.runtime_target) and not verification["runnable"]):
             raise DesktopError("desktop build failed existing bundle verification")
         from artifact.revisions import record_build
         revision = record_build(bundle, manifest)

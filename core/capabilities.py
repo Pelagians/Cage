@@ -127,11 +127,11 @@ def normalize_runtime_targets(value, *, desktop_id=None):
 
     if not isinstance(value, list) or not 1 <= len(value) <= 16:
         raise CapabilityError('expected a bounded nonempty runtimeTargets list')
+    fields = TARGET_FIELDS | {'channel'}
+    if desktop_id:
+        fields.add('flatpakMultiarchFor')
     rows = []
     for item in value:
-        fields = TARGET_FIELDS | {'channel'}
-        if desktop_id:
-            fields.add('flatpakMultiarchFor')
         row = _object(item, fields, 'runtime target', TARGET_FIELDS)
         for key, field in row.items():
             _string(field, key, r'[a-zA-Z0-9._-]+', limit=180 if key == 'flatpakMultiarchFor' else 64)
@@ -145,7 +145,7 @@ def normalize_runtime_targets(value, *, desktop_id=None):
                 or row['flatpakMultiarchFor'] != desktop_id):
             raise CapabilityError('Flatpak multiarch must name this AMD64 Wine application')
         rows.append(row)
-    if len({digest(row) for row in rows}) != len(rows):
+    if len({(row['architecture'], row['provider'], row['version']) for row in rows}) != len(rows):
         raise CapabilityError('duplicate runtime target')
     return sorted(rows, key=digest)
 
@@ -271,16 +271,22 @@ def normalize(app_id, execution, permissions, desktop_id=None):
     return {'id': app_id, 'execution': execution, 'permissions': {'requests': sorted(requests, key=lambda r: r['id'])}}
 
 
-def require_standard_execution(execution, permissions):
+def require_standard_execution(permissions, manifest=None):
     if any(r['kind'] == 'multiarch' for r in permissions['requests']):
         raise CapabilityError('multiarch requires shared Flatpak construction')
+    if manifest is None:
+        return
+    runtime = manifest.runtime
+    if runtime.provider == 'wine-arm64ec' or manifest.runtime_target and (runtime.provider, runtime.version) != ('wine', '11.0'):
+        raise CapabilityError('managed v1 builds require native x86_64 Wine 11.0')
 
 
 def compile_capabilities(manifest, target, *, decisions=None, bindings=None):
     """Compile intent only. Successful host preflight is still required to run."""
-    manifest = manifest.to_dict() if hasattr(manifest, 'to_dict') else manifest
+    bound = manifest.for_target() if hasattr(manifest, 'for_target') else None
+    manifest = bound.to_dict() if bound else manifest
     contract = normalize(manifest.get('id'), manifest.get('execution'), manifest.get('permissions'), manifest.get('desktop', {}).get('id'))
-    require_standard_execution(contract['execution'], contract['permissions'])
+    require_standard_execution(contract['permissions'], bound)
     if target not in contract['execution']['targets']:
         raise CapabilityError('target not selected by recipe')
     decisions, bindings = decisions or {}, bindings or {}

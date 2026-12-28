@@ -27,25 +27,29 @@ def host_architecture(value: str) -> str:
     return aliases[value.lower()]
 
 
+def guest_machine(target):
+    """The launch program's COFF machine is independent of the Wine prefix."""
+    return 0x14C if target and target["windowsArchitecture"] == "i386" else 0x8664
+
+
 def select_runtime_target(rows, runtime, architecture, *, wine_version=None):
     """Select one exact declaration. Channel aliases and catalog defaults are not pins."""
     arch = host_architecture(architecture)
     if runtime.image or runtime.digest or runtime.source:
         raise ValueError("custom runtime conflicts with declared targets")
+    catalog = load_catalog()
     primary = []
-    seen = set()
+    alternates = []
     for row in rows:
         provider, version = row["provider"], row["version"]
-        key = row["architecture"], provider, version
-        if key in seen:
-            raise ValueError("ambiguous runtime target pin")
-        seen.add(key)
-        entry = resolve_catalog_version(provider, version)
+        entry = _resolve(catalog, provider, version)
         # Explicit alternate Wine versions are admitted only for signed shared
         # construction. They cannot be substituted for an eager carrier.
-        alternate = provider == "wine" and re.fullmatch(r"11\.[0-9]{1,2}", version)
-        if (not (alternate or entry and entry.runtime_usable and entry.version == version)
-                or row["architecture"] != (entry.architecture if entry and entry.architecture else "x86_64")
+        if not entry and provider == "wine" and re.fullmatch(r"11\.[0-9]{1,2}", version):
+            alternates.append(row)
+        elif not entry or not entry.runtime_usable or entry.version != version:
+            raise ValueError("unknown runtime target or channel")
+        if (row["architecture"] != (entry.architecture if entry and entry.architecture else "x86_64")
                 or "channel" in row and (not entry or row["channel"] != entry.channel)):
             raise ValueError("unknown runtime target or channel")
         if (provider, version) == (runtime.provider, runtime.version):
@@ -62,7 +66,7 @@ def select_runtime_target(rows, runtime, architecture, *, wine_version=None):
     if len(matches) != 1:
         raise ValueError(f"runtime target for {arch} was not requested or is ambiguous")
     chosen = matches[0]
-    if wine_version is None and not resolve_catalog_version(chosen["provider"], chosen["version"]):
+    if wine_version is None and chosen in alternates:
         raise ValueError("uncatalogued Wine version needs explicit signed shared construction")
     return chosen
 

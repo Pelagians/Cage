@@ -401,7 +401,7 @@ class Manifest:
         self.require_standard_installers()
         if self.schema_version == "cage.app/v1":
             from core.capabilities import require_standard_execution
-            require_standard_execution(self.execution, self.permissions)
+            require_standard_execution(self.permissions, self.for_target())
             if "runtimeTargets" in self.execution and "oci" not in self.execution["targets"]:
                 raise ManifestError("OCI target not selected by recipe")
 

@@ -14,10 +14,11 @@ import tempfile
 import zipfile
 
 from artifact.bundle import create_bundle
-from artifact.desktop import desktop_target, guest_machine, normalize_seed, validate_desktop_recipe
+from artifact.desktop import desktop_target, normalize_seed, validate_desktop_recipe
 from artifact.revisions import identity, revision_fields
 from artifact.storage import directory_fd, read_json
 from core.capabilities import TARGET_FIELDS
+from runtime.catalog import guest_machine
 from runtime.shared_flatpak import REF, WINE_VERSION, flatpak_instance, workspace
 from runtime.shared_flatpak.extra_data import EXTRA, check_mount, https, verify_file
 from builder.desktop_construction import preflight_sources, verify_staging
@@ -224,9 +225,11 @@ def check_executable(root, relative, manifest):
     desktop._real_path(prefix, exe.relative_to(prefix))
     if not exe.is_file() or sha256_file(exe) != manifest.modules[-1].file["sha256"]:
         raise desktop.DesktopError("changed executable retained")
+    if manifest.runtime_target:
+        wine_prefix.registry_architecture(prefix, manifest.runtime_target["prefixArchitecture"])
     if manifest.execution:
         from compat.static_analysis import pe_file_machine
-        if pe_file_machine(exe) != guest_machine(manifest):
+        if pe_file_machine(exe) != guest_machine(manifest.runtime_target):
             raise desktop.DesktopError("unqualified Windows executable architecture")
     return prefix
 
@@ -292,9 +295,17 @@ def authenticate(info):
     path = DELIVERY.with_name("overlap.json")
     approval = _signed_bytes(path) if path.exists() or path.with_suffix(".json.sig").exists() else None
     result = verify_delivery(payload, info, approval)
-    if "mono" in result[1]:
+    plan = result[1]
+    target = plan["target"]
+    if target.get("windowsArchitecture") == "i386":
+        from compat.static_analysis import pe_file_machine
+        modules = target.get("wineDllDirectory", "lib/wine")
+        dll = desktop._real_path(RUNTIME, modules + "/i386-windows/ntdll.dll")
+        if not dll.is_file() or pe_file_machine(dll) != 0x14C:
+            raise DesktopError("the mounted Wine runtime lacks i386 Windows modules")
+    if "mono" in plan:
         from runtime.shared_flatpak.chocolatey import check_foundation
-        check_foundation(result[1])
+        check_foundation(plan)
     return result
 
 
@@ -392,10 +403,10 @@ def share_wine_files(seed, runtime, target=None):
     lock = target or {}
     modules = runtime / lock.get("wineDllDirectory", "lib/wine")
     for folder, arch in (("system32", lock.get("architecture", "x86_64")), ("syswow64", "i386")):
-        target = seed / "drive_c/windows" / folder
+        destination = seed / "drive_c/windows" / folder
         source = modules / (arch + "-windows")
         try:
-            with directory_fd(source) as src, directory_fd(target) as dst:
+            with directory_fd(source) as src, directory_fd(destination) as dst:
                 if os.fstat(src).st_dev != os.fstat(dst).st_dev:
                     continue
                 for name in os.listdir(src):
@@ -457,7 +468,7 @@ def _build_portable(payload, manifest, plan, script, lock_fd, check):
         if path.is_file():
             with path.open("rb") as stream:
                 binary = stream.read(2) == b"MZ"
-            if (binary or path.suffix.lower() in {".exe", ".dll"}) and pe_file_machine(path) != guest_machine(manifest):
+            if (binary or path.suffix.lower() in {".exe", ".dll"}) and pe_file_machine(path) != guest_machine(manifest.runtime_target):
                 raise DesktopError("unsupported portable application architecture")
     bundle = SCRATCH / "bundle"
     create_bundle(manifest, SCRATCH / "output", dry_run=False).rename(bundle)

@@ -45,6 +45,21 @@ class ContainerUpdateTests(unittest.TestCase):
             export = create_oci_export_plan(bundle, tag='example/revision')
             self.assertEqual(export['managedState']['appRevision'], 1)
 
+    def test_managed_oci_uses_selected_runtime_with_arm_primary(self):
+        from core.manifest import Manifest
+        from tests.test_first_launch import _shared, recipe
+
+        raw = _shared(recipe()[0])
+        raw["execution"]["targets"] = ["oci"]
+        raw["runtime"].update(provider="wine-arm64ec", version="11.20")
+        with tempfile.TemporaryDirectory() as td:
+            manifest = Manifest.from_dict(raw).for_target("amd64")
+            manifest.require_container_build()
+            bundle = create_bundle(manifest, Path(td), dry_run=True)
+            plan = managed_plan(bundle, "sha256:" + "a" * 64, seed_inventory=[])
+            self.assertEqual(plan["target"]["runtime"]["provider"], "wine")
+            self.assertEqual(plan["recipe"]["runtime"]["provider"], "wine-arm64ec")
+
     def test_renderer_does_not_change_managed_plan_or_relaunch_on_failure(self):
         import subprocess
         with (tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'DISPLAY': ':91'}, clear=True),

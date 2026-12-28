@@ -11,6 +11,7 @@ import hashlib
 import json
 import os, re, shutil, subprocess, sys, tempfile, time
 import selectors
+import shlex
 import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
@@ -166,9 +167,10 @@ def _pull_image(image_ref: str, engine: str) -> bool:
         return False
 
 
-def _immutable_image_ref(engine: str, image_ref: str) -> str:
+def _immutable_image_ref(engine: str, image_ref: str, *, declared_amd64=False) -> str:
     """Freeze a selected runtime before Linux state is captured against it."""
-    if re.fullmatch(r"sha256:[a-f0-9]{64}", image_ref) or "@sha256:" in image_ref:
+    pinned = re.fullmatch(r"sha256:[a-f0-9]{64}", image_ref) or "@sha256:" in image_ref
+    if pinned and not declared_amd64:
         return image_ref
     result = subprocess.run([engine, "image", "inspect", image_ref],
                             capture_output=True, text=True, timeout=30, check=False)
@@ -181,6 +183,20 @@ def _immutable_image_ref(engine: str, image_ref: str) -> str:
             raise ValueError("invalid repository digest list")
     except (AttributeError, TypeError, ValueError) as exc:
         raise RuntimeError("selected Linux base runtime has unreadable image identities") from exc
+    image_id = record.get("Id") or ""
+    if isinstance(image_id, str) and re.fullmatch(r"[0-9a-f]{64}", image_id):
+        image_id = "sha256:" + image_id  # Podman omits Docker's prefix.
+    if declared_amd64:
+        labels = (record.get("Config") or {}).get("Labels") or {}
+        if ((record.get("Os"), record.get("Architecture")) != ("linux", "amd64")
+                or not isinstance(labels, dict)
+                or labels.get("org.pelagian.cage.session-contract") != "cage.selkies-wayland/v1"
+                or "io.cage.runtime.candidate" in labels):
+            raise RuntimeError("image does not match the declared AMD64 Wine carrier")
+        if pinned:
+            if image_ref != image_id and image_ref not in digests:
+                raise RuntimeError("inspected AMD64 Wine carrier differs from the requested image")
+            return image_ref
     repository = image_ref.split("@", 1)[0]
     if ":" in repository.rsplit("/", 1)[-1]:
         repository = repository.rsplit(":", 1)[0]
@@ -191,12 +207,8 @@ def _immutable_image_ref(engine: str, image_ref: str) -> str:
         return matches[0]
     # A locally built or imported image may have no digest for its local
     # tag's repository. Freeze the immutable config ID from the same inspect.
-    if not matches:
-        image_id = record.get("Id") or ""
-        if isinstance(image_id, str) and re.fullmatch(r"[0-9a-f]{64}", image_id):
-            image_id = "sha256:" + image_id  # Podman omits Docker's prefix.
-        if isinstance(image_id, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
-            return image_id
+    if not matches and isinstance(image_id, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+        return image_id
     raise RuntimeError("Linux customization requires one immutable producer image digest or local image ID")
 
 
@@ -575,21 +587,17 @@ def execute_inside_container(
             image.get('Os'), image.get('Architecture')) != (img.split('@')[1], locked_image_config, 'linux', 'amd64'):
             raise ManifestError('local runner manifest, config or architecture differs from the dependency lock')
 
+    from artifact.linux_state import declared_outputs
     from core.modules import direct3d
     translators = direct3d.requested(manifest)
-    if manifest.runtime.provider == "wine-arm64ec":
-        from runtime.arm64ec import verify_container_runtime
-        verify_container_runtime(engine, img)
-        _check_arm_modules(manifest, workspace)
-
-    root_build = requires_root_build(manifest)
-    if root_build:
-        _verify_root_build_capability(engine, img)
-
-    from artifact.linux_state import declared_outputs
     managed_wine = ((manifest.desktop.get('updates') or manifest.schema_version == 'cage.app/v1') and manifest.runtime.provider in {'wine', 'staging'})
-    if declared_outputs(bundle_path) or manifest.runtime.provider == "wine-arm64ec" or managed_wine:
-        img = _immutable_image_ref(engine, img)
+    arm = manifest.runtime.provider == "wine-arm64ec"
+    if manifest.runtime_target or arm or managed_wine or declared_outputs(bundle_path):
+        img = _immutable_image_ref(engine, img, declared_amd64=bool(manifest.runtime_target) and not arm)
+        if arm:
+            from runtime.arm64ec import verify_container_runtime
+            verify_container_runtime(engine, img)
+            _check_arm_modules(manifest, workspace)
         graph_path = bundle_path / "metadata/graph.json"
         graph = json.loads(graph_path.read_text(encoding="utf-8"))
         for runtime_key in ("builderRuntime", "runnerRuntime"):
@@ -613,6 +621,10 @@ def execute_inside_container(
         provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
         provenance["qualifiedBaseImage"] = img
         provenance_path.write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    root_build = requires_root_build(manifest)
+    if root_build:
+        _verify_root_build_capability(engine, img)
 
     # ---- Resolve optional module payload cache ----
     # Translator archives stay on the host. Only selected DLLs enter the sandbox.
@@ -646,7 +658,16 @@ def execute_inside_container(
     if foundation_mount:
         mounts.append(foundation_mount)
     build_wrapper = "set -euo pipefail\n"
-    if manifest.runtime.provider != "wine-arm64ec":
+    if not arm:
+        if manifest.runtime_target:
+            # Stable and Staging share a session label. Verify the exact catalog
+            # package before starting the build session or touching the prefix.
+            query = shlex.join(["dpkg-query", "-W", "-f=${db:Status-Status} ${Version}", runtime.runner])
+            build_wrapper += f'test "$({query})" = {shlex.quote("installed " + runtime.package_version)}\n'
+            # The declared package can coexist with a different Wine earlier in PATH.
+            directory = "/opt/" + runtime.runner.replace("winehq-", "wine-") + "/bin"
+            for tool in ("wine", "wineserver"):
+                build_wrapper += f'test "$(command -v {tool})" -ef {directory}/{tool}\n'
         python = "s6-setuidgid abc python3" if root_build else "python3"
         build_wrapper += (f'DISPLAY="$({python} - <<\'CAGE_BUILD_SESSION_PY\'\n'
                           + load_asset("build-session.py") + '\nCAGE_BUILD_SESSION_PY\n)"\nexport DISPLAY\n')
@@ -755,13 +776,6 @@ def execute_inside_container(
         except (OSError, ValueError):
             task_exit_code = None
         exit_code = result.returncode or (1 if task_exit_code is None else task_exit_code)
-        if exit_code == 0 and manifest.runtime_target and manifest.launch:
-            from artifact.desktop import guest_machine
-            from compat.static_analysis import pe_file_machine
-            from core.windows_paths import prefix_target
-            path = prefix_target(bundle_path / "prefix", manifest.launch.entrypoint)
-            if pe_file_machine(path) != guest_machine(manifest):
-                raise RuntimeError("built entrypoint does not match the declared PE machine")
         if exit_code == 0 and translators:
             try:
                 verify_install(manifest, bundle_path / "prefix")
@@ -793,7 +807,7 @@ def execute_inside_container(
                                 (_write_host_chocolatey_package_evidence(manifest, bundle_path, verified_inputs)
                                  if verified_inputs is not None
                                  else _write_host_chocolatey_package_evidence(manifest, bundle_path)))
-            prefix_verification = verify_prefix_materialization(bundle_path)
+            prefix_verification = verify_prefix_materialization(bundle_path, runtime_target=manifest.runtime_target)
             checks = list(prefix_verification.get("checks") or [])
             has_default_launch = manifest.launch is not None
             failed_checks = [

@@ -23,6 +23,7 @@ from runtime.arm64ec import extract_cpio, runtime_target, verify_container_runti
 from runtime.desktop_launch import DesktopError, digest_json
 from runtime.providers import resolve_runtime, resolve_manifest_runtime
 from tests.bundle_fixtures import materialize_runnable_prefix
+from tests.test_static_analysis import pe
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -273,7 +274,7 @@ class ARMRuntimeTests(unittest.TestCase):
             raw = self.recipe().to_dict()
             raw["build"] = {"network": "none"}
             for machine in (0x14c, 0x8664):
-                data = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0" + machine.to_bytes(2, "little") + bytes(18)
+                data = pe(machine)
                 (root / "setup.exe").write_bytes(data)
                 digest = hashlib.sha256(data).hexdigest()
                 raw["sources"] = [dict(id="setup", type="installer", path="setup.exe", sha256=digest,
@@ -406,6 +407,33 @@ class ARMRuntimeTests(unittest.TestCase):
         for result in (inspect("amd64"), inspect(override={"io.cage.runtime.target-sha256": "bad"})):
             with patch("runtime.arm64ec.subprocess.run", return_value=result), self.assertRaises(DesktopError):
                 verify_container_runtime("podman", "test")
+
+    def test_amd64_target_refuses_incompatible_immutable_carrier_before_run(self):
+        from builder.executor import execute_inside_container
+        manifest = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml").for_target("amd64")
+        labels = {"org.pelagian.cage.session-contract": "cage.selkies-wayland/v1"}
+        image = "sha256:" + "a" * 64
+        for arch, meta in (("arm64", labels), ("amd64", {}), ("amd64", {**labels, "io.cage.runtime.candidate": "soda"})):
+            with self.subTest(arch=arch, labels=meta), tempfile.TemporaryDirectory() as directory:
+                bundle = create_bundle(manifest, Path(directory), dry_run=False)
+                record = {"Id": image, "Os": "linux", "Architecture": arch, "Config": {"Labels": meta}}
+                result = subprocess.CompletedProcess([], 0, json.dumps([record]), "")
+                with (patch("builder.executor.subprocess.run", return_value=result),
+                      patch("builder.executor._run_container_command", side_effect=AssertionError("started container")),
+                      self.assertRaisesRegex(RuntimeError, "declared AMD64")):
+                    execute_inside_container(manifest, bundle, engine="podman", image_ref=image)
+
+    def test_declared_amd64_requires_the_inspected_identity(self):
+        ref = "example.org/wine@sha256:" + "b" * 64
+        config = "a" * 64
+        record = dict(Id=config, RepoDigests=[ref], Os="linux", Architecture="amd64",
+                      Config={"Labels": {"org.pelagian.cage.session-contract": "cage.selkies-wayland/v1"}})
+        result = subprocess.CompletedProcess([], 0, json.dumps([record]), "")
+        with patch("builder.executor.subprocess.run", return_value=result):
+            for image in ("sha256:" + config, ref):
+                self.assertEqual(_immutable_image_ref("podman", image, declared_amd64=True), image)
+                with self.assertRaises(RuntimeError):
+                    _immutable_image_ref("podman", image[:-1] + "f", declared_amd64=True)
 
     def test_podman_local_repository_and_bare_image_ids_are_frozen(self):
         digest = "a" * 64

@@ -169,6 +169,19 @@ def test_local_mono_requires_mixed_pe_and_independent_receipt(tmp_path):
         runtime._wine_files(wine, digest_json(inventory_tree(wine)), mono=True)
 
 
+def test_legacy_amd64_without_wow64_still_stages(tmp_path):
+    platform, wine = inputs(tmp_path)
+    wow = wine / "lib/wine/i386-windows"
+    (wow / "ntdll.dll").unlink()
+    with pytest.raises(DesktopError):
+        runtime.stage_runtime(tmp_path / "partial", platform, wine, REF, **pins(platform, wine))
+    wow.rmdir()
+    out = runtime.stage_runtime(tmp_path / "context", platform, wine, REF, **pins(platform, wine))
+    assert not (out / "files/cage/lib/wine/i386-windows").exists()
+    with pytest.raises(DesktopError, match="mixed-architecture"):
+        runtime._wine_files(wine, digest_json(inventory_tree(wine)), mono=True)
+
+
 def test_arm_stage_uses_only_exact_arm_payload(tmp_path, monkeypatch):
     platform, wine = inputs(tmp_path)
     arm = runtime.desktop_target("wine-arm64ec")
