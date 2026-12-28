@@ -107,8 +107,8 @@ def post():
     os.chdir(pending["checkout"])
     plan = pending["plan"]
     path = Path(pending["receipt"])
-    expected = {key: plan[key] for key in ("key", "appRevision", "inputsSha256")}
-    if not path.is_file() or json.loads(path.read_text()) != expected:
+    if (path.is_symlink() or not path.is_file()
+            or json.dumps(json.loads(path.read_text()), sort_keys=True) != json.dumps(plan, sort_keys=True)):
         raise ValueError("no successful Cage build matching this plan, refusing to publish")
     publish(load_manifest(Path(pending["recipe"])), plan, pending["remote"], pending["branch"])
 

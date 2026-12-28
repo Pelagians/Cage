@@ -44,6 +44,7 @@ case "$1" in
         if [[ "$TARGET" == oci ]]; then args+=("$LOCAL_IMAGE"); fi
         openbox >"$RUNNER_TEMP/openbox.log" 2>&1 &
         bash tests/smoke-direct3d.sh --release "$work" "$revision" --target "$TARGET" "${args[@]}"
+        echo "$TARGET=passed" >> "$GITHUB_OUTPUT"
         ;;
     bundle)
         test "$(git -C "$mirror" rev-parse "refs/heads/$branch")" = "$COMMIT"

@@ -1,7 +1,6 @@
 """Change impact must preserve downstream coverage and fail broad."""
 
 import importlib.util
-import re
 import subprocess
 from pathlib import Path
 
@@ -89,10 +88,8 @@ def test_git_revision_qualification_requires_every_format_before_publication():
         assert jobs[job]["steps"][0]["with"]["persist-credentials"] is False
     actions = {}
     for name in ("revision-plan", "revision-build", "revision-rehearsal", "revision-publish"):
-        action, = [step for step in jobs[name]["steps"] if step.get("uses", "").startswith("Pelagians/Cage@")]
+        action, = [step for step in jobs[name]["steps"] if step.get("uses") == "./"]
         actions[name] = action
-    pin, = {action["uses"] for action in actions.values()}
-    assert re.fullmatch("Pelagians/Cage@[a-f0-9]{40}", pin)
     assert actions["revision-plan"]["with"]["mode"] == "plan"
     for mode in ("auto", "apply"):
         assert mode in actions["revision-build"]["with"]["mode"]
@@ -109,6 +106,9 @@ def test_git_revision_qualification_requires_every_format_before_publication():
         job = jobs[name]
         assert job["needs"] == ["revision-plan", "revision-build"]
         assert "needs.revision-build.result == 'success'" in job["if"]
+        for target in builds["strategy"]["matrix"]["target"]:
+            assert builds["outputs"][target] == "${{ steps.qualify.outputs." + target + " }}"
+            assert f"needs.revision-build.outputs.{target} == 'passed'" in job["if"]
         assert all("download-artifact" not in step.get("uses", "") for step in job["steps"])
     assert jobs["revision-publish"]["permissions"] == {"contents": "write"}
     assert "github.event_name == 'workflow_dispatch'" in jobs["revision-publish"]["if"]

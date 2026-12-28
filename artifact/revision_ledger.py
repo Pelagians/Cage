@@ -7,8 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from artifact.revisions import _counter, inputs_digest, next_counter, revision_key
-from core.component_updates import resolved_components
+from artifact.revisions import _counter, identity, next_counter, revision_fields
 from runtime.desktop_launch import DesktopError
 
 
@@ -66,7 +65,8 @@ def _read(remote, branch, *, initialize):
                 or contents != _encode(dict(schemaVersion=LEDGER, records=records))):
             raise ValueError()
         for key, counter in records.items():
-            if not re.fullmatch("[0-9a-f]{64}", key) or set(counter) != {"appRevision", "inputsSha256"}:
+            if (not re.fullmatch("[0-9a-f]{64}", key) or not isinstance(counter, dict)
+                    or set(counter) != {"appRevision", "inputsSha256"}):
                 raise ValueError()
             _counter(counter)
     except (ValueError, TypeError, KeyError, RecursionError) as exc:
@@ -74,13 +74,13 @@ def _read(remote, branch, *, initialize):
     return commit, records
 
 
-def planned_counter(key, fingerprint):
+def read_plan():
     from artifact.storage import StorageError, read_json
     path = Path(os.environ["CAGE_REVISION_PLAN"])
     if not path.is_absolute():
         raise DesktopError("CAGE_REVISION_PLAN must be an absolute file path")
     try:
-        return validate_plan(read_json(path), key, fingerprint)
+        return read_json(path)
     except (OSError, StorageError, TypeError, ValueError) as exc:
         raise DesktopError(f"invalid CAGE_REVISION_PLAN: {exc}") from exc
 
@@ -94,15 +94,10 @@ def validate_plan(plan, key, fingerprint):
                 or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", plan["baseCommit"])))):
         raise DesktopError("revision plan does not match the resolved recipe")
     _branch(plan["branch"])
-    revision = _counter(plan)
-    if plan["baseCommit"] is None and revision != 1:
+    counter = revision_fields(plan)
+    if plan["baseCommit"] is None and counter["appRevision"] != 1:
         raise DesktopError("a new revision ledger must start at revision 1")
-    return dict(appRevision=revision, inputsSha256=fingerprint)
-
-
-def identity(manifest):
-    recipe = manifest.to_dict()
-    return revision_key(recipe), inputs_digest(recipe, resolved_components(manifest))
+    return counter
 
 
 def plan(manifest, *, remote="origin", branch=DEFAULT_BRANCH, initialize=False):
@@ -119,9 +114,8 @@ def publish(manifest, proposal, *, remote="origin", branch=DEFAULT_BRANCH):
     if proposal["branch"] != branch:
         raise DesktopError("revision plan belongs to a different branch")
     base, records = _read(remote, branch, initialize=proposal["baseCommit"] is None)
-    result = dict(appRevision=counter["appRevision"], inputsSha256=fingerprint)
     if records.get(key) == counter:
-        return dict(**result, commit=base, changed=False)
+        return dict(counter, commit=base, changed=False)
     if base != proposal["baseCommit"] or next_counter(records.get(key), fingerprint) != counter:
         raise DesktopError("stale or invalid revision plan, re-plan before publishing")
     records[key] = counter
@@ -134,4 +128,4 @@ def publish(manifest, proposal, *, remote="origin", branch=DEFAULT_BRANCH):
     # Only a child of the observed tip (or the first root) is ever pushed.
     # Compare and swap even for branch creation or concurrent deletion.
     _git("push", f"--force-with-lease={ref}:{base or ''}", remote, f"{commit}:{ref}")
-    return dict(**result, commit=commit, changed=True)
+    return dict(counter, commit=commit, changed=True)

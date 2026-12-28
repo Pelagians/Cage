@@ -72,7 +72,7 @@ jobs:
           persist-credentials: false
       - run: bash .github/ci/revision-ledger.sh prepare
       - id: revision
-        uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+        uses: ./
         with:
           recipe: ${{ runner.temp }}/ledger/proof.json
           branch: cage-revisions-qa-${{ github.sha }}
@@ -84,6 +84,10 @@ jobs:
 
   revision-build:
     needs: revision-plan
+    outputs:
+      oci: ${{ steps.qualify.outputs.oci }}
+      flatpak: ${{ steps.qualify.outputs.flatpak }}
+      appimage: ${{ steps.qualify.outputs.appimage }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -106,7 +110,7 @@ jobs:
       # baseline and repeat. Apply the offline matrix plan on the update.
       - if: inputs.revision_test != 'update'
         run: bash .github/ci/revision-ledger.sh mirror
-      - uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+      - uses: ./
         with:
           recipe: ${{ runner.temp }}/ledger/proof.json
           branch: cage-revisions-qa-${{ github.sha }}
@@ -115,11 +119,15 @@ jobs:
           remote: rehearsal
           initialize: ${{ inputs.revision_test == 'baseline' }}
       - name: Build, inspect and run the planned revision
+        id: qualify
         run: dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24 -noreset' bash .github/ci/revision-ledger.sh build
 
   revision-rehearsal:
     needs: [revision-plan, revision-build]
-    if: github.ref != 'refs/heads/main' && needs.revision-build.result == 'success'
+    if: >-
+      github.ref != 'refs/heads/main' && needs.revision-build.result == 'success' &&
+      needs.revision-build.outputs.oci == 'passed' && needs.revision-build.outputs.flatpak == 'passed' &&
+      needs.revision-build.outputs.appimage == 'passed'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -132,7 +140,7 @@ jobs:
       - run: bash .github/ci/revision-ledger.sh prepare
       - run: bash .github/ci/revision-ledger.sh mirror
       - id: writer
-        uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+        uses: ./
         with:
           recipe: ${{ runner.temp }}/ledger/proof.json
           branch: cage-revisions-qa-${{ github.sha }}
@@ -153,7 +161,9 @@ jobs:
     needs: [revision-plan, revision-build]
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'Pelagians/Cage' &&
-      github.ref == 'refs/heads/main' && needs.revision-build.result == 'success'
+      github.ref == 'refs/heads/main' && needs.revision-build.result == 'success' &&
+      needs.revision-build.outputs.oci == 'passed' && needs.revision-build.outputs.flatpak == 'passed' &&
+      needs.revision-build.outputs.appimage == 'passed'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -163,7 +173,7 @@ jobs:
       - env:
           STAGE: ${{ inputs.revision_test }}
         run: bash .github/ci/revision-ledger.sh prepare
-      - uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+      - uses: ./
         with:
           recipe: ${{ runner.temp }}/ledger/proof.json
           branch: cage-revisions-qa-${{ github.sha }}
