@@ -189,14 +189,22 @@ are met. A missing or incompatible driver can still fail at device creation.
 The GLX diagnostic covers OpenGL only.
 
 Use `bash tests/smoke-direct3d.sh [runtime-image]` from an X11 session
-with rootless Podman, x64 MinGW GCC and zstd. The test builds
+with rootless Podman, i686 and x86_64 MinGW GCC and zstd. The test builds
 a private bundle and runs without a GPU grant. Use its printed work directory
 to repeat with `cage run dist/vulkanproof-1.0 --engine podman --graphics desktop
 --network none --allow-gpu --renderer hardware` or build the same `proof.json`
 for desktop export. [The Windows probe](../../tests/probes/direct3d.c) checks
-loaded DLL paths, reports the DXGI adapter, reads back a red D3D11 pixel
-and a green D3D12 pixel and presents both frames. Require a successful exit,
-the expected adapter, both translator versions and both pixel checks. Lavapipe reports `llvmpipe` here.
+the loaded D3D9 paths, PE machines and hashes in an x64 parent and x86
+child. Each presents a blue pixel after readback. The parent also checks
+red D3D11 and green D3D12 frames. Check the Vulkan device actually selected
+by DXVK for each process, since D3D9 can mask the adapter name. Lavapipe
+reports `llvmpipe`.
+
+The AMD64 Flatpak mixed-width proof explicitly requests `flatpakMultiarchFor`
+on its v0 AMD64 row. The publisher must independently pass `--multiarch-for`
+with the same desktop ID at export. The signed shared publisher uses
+`multiarch_for`. The grant affects the entire deployment. Neither a PE32
+file nor a missing child launch can enable it automatically.
 This covers device creation, clears, readback and presentation on the tested
 drivers. It does not establish application compatibility or shader performance.
 

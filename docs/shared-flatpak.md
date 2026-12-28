@@ -11,7 +11,12 @@ Start from an installed, non-editable Cage wheel. The producer needs Flatpak and
 3. Call `artifact.shared_flatpak.stage_application` with a v0 or shared v1 recipe, exact runtime ref and commit, release date, the independently trusted reviewer public key, signer and reviewed update policy. Supply each allowed ordered predecessor history as contracts and corresponding app commits. Use the returned contract when reviewing a successor. Sign and export the finished application on `stable` with the application repository's signing identity. Sign repository summaries and make both remotes available to the user. Flatpak resolves the dependency. Never substitute a different deployment with the same ref.
 4. Validate installation and plain `flatpak run` from a clean user store. The test in [scripts/test-shared-flatpak.py](../scripts/test-shared-flatpak.py) uses ephemeral independent signing keys, real Wine, inotify on the deployed executables and a private offline namespace. Publication, runtime selection and policy changes are separate review decisions.
 
-For the two-app smoke test, use an isolated x86-64 Linux builder with unprivileged namespaces, bubblewrap, OSTree, GnuPG, appstreamcli and Xvfb. Flatpak builds that query system services also need dbus-daemon for an isolated test bus. Install pip, setuptools 77 or newer and wheel in the test environment alongside Cage. The full packaging and regression suite also uses pytest, cryptography and jsonschema. After populating the pinned Flatpak store as in desktop CI, run `bash scripts/test-shared-flatpak.sh .cage/flatpak`. The test creates disposable remotes. It uses the signed Wine input's command interpreter, so it needs no application downloads.
+Run the two-app smoke test on native Linux x86_64 and aarch64 workers with
+unprivileged namespaces, bubblewrap, OSTree, GnuPG, appstreamcli, Xvfb,
+dbus-daemon and i686 MinGW GCC. Install setuptools 77 or newer and wheel.
+The harness installs a wheel outside the checkout, signs temporary remotes
+and compiles a PE32 window that reads back a GDI pixel. Use the native
+Flatpak store from desktop CI, `.cage/flatpak` or `.cage/flatpak-arm64`.
 
 To include a real editor, also install Git, Openbox and xdotool. Prepare
 both pinned ZIPs in a clean checkout and run the same harness under X11.
@@ -69,7 +74,7 @@ no GPU devices. The x86-64 shared deployment still needs hardware testing.
 
 ### Portable acquisition
 
-Use one offline x86-64 X11/XWayland recipe with one source, a single `files` mapping into a dedicated directory under `C:/Program Files`, and a final `check.file` for the launch path and exact executable SHA-256.
+Use one offline X11/XWayland recipe with one source, a single `files` mapping into a dedicated directory under `C:/Program Files`, and a final `check.file` for the launch path and exact executable SHA-256.
 
 | Source | Publisher input | Construction |
 | --- | --- | --- |
@@ -81,7 +86,7 @@ Supply the original verified publisher file to `stage_application`. Cage checks 
 
 Before constructing offline, Cage checks the mounted input set, bounds the private copy to 64 MiB, verifies its digest and uses the existing source preflight, safe ZIP extraction and PE checks. Missing or changed inputs stop construction. Automatic acquisition never falls back to the local chooser or Chocolatey. Retain the original input and signed decision for recovery. A fresh installation can still fail if upstream removes the file.
 
-Existing mixed-architecture, foundation, ARM and native Wayland workflows have separate qualifications. The publisher cannot make a new Wine build compatible by editing a version string. A distinct upstream build requires review of that exact complete deployment and its native dependencies.
+Private Mono, locked installers and native Wayland have separate qualification boundaries. The publisher cannot make a new Wine build compatible by editing a version string. A distinct upstream build requires review of that exact complete deployment and its native dependencies.
 
 ### Shared recipe authorization
 
@@ -149,9 +154,9 @@ permissions:
       reason: Demonstrate explicit multiarch consent in this test recipe
 ```
 
-`architecture` names the Linux host. The Windows machine and prefix are separate constraints. The second row describes the existing ARM64EC/FEX lock. Shared ARM deployments remain disabled. Omitting the list selects only the pinned desktop target. For portable recipes the publisher can select a listed Wine 11.x version with `wine_version`. Mono stays pinned. Each selection needs its own signed construction decision, exact runtime ref and commit, authorization policy and applicable migration history. Listing a row never licenses another deployment or permits cross-provider prefix reuse.
+`architecture` names the Linux host. The Windows machine and prefix are separate constraints. The second row describes the existing ARM64EC/FEX lock. The two native builds share an application ID. Each has its own signed app and runtime commits. ARM requires a declared target and the exact Wine 11.20 payload including both shutdown repairs. Omitting the list preserves the original single-target behavior. For portable recipes the publisher can select a listed Wine 11.x version with `wine_version`. Mono stays pinned. Each selection needs its own signed construction decision, exact runtime ref and commit, authorization policy and applicable migration history. Listing a row never licenses another deployment or permits cross-provider prefix reuse.
 
-Omit the mixed request by default. To enable it, the publisher must also pass the exact application ID as `multiarch_for`. The signed envelope and construction digest cover this decision. The publisher derives `--allow=multiarch` from the verified plan. Both parent and installer reject mismatched features and network sharing. No automatic escalation occurs. Managed adapters reject these shared-only fields.
+Omit the mixed request by default. To enable it, the publisher must also pass the exact application ID as `multiarch_for`. The signed envelope and construction digest cover this decision. The publisher derives `--allow=multiarch` from the verified plan. Both parent and installer reject mismatched features and network sharing. No automatic escalation occurs. Managed adapters reject the multiarch request.
 
 ### Private Chocolatey experiment
 
@@ -169,7 +174,7 @@ The opt-in Python API adds an offline construction input to the same launcher. I
 
 The application contains the launch command, verified Cage wheel members, notices, public reviewer key and signed construction and migration decisions. Flatpak mounts the platform at `/usr`. It supplies the loader, libraries, shell, Python, gpgv and desktop tools. Wine is confined during assembly to `/usr/cage`, with two executables, reviewed aliases, x64 modules and data. Only the build child gets Wine on its search path. No global linker, graphics, Python or host permission changes are required. Reuse the unaffected upstream input for a platform or Wine rebuild, then qualify and approve the new commit.
 
-One runtime extension point mounts `io.github.Pelagians.Cage.Policy/x86_64/1` at `/usr/share/cage/policy`. A missing related ref, local extension, substitute filesystem, additional mounted extension, invalid signature, stale or conflicting decision, unknown deployment or revoked commit stops launch. Installing with `--no-related` can omit the policy. Enable the correct signed remote, restore the applicable policy and compatible app/runtime updates, and reopen. A private authority can use its own reviewer key in an isolated installation. Two incompatible authorities cannot rely on this same extension ref in one installation. A ref, path or branch does not establish origin.
+One runtime extension point mounts `io.github.Pelagians.Cage.Policy/<native-arch>/1` at `/usr/share/cage/policy`. A missing related ref, local extension, substitute filesystem, additional mounted extension, invalid signature, stale or conflicting decision, unknown deployment or revoked commit stops launch. Installing with `--no-related` can omit the policy. Enable the correct signed remote, restore the applicable policy and compatible app/runtime updates, and reopen. A private authority can use its own reviewer key in an isolated installation. Two incompatible authorities cannot rely on this same extension ref in one installation. A ref, path or branch does not establish origin.
 
 Every fresh invocation checks the mounted deployment before construction, Wine or file activation. A signed policy decision is stored atomically outside the prefix under the application's Flatpak data directory. A newer denial is recorded even on refusal. Retired deployments can continue a verified installation. Updates, first construction and rollback require approval. Denials are cumulative. Offline operation uses locally delivered policy without an expiry timer. Neither an unseen update nor deletion or restoration of all local data can be detected. This guard trusts Flatpak, the signed application and the complete platform. It cannot prevent a malicious base from executing initialization code or a host owner bypassing the launcher.
 

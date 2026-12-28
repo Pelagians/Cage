@@ -79,7 +79,7 @@ python3 -m cage export appimage \
   --output dist/notepadplusplus-8.8.8-aarch64.AppImage
 ```
 
-For x86_64 use `notepadplusplus-portable.cage.yaml` and `.cage/flatpak` instead.
+For x86_64 keep the same recipe, use the native `.cage/flatpak` store and name the output for x86_64.
 `--target appimage` builds the sealed portable seed in the existing pinned
 Wine/Flatpak producer. Its source execution-target receipt stays accurate;
 AppImage export records a distinct adapter target and retains the producer

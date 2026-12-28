@@ -14,9 +14,14 @@ Wine Mono and native .NET Framework have [separate qualification](ci-verificatio
   the four Development package hashes from those indexes. The lock records
   the authoritative Wine Git tag object and revision. This is a carrier made
   from WineHQ's published binaries; Wine is not recompiled by Cage.
-- **Soda:** Cage binds Bottles' release revision, release ID, asset ID and
-  published x86_64 archive checksum. It inventories the bundled Mono MSI,
-  checks archive boundaries, and uses the same carrier builder and tests.
+- Stable Soda [11.0-10](https://github.com/bottlesdevs/wine/releases/tag/soda-11.0-10)
+  has two reviewed assets in `runtime/catalog.json`. The read-only CI jobs
+  verify the tag object, release, native archive size and digest, ELF and PE
+  identities, bundled Mono and per-platform dependency inventory. The AMD64
+  candidate uses Pelagian Shell. The ARM64 candidate uses a pinned native
+  Debian base and Soda's own FEX DLLs, Unix modules and configuration.
+  Neither candidate becomes a selectable default. No Wine 11.20 fixes apply
+  to Soda. Test graphics on the actual host before claiming GPU support.
 - The base Pelagian Shell OCI manifest and config, Debian snapshot and signed
   index, package names/versions/architectures/hashes, Winetricks and Mono
   content are locked. The snapshot may need updating when upstream increases
@@ -128,7 +133,7 @@ tests the new pair together. Read-only jobs build the version-free example
 on x86-64 Wine and ARM64EC Wine with FEX. Each architecture gets its own
 rootless OCI run, installed Flatpak and extracted AppImage. All six must
 show the expected system DLLs, translator versions and software Vulkan
-adapter, pass both pixel readbacks and presents, and exit successfully.
+adapter, pass D3D9 in PE32 and PE32+, D3D11 and D3D12 readback and Present, and exit successfully.
 Each job builds the same 1.0 app with the previous and proposed catalogs.
 A no-change rehearsal uses the preceding DXVK release from history or a
 checksummed test fixture. It checks revision and component reports, including

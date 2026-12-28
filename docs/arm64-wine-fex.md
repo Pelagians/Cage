@@ -31,6 +31,12 @@ the same checked x64 program in a win64 prefix. The build format selects the
 adapter. The native host selects the declared runtime. Retained prefixes stay
 bound to their original runtime.
 
+The complete `execution.runtimeTargets` list contributes to one application
+revision. Changing the row order or build host reuses that revision. A changed
+declared pin or resolved graphics component changes the revision input.
+A separately authorized runtime deployment can reuse the application revision.
+Each artifact records its selected row and exact construction inputs separately.
+
 ## Flatpak
 
 Build on Linux ARM64 with Flatpak and Python/PyYAML. Preparing a new runtime
@@ -138,19 +144,27 @@ state generation and unchanged source seed. `scripts/test-flatpak.py` exercises
 the corresponding installed desktop-entry workflow, and records the actual
 Wine/platform version, installed app reference and kernel page size.
 
-The ARM CI workflow runs the full Python suite and both native GUI proofs on an
-ARM64 runner. That runner's page size is recorded; it does not replace validation
-on Asahi's real 16 KB kernel. The existing x86_64 Flatpak workflow remains active.
+The native CI jobs record their kernel page size. Qualify the 16 KiB Asahi
+kernel separately from the hosted 4 KiB ARM worker. These checks cover
+the named fixtures only.
 
-Initial ARM application build modules are `files`, `registry` and `check`.
-The desktop proof still accepts only an x64 PE entrypoint; the container runtime
-also includes the FEX WoW64 module, with a separate 32-bit command-shell smoke
-test. This is not a claim of general 32-bit application compatibility. Chocolatey foundations,
-custom runners, suites, native Wayland, Selkies,
-GPU acceleration, audio, printing and broader distribution/page-size matrices
-need their own qualification. Supported kernel page sizes are currently 4 KB
-and 16 KB; other sizes fail explicitly.
+| Runner | Delivery | Windows proof |
+| --- | --- | --- |
+| Wine 11.0 AMD64 and Staging 11.20 ARM64EC | OCI | Offline i686 installer, x64 parent and PE32 child |
+| Same Wine pair | Installed eager Flatpak and extracted AppImage | DXVK D3D9 in both widths, x64 D3D11 and VKD3D-Proton D3D12 |
+| Same Wine pair | [Signed shared Flatpak](shared-flatpak.md) | Same x64 editor ID and ZIP, independent PE32 GDI window |
+| [Soda 11.0-10](runtime-qualification.md) | Private OCI candidate only | i686 installer and repeated mixed-width graphics probes |
+
+CI uses software Vulkan. On the 16 KiB M1 the Wine control also passed with
+Honeykrisp. The separate Soda hardware probe failed during PE32 presentation
+with default timing. Keep that combination unqualified.
+
+The ARM container accepts an offline, checksum-pinned i686 EXE installer
+in a declared target with a matching installer source and `settleWine: true`.
+Shared portable construction accepts only `files` followed by `check`.
+Private Mono, Selkies and arbitrary runner substitutions remain outside the ARM
+profile. Existing signed and local artifacts retain their original runtime pins.
 
 Wine and FEX remain open source. Preserve packaged notices and corresponding
 source obligations, including the recorded patch set, before public distribution.
-The proof bundles are local and unsigned; neither export nor CI publishes them.
+CI uses disposable repositories for the signed proofs and publishes no runtime packages.
