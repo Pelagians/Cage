@@ -64,6 +64,8 @@ RUN set -eux; \
 ENTRYPOINT ["/usr/local/bin/cage-native-init"]
 
 FROM common AS amd64
+ARG BASE_IMAGE
+ARG PRODUCER_FORMAT
 LABEL org.pelagian.cage.session-contract="cage.selkies-wayland/v1" \
     org.pelagian.cage.root-build-operations="v1" \
     io.pelagians.cage.pelagian-shell-image="${BASE_IMAGE}"
