@@ -56,6 +56,8 @@ a recipe without building it. For a graphical example, see the
 
 For builds on fresh GitHub runners, use the [official Cage Action](docs/export-updates.md#github-actions)
 to share app revision numbers across OCI, Flatpak and AppImage builds.
+[Shared Flatpak publishers](docs/shared-flatpak.md#rebuilding-the-same-version)
+can apply the same plan when signing an update.
 
 ## Runtime and release scope
 

@@ -72,7 +72,14 @@ compatible update profile to move existing state to a changed seed.
 
 Use a dedicated Git branch to share revision numbers across independent
 builds. Normal `cage build` remains local. With a Git plan, even the first
-build on an empty runner uses the number chosen by the publisher.
+build on an empty runner uses the number chosen by the publisher. Only the
+latest inputs are reused. Publishing A, then B, then rebuilding A gives r1,
+r2, r3. A new upstream version starts its own sequence. Rolling back an
+installation leaves both counters untouched.
+
+For [signed shared Flatpaks](shared-flatpak.md#rebuilding-the-same-version),
+pass the same plan to the installed publisher and qualify the signed update
+before publishing the ledger. Shared staging uses the explicit matrix flow.
 
 ### GitHub Actions
 
@@ -114,7 +121,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+      - uses: Pelagians/Cage@f9be8c5f75ca35b3d116373282bcde22bda4a213
         id: cage
         with:
           recipe: app.cage.yaml
@@ -144,7 +151,7 @@ original planner, independent of any files produced by the builders.
       plan: ${{ steps.cage.outputs.plan }}
     steps:
       - uses: actions/checkout@v4
-      - uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+      - uses: Pelagians/Cage@f9be8c5f75ca35b3d116373282bcde22bda4a213
         id: cage
         with:
           mode: plan
@@ -153,6 +160,10 @@ original planner, independent of any files produced by the builders.
   build:
     needs: plan
     runs-on: ubuntu-24.04
+    outputs:
+      container: ${{ steps.qualify.outputs.container }}
+      flatpak: ${{ steps.qualify.outputs.flatpak }}
+      appimage: ${{ steps.qualify.outputs.appimage }}
     strategy:
       matrix:
         target: [container, flatpak, appimage]
@@ -161,22 +172,34 @@ original planner, independent of any files produced by the builders.
         with:
           persist-credentials: false
       # Prepare your usual build dependencies here.
-      - uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+      - uses: Pelagians/Cage@f9be8c5f75ca35b3d116373282bcde22bda4a213
         with:
           mode: apply
           recipe: app.cage.yaml
           plan: ${{ needs.plan.outputs.plan }}
-      - run: cage build app.cage.yaml --target "${{ matrix.target }}"
-      # Run format-specific exports and tests here.
+      - id: qualify
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          cage build app.cage.yaml --target "$TARGET" > build.json
+          bundle=$(jq -er .bundle build.json)
+          jq -e --slurpfile plan "$CAGE_REVISION_PLAN" '
+            .appBuild | .appRevision == $plan[0].appRevision and
+            .inputsSha256 == $plan[0].inputsSha256' "$bundle/metadata/provenance.json"
+          # Run your format-specific exports and tests here before reporting success.
+          echo "$TARGET=passed" >> "$GITHUB_OUTPUT"
   publish:
     needs: [plan, build]
-    if: github.ref == 'refs/heads/main' && needs.build.result == 'success'
+    if: >-
+      github.ref == 'refs/heads/main' && needs.build.result == 'success' &&
+      needs.build.outputs.container == 'passed' && needs.build.outputs.flatpak == 'passed' &&
+      needs.build.outputs.appimage == 'passed'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: Pelagians/Cage@ed8ab809a9074aef6b72a6003266ea3560010b67
+      - uses: Pelagians/Cage@f9be8c5f75ca35b3d116373282bcde22bda4a213
         with:
           mode: publish
           recipe: app.cage.yaml
