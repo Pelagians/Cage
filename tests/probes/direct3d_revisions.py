@@ -230,12 +230,16 @@ def main():
 
 
 def verify_files(prefix, releases):
-    assert sha256_file(prefix_target(prefix, "C:/Demo/direct3d.exe")) == sha256_file(Path("direct3d.exe"))
+    from compat.static_analysis import pe_file_machine
+    for name, machine in (("direct3d.exe", 0x8664), ("direct3d32.exe", 0x14c)):
+        path = prefix_target(prefix, "C:/Demo/" + name)
+        assert sha256_file(path) == sha256_file(Path(name)) and pe_file_machine(path) == machine
     for release in releases.values():
         for member, digest in release.files.items():
-            if member.startswith("x64/"):
-                path = prefix_target(prefix, "C:/windows/system32/" + member.split("/")[1])
-                assert sha256_file(path) == digest, path
+            width, name = member.split("/")
+            directory, machine = ("system32", 0x8664) if width == "x64" else ("syswow64", 0x14c)
+            path = prefix_target(prefix, f"C:/windows/{directory}/{name}")
+            assert sha256_file(path) == digest and pe_file_machine(path) == machine, path
 
 
 if __name__ == "__main__":

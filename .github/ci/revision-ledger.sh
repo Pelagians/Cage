@@ -12,12 +12,12 @@ mirror="$RUNNER_TEMP/rehearsal.git"
 
 case "$1" in
     prepare)
-        if ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
+        if ! command -v x86_64-w64-mingw32-gcc >/dev/null || ! command -v i686-w64-mingw32-gcc >/dev/null; then
             sudo apt-get update
-            sudo apt-get install -y gcc-mingw-w64-x86-64
+            sudo apt-get install -y gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
         fi
         bash tests/smoke-direct3d.sh --prepare-release "$work" "$revision"
-        sha256sum "$work/direct3d.exe" "$work/proof.json"
+        sha256sum "$work/direct3d.exe" "$work/direct3d32.exe" "$work/proof.json"
         ;;
     mirror)
         # Give the single-job hook and topic-branch publisher a real, disposable

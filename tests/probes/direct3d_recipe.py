@@ -11,14 +11,20 @@ def wine_runtime():
 
 
 def probe_recipe(*, revision_app_id=None):
-    digest = hashlib.sha256(Path("direct3d.exe").read_bytes()).hexdigest()
-    provider, version = wine_runtime()
+    programs = ["direct3d.exe", "direct3d32.exe"]
+    hashes = {path: hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in programs}
     recipe = dict(
         schemaVersion="cage.app/v0", name="vulkanproof", version="1.0",
-        runtime=dict(provider=provider, version=version, network="none", wineGraphics="xwayland"),
-        sources=[dict(id="probe", path="direct3d.exe", sha256=digest, type="files", policy="bring-your-own-files")],
+        runtime=dict(provider="wine", version="11.0", network="none", wineGraphics="xwayland"),
+        execution=dict(runtimeTargets=[
+            dict(provider=provider, version=version, architecture=arch, windowsArchitecture="x86_64",
+                 prefixArchitecture="win64")
+            for provider, version, arch in [("wine", "11.0", "x86_64"), ("wine-arm64ec", "11.20", "aarch64")]]),
+        sources=[dict(id=Path(path).stem, path=path, sha256=hashes[path], type="files", policy="bring-your-own-files")
+                 for path in programs],
         modules=[
-            dict(type="files", mappings=[dict(source="direct3d.exe", target="C:/Demo/direct3d.exe", sha256=digest)]),
+            dict(type="files", mappings=[dict(source=path, target="C:/Demo/" + path, sha256=hashes[path])
+                                         for path in programs]),
             dict(type="dxvk"),
             dict(type="vkd3d-proton"),
         ],
@@ -29,10 +35,7 @@ def probe_recipe(*, revision_app_id=None):
                      summary="Private graphics check",
                      license="GPL-3.0-only", homepage="https://github.com/Pelagians/Cage",
                      categories=["Graphics"], documentsDirectory="CageDirect3DModules"))
-    if provider == "wine" or revision_app_id:
-        # v0 x86 Wine requires an update profile even for a single desktop run.
-        # This disposable probe has no user documents or settings to carry over.
-        recipe["desktop"]["updates"] = dict(profile="direct3d/v1", settings=[], documents=[])
+    recipe["desktop"]["updates"] = dict(profile="direct3d/v1", settings=[], documents=[])
     return recipe
 
 

@@ -1,18 +1,96 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * MinGW: x86_64-w64-mingw32-gcc direct3d.c -o direct3d.exe -ld3d11 -ld3d12 -ldxgi
- * Exercise the same adapter through both APIs. Require prefix translators.
+ * Build both widths with tests/smoke-direct3d.sh. The x64 parent waits for
+ * a real i686 process in the same win64 prefix before exercising D3D11/12.
  */
 #define COBJMACROS
 #define WIDL_C_INLINE_WRAPPERS
 #include <windows.h>
 #include <initguid.h>
+#include <bcrypt.h>
+#include <d3d9.h>
+#ifdef _WIN64
 #include <d3d11.h>
 #include <d3d12.h>
+#endif
 #include <stdio.h>
 
 #define CHECK(call) do { HRESULT hr = (call); if (FAILED(hr)) { \
     fprintf(stderr, "%s failed (0x%08lx)\n", #call, hr); return 1; \
 } } while (0)
+
+static int test9(HWND window) {
+    IDirect3D9 *api = Direct3DCreate9(D3D_SDK_VERSION);
+    if (!api) return 1;
+    D3DADAPTER_IDENTIFIER9 adapter;
+    CHECK(IDirect3D9_GetAdapterIdentifier(api, 0, 0, &adapter));
+    printf("D3D9 PE%u adapter: %s\n", (unsigned)sizeof(void *) * 8, adapter.Description);
+    IDirect3DDevice9 *device;
+    D3DPRESENT_PARAMETERS pp = {.Windowed = TRUE, .hDeviceWindow = window,
+        .BackBufferWidth = 64, .BackBufferHeight = 64, .BackBufferFormat = D3DFMT_A8R8G8B8,
+        .SwapEffect = D3DSWAPEFFECT_DISCARD, .PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE};
+    CHECK(IDirect3D9_CreateDevice(api, 0, D3DDEVTYPE_HAL, window, D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &device));
+    IDirect3DSurface9 *back, *readback;
+    CHECK(IDirect3DDevice9_GetBackBuffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &back));
+    CHECK(IDirect3DDevice9_CreateOffscreenPlainSurface(device, 64, 64, pp.BackBufferFormat,
+                                                       D3DPOOL_SYSTEMMEM, &readback, NULL));
+    CHECK(IDirect3DDevice9_Clear(device, 0, NULL, D3DCLEAR_TARGET, 0xff0000ff, 1.0f, 0));
+    CHECK(IDirect3DDevice9_GetRenderTargetData(device, back, readback));
+    D3DLOCKED_RECT pixels;
+    CHECK(IDirect3DSurface9_LockRect(readback, &pixels, NULL, D3DLOCK_READONLY));
+    DWORD pixel = *(DWORD *)pixels.pBits;
+    CHECK(IDirect3DSurface9_UnlockRect(readback));
+    CHECK(IDirect3DDevice9_Present(device, NULL, NULL, NULL, NULL));
+    IDirect3DSurface9_Release(readback);
+    IDirect3DSurface9_Release(back);
+    IDirect3DDevice9_Release(device);
+    IDirect3D9_Release(api);
+    if (pixel != 0xff0000ff) return 1;
+
+    // Bind the module in this process, including WoW64 file redirection.
+    HMODULE dll = GetModuleHandleA("d3d9.dll");
+    char path[MAX_PATH];
+    DWORD n = dll ? GetModuleFileNameA(dll, path, MAX_PATH) : 0;
+    if (!n || n >= MAX_PATH) return 1;
+    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)dll;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((BYTE *)dll + dos->e_lfanew);
+    if (nt->FileHeader.Machine != (sizeof(void *) == 8 ? IMAGE_FILE_MACHINE_AMD64 : IMAGE_FILE_MACHINE_I386))
+        return 1;
+    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return 1;
+    BCRYPT_ALG_HANDLE alg;
+    BCRYPT_HASH_HANDLE hash;
+    BYTE bytes[16384], digest[32];
+    CHECK(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0));
+    CHECK(BCryptCreateHash(alg, &hash, NULL, 0, NULL, 0, 0));
+    do {
+        if (!ReadFile(file, bytes, sizeof(bytes), &n, NULL)) return 1;
+        if (n) CHECK(BCryptHashData(hash, bytes, n, 0));
+    } while (n);
+    CloseHandle(file);
+    CHECK(BCryptFinishHash(hash, digest, sizeof(digest), 0));
+    BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    printf("D3D9 PE%u blue pixel + present OK %s ", (unsigned)sizeof(void *) * 8, path);
+    for (unsigned i = 0; i < sizeof(digest); ++i) printf("%02x", digest[i]);
+    puts("");
+    return 0;
+}
+
+#ifdef _WIN64
+static int child32(void) {
+    STARTUPINFOA startup = {.cb = sizeof(startup)};
+    PROCESS_INFORMATION process;
+    char command[] = "C:\\Demo\\direct3d32.exe";
+    if (!CreateProcessA(command, NULL, NULL, NULL, TRUE, 0, NULL, NULL, &startup, &process)) return 1;
+    DWORD code = 1;
+    if (WaitForSingleObject(process.hProcess, 60000) != WAIT_OBJECT_0 ||
+        !GetExitCodeProcess(process.hProcess, &code)) return 1;
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    printf("PE32 child exit %lu\n", code);
+    return code != 0;
+}
 
 static int prefix_dll(const char *name) {
     char path[MAX_PATH], expected[MAX_PATH];
@@ -138,8 +216,19 @@ static int test12(IDXGIFactory *factory, IDXGIAdapter *adapter, DXGI_SWAP_CHAIN_
     return 0;
 }
 
+#endif
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    HWND window = CreateWindowA("STATIC", "Cage Direct3D", WS_POPUP | WS_VISIBLE,
+                                0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    if (!window) return 1;
+    if (test9(window)) return 1;
+#ifndef _WIN64
+    DestroyWindow(window);
+    return 0;
+#else
+    if (child32()) return 1;
     IDXGIFactory *factory;
     IDXGIAdapter *adapter;
     DXGI_ADAPTER_DESC info;
@@ -148,9 +237,6 @@ int main(void) {
     CHECK(IDXGIFactory_EnumAdapters(factory, 0, &adapter));
     CHECK(IDXGIAdapter_GetDesc(adapter, &info));
     printf("DXGI adapter: %ls\n", info.Description);
-    HWND window = CreateWindowA("STATIC", "Cage Direct3D", WS_POPUP | WS_VISIBLE,
-                                0, 0, 64, 64, NULL, NULL, NULL, NULL);
-    if (!window) return 1;
     DXGI_SWAP_CHAIN_DESC desc = {.BufferDesc = {.Width = 64, .Height = 64,
         .Format = DXGI_FORMAT_R8G8B8A8_UNORM}, .SampleDesc.Count = 1,
         .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT, .BufferCount = 2,
@@ -161,4 +247,5 @@ int main(void) {
     IDXGIAdapter_Release(adapter);
     IDXGIFactory_Release(factory);
     return failed;
+#endif
 }

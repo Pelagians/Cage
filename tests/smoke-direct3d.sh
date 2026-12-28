@@ -24,7 +24,12 @@ echo "Direct3D proof in $work"
 cd "$work"
 # Omit PE timestamps and debug paths so clean runners agree on the input hash.
 x86_64-w64-mingw32-gcc -Wall -Wextra -Werror -s -Wl,--no-insert-timestamp "$root/tests/probes/direct3d.c" \
-    -o direct3d.exe -ld3d11 -ld3d12 -ldxgi
+    -o direct3d.exe -ld3d11 -ld3d12 -ldxgi -ld3d9 -lbcrypt
+i686-w64-mingw32-gcc -Wall -Wextra -Werror -s -Wl,--no-insert-timestamp "$root/tests/probes/direct3d.c" \
+    -o direct3d32.exe -ld3d9 -lbcrypt
+uname -m
+getconf PAGE_SIZE
+sha256sum direct3d.exe direct3d32.exe
 if [[ ${1:-} == --prepare-release ]]; then
     exec python3 "$root/tests/probes/direct3d_revisions.py" --prepare-release "${3:?missing revision}"
 elif [[ ${1:-} == --revisions ]]; then
