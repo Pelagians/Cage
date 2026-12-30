@@ -278,3 +278,20 @@ def test_pe32_proton_checks_real_extracted_modules(tmp_path, monkeypatch):
     dll.symlink_to("elsewhere")
     with pytest.raises(desktop.DesktopError, match="linked"):
         first_launch.authenticate(info)
+
+
+def test_graphics_refresh_requires_app_and_both_runtime_commits(monkeypatch):
+    raw, _ = proton_recipe(monkeypatch)
+    envelope, _, plan, _ = first_launch.compile_plan(raw, REF, COMMIT, multiarch_for=APP)
+    signed = first_launch.canonical(envelope)
+    updated = "9" * 64
+    info = mounted().replace(COMMIT, updated) + "[Context]\nfeatures=multiarch;\n"
+    key = first_launch.graphics_approval("b" * 64, COMMIT, updated)
+    approved = {COMMIT: REF, updated: REF, key: REF}
+    assert first_launch.verify_delivery(signed, info, approved=approved)[1] == plan
+    for missing in approved:
+        with pytest.raises(desktop.DesktopError, match="mounted application"):
+            first_launch.verify_delivery(signed, info, approved=dict(approved, **{missing: REF + "-other"}))
+    for old in ("b" * 64, updated):
+        with pytest.raises(desktop.DesktopError, match="mounted application"):
+            first_launch.verify_delivery(signed, info.replace(old, "8" * 64), approved=approved)
