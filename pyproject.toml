@@ -83,7 +83,7 @@ container = [
 ]
 
 [tool.setuptools.exclude-package-data]
-runtime = ["vendor/fex-2610-cage1/*.xz"]
+runtime = ["vendor/fex-2610-cage1/*.xz", "patches/ge/*.patch", "vendor/umu-launcher/source.json", "vendor/steam-runtime-tools/source.json"]
 
 [tool.cage]
 schema_version = "cage.app/v0"

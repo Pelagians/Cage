@@ -1,0 +1,64 @@
+From 2c08191fa87fc7132e9f22f19e79f8d441a81891 Mon Sep 17 00:00:00 2001
+From: wywywywycloud <100153948+wywywywycloud@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 06:17:12 +0500
+Subject: [PATCH] umu: Report launcher exceptions to callers with a failing
+ exit status
+
+---
+ umu/__main__.py |  1 +
+ umu/umu_test.py | 26 ++++++++++++++++++++++++++
+ 2 files changed, 27 insertions(+)
+
+diff --git a/umu/__main__.py b/umu/__main__.py
+index 8dca16df73ae08d35dcd9f8fbe40b444469ad77c..fd091d9ad14ddf16c1b3d9d0c9b3ea786e8b4b78 100644
+--- a/umu/__main__.py
++++ b/umu/__main__.py
+@@ -100,3 +100,4 @@ if __name__ == "__main__":
+             sys.exit(e.code)
+     except BaseException as e:
+         log.exception(e)
++        sys.exit(1)
+diff --git a/umu/umu_test.py b/umu/umu_test.py
+index 17637a84025fe4004a8c7af7f545351687253441..5babf8009262a2f89dcdf8da169938581e43f503 100644
+--- a/umu/umu_test.py
++++ b/umu/umu_test.py
+@@ -2,6 +2,7 @@ import argparse
+ import hashlib
+ import os
+ import re
++import runpy
+ import sys
+ import tarfile
+ import unittest
+@@ -4065,6 +4066,31 @@ class TestGameLauncher(unittest.TestCase):
+         with self.assertRaises(SystemExit):
+             __main__.parse_args()
+ 
++    def test_cli_exception_status(self):
++        """A launcher error must not look like a successful run."""
++        with (
++            patch("sys.argv", ["umu-run", self.test_exe]),
++            patch.object(
++                umu_run, "umu_run", side_effect=FileNotFoundError("missing tool")
++            ) as run,
++            patch("umu.umu_log.log.exception") as log_error,
++            self.assertRaises(SystemExit) as result,
++        ):
++            runpy.run_path(__main__.__file__, run_name="__main__")
++        run.assert_called_once()
++        log_error.assert_called_once()
++        self.assertEqual(result.exception.code, 1)
++
++    def test_cli_command_status(self):
++        """Preserve a nonzero command exit status."""
++        with (
++            patch("sys.argv", ["umu-run", self.test_exe]),
++            patch.object(umu_run, "umu_run", return_value=23),
++            self.assertRaises(SystemExit) as result,
++        ):
++            runpy.run_path(__main__.__file__, run_name="__main__")
++        self.assertEqual(result.exception.code, 23)
++
+     def test_parse_args(self):
+         """Test parse_args."""
+         test_opt = "foo"

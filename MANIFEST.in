@@ -6,3 +6,6 @@ include tests/__init__.py tests/bundle_fixtures.py
 include tests/fixtures/chocolatey-feed/build_smoke_package.py
 recursive-include tests/fixtures/chocolatey-feed/source *.nuspec *.ps1
 exclude runtime/vendor/fex-2610-cage1/libarm64ecfex.dll.xz
+include scripts/rebuild-ge-helpers.py docs/ge-helpers.md
+include runtime/patches/ge/*.patch
+include runtime/vendor/umu-launcher/source.json runtime/vendor/steam-runtime-tools/source.json

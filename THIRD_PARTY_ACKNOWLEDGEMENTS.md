@@ -19,3 +19,15 @@ code or assets distributed by Cage.
 **Future release acknowledgement (draft):** Thank you to the Bottles
 developers for your compatibility engineering, especially the CAB
 installation work, Eagle’s analysis, and Soda’s Wine tracing providers.
+
+## GE publisher build inputs
+
+The optional [GE helper builder](docs/ge-helpers.md) includes source changes for
+[UMU](https://github.com/Open-Wine-Components/umu-launcher) (GPLv3) and
+[steam-runtime-tools](https://gitlab.steamos.cloud/steamrt/steam-runtime-tools)
+(overall LGPL-2.1-or-later). Preserve their attribution, component licenses,
+modification notices and corresponding sources with any helper release.
+UMU includes VDF, python-xlib, six, urllib3 and truststore in the zipapp.
+The upstream pressure-vessel-unruntime script carries the MIT license.
+The wrapper links portions of steam-runtime-tools and libglnx statically.
+The original GE and Steam Linux Runtime distributions remain separate.
