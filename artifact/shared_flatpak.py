@@ -20,7 +20,7 @@ def _extra_data_args(downloads):
             for d in downloads]
 
 
-def _stage_launcher(files, *, mono=False):
+def _stage_launcher(files, *, mono=False, check=False):
     """Copy only hash-checked wheel members. Never walk a development checkout."""
     packages = {"artifact", "builder", "compat", "core", "runtime"}
     dist = metadata.distribution("cage")
@@ -45,12 +45,16 @@ def _stage_launcher(files, *, mono=False):
     if (not (root / "runtime/shared_flatpak/launch.py").is_file()
             or not (files / "share/licenses/cage/COPYING").is_file()):
         raise DesktopError("install a complete non-editable Cage wheel before staging")
-    wrapper = files / "bin/cage-desktop-launch"
-    wrapper.parent.mkdir()
-    wrapper.write_text('#!/bin/sh\nexec /usr/bin/python3 -I -S -c \'import sys; '
-                       'sys.path.insert(0, "/app/libexec/cage"); from runtime.shared_flatpak.launch import main; '
-                       'sys.exit(main())\' "$@"\n')
-    wrapper.chmod(0o755)
+    (files / "bin").mkdir()
+    commands = {"cage-desktop-launch": "main()"}
+    if check:
+        commands["cage-check"] = "main(check_only=True)"
+    for name, call in commands.items():
+        wrapper = files / "bin" / name
+        wrapper.write_text('#!/bin/sh\nexec /usr/bin/python3 -I -S -c \'import sys; '
+                           'sys.path.insert(0, "/app/libexec/cage"); from runtime.shared_flatpak.launch import main; '
+                           f'sys.exit({call})\' "$@"\n')
+        wrapper.chmod(0o755)
 
 
 def _public_key(reviewer):
@@ -175,7 +179,8 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     files = output / "files"
     data = files / "share/cage"
     data.mkdir(parents=True)
-    _stage_launcher(files, mono=mono is not None)
+    proton = plan["target"].get("launcher") == "umu"
+    _stage_launcher(files, mono=mono is not None, check=proton)
     keyring = data / "reviewer.gpg"
     keyring.write_bytes(_public_key(reviewer))
     _signed(data / "plan.json", envelope, sign, keyring)
@@ -184,7 +189,10 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
         overlap, _ = first_launch.compile_overlap(envelope, plan, reuse_commit)
         _signed(data / "overlap.json", overlap, sign, keyring)
     app = manifest.desktop["id"]
-    (output / "metadata").write_text(f"[Application]\nname={app}\nruntime={ref}\nsdk={ref}\n")
+    metadata_text = f"[Application]\nname={app}\nruntime={ref}\nsdk={ref}\n"
+    if proton and downloads:
+        metadata_text += f"\n[X-Cage]\nruntime-commit={commit}\n"
+    (output / "metadata").write_text(metadata_text)
     mime = sorted({m for item in manifest.file_associations for m in item["mime"]})
     xml = stage_desktop_files(files, dict(desktop=manifest.desktop, mimeTypes=mime),
                               "cage-desktop-launch" + (" %F" if mime else ""), release=(manifest.version, release_date))

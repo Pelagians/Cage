@@ -327,11 +327,17 @@ def installed(tmp_path, monkeypatch, request):
     from contextlib import nullcontext
     from runtime.shared_flatpak import authorization as auth
 
-    proton = getattr(request, "param", None) == "proton"
+    managed = getattr(request, "param", None) == "managed"
+    proton = managed or getattr(request, "param", None) == "proton"
     seed = tmp_path / "seed"
     if proton:
         from tests.test_shared_proton import APP_EXTENSIONS, NATIVE, proton_recipe
         raw, payload = proton_recipe(monkeypatch)
+        if managed:
+            raw["sources"][0].update(policy="redistributable", url="https://fixture.invalid/payload.zip")
+            monkeypatch.setattr(first_launch, "EXTRA", tmp_path / "extra")
+            first_launch.EXTRA.mkdir()
+            (first_launch.EXTRA / "payload.zip").write_bytes(payload)
         runtime = tmp_path / "cage"
         runtime.mkdir()
         for name in ("ge", "depot"):
@@ -382,9 +388,10 @@ def installed(tmp_path, monkeypatch, request):
     updates = dict(profile="portable/v1", settings=[], documents=[] if proton else getattr(request, "param", []))
 
     def run(tip, runtime, *history, reuse=None, version="1", policy_value=None, rollback=False, status=0,
-            revision=None, summary="Local proof"):
+            revision=None, summary="Local proof", check=False, lock_fd=None):
         source = dict(raw, version=version, desktop=dict(raw["desktop"], summary=summary))
-        envelope, manifest, plan, _ = first_launch.compile_plan(source, REF, runtime, multiarch_for=APP if proton else None)
+        envelope, manifest, plan, _ = first_launch.compile_plan(
+            source, REF, runtime, multiarch_for=APP if proton else None, portable_size=len(payload) if managed else None)
         if revision is not None:
             from artifact.revisions import identity
             first_launch.bind_revision(envelope, plan, dict(appRevision=revision, inputsSha256=identity(manifest)[1]))
@@ -421,7 +428,7 @@ def installed(tmp_path, monkeypatch, request):
         with (patch.object(first_launch, "_signed_bytes", lambda p: first_launch.canonical(signed[p.name])),
               patch.object(subprocess, "check_output", return_value=plan["target"].get("wineVersionOutput")),
               patch.object(launch.activation, "session", session)):
-            assert launch.inside([], rollback=rollback) == status
+            assert launch.inside([], rollback=rollback, check_only=check, lock_fd=lock_fd) == status
         return contract, tip
 
     return root, run
@@ -1177,3 +1184,79 @@ def test_withdrawal_during_revision_trial_and_stale_policy_before_launch(install
     migrated = run("3"*64, runtime, first, revision=1, policy_value=denied)
     run("4"*64, runtime, first, migrated, revision=2, summary="Revised", policy_value=denied)
     assert desktop._read_generations(root)["generations"][-1]["application"]["appRevision"] == 2
+
+
+@pytest.mark.parametrize("installed", ["managed"], indirect=True)
+def test_inspect_committed_first_launch_without_promoting_it(installed, capsys):
+    root, run = installed
+    first, second = "1" * 64, "2" * 64
+    old = run(first, COMMIT, revision=1)
+    path = root / "state.json"
+    initial = path.read_bytes()
+    assert json.loads(initial)["schemaVersion"] == "cage.desktop-state/v1"
+    with (patch.object(desktop, "prepare_generation") as prepare,
+          patch.object(first_launch, "recover_construction") as recover,
+          patch.object(desktop, "_launch_locked") as start):
+        run(first, COMMIT, revision=1, check=True)
+        assert json.loads(capsys.readouterr().out)["action"] == "launch"
+        run(second, COMMIT, old, revision=2, summary="Updated", check=True)
+        assert json.loads(capsys.readouterr().out)["action"] == "update"
+        with pytest.raises(desktop.DesktopError):
+            run(second, COMMIT, revision=2, summary="Missing route", check=True)
+        assert path.read_bytes() == initial
+        for operation in (prepare, recover, start):
+            operation.assert_not_called()
+    run(first, COMMIT, revision=1)
+    entry, = json.loads(path.read_bytes())["generations"]
+    assert entry == dict(prefix="prefix", identity=json.loads(initial),
+                         application=old[0]["application"], profile="portable/v1")
+
+
+@pytest.mark.parametrize("installed", ["managed"], indirect=True)
+@pytest.mark.parametrize("damage", ["origin", "commit", "digest", "marker", "missing", "modified",
+                                    "setup", "origin.pending", "prefix.partial", "partial.json", "transaction.json"])
+def test_incomplete_initial_generation_is_not_accepted(installed, damage):
+    root, run = installed
+    first = "1" * 64
+    old = run(first, COMMIT)
+    origin = root / "origin.json"
+    exe = root / "prefix/pfx/drive_c/Program Files/Portable/app.exe"
+    if damage == "origin":
+        origin.unlink()
+    elif damage in ("commit", "digest"):
+        data = json.loads(origin.read_bytes())
+        data["appCommit" if damage == "commit" else "constructionDigest"] = "e" * 64
+        desktop._write_state_record(origin, data)
+    elif damage == "marker":
+        (root / "prefix/.cage-state.json").write_text("{}")
+    elif damage == "missing":
+        exe.unlink()
+    elif damage == "modified":
+        exe.write_bytes(b"changed")
+    elif damage == "setup":
+        (root / "prefix/version").unlink()
+    else:
+        (root / damage).write_text("{}")
+    before = desktop.inventory_tree(root, state_snapshot=True)
+    for args in [(first, COMMIT), ("2" * 64, COMMIT, old)]:
+        with pytest.raises((desktop.DesktopError, FileNotFoundError)):
+            run(*args, check=True, version="1" if len(args) == 2 else "2")
+        assert desktop.inventory_tree(root, state_snapshot=True) == before
+
+
+@pytest.mark.parametrize("installed", ["managed"], indirect=True)
+def test_replacement_checker_shares_only_the_matching_lock(installed, capsys):
+    root, run = installed
+    tip = "1" * 64
+    run(tip, COMMIT)
+    with desktop.lifecycle_lock(root) as fd:
+        with ((root / "state.json").open() as other,
+              pytest.raises(desktop.DesktopError, match="does not match")):
+            run(tip, COMMIT, check=True, lock_fd=other.fileno())
+        with ((root / "launch.lock").open() as separate, pytest.raises(BlockingIOError)):
+            run(tip, COMMIT, check=True, lock_fd=separate.fileno())
+        run(tip, COMMIT, check=True, lock_fd=fd)
+        assert json.loads(capsys.readouterr().out)["locked"]
+        with pytest.raises(desktop.DesktopError, match="already running"):
+            with desktop.lifecycle_lock(root):
+                pytest.fail("inspection released the installer's lock")
