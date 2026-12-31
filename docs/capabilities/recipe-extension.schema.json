@@ -47,7 +47,10 @@
           "items": {
             "type": "object",
             "required": ["architecture", "windowsArchitecture", "prefixArchitecture", "provider", "version"],
-            "propertyNames": {"enum": ["architecture", "windowsArchitecture", "prefixArchitecture", "provider", "version", "channel"]},
+            "propertyNames": {"enum": ["architecture", "windowsArchitecture", "prefixArchitecture", "provider", "version", "channel", "flatpakMultiarchFor"]},
+            "properties": {
+              "flatpakMultiarchFor": {"$ref": "#/properties/id", "maxLength": 180}
+            },
             "additionalProperties": {"type": "string", "pattern": "^[a-zA-Z0-9._-]{1,64}$"}
           }
         },

@@ -392,8 +392,8 @@ def inventory_tree(root, *, state_snapshot=False):
     return result
 
 
-def verify_inventory(root, inventory):
-    if inventory_tree(root) != inventory:
+def verify_inventory(root, inventory, *, state_snapshot=False):
+    if inventory_tree(root, state_snapshot=state_snapshot) != inventory:
         raise DesktopError("desktop payload inventory mismatch; rebuild from trusted inputs")
 
 
@@ -542,7 +542,7 @@ def _write_state_record(path, identity):
             temporary.unlink(missing_ok=True)
 
 
-def initialize_state(seed, inventory, state_root, identity, *, durable=False, authorize=None):
+def initialize_state(seed, inventory, state_root, identity, *, durable=False, authorize=None, proton=False):
     """Copy once under a lock and atomically commit; never migrate an old prefix."""
     import fcntl
     seed, root = Path(seed), Path(state_root)
@@ -558,14 +558,15 @@ def initialize_state(seed, inventory, state_root, identity, *, durable=False, au
         if record.exists():
             if json.loads(record.read_text()) != identity:
                 raise DesktopError("state belongs to a different seed/runtime; previous data retained; migration is not implemented")
-            if not _real_path(prefix, "drive_c").is_dir():
+            if not _has_drive(prefix, proton=proton):
                 raise DesktopError("persistent prefix is incomplete; restore it before launching")
             return prefix
         if any(os.path.lexists(root / name) for name in ("generations", "transaction.json", "origin.json")):
             raise DesktopError("missing state ledger with retained history; restore it before launching")
         if prefix.exists():
             marker = prefix / ".cage-state.json"
-            if marker.is_file() and not marker.is_symlink() and json.loads(marker.read_text()) == identity:
+            if (not proton and _has_drive(prefix, proton=False) and marker.is_file()
+                    and not marker.is_symlink() and json.loads(marker.read_text()) == identity):
                 # The directory promotion committed; only its external receipt
                 # was interrupted. Recover without replacing the prefix.
                 _write_state_record(record, identity)
@@ -576,14 +577,16 @@ def initialize_state(seed, inventory, state_root, identity, *, durable=False, au
                 raise DesktopError("unverified partial construction retained")
             # Older partials have no ownership proof. Keep them for recovery.
             partial = root / (".initial-" + os.urandom(16).hex())
-        verify_inventory(seed, inventory)
+        verify_inventory(seed, inventory, state_snapshot=proton)
         partial.mkdir(mode=0o700)
         owned = partial.lstat()
         try:
             if durable:
                 _write_state_record(root / "partial.json", dict(inode=owned.st_ino, identity=identity))
             shutil.copytree(seed, partial, symlinks=True, copy_function=copy_file, dirs_exist_ok=True)
-            verify_inventory(partial, inventory)
+            verify_inventory(partial, inventory, state_snapshot=proton)
+            if not _has_drive(partial, proton=proton):
+                raise DesktopError("incomplete initial prefix")
             with (partial / ".cage-state.json").open("x") as marker:
                 marker.write(json.dumps(identity, sort_keys=True) + "\n")
             _flush_tree(partial)
@@ -592,7 +595,8 @@ def initialize_state(seed, inventory, state_root, identity, *, durable=False, au
                 if not os.path.samestat(owned, partial.lstat()) or os.path.lexists(prefix):
                     raise DesktopError("state changed during initialization; data retained")
                 partial.rename(prefix)
-                _write_state_record(record, identity)
+                if not proton:
+                    _write_state_record(record, identity)
 
             if authorize:
                 authorize(operation=publish)
@@ -837,7 +841,7 @@ def _migration_path(root, relative, external_documents, workspace=None):
     return path
 
 
-def _wine_accounts(source, destination=None):
+def _wine_accounts(source, destination=None, *, proton=False):
     users = _real_path(source, "drive_c/users")
     accounts = {p.name for p in users.iterdir()} if users.exists() else set()
     if destination is not None:
@@ -846,13 +850,19 @@ def _wine_accounts(source, destination=None):
             accounts.update(p.name for p in target_users.iterdir())
     for name in sorted(accounts):
         account = users / name
+        if proton and account.is_symlink() and account.readlink() == Path("steamuser") and name != "steamuser":
+            # UMU's Unix login alias. Migrate the real account exactly once.
+            if not _real_path(users, "steamuser").is_dir():
+                raise DesktopError("missing Proton account")
+            continue
         if account.is_symlink() or (account.exists() and not account.is_dir()):
             raise DesktopError("linked or invalid Wine user; migration refused")
         yield name
 
 
-def _migrate_paths(source, destination, patterns, *, replace_missing=False, external_documents=False, workspace=None):
-    for name in _wine_accounts(source, destination if replace_missing else None):
+def _migrate_paths(source, destination, patterns, *, replace_missing=False, external_documents=False,
+                   workspace=None, proton=False):
+    for name in _wine_accounts(source, destination if replace_missing else None, proton=proton):
         for pattern in patterns:
             relative = pattern.replace("/users/*/", "/users/" + name + "/", 1)
             src = _migration_path(source, relative, external_documents, workspace)
@@ -895,7 +905,14 @@ def _migrate_paths(source, destination, patterns, *, replace_missing=False, exte
                 copy_file(src, dst)
 
 
-def _read_generations(root):
+def _has_drive(generation, *, proton):
+    # A ledger read without a launch plan must recognize either layout.
+    if proton is None:
+        return _has_drive(generation, proton=False) or _has_drive(generation, proton=True)
+    return _real_path(generation, "pfx/drive_c" if proton else "drive_c").is_dir()
+
+
+def _read_generations(root, *, proton=None):
     path = _real_path(root, "state.json")
     if not path.is_file():
         return None
@@ -916,7 +933,7 @@ def _read_generations(root):
             raise DesktopError("invalid generation path")
         prefix = _real_path(root, entry["prefix"])
         marker = _real_path(prefix, ".cage-state.json")
-        if (not _real_path(prefix, "drive_c").is_dir() or not marker.is_file()
+        if (not _has_drive(prefix, proton=proton) or not marker.is_file()
                 or json.loads(marker.read_text()) != entry["identity"]):
             if legacy:
                 raise DesktopError("incomplete legacy generation; data retained")
@@ -958,7 +975,8 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
     remain available for recovery, but are never automatically reused.
     """
     root = Path(root)
-    record = _read_generations(root)
+    proton = plan.get("target", {}).get("launcher") == "umu"
+    record = _read_generations(root, proton=proton)
     policy = plan.get("desktop", {}).get("updates")
     if policy:
         validate_update_policy(policy)
@@ -969,8 +987,10 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
             raise DesktopError('migration requires existing recorded legacy state; nothing imported')
         if action in {"rollback", "rollback-repair"}:
             raise DesktopError("no previous generation to roll back")
+        if proton:
+            raise DesktopError("Proton requires a prepared first launch")
         initialize_state(seed, inventory, root, identity)
-        record = _read_generations(root)
+        record = _read_generations(root, proton=False)
     current = _generation(record, record["active"])
     native_v2 = identity.get('schemaVersion') == 'cage.desktop-state/v2'
     if native_v2 and (action not in {'launch', 'update'}
@@ -986,6 +1006,10 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
         if action != "update" or migration_from != current["deployment"]["identity"]:
             raise DesktopError("changed deployment before migration")
         previous = dict(current, identity=migration_from)
+
+    def windows(generation):
+        return _real_path(generation, "pfx") if proton else generation
+
     transition = runtime_migration(previous, identity, plan) if not native_v2 and action in {'update', 'migrate'} else None
     repair_source = None
     if action == 'rollback-repair':
@@ -1035,13 +1059,15 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
         source = _real_path(root, original["prefix"])
     else:
         source = Path(seed)
-        verify_inventory(source, inventory)
+        verify_inventory(source, inventory, state_snapshot=proton)
+        if not _has_drive(source, proton=proton):
+            raise DesktopError("incomplete update prefix")
         if transition:
             # Runtime upgrades deliberately keep application bytes fixed. Update
             # the application separately after this transition has committed.
             settings_source = repair_source or current
-            old_executable = windows_path(_real_path(root, settings_source['prefix']), plan['launch']['entrypoint'])
-            new_executable = windows_path(source, plan['launch']['entrypoint'])
+            old_executable = windows_path(windows(_real_path(root, settings_source['prefix'])), plan['launch']['entrypoint'])
+            new_executable = windows_path(windows(source), plan['launch']['entrypoint'])
             for executable, base in ((old_executable, _real_path(root, settings_source['prefix'])), (new_executable, source)):
                 _real_path(base, executable.relative_to(base))
                 if not executable.is_file():
@@ -1080,13 +1106,14 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
                 return {"Documents"} if Path(path) == parent else set()
     shutil.copytree(source, prefix, symlinks=True, copy_function=copy_file, ignore=ignore)
     if action in {"update", "rollback-repair"}:
-        verify_inventory(prefix, inventory)
-        _migrate_paths(_real_path(root, (repair_source or current)["prefix"]), prefix, policy["settings"])
-    _migrate_paths(_real_path(root, current["prefix"]), prefix, policy["documents"],
-                   replace_missing=True, external_documents=True, workspace=workspace)
+        verify_inventory(prefix, inventory, state_snapshot=proton)
+        _migrate_paths(windows(_real_path(root, (repair_source or current)["prefix"])), windows(prefix),
+                       policy["settings"], proton=proton)
+    _migrate_paths(windows(_real_path(root, current["prefix"])), windows(prefix), policy["documents"],
+                   replace_missing=True, external_documents=True, workspace=workspace, proton=proton)
     _write_state_record(prefix / ".cage-state.json", identity)
     # Check the application before it can write to the candidate.
-    if not windows_path(prefix, plan["launch"]["entrypoint"]).is_file():
+    if not windows_path(windows(prefix), plan["launch"]["entrypoint"]).is_file():
         raise DesktopError("updated application executable is missing; old generation retained")
     current.setdefault("profile", policy["profile"])
     record["previous"] = record["active"]
@@ -1105,12 +1132,12 @@ def select_retained_generation(root, record, active, previous):
     _write_state_record(Path(root) / 'state.json', record)
 
 
-def commit_generation(root, record, *, before_commit=None):
+def commit_generation(root, record, *, before_commit=None, proton=False):
     # Prefix contents must reach disk before the active pointer. Wine has already
     # stopped. syncfs is not portable Python; fsync every regular file/directory.
     prefix = _real_path(root, record["active"])
     entry = _generation(record, record["active"])
-    if (not _real_path(prefix, "drive_c").is_dir()
+    if (not _has_drive(prefix, proton=proton)
             or json.loads(_real_path(prefix, ".cage-state.json").read_bytes()) != entry["identity"]):
         raise DesktopError("candidate changed during launch; previous state retained")
     _flush_tree(prefix)
@@ -1185,7 +1212,7 @@ def launch(metadata_path, files):
         with lifecycle_lock(state_root):
             _write_state_record(state_root / 'display.json', {'dpi': int(files[1]) if files[1].isdigit() else files[1]})
             if files[1] == 'auto':
-                record = _read_generations(state_root)
+                record = _read_generations(state_root, proton=False)
                 if record:
                     prefix = _real_path(state_root, record['active'])
                     # Explicitly returning to auto adopts the current value,
@@ -1215,8 +1242,14 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
     if plan.get("format") == "appimage" and not plan.get('managedNamespace'):
         # AppImage mounts and extracted AppDirs relocate between launches.
         runtime_root = metadata_path.parents[3] / "wine"
-    wine = str(runtime_root / plan["target"]["wine"])
-    server = str(runtime_root / plan["target"]["wineserver"])
+    umu = plan["target"].get("launcher") == "umu"
+    if umu:
+        from runtime.shared_flatpak import proton
+        if session is None or plan.get("format") != "flatpak":
+            raise DesktopError("Proton requires signed shared Flatpak delivery")
+    else:
+        wine = str(runtime_root / plan["target"]["wine"])
+        server = str(runtime_root / plan["target"]["wineserver"])
     environment = {k: v for k, v in os.environ.items() if not (
         k.startswith(("WINE", "LD_", "DYLD_")) or k in {"PROTONPATH", "STEAM_COMPAT_DATA_PATH"}
     )}
@@ -1257,23 +1290,34 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
         if not environment.get('WAYLAND_DISPLAY') or not environment.get('XDG_RUNTIME_DIR'):
             raise DesktopError('native Wayland requires its granted compositor socket')
     desktop_renderer(plan, environment)
-    assert_quiescent(state_root, server, environment, authorize=authorize)
+    if umu:
+        proton.quiescent(state_root)
+    else:
+        assert_quiescent(state_root, server, environment, authorize=authorize)
     if after_quiescent:
         after_quiescent()
-    folder = workspace(_real_path(state_root, _read_generations(state_root)["active"])) if workspace else None
+    folder = workspace(_real_path(state_root, _read_generations(state_root, proton=False)["active"])) if workspace else None
 
     def prepare():
+        if umu and action == "initialize":
+            return seed, None
         return prepare_generation(seed, inventory, state_root, identity, plan, action,
                                   rollback_source=rollback_source, workspace=folder, migration_from=migration_from)
 
     prefix, pending = authorize(prepare) if authorize else prepare()
-    environment["WINEPREFIX"] = str(prefix)
-    configure_fonts(plan, prefix, wine, server, environment, state_root, lock_fd)
-    previous_prefix = (_real_path(state_root, pending['previous']) if pending is not None
-                       and _generation(pending, pending['active']).get('runtimeMigration') else None)
-    if pending is not None and (repair := _generation(pending, pending['active']).get('rollbackRepair')):
-        previous_prefix = _real_path(state_root, repair['source'])
-    configure_display(plan, state_root, prefix, wine, server, environment, lock_fd, previous_prefix=previous_prefix)
+    generation = prefix
+    if umu:
+        command = proton.command(state_root, generation, environment)
+        prefix = _real_path(generation, "pfx")
+    else:
+        command = [wine]
+        environment["WINEPREFIX"] = str(prefix)
+        configure_fonts(plan, prefix, wine, server, environment, state_root, lock_fd)
+        previous_prefix = (_real_path(state_root, pending['previous']) if pending is not None
+                           and _generation(pending, pending['active']).get('runtimeMigration') else None)
+        if pending is not None and (repair := _generation(pending, pending['active']).get('rollbackRepair')):
+            previous_prefix = _real_path(state_root, repair['source'])
+        configure_display(plan, state_root, prefix, wine, server, environment, lock_fd, previous_prefix=previous_prefix)
     # This maps the Flatpak namespace, not an unrestricted host filesystem.
     zdrive = prefix / "dosdevices/z:"
     if not zdrive.exists() and not zdrive.is_symlink():
@@ -1291,18 +1335,25 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
     if not cwd.is_dir():
         raise DesktopError("application working directory is missing")
     if before_trial is not None and pending is not None:
-        before_trial(prefix, pending)
+        before_trial(generation, pending)
     if workspace:
         workspace(prefix)
-    result = _run_application([wine, contract["entrypoint"], *contract.get("args", []), *arguments],
-                            server, environment, cwd, state_root, locked=True, lock_fd=lock_fd, session=session)
+    command.extend([str(executable) if umu else contract["entrypoint"], *contract.get("args", []), *arguments])
+    if umu:
+        result = session(command, env=environment, cwd=cwd, pass_fds=(lock_fd,), prefix=prefix)
+        proton.quiescent(state_root)
+        if result == 0:
+            proton.check_setup(generation)
+    else:
+        result = _run_application(command, server, environment, cwd, state_root, locked=True,
+                                  lock_fd=lock_fd, session=session)
 
     if pending is not None and result == 0:
         if workspace:
             workspace(prefix)
         if not _real_path(prefix, executable.relative_to(prefix)).is_file():
             raise DesktopError("application missing after trial; previous state retained")
-        commit_generation(state_root, pending, before_commit=before_commit)
+        commit_generation(state_root, pending, before_commit=before_commit, proton=umu)
     return result
 
 

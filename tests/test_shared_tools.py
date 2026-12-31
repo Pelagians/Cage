@@ -1,0 +1,221 @@
+"""One tools grant binds the complete installed combination before dispatch."""
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from artifact.shared_flatpak import stage_tools
+from runtime import desktop_launch as desktop
+from runtime.shared_flatpak import first_launch, launch, policy
+from tests.test_first_launch import APP, COMMIT, REF
+from tests.test_shared_policy import decision, instance
+from tests.test_shared_proton import APP_EXTENSIONS, NATIVE
+
+TOOL = "9" * 64
+TARGET = dict(runtime=REF, provider="test-x86_64", launcher="umu")
+
+
+@pytest.fixture
+def prefix(tmp_path, monkeypatch):
+    runtime = tmp_path / "cage"
+    (runtime / "tools").mkdir(parents=True)
+    (runtime / "tools/pv").symlink_to("../../share/cage/depot/extra/pv")
+    monkeypatch.setattr(first_launch, "RUNTIME", runtime)
+    pv = tmp_path / "share/cage/depot/extra/pv"
+    (pv / "bin").mkdir(parents=True)
+    (pv / "stock-bin").mkdir()
+    (pv / "stock-bin/client").write_bytes(b"client")
+    (pv / "bin/client").symlink_to("../stock-bin/client")
+    for name in policy.TOOL_PROGRAMS:
+        p = pv / "bin" / name
+        p.write_bytes(b"\x7fELF\x02\x01" + b"\0" * 12 + b"\x3e\x00")
+        p.chmod(0o755)
+    return pv
+
+
+def test_data_only_policy_and_native_tools_have_distinct_contexts(prefix, tmp_path):
+    def stage(name, ref=REF):
+        source = prefix / "bin"
+        digest = desktop.digest_json(desktop.inventory_tree(source, state_snapshot=True))
+        return stage_tools(tmp_path / name, ref, source, inventory_digest=digest)
+
+    output = stage("good")
+    assert (output / "files/client").readlink() == Path("../stock-bin/client")
+    assert (output / "metadata").read_text() == (
+        f"[Runtime]\nname={policy.TOOLS}\nruntime={REF}\n[ExtensionOf]\nref=runtime/{REF}\n")
+    with pytest.raises(desktop.DesktopError, match="ELF"):
+        stage("wrong", REF.replace("x86_64", "aarch64"))
+    with pytest.raises(desktop.DesktopError, match="inventory"):
+        stage_tools(tmp_path / "changed", REF, prefix / "bin", inventory_digest="0" * 64)
+    (prefix / "bin/client").unlink()
+    (prefix / "bin/client").write_bytes(b"copied")
+    with pytest.raises(desktop.DesktopError, match="link"):
+        stage("copy")
+    (prefix / "bin/client").unlink()
+    (prefix / "bin/client").symlink_to("/usr/bin/false")
+    with pytest.raises(desktop.DesktopError, match="link"):
+        stage("escape")
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "local", "unknown", "wine", "soda", "provider",
+                                    "architecture", "parent", "unapproved", "retired", "revoked", "variant",
+                                    "alias", "wrapper", "mode", "link", "companion", "extra", "lock",
+                                    "legacy", "driver"])
+def test_unapproved_combinations_stop_before_forwarding(prefix, tmp_path, monkeypatch, fault):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(first_launch, "DELIVERY", tmp_path / "plan.json")
+    (tmp_path / "reviewer.gpg").write_bytes(b"fixture")
+    tag = policy.TOOLS + "=" + TOOL
+    key, ref = policy.tools_approval(TARGET["provider"], REF, COMMIT, TOOL, prefix,
+                                     native=NATIVE, app=APP_EXTENSIONS)
+    allow = {COMMIT: REF, key: ref}
+    denied, retired = [], {}
+    target = TARGET.copy()
+    if fault == "missing":
+        tag = ""
+    elif fault == "duplicate":
+        tag += ";" + tag
+    elif fault == "local":
+        tag = policy.TOOLS + "=local"
+    elif fault == "unknown":
+        tag = "org.other.Tools=" + TOOL
+    elif fault in ("wine", "soda"):
+        target = dict(provider=fault)
+    elif fault == "provider":
+        target["provider"] += "-other"
+    elif fault == "architecture":
+        allow[key] = ref.replace("x86_64", "aarch64")
+    elif fault == "parent":
+        del allow[key]
+        other, _ = policy.tools_approval(target["provider"], REF, "4" * 64, TOOL, prefix,
+                                         native=NATIVE, app=APP_EXTENSIONS)
+        allow[other] = ref
+    elif fault == "unapproved":
+        del allow[key]
+        allow[TOOL] = ref
+    elif fault == "retired":
+        retired[key] = allow.pop(key)
+    elif fault == "revoked":
+        denied = [TOOL]
+    elif fault == "variant":
+        tag = tag.replace(TOOL, "7" * 64)
+    elif fault == "legacy":
+        del allow[key]
+        legacy = ["cage.proton-tools/v1", target["provider"], REF, COMMIT, ref, TOOL,
+                  desktop.digest_json(desktop.inventory_tree(prefix))]
+        allow[desktop.digest_json(legacy)] = ref
+    elif fault == "driver":
+        tag += ";org.freedesktop.Platform.GL.other=" + "7" * 64
+    elif fault == "alias":
+        (first_launch.RUNTIME / "tools/pv").unlink()
+    elif fault == "wrapper":
+        (prefix / "bin/pressure-vessel-wrap").write_bytes(b"changed")
+    elif fault == "mode":
+        (prefix / "bin/umu-run").chmod(0o644)
+    elif fault == "link":
+        (prefix / "bin/client").unlink()
+        (prefix / "bin/client").symlink_to("umu-run")
+    elif fault == "companion":
+        (prefix / "stock-bin/client").write_bytes(b"changed")
+    elif fault == "extra":
+        (prefix / "bin/unknown").touch()
+    elif fault == "lock":
+        (prefix / "bin/.ref").write_bytes(b"unexpected")
+    mounted = instance().rstrip() + ";".join([*NATIVE, tag]) + "\n"
+    mounted += f"app-extensions={';'.join(APP_EXTENSIONS)}\n"
+    value = decision(approved=allow, retired=retired, revoked=denied)
+    with (patch.object(Path, "read_text", return_value=mounted),
+          patch.object(first_launch, "_signed_bytes", return_value=first_launch.canonical(value)),
+          patch.object(launch, "_delivery", return_value=(None, dict(target=target), "", None, {}, [])),
+          patch.object(desktop, "lifecycle_lock") as lock, patch.object(launch.activation, "forward") as forward,
+          patch.object(launch.subprocess, "Popen") as start, pytest.raises(policy.Refusal)):
+        launch.inside([])
+    lock.assert_not_called()
+    forward.assert_not_called()
+    start.assert_not_called()
+    assert not (tmp_path / APP / "prefix").exists()
+
+
+def test_switch_within_one_policy_changes_session_identity(prefix):
+    keys = dict(policy.tools_approval(TARGET["provider"], REF, COMMIT, tool, prefix, native=NATIVE, app=APP_EXTENSIONS)
+                for tool in (TOOL, "6" * 64))
+    older, ref = "b" * 64, REF + "-old"
+    value = decision(approved={COMMIT: REF, older: ref, **keys})
+    (prefix / "bin/.ref").touch()
+    def selected(tool, commit=COMMIT, runtime=REF):
+        mounted = {"runtime-commit": commit, "app-extensions": ";".join(APP_EXTENSIONS),
+                   "runtime-extensions": ";".join([*NATIVE, policy.TOOLS + "=" + tool])}
+        return policy.require_tools(value, mounted, dict(TARGET, runtime=runtime))
+
+    assert selected(TOOL) != selected("6" * 64)
+    # The same replacement needs an explicit grant for a retained parent.
+    with pytest.raises(policy.Refusal):
+        selected("6" * 64, older, ref)
+    key, scope = policy.tools_approval(TARGET["provider"], ref, older, "6" * 64, prefix,
+                                       native=NATIVE, app=APP_EXTENSIONS)
+    value["approved"][key] = scope
+    assert selected("6" * 64, older, ref) == key != selected("6" * 64)
+    with pytest.raises(policy.Refusal):
+        selected(TOOL, older, ref)
+    withdrawn = decision(2, approved=value["approved"], revoked=[TOOL])
+    policy.accept_runtime_policy(withdrawn, value)
+    with pytest.raises(desktop.DesktopError, match="revocation"):
+        policy.accept_runtime_policy(dict(value, sequence=3), withdrawn)
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_graphics_policy_only_approves_complete_combinations(prefix, arch):
+    ref = REF.replace("x86_64", arch)
+    target = dict(TARGET, runtime=ref, provider="test-" + arch)
+    apps = APP_EXTENSIONS if arch == "x86_64" else []
+    newer = [entry[:-1] + "0" for entry in NATIVE]
+    changed = [entry[:-1] + "0" for entry in apps]
+
+    def grant(native, app, tool=TOOL):
+        return policy.tools_approval(target["provider"], ref, COMMIT, tool, prefix, native=native, app=app)
+
+    old, scope = grant(NATIVE, apps)
+    new, _ = grant(newer, changed)
+    other = "6" * 64
+    other_key, _ = grant(newer, changed, other)
+    value = decision(approved={COMMIT: ref, old: scope, new: scope, other_key: scope})
+
+    def select(native, app, tool=TOOL):
+        mounted = {"runtime-commit": COMMIT, "app-extensions": ";".join(app),
+                   "runtime-extensions": ";".join([policy.TOOLS + "=" + tool, *native])}
+        return policy.require_tools(value, mounted, target)
+
+    assert select(NATIVE, apps) == old
+    # Two branches can supply the same extension ID at the same mount point.
+    with pytest.raises(policy.Refusal):
+        select([*NATIVE[:-2], NATIVE[-1], NATIVE[-2]], apps)
+    if apps:
+        with pytest.raises(policy.Refusal):
+            select(NATIVE, [apps[0], apps[2], apps[1]])
+    assert select(newer, changed) == new != old
+    assert select(newer, changed, other) != new
+    with pytest.raises(policy.Refusal):
+        select(NATIVE, apps, other)
+    for row in NATIVE + apps:
+        for replacement in ("", row[:-1] + "0", row + ";" + row):
+            with pytest.raises(policy.Refusal):
+                select([m.replace(row, replacement) for m in NATIVE], [m.replace(row, replacement) for m in apps])
+    for native, app in [([], apps), (NATIVE + newer, apps), (NATIVE, apps + APP_EXTENSIONS)]:
+        with pytest.raises(policy.Refusal):
+            select(native, app)
+    if apps:
+        for native, app in [(NATIVE, changed), (newer, apps), (newer, changed[1:]), (NATIVE, apps[:1])]:
+            with pytest.raises(policy.Refusal):
+                select(native, app)
+
+    value["retired"][old] = value["approved"].pop(old)
+    with pytest.raises(policy.Refusal):
+        select(NATIVE, apps)
+    assert select(newer, changed) == new
+    value["approved"][old] = value["retired"].pop(old)
+    assert select(NATIVE, apps) == old
+    for entry in NATIVE + apps:
+        value["revoked"] = [entry.split("=")[1]]
+        with pytest.raises(policy.Refusal):
+            select(NATIVE, apps)
+        assert select(newer, changed) == new

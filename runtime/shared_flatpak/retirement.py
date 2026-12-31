@@ -12,7 +12,8 @@ from runtime.shared_flatpak import authorization as auth
 
 def _runner_file(name):
     path = Path(name)
-    return (path.parts[:2] == ('drive_c', 'windows') and '..' not in path.parts
+    return ((path.parts[:2] == ('drive_c', 'windows') or path.parts[:3] == ('pfx', 'drive_c', 'windows'))
+            and '..' not in path.parts
             and path.as_posix() == name and path.suffix.lower() in {'.dll', '.exe', '.sys'})
 
 
@@ -31,7 +32,7 @@ def record_runner_files(prefix, entry, inventory, recovered, documents):
             continue
         path = real_path(prefix / name)
         info = path.stat()
-        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_dev == owner.st_dev:
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_dev == owner.st_dev and info.st_uid == os.getuid():
             files[name] = dict(stat=_token(info), sha256=item['sha256'])
     claim = dict(prefix=entry['prefix'], identity=entry['identity'], inode=owner.st_ino,
                  recovered=recovered, documents=documents, filesDigest=desktop.digest_json(files))
@@ -190,7 +191,7 @@ def retire_runner_files(root, record, lock_fd):
                     info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
                 except FileNotFoundError:
                     continue  # Resumable after an interrupted unlink.
-                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
                         or _token(info) != expected['stat'] or _entry(parent, path.name) != expected):
                     continue
                 os.unlink(path.name, dir_fd=parent)

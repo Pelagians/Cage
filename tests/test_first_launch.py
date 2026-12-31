@@ -646,7 +646,8 @@ def test_storage_admission_precedes_staging(tmp_path):
 
 
 @pytest.mark.parametrize("scenario", ["normal", "interrupted", "legacy"])
-def test_retire_only_verified_recovered_runner_files(tmp_path, scenario):
+@pytest.mark.parametrize("drive", ["drive_c", "pfx/drive_c"])
+def test_retire_only_verified_recovered_runner_files(tmp_path, scenario, drive):
     from runtime.shared_flatpak import retirement as storage
     from runtime.shared_flatpak import launch as editor
 
@@ -655,7 +656,7 @@ def test_retire_only_verified_recovered_runner_files(tmp_path, scenario):
     names = ["generations/" + letter * 32 for letter in "ab"]
     origin, old, new = (root / name for name in ("prefix", *names))
     for prefix in (origin, old, new):
-        windows = prefix / "drive_c/windows"
+        windows = prefix / drive / "windows"
         windows.mkdir(parents=True)
         for name in ("runner.dll", "changed.exe", "linked.sys", "keep.bin"):
             (windows / name).write_bytes(b"seed")
@@ -673,9 +674,9 @@ def test_retire_only_verified_recovered_runner_files(tmp_path, scenario):
                 cage._write_state_record(old / storage.MARKER, claim)
                 trial = root / "editor-trial.json"
                 cage._write_state_record(trial, dict(storage.read_json(trial), storageDigest=cage.digest_json(claim)))
-        cage.commit_generation(root, record)
-        windows = old / "drive_c/windows"
-        local = old / "drive_c/users/Public/Documents/Local48.txt"
+        cage.commit_generation(root, record, proton=drive == "pfx/drive_c")
+        windows = old / drive / "windows"
+        local = old / drive / "users/Public/Documents/Local48.txt"
         local.parent.mkdir(parents=True, exist_ok=True)
         local.write_bytes(b"unclaimed")
         inode = local.stat().st_ino
@@ -719,7 +720,7 @@ def test_retire_only_verified_recovered_runner_files(tmp_path, scenario):
     assert local.stat().st_ino == inode and local.read_bytes() == b"unclaimed"
     assert {item.name for item in windows.iterdir()} == {"foreign.dll", "changed.exe", "linked.sys", "keep.bin"}
     for prefix in (origin, new):
-        assert (prefix / "drive_c/windows/runner.dll").read_bytes() == b"seed"
+        assert (prefix / drive / "windows/runner.dll").read_bytes() == b"seed"
 
 
 def test_editor_normalizes_only_flatpak_home_alias(tmp_path, monkeypatch):
@@ -1470,3 +1471,21 @@ def test_shared_publisher_and_consumer_bind_the_same_normalized_build(tmp_path, 
             publisher.stage_application(tmp_path / "bad", raw, REF, COMMIT, **publication)
         signer.assert_not_called()
         assert not (tmp_path / "bad").exists()
+
+
+@pytest.mark.parametrize("provider", ["wine", "test-x86_64", "test-aarch64"])
+def test_shared_graphics_extensions(tmp_path, monkeypatch, publication, provider):
+    from artifact import shared_flatpak as publisher
+    from tests.test_shared_proton import proton_recipe
+
+    raw, _ = recipe() if provider == "wine" else proton_recipe(monkeypatch)
+    ref = REF.replace("x86_64", "aarch64") if provider == "test-aarch64" else REF
+    approval = APP if provider == "test-x86_64" else None
+    output = tmp_path / "app"
+    with (patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
+          patch.object(publisher, "_signed"), patch("subprocess.run") as finish):
+        publisher.stage_application(output, raw, ref, COMMIT, multiarch_for=approval, **publication)
+    args = finish.call_args.args[0]
+    assert ("--allow=multiarch" in args) == bool(approval)
+    assert not (output / "files/lib/i386-linux-gnu").exists()
+    assert not any(str(arg).startswith("--extension=") for arg in args)

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -326,32 +327,69 @@ def installed(tmp_path, monkeypatch, request):
     from contextlib import nullcontext
     from runtime.shared_flatpak import authorization as auth
 
+    proton = getattr(request, "param", None) == "proton"
     seed = tmp_path / "seed"
+    if proton:
+        from tests.test_shared_proton import APP_EXTENSIONS, NATIVE, proton_recipe
+        raw, payload = proton_recipe(monkeypatch)
+        runtime = tmp_path / "cage"
+        runtime.mkdir()
+        for name in ("ge", "depot"):
+            (runtime / name).symlink_to(f"../share/cage/{name}/extra/{name}")
+            base = tmp_path / "share/cage" / name
+            (base / "extra" / name).mkdir(parents=True)
+            (base / ".ref").touch()
+        monkeypatch.setattr(first_launch, "RUNTIME", runtime)
+        from runtime.shared_flatpak import proton as provider
+        target = provider.lock(raw["runtime"]["provider"])
+        target["extraDigest"] = desktop.digest_json([
+            row for name in provider.PAYLOADS for row in desktop.inventory_tree(tmp_path / "share/cage" / name / "extra")
+        ])
+        (runtime / "tools").mkdir()
+        (runtime / "tools/pv").symlink_to("../../share/cage/depot/extra/pv")
+        tools = tmp_path / "share/cage/depot/extra/pv"
+        (tools / "bin").mkdir(parents=True)
+        (tools / "stock-bin").mkdir()
+        (tools / "bin/.ref").touch()
+        for name in ("umu-run", "pressure-vessel-wrap", "pressure-vessel-unruntime"):
+            program = tools / "bin" / name
+            program.write_bytes(b"approved")
+            program.chmod(0o755)
+        monkeypatch.setattr("compat.static_analysis.pe_file_machine", lambda path: 0x8664)
+        seed /= "pfx"
+    else:
+        raw, payload = recipe()
     for file in ("drive_c/Program Files/Portable/app.exe", "drive_c/windows/core.dll"):
         (seed / file).parent.mkdir(parents=True)
         (seed / file).write_bytes(b"application")
     (seed / "dosdevices").mkdir()
     (seed / "dosdevices/c:").symlink_to("../drive_c")
+    if proton:
+        for name in ("system.reg", "user.reg", "userdef.reg"):
+            (seed / name).write_bytes(b"WINE REGISTRY Version 2\n#arch=win64\n")
+        seed = seed.parent
+        for name in ("version", "tracked_files"):
+            (seed / name).write_bytes(b"setup")
     root = tmp_path / APP
     info = tmp_path / "info"
     (tmp_path / "reviewer.gpg").write_bytes(b"fixture")
     monkeypatch.setattr(first_launch, "DELIVERY", tmp_path / "plan.json")
     monkeypatch.setattr(launch, "Path", lambda path: info if path == "/.flatpak-info" else Path(path))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    raw, payload = recipe()
     (tmp_path / "payload.zip").write_bytes(payload)
     monkeypatch.setattr(first_launch, "prepared_seed", lambda *a, **kw: nullcontext((seed, desktop.inventory_tree(seed))))
     monkeypatch.setattr(desktop, "assert_quiescent", lambda *a, **kw: None)
-    updates = dict(profile="portable/v1", settings=[], documents=getattr(request, "param", []))
+    updates = dict(profile="portable/v1", settings=[], documents=[] if proton else getattr(request, "param", []))
 
     def run(tip, runtime, *history, reuse=None, version="1", policy_value=None, rollback=False, status=0,
             revision=None, summary="Local proof"):
         source = dict(raw, version=version, desktop=dict(raw["desktop"], summary=summary))
-        envelope, manifest, plan, _ = first_launch.compile_plan(source, REF, runtime)
+        envelope, manifest, plan, _ = first_launch.compile_plan(source, REF, runtime, multiarch_for=APP if proton else None)
         if revision is not None:
             from artifact.revisions import identity
             first_launch.bind_revision(envelope, plan, dict(appRevision=revision, inputsSha256=identity(manifest)[1]))
         contract = first_launch.launch_plan(manifest.to_dict(), plan, updates)
+        run.release = (contract, tip)
         histories = [([], [])]
         if history:
             contracts, commits = zip(*history)
@@ -364,17 +402,149 @@ def installed(tmp_path, monkeypatch, request):
             overlap.touch()
         else:
             overlap.unlink(missing_ok=True)
-        info.write_text(instance().replace("b" * 64, tip).replace(COMMIT, runtime))
+        mounted = instance().replace("b" * 64, tip).replace(COMMIT, runtime)
+        if proton:
+            tool = "e" * 64
+            approved = signed["runtime-policy.json"]["approved"].copy()
+            signed["runtime-policy.json"] = dict(signed["runtime-policy.json"], approved=approved)
+            for parent in list(approved):
+                key, ref = policy.tools_approval(plan["target"]["provider"], REF, parent, tool, tools,
+                                                 native=NATIVE, app=APP_EXTENSIONS)
+                approved[key] = ref
+            mounted = mounted.rstrip() + ";".join([*NATIVE, f"{policy.TOOLS}={tool}"]) + "\n"
+            mounted += f"app-extensions={';'.join(APP_EXTENSIONS)}\n[Context]\nfeatures=multiarch;\n"
+        info.write_text(mounted)
+
         def session(root, release, args, folder, verify):
             return lambda *a, env, **kw: verify(Path(env["WINEPREFIX"]), lambda: status)
 
         with (patch.object(first_launch, "_signed_bytes", lambda p: first_launch.canonical(signed[p.name])),
-              patch.object(subprocess, "check_output", return_value=plan["target"]["wineVersionOutput"]),
+              patch.object(subprocess, "check_output", return_value=plan["target"].get("wineVersionOutput")),
               patch.object(launch.activation, "session", session)):
             assert launch.inside([], rollback=rollback) == status
         return contract, tip
 
     return root, run
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
+@pytest.mark.parametrize("directory", ["depot/extra/pv/bin", "ge", "depot"])
+def test_proton_session_retains_tools_deployment(installed, directory):
+    root, run = installed
+    marker = root.parent / "share/cage" / directory / ".ref"
+
+    def busy():
+        probe = """import fcntl, sys
+with open(sys.argv[1], 'r+b') as stream:
+    try:
+        fcntl.lockf(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(42)
+"""
+        result = subprocess.run([sys.executable, "-I", "-c", probe, marker])
+        assert result.returncode in (0, 42)
+        return result.returncode == 42
+
+    real = desktop._launch_locked
+
+    def check(*args, **kwargs):
+        assert busy()
+        return real(*args, **kwargs)
+
+    with patch.object(desktop, "_launch_locked", check):
+        run("1" * 64, COMMIT)
+    assert not busy()
+    marker.unlink()
+    with pytest.raises(FileNotFoundError):
+        run("1" * 64, COMMIT)
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
+@pytest.mark.parametrize("cut", ["intent", "partial", "promoted", "nonzero", "origin", "state", "cleanup"])
+@pytest.mark.parametrize("successor", [False, True])
+def test_first_proton_trial(installed, cut, successor):
+    root, run = installed
+    write, unlink = desktop._write_state_record, Path.unlink
+
+    def interrupt(path, value):
+        write(path, value)
+        if path.name == dict(intent="origin.pending", partial="partial.json",
+                             origin="origin.json", state="state.json").get(cut):
+            raise InterruptedError
+
+    def cleanup(path, *args, **kwargs):
+        if path.name == "origin.pending":
+            raise InterruptedError
+        unlink(path, *args, **kwargs)
+
+    first, second = "1" * 64, "2" * 64
+    if cut == "nonzero":
+        run(first, COMMIT, status=27)
+    elif cut == "promoted":
+        with patch.object(desktop, "_launch_locked", side_effect=InterruptedError), pytest.raises(InterruptedError):
+            run(first, COMMIT)
+    else:
+        with (patch.object(desktop, "_write_state_record", interrupt),
+              patch.object(Path, "unlink", cleanup), patch.object(desktop.shutil, "rmtree"),
+              pytest.raises(InterruptedError)):
+            run(first, COMMIT)
+    previous = run.release
+    intent = (root / "origin.pending").read_bytes()
+    committed = cut in ("state", "cleanup")
+    assert (root / "state.json").exists() == committed
+    save = root / "prefix/pfx/drive_c/save"
+    if save.parent.exists():
+        save.write_bytes(b"keep")
+    if successor:
+        with pytest.raises(desktop.DesktopError):
+            run(second, COMMIT, version="2")
+        assert (root / "origin.pending").read_bytes() == intent
+        if cut in ("promoted", "nonzero", "origin"):
+            with pytest.raises(desktop.DesktopError, match="initial trial"):
+                run(second, COMMIT, previous, version="2")
+            assert not (root / "state.json").exists()
+            assert (root / "origin.pending").read_bytes() == intent
+            run(first, COMMIT)
+        run(second, COMMIT, previous, version="2")
+    else:
+        run(first, COMMIT)
+    assert not (root / "origin.pending").exists() and not (root / "partial.json").exists()
+    if cut not in ("intent", "partial"):
+        assert save.read_bytes() == b"keep"
+        assert (root / "origin.json").read_bytes() == intent
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
+@pytest.mark.parametrize("damage", ["state.json", "origin.json", "prefix/.cage-state.json", "partial.json", "layout"])
+def test_inconsistent_first_trial_keeps_evidence(installed, damage):
+    root, run = installed
+    with patch.object(first_launch, "_finish_construction", side_effect=InterruptedError), pytest.raises(InterruptedError):
+        run("1" * 64, COMMIT)
+    previous = run.release
+    pending = (root / "origin.pending").read_bytes()
+    if damage == "layout":
+        (root / "prefix/pfx/drive_c").rename(root / "prefix/drive_c")
+    else:
+        desktop._write_state_record(root / damage, {})
+    for args in [("1" * 64, COMMIT), ("2" * 64, COMMIT, previous)]:
+        with pytest.raises(desktop.DesktopError):
+            run(*args, version="2" if len(args) == 3 else "1")
+        assert (root / "origin.pending").read_bytes() == pending
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
+def test_only_approved_successor_reconciles_committed_proton_trial(installed):
+    root, run = installed
+    with patch.object(first_launch, "_finish_construction", side_effect=InterruptedError), pytest.raises(InterruptedError):
+        run("1" * 64, COMMIT)
+    previous = run.release
+    replacement = "d" * 64
+    approved = decision(2, revoked=[COMMIT], approved={replacement: REF})
+    with pytest.raises(policy.Refusal):
+        run("1" * 64, COMMIT, policy_value=approved)
+    assert (root / "origin.pending").exists()
+    run("2" * 64, replacement, previous, policy_value=approved)
+    assert not (root / "origin.pending").exists()
 
 
 @pytest.mark.parametrize("cut", ["intent", "empty", "partial", "promoted", "state", "receipt"])

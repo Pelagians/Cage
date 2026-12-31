@@ -1,18 +1,24 @@
 """Stage a complete native Flatpak runtime from independently reviewed inputs."""
+from configparser import ConfigParser
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import tempfile
+import subprocess
 
 from artifact.desktop import desktop_target
 from artifact.storage import real_path
 from compat.static_analysis import AnalysisError, pe_file_machine
 from runtime.arm64ec import WINE_DLL_DIRECTORY
 from runtime.desktop_launch import DesktopError, copy_file, digest_json, inventory_tree, verify_inventory
-from runtime.shared_flatpak import REF, WINE_VERSION
-from runtime.shared_flatpak.policy import EXTENSION
+from runtime.shared_flatpak import REF, WINE_VERSION, apply_extra, proton
+from runtime.shared_flatpak.policy import EXTENSION, TOOLS
+
+
+GL_MERGE_DIRS = ("vulkan/icd.d;glvnd/egl_vendor.d;egl/egl_external_platform.d;OpenCL/vendors;"
+                 "lib/dri;lib/d3d;lib/gbm;vulkan/explicit_layer.d;vulkan/implicit_layer.d;vdpau")
 
 
 def _platform_files(platform, expected, arch):
@@ -83,21 +89,33 @@ def _wine_files(wine, expected, *, mono=False, arm=False):
     return rows
 
 
-def _check_executables(files, arch):
+def _check_elf(path, arch):
+    machine = 183 if arch == "aarch64" else 62
+    if path.is_symlink() or not path.is_file() or not path.stat().st_mode & 0o111:
+        raise DesktopError(f"missing or invalid runtime executable: {path}")
+    with path.open("rb") as stream:
+        header = stream.read(20)
+    if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != machine.to_bytes(2, "little"):
+        raise DesktopError(f"expected {arch} ELF executable: {path}")
+
+
+def _check_executables(files, arch, *, payload=None):
     arm = arch == "aarch64"
     root = files / "cage" / (WINE_DLL_DIRECTORY if arm else "lib/wine")
-    machine = 183 if arm else 62
     programs = ("wine64", "wineserver64") if arm else ("wine", "wineserver")
-    for name in ("bin/bash", "bin/gpgv", "bin/python3", "bin/zenity", *(f"cage/bin/{p}" for p in programs)):
-        path = files / name
-        if name == "bin/python3" and path.is_symlink() and re.fullmatch(r"python3\.[0-9]+", os.readlink(path)):
+    paths = [files / "bin" / name for name in ("bash", "gpgv", "python3", "zenity")]
+    if payload:
+        paths.extend(payload / name for name in ("depot/pressure-vessel/bin/pv-verify",
+                                                  "depot/pressure-vessel/bin/pressure-vessel-wrap",
+                                                  "ge/files/bin/wineserver"))
+    else:
+        paths.extend(files / "cage/bin" / name for name in programs)
+    for path in paths:
+        if path == files / "bin/python3" and path.is_symlink() and re.fullmatch(r"python3\.[0-9]+", os.readlink(path)):
             path = path.parent / path.readlink()
-        if path.is_symlink() or not path.is_file() or not path.stat().st_mode & 0o111:
-            raise DesktopError(f"missing or invalid runtime executable: {name}")
-        with path.open("rb") as stream:
-            header = stream.read(20)
-        if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != machine.to_bytes(2, "little"):
-            raise DesktopError(f"expected {arch} ELF executable: {name}")
+        _check_elf(path, arch)
+    if payload:
+        return
     modules = [(root / (arch + "-windows/ntdll.dll"), 0xAA64 if arm else 0x8664)]
     if arm or (root / "i386-windows").exists():
         modules.append((root / "i386-windows/ntdll.dll", 0x14C))
@@ -109,8 +127,114 @@ def _check_executables(files, arch):
             raise DesktopError("invalid Wine ntdll.dll") from exc
 
 
+def _proton_downloads(target, rows):
+    arch, release, steam = target["architecture"], target["release"], target["steamRuntime"]
+    if not re.fullmatch(r"GE-Proton[0-9]+-[0-9]+", release) or not re.fullmatch(r"4\.0\.[0-9]{8}\.[0-9]+", steam):
+        raise DesktopError("expected immutable Proton and Steam runtime releases")
+    suffix = "-arm64" if arch == "aarch64" else ""
+    assets = (
+        (f"{release}-{arch}.tar.gz", f"https://github.com/GloriousEggroll/proton-ge-custom/releases/download/{release}", "ge/"),
+        (f"SteamLinuxRuntime_4{suffix}.tar.xz", f"https://repo.steampowered.com/steamrt4/images/{steam}", "depot/"),
+    )
+    result = []
+    for name, base, prefix in assets:
+        item = target["archives"].get(name, {})
+        size, digest = item.get("size"), item.get("sha256")
+        installed = sum(row.get("bytes", 0) for row in rows if row["path"].startswith(prefix))
+        if (type(size) is not int or size <= 0 or not installed or not isinstance(digest, str)
+                or not re.fullmatch("[0-9a-f]{64}", digest)):
+            raise DesktopError("missing or incorrect Proton archive pin")
+        result.append(dict(name=name, size=size, sha256=digest, installedSize=installed, url=f"{base}/{name}"))
+    return result
+
+
+def _stage_proton(files, payload, rows, target):
+    if (set(payload.iterdir()) != {payload / "ge", payload / "depot"}
+            or any((payload / name).is_symlink() for name in ("ge", "depot"))):
+        raise DesktopError("expected only GE-Proton and the original Steam depot")
+    required = {"ge/proton", "ge/version", "ge/toolmanifest.vdf", "ge/files/bin/wineserver",
+                "depot/toolmanifest.vdf", "depot/_v2-entry-point", "depot/pressure-vessel/bin/pv-verify"}
+    if not required.issubset(target["pins"]):
+        raise DesktopError("missing approved Proton component")
+    if digest_json(list(apply_extra.normalized(rows))) != target["extraDigest"]:
+        raise DesktopError("unexpected prepared Proton inventory")
+    downloads = _proton_downloads(target, rows)
+    platform = payload / "depot" / ("steamrt4_platform_" + target["steamRuntime"])
+    if not (platform / "files/.ref").is_file() or not (platform / "metadata").is_file():
+        raise DesktopError("missing approved Steam runtime platform")
+    subprocess.run([payload / "depot/pressure-vessel/bin/pv-verify", payload / "depot"], check=True)
+    cage = files / "cage"
+    cage.mkdir()
+    (cage / "tools").mkdir()
+    (cage / "tools/pv").symlink_to(Path("../..") / proton.PV)
+    for name in proton.PAYLOADS:
+        (cage / name).symlink_to(f"../share/cage/{name}/extra/{name}")
+    return downloads
+
+
+def _stage_preparation(files, platform, arch):
+    # Related refs run apply_extra before the parent exists. Use just the
+    # bootstrap and archive modules from that same verified platform. Identical
+    # files are shared by OSTree across both extensions and the parent.
+    lib = platform / "lib" / (arch + "-linux-gnu")
+    loader = "ld-linux-aarch64.so.1" if arch == "aarch64" else "ld-linux-x86-64.so.2"
+    stdlib, = (platform / "lib").glob("python3.*")
+    (files / "bin").mkdir(parents=True)
+    (files / "lib").mkdir()
+    for name in ("bash", "python3"):
+        shutil.copy(platform / "bin" / name, files / "bin" / name)
+    for name in (loader, "libc.so.6", "libreadline.so.8", "libtinfo.so.6", "libtinfow.so.6", "libncursesw.so.6",
+                 "libm.so.6", "libz.so.1", "liblzma.so.5", f"lib{stdlib.name}.so.1.0"):
+        shutil.copy(lib / name, files / "lib" / name)
+    (files / "lib" / stdlib.name).mkdir()
+    for entry in stdlib.iterdir():
+        dest = files / "lib" / stdlib.name / entry.name
+        if entry.name in ("collections", "compression", "encodings", "importlib", "json", "pathlib", "re", "urllib"):
+            shutil.copytree(entry, dest, ignore=shutil.ignore_patterns("__pycache__"))
+        elif entry.name == "lib-dynload":
+            dest.mkdir()
+            for module in entry.glob("*.so"):
+                if module.name.split(".")[0] in ("_bisect", "_blake2", "_heapq", "_json", "_lzma",
+                                                  "_md5", "_posixsubprocess", "_random", "_sha1", "_sha2",
+                                                  "_sha3", "_struct", "binascii", "fcntl", "math", "select", "zlib"):
+                    shutil.copy(module, dest)
+        elif entry.suffix == ".py":
+            shutil.copy(entry, dest)
+    share = files / "share/cage"
+    (share / "runtime").mkdir(parents=True)
+    shutil.copyfile(apply_extra.__file__, share / "apply_extra.py")
+    shutil.copyfile(Path(proton.__file__).parents[1] / "desktop_launch.py", share / "runtime/desktop_launch.py")
+    hook = files / "bin/apply_extra"
+    hook.write_text(f"#!/app/lib/{loader} /app/bin/bash\n"
+                    f"exec /app/lib/{loader} /app/bin/python3 -I -B -S /app/share/cage/apply_extra.py\n")
+    hook.chmod(0o755)
+
+
+def _stage_payloads(output, ref, arch, rows, downloads):
+    from artifact.shared_flatpak import _extension
+
+    for name, item in zip(("ge", "depot"), downloads, strict=True):
+        folder = output / name
+        files = folder / "files"
+        _stage_preparation(files, output / "files", arch)
+        source = dict(architecture=arch, directory=name, download=item,
+                      stagedInventorySha256=digest_json([row for row in apply_extra.normalized(rows)
+                                                        if row["path"].split("/", 1)[0] == name]))
+        (files / "share/cage/component-sources.json").write_text(json.dumps(source, indent=2) + "\n")
+        extension = proton.PAYLOADS[name]
+        _extension(folder, ref, extension, download=item)
+        # Bind the hook, bootstrap and archive contract, independently of the
+        # first parent that publishes this immutable extension.
+        metadata = ConfigParser(interpolation=None)
+        metadata.read(folder / "metadata")
+        version = digest_json([dict(metadata["Extra Data"]), list(apply_extra.normalized(inventory_tree(files)))])
+        (output / "files/share/cage" / name).mkdir()
+        yield (f"\n[Extension {extension}]\ndirectory=share/cage/{name}\n"
+               f"version={version}\nno-autodownload=false\nautodelete=false\n")
+
+
 def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_digest,
-                  wine_digest, wine_source, wine_version, mono=None):
+                  wine_digest, wine_source, wine_version, mono=None, provider=None):
     """Return a new build-export context. No acquisition, signing or publication.
 
     The publisher authenticates the platform deployment and upstream Wine
@@ -123,15 +247,19 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
         raise DesktopError("invalid runtime ref")
     arch = match["architecture"]
     arm = arch == "aarch64"
-    target = desktop_target("wine-arm64ec" if arm else "wine")
-    if arm and (mono is not None or wine_version != target["version"] or wine_source != target["baseSource"]):
+    ge = proton.lock(provider) if provider else None
+    if provider and (not ge or mono is not None or ge["architecture"] != arch
+                     or (wine_version, wine_source, wine_digest) != (ge["version"], ge["release"], ge["payloadDigest"])):
+        raise DesktopError("unqualified shared Proton runtime")
+    target = ge or desktop_target("wine-arm64ec" if arm else "wine")
+    if not ge and arm and (mono is not None or wine_version != target["version"] or wine_source != target["baseSource"]):
         raise DesktopError("unqualified shared ARM runtime inputs")
     family = r"(?:[A-Za-z_][A-Za-z0-9_]*\.){2,}[A-Za-z_][A-Za-z0-9_-]*"
     segment = r"[A-Za-z0-9_][A-Za-z0-9_+.-]*"
     if (not all(isinstance(x, str) for x in (ref, wine_version, wine_source))
             or not re.fullmatch(family + "/" + target["architecture"] + r"/[A-Za-z0-9_][A-Za-z0-9._-]*", ref)
-            or ref.split("/")[0] == EXTENSION or platform_commit != target["platformCommit"]
-            or not WINE_VERSION.fullmatch(wine_version)
+            or ref.split("/")[0] in (EXTENSION, TOOLS, *proton.PAYLOADS.values()) or platform_commit != target["platformCommit"]
+            or not ge and not WINE_VERSION.fullmatch(wine_version)
             or not re.fullmatch(rf"(?:https://[A-Za-z0-9.-]+/)?{segment}(?:/{segment})*", wine_source)):
         raise DesktopError("invalid runtime ref, platform commit or Wine provenance")
     output, platform, wine = map(real_path, (output, platform, wine))
@@ -139,7 +267,15 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
         raise DesktopError("runtime output must be outside both inputs")
     if output.exists():
         raise FileExistsError(output)
-    runner = _wine_files(wine, wine_digest, mono=mono is not None, arm=arm)
+    if ge:
+        if not ge.get("archives") or not ge.get("extraDigest") or not ge.get("steamRuntime"):
+            raise DesktopError("expected pinned Proton extra data")
+        runner = inventory_tree(wine, state_snapshot=True)
+        if digest_json(runner) != wine_digest or platform_digest != ge["platformDigest"]:
+            raise DesktopError("unexpected Proton or platform inventory")
+        proton.verify(wine, ge)
+    else:
+        runner = _wine_files(wine, wine_digest, mono=mono is not None, arm=arm)
     system = _platform_files(platform, platform_digest, arch)
     with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
         files = Path(scratch) / "files"
@@ -148,16 +284,21 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
         if inventory_tree(files, state_snapshot=True) != system:
             raise DesktopError("staged platform changed")
         staged = files / "cage"
-        shutil.copytree(wine, staged, symlinks=True, copy_function=copy_file)
-        verify_inventory(staged, runner)
-        if arm:
+        if ge:
+            _check_executables(files, arch, payload=wine)
+            downloads = _stage_proton(files, wine, runner, ge)
+        else:
+            shutil.copytree(wine, staged, symlinks=True, copy_function=copy_file)
+            verify_inventory(staged, runner)
+        if arm and not ge:
             from builder.flatpak import _wine_graphics_names
             for member in (staged / "bin").iterdir():
                 if member.name not in {"wine", "wineserver", "wine64", "wineserver64", "wineboot", "winecfg"}:
                     member.unlink()
             _wine_graphics_names(staged / WINE_DLL_DIRECTORY)
             runner = inventory_tree(staged)
-        _check_executables(files, arch)
+        if not ge:
+            _check_executables(files, arch)
         output.mkdir(mode=0o700)
         files = files.rename(output / "files")
 
@@ -177,10 +318,14 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
             raise DesktopError("unqualified Wine version for the local Mono runtime")
         sources["mono"], sources["monoConstructionSha256"] = _stage_mono(files, *mono, platform_digest, wine_digest)
         runner = inventory_tree(files / "cage")
-    sources["wine"]["stagedInventorySha256"] = digest_json(runner)
+    if ge:
+        sources["proton"] = dict(sources.pop("wine"), downloads=downloads,
+                                 stagedInventorySha256=ge["extraDigest"], steamRuntime=ge["steamRuntime"])
+        extensions = "".join(_stage_payloads(output, ref, arch, runner, downloads))
+    else:
+        sources["wine"]["stagedInventorySha256"] = digest_json(runner)
     (share / "component-sources.json").write_text(json.dumps(sources, indent=2) + "\n")
-    (output / "export").mkdir()
-    # Write the descriptor last. Only a fully verified context is exportable.
+    # Finish runtime metadata only after verifying both inputs.
     (output / "metadata").write_text(
         f"[Runtime]\nname={ref.split('/')[0]}\nruntime={ref}\nsdk={ref}\n\n"
         # Mirror the pinned Freedesktop platform's native GL extension point.
@@ -190,10 +335,15 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
         f"directory=lib/{arch}-linux-gnu/GL\nsubdirectories=true\nno-autodownload=true\n"
         "autodelete=false\nadd-ld-path=lib\ndownload-if=active-gl-driver\n"
         "enable-if=active-gl-driver\nautoprune-unless=active-gl-driver\n"
-        "merge-dirs=vulkan/icd.d;glvnd/egl_vendor.d;egl/egl_external_platform.d;OpenCL/vendors;"
-        "lib/dri;lib/d3d;lib/gbm;vulkan/explicit_layer.d;vulkan/implicit_layer.d;vdpau\n\n"
+        f"merge-dirs={GL_MERGE_DIRS}\n\n"
         f"[Extension {EXTENSION}]\ndirectory=share/cage/policy\nversion=1\n"
         "no-autodownload=false\nautodelete=false\n")
+    if ge:
+        with (output / "metadata").open("a") as metadata:
+            metadata.write(extensions)
+            metadata.write(f"\n[Extension {TOOLS}]\ndirectory={proton.PV}/bin\nversion=1\n"
+                           "no-autodownload=false\nautodelete=false\n")
+    (output / "export").mkdir()
     return output
 
 

@@ -157,7 +157,7 @@ def forward(path, release, args, *, check):
 
 def session(root, release, args, folder, verify):
     """Own a bounded socket only while the validated generation is live."""
-    def run(command, *, finish=None, **options):
+    def run(command, *, finish=None, prefix=None, **options):
         path = root / "activation.sock"
         if os.path.lexists(path):
             entry = path.lstat()
@@ -165,7 +165,8 @@ def session(root, release, args, folder, verify):
                 raise cage.DesktopError("Unexpected session endpoint")
             path.unlink()
         children = []
-        prefix = Path(options["env"]["WINEPREFIX"])
+        generation = Path(options["env"]["WINEPREFIX"])
+        prefix = prefix or generation
 
         def dispatch(values):
             request(values)
@@ -173,7 +174,7 @@ def session(root, release, args, folder, verify):
             if (drives / "z:").readlink() != Path("/") or (folder and (drives / "d:").readlink() != folder):
                 raise cage.DesktopError("Changed Wine mapping")
             paths = documents(values[1:], folder)
-            children.append(verify(prefix, lambda: subprocess.Popen([*command, *paths], **options)))
+            children.append(verify(generation, lambda: subprocess.Popen([*command, *paths], **options)))
 
         with connection() as listener:
             _endpoint(listener.bind, path)

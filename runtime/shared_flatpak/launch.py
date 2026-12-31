@@ -1,6 +1,7 @@
 """Ordinary desktop entry for complete shared Wine runtimes."""
 from contextlib import ExitStack
 import configparser
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ from artifact import storage
 from core.manifest.desktop import APP_ID
 from runtime import desktop_launch as cage
 from runtime.shared_flatpak import activation, authorization as auth, first_launch as construction
-from runtime.shared_flatpak import policy, retirement, workspace
+from runtime.shared_flatpak import policy, proton, retirement, workspace
 
 
 def select_input(manifest):
@@ -144,11 +145,14 @@ def inside(files, *, rollback=False):
     root = state_root(mounted["Application"]["name"])
     instance, decision, check = policy.authorize(root, mounted)
     manifest, plan, script, compatible, launch, routes = _delivery(info)
+    umu = plan["target"].get("launcher") == "umu"
+    tools = policy.require_tools(decision, instance, plan["target"])
     tip = instance["app-commit"]
-    # Never forward a restricted launch to an owner using a different GPU grant.
+    # The owner must use the same approved tools, graphics extensions and GPU grant.
     devices = mounted.get("Context", "devices", fallback="").split(";")
     release = cage.digest_json([tip, plan, decision, "dri" in devices,
-                                os.environ.get("CAGE_RENDERER", launch.get("renderer"))]).encode()
+                                os.environ.get("CAGE_RENDERER", launch.get("renderer")),
+                                *([tools] if umu else [])]).encode()
     args = ["editor", *files]
     activation.request(args)
     if files and not manifest.file_associations:
@@ -172,13 +176,23 @@ def inside(files, *, rollback=False):
             retry()
             check(existing=existing)
 
-        construction.recover_construction(root, launch, confirm_retry, app_commit=tip, routes=routes)
-        record = cage._read_generations(root)
+        if umu:
+            check(existing=existing, operation=lambda: proton.verify_installed(
+                construction.RUNTIME, proton.lock(manifest.runtime.provider)))
+            # Flatpak may retire a mounted extension during an accepted activation.
+            # Take its POSIX lock after inventory reads (closing another fd releases it).
+            for directory in (proton.PV + "/bin", "share/cage/ge", "share/cage/depot"):
+                marker = cage._real_path(construction.RUNTIME.parent, directory + "/.ref")
+                deployment = stack.enter_context(marker.open("rb"))
+                fcntl.lockf(deployment, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            proton.quiescent(root)
+        initial = construction.recover_construction(root, launch, confirm_retry, app_commit=tip, routes=routes)
+        record = cage._read_generations(root, proton=umu)
         receipt = cage._real_path(root, "origin.json")
         origin = storage.read_json(receipt) if record else None
         if record:
             auth.validate_origin(origin, record)
-        if not record and (receipt.exists() or (root / "prefix").exists() or (root / "generations").exists()):
+        if not record and not initial and (receipt.exists() or (root / "prefix").exists() or (root / "generations").exists()):
             raise cage.DesktopError("incomplete application state retained")
         if compatible:
             compatible = construction.launch_plan(manifest.to_dict(), compatible, launch["desktop"]["updates"])
@@ -192,12 +206,12 @@ def inside(files, *, rollback=False):
                     original_commit = receipt_data.pop("appCommit")
                     if original_commit != (route["appCommits"] or [tip])[0]:
                         continue
-                    _, initial = auth.bind_chain(first, [], receipt_data, record, "launch")
+                    _, original = auth.bind_chain(first, [], receipt_data, record, "launch")
                 except cage.DesktopError:
                     continue
                 check(existing=True, operation=lambda: cage.prepare_generation(
-                    None, None, root, initial["identity"], first, "launch"))
-                record = cage._read_generations(root)
+                    None, None, root, original["identity"], first, "launch"))
+                record = cage._read_generations(root, proton=umu)
                 break
             else:
                 raise cage.DesktopError("unknown construction origin")
@@ -215,32 +229,38 @@ def inside(files, *, rollback=False):
         def authorize(operation=None):
             return check(existing=action == "launch", operation=operation)
 
-        version = authorize(lambda: subprocess.check_output(
-            ["/usr/cage/bin/wine", "--version"], env={"PATH": "/usr/bin"}, text=True, timeout=15)).strip()
-        if version != plan["target"]["wineVersionOutput"]:
-            raise cage.DesktopError("unexpected mounted Wine version")
-        if action == "initialize":
+        if not umu:
+            version = authorize(lambda: subprocess.check_output(
+                ["/usr/cage/bin/wine", "--version"], env={"PATH": "/usr/bin"}, text=True, timeout=15)).strip()
+            if version != plan["target"]["wineVersionOutput"]:
+                raise cage.DesktopError("unexpected mounted Wine version")
+        if action == "initialize" and not initial:
             payload = select_input(manifest)
             check()
-            construction.construct(payload, manifest, plan, script, root, launch, fd,
-                                   check=check, app_commit=tip)
-            record = cage._read_generations(root)
-            origin = storage.read_json(receipt)
-            bound, source, action = _select(launch, routes, record, origin, tip, False, decision)
+            initial = construction.construct(payload, manifest, plan, script, root, launch, fd,
+                                             check=check, app_commit=tip)
+            if not initial:
+                record = cage._read_generations(root, proton=umu)
+                origin = storage.read_json(receipt)
+                bound, source, action = _select(launch, routes, record, origin, tip, False, decision)
 
-        current = cage._generation(record, record["active"])
+        if initial:
+            current = source = dict(prefix="prefix", identity=initial["identity"])
+            receipt, origin = root / "origin.pending", initial
+        else:
+            current = cage._generation(record, record["active"])
         if action != "update":
             construction.check_executable(root, source["prefix"], manifest)
-        if set(current) == {"prefix", "identity"}:
+        if not initial and set(current) == {"prefix", "identity"}:
             if action != "launch":
                 raise cage.DesktopError("uncommitted first launch")
             authorize(lambda: cage.prepare_generation(None, None, root, current["identity"], bound, "launch"))
-            record = cage._read_generations(root)
+            record = cage._read_generations(root, proton=umu)
             current = cage._generation(record, record["active"])
         documents = "drive_c/users/*/Documents" in bound["desktop"]["updates"]["documents"]
         # Only preparation needs an early probe. _launch_locked always
         # checks again under current authorization immediately before use.
-        if documents or action == "update":
+        if not umu and (documents or action == "update"):
             cage.assert_quiescent(root, "/usr/cage/bin/wineserver", {"PATH": "/usr/bin"}, authorize=authorize)
         folder = workspace.bind(root, current["prefix"], check=authorize) if documents else None
 
@@ -251,7 +271,7 @@ def inside(files, *, rollback=False):
         trial = None
 
         def verify_committed():
-            if cage._read_generations(root) != record or storage.read_json(receipt) != origin:
+            if cage._read_generations(root, proton=umu) != record or storage.read_json(receipt) != origin:
                 raise cage.DesktopError("committed state changed during trial")
 
         def verify(candidate, operation):
@@ -317,6 +337,18 @@ def inside(files, *, rollback=False):
             after_quiescent=retire if action == "launch" and record["previous"] and prior is None else None,
             workspace=validate_workspace if folder else None,
             session=activation.session(root, release, args, folder, verify), before_commit=verify)
+        if initial and result == 0:
+            cage._flush_tree(seed)
+
+            def commit_initial():
+                proof = construction._partial_proof(root, seed, identity)
+                if not proof:
+                    raise cage.DesktopError("missing trial receipt")
+                cage._write_state_record(root / "origin.json", initial)
+                cage._write_state_record(root / "state.json", identity)
+                construction._finish_construction(root, initial, proof)
+
+            verify(seed, commit_initial)
         if action == "reuse" and result == 0:
             cage._flush_tree(seed)
 

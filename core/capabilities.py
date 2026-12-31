@@ -122,8 +122,8 @@ def check_graphics_environment(env):
             raise CapabilityError('renderer selection conflicts with environment key: ' + key)
 
 
-def normalize_runtime_targets(value, *, desktop_id=None):
-    from runtime.catalog import host_architecture
+def normalize_runtime_targets(value, *, desktop_id=None, shared_flatpak=False):
+    from runtime.catalog import get_provider, host_architecture
 
     if not isinstance(value, list) or not 1 <= len(value) <= 16:
         raise CapabilityError('expected a bounded nonempty runtimeTargets list')
@@ -141,9 +141,11 @@ def normalize_runtime_targets(value, *, desktop_id=None):
             raise CapabilityError(str(exc)) from exc
         _enum(row['windowsArchitecture'], {'x86_64', 'i386'}, 'Windows PE architecture')
         _enum(row['prefixArchitecture'], {'win64'}, 'Wine prefix architecture')
-        if 'flatpakMultiarchFor' in row and (row['architecture'] != 'x86_64' or row['provider'] != 'wine'
-                or row['flatpakMultiarchFor'] != desktop_id):
-            raise CapabilityError('Flatpak multiarch must name this AMD64 Wine application')
+        if 'flatpakMultiarchFor' in row:
+            allowed = ((get_provider(row['provider']) or {}).get('launcher') == 'umu'
+                       if shared_flatpak else row['provider'] == 'wine')
+            if not allowed or row['architecture'] != 'x86_64' or row['flatpakMultiarchFor'] != desktop_id:
+                raise CapabilityError('Flatpak multiarch must name this AMD64 application')
         rows.append(row)
     if len({(row['architecture'], row['provider'], row['version']) for row in rows}) != len(rows):
         raise CapabilityError('duplicate runtime target')
@@ -162,7 +164,9 @@ def normalize(app_id, execution, permissions, desktop_id=None):
             raise CapabilityError('renderer requires local-desktop')
     execution['targets'] = _set(execution['targets'], 'execution.targets', TARGETS)
     if 'runtimeTargets' in execution:
-        execution['runtimeTargets'] = normalize_runtime_targets(execution['runtimeTargets'])
+        execution['runtimeTargets'] = normalize_runtime_targets(
+            execution['runtimeTargets'], desktop_id=desktop_id if execution['targets'] == ['flatpak'] else None,
+            shared_flatpak=True)
     permissions = _object(permissions, {'requests'}, 'permissions', ['requests'])
     if not isinstance(permissions['requests'], list) or len(permissions['requests']) > 256:
         raise CapabilityError('permissions.requests must be a bounded list')

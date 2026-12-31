@@ -13,6 +13,8 @@ def validate_transition(destination, source=None):
     updates = cage.validate_update_policy(destination["desktop"]["updates"])
     if set(updates) != {"profile", "settings", "documents"} or "seedDigest" in destination:
         raise cage.DesktopError("expected a seed-free migration contract")
+    if destination["target"].get("launcher") == "umu" and "drive_c/users/*/Documents" in updates["documents"]:
+        raise cage.DesktopError("Proton does not support a shared Documents folder")
     for contract in (destination,) if source is None else (destination, source):
         target = contract["target"]
         app = contract["application"]

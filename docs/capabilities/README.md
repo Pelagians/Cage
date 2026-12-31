@@ -208,6 +208,12 @@ file nor a missing child launch can enable it automatically.
 This covers device creation, clears, readback and presentation on the tested
 drivers. It does not establish application compatibility or shader performance.
 
+For a v1 recipe targeting only shared Flatpak with an approved UMU tool,
+put `flatpakMultiarchFor` on the AMD64 row of `execution.runtimeTargets`.
+Its value must match the application ID and the publisher's approval.
+Omit it on ARM64. Both targets keep the same recipe and application revision.
+This permission does not allow a portable payload to mix PE architectures.
+
 ## Tests and evidence
 
 `tests/test_capability_contract.py`, `test_capability_delivery.py`,

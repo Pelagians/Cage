@@ -15,6 +15,11 @@ from runtime.shared_flatpak import authorization, first_launch, policy
 from runtime.shared_flatpak.extra_data import verify_file
 
 
+def _extra_data_args(downloads):
+    return [f"--extra-data={d['name']}:{d['sha256']}:{d['size']}:{d.get('installedSize', d['size'])}:{d['url']}"
+            for d in downloads]
+
+
 def _stage_launcher(files, *, mono=False):
     """Copy only hash-checked wheel members. Never walk a development checkout."""
     packages = {"artifact", "builder", "compat", "core", "runtime"}
@@ -78,14 +83,53 @@ def stage_policy(output, parent_ref, decision, sign, *, reviewer):
     output = Path(output)
     output.mkdir()
     (output / "files").mkdir()
-    (output / "export").mkdir()
     with tempfile.TemporaryDirectory() as home:
         keyring = Path(home) / "reviewer.gpg"
         keyring.write_bytes(_public_key(reviewer))
         _signed(output / "files/runtime-policy.json", decision, sign, keyring)
+    return _extension(output, parent_ref, policy.EXTENSION)
+
+
+def stage_tools(output, parent_ref, source, *, inventory_digest):
+    """Only the independently built bin directory, including the UMU zipapp."""
+    import shutil
+    from artifact.shared_runtime import _check_elf
+    from runtime.desktop_launch import copy_file, digest_json, inventory_tree
+
+    match = policy.REF.fullmatch(parent_ref)
+    rows = inventory_tree(source, state_snapshot=True)
+    if not match or digest_json(rows) != inventory_digest:
+        raise DesktopError("unexpected tools parent or inventory")
+    # Only the three independent builds may contribute bytes. All other
+    # commands come from the verified sibling directory in the local prefix.
+    for item in rows:
+        name = item["path"]
+        if name in policy.TOOL_PROGRAMS:
+            if item["type"] != "file" or item["mode"] != 0o755 or not item["bytes"]:
+                raise DesktopError("invalid Proton tool")
+        elif "/" in name or item.get("target") != "../stock-bin/" + name:
+            raise DesktopError("invalid Proton companion link")
+    if not policy.TOOL_PROGRAMS <= {row["path"] for row in rows}:
+        raise DesktopError("missing Proton tool")
+    files = Path(output) / "files"
+    Path(output).mkdir()
+    shutil.copytree(source, files, symlinks=True, copy_function=copy_file)
+    if inventory_tree(files, state_snapshot=True) != rows:
+        raise DesktopError("staged tools changed")
+    _check_elf(files / "pressure-vessel-wrap", match["architecture"])
+    return _extension(output, parent_ref, policy.TOOLS)
+
+
+def _extension(output, parent_ref, name, *, download=None):
+    output = Path(output)
     (output / "metadata").write_text(
-        f"[Runtime]\nname={policy.EXTENSION}\nruntime={parent_ref}\nsdk={parent_ref}\n"
+        f"[Runtime]\nname={name}\nruntime={parent_ref}\n"
         f"[ExtensionOf]\nref=runtime/{parent_ref}\n")
+    if download is None:
+        (output / "export").mkdir()
+    else:
+        subprocess.run(["flatpak", "build-finish", "--metadata=Extra Data=NoRuntime=true",
+                        *_extra_data_args([download]), output], check=True)
     return output
 
 
@@ -116,7 +160,7 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     if portable is not None:
         verify_file(portable, manifest.sources[0].sha256)
     downloads = plan.get("mono", plan).get("downloads", [])
-    extra = ["--extra-data={name}:{sha256}:{size}:{size}:{url}".format(**row) for row in downloads]
+    extra = _extra_data_args(downloads)
     if plan.get("gpu"):
         extra.append("--device=dri")
     if "multiarchFor" in plan:

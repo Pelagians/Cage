@@ -19,7 +19,7 @@ from artifact.revisions import identity, revision_fields
 from artifact.storage import directory_fd, read_json
 from core.capabilities import TARGET_FIELDS
 from runtime.catalog import guest_machine
-from runtime.shared_flatpak import REF, WINE_VERSION, flatpak_instance, workspace
+from runtime.shared_flatpak import REF, WINE_VERSION, flatpak_instance, proton, workspace
 from runtime.shared_flatpak.extra_data import EXTRA, check_mount, https, verify_file
 from builder.desktop_construction import preflight_sources, verify_staging
 from builder.pipeline import compile_build_script
@@ -63,6 +63,10 @@ def _authorize(manifest, target, multiarch_for):
                  or "flatpakMultiarchFor" in (manifest.runtime_target or {}))
     if multiarch_for != (manifest.desktop["id"] if requested else None):
         raise DesktopError("multiarch needs both a recipe request and matching publisher approval")
+    if target.get("launcher") == "umu":
+        if (not manifest.runtime_target or manifest.schema_version != "cage.app/v1"
+                or requested != (target["architecture"] == "x86_64")):
+            raise DesktopError("Proton requires an explicit target and AMD64 multiarch approval")
     return gpu
 
 
@@ -95,8 +99,11 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
         plan, script = compile_mono(manifest, mono)
     else:
         plan, script = _portable(manifest, portable_size)
-    target = {key: plan["target"][key] for key in
-              ("provider", "version", "graphics", "wineVersionOutput", "wine", "wineserver")}
+    umu = plan["target"].get("launcher") == "umu"
+    if umu and wine_version is not None:
+        raise DesktopError("cannot substitute Wine for Proton")
+    fields = ("launcher",) if umu else ("wineVersionOutput", "wine", "wineserver")
+    target = {key: plan["target"][key] for key in ("provider", "version", "graphics", *fields)}
     if wine_version is not None:
         if not WINE_VERSION.fullmatch(wine_version):
             raise DesktopError("unqualified Wine version")
@@ -107,7 +114,9 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
         target.update({k: plan["target"][k] for k in TARGET_FIELDS - target.keys()})
     if manifest.runtime_target:
         target["windowsArchitecture"] = manifest.runtime_target["windowsArchitecture"]
-    if match["architecture"] == "aarch64":
+    if umu:
+        target.update(wineDllDirectory="ge/files/lib/wine")
+    elif match["architecture"] == "aarch64":
         from runtime.arm64ec import WINE_DLL_DIRECTORY
         target.update(wineDllDirectory=WINE_DLL_DIRECTORY, payloadDigest=plan["target"]["payloadDigest"])
     gpu = _authorize(manifest, target, multiarch_for)
@@ -130,7 +139,7 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
 
 
 def _portable(manifest, size):
-    target = validate_desktop_recipe(manifest)
+    target = validate_desktop_recipe(manifest, shared=True)
     if target["architecture"] == "aarch64" and (not manifest.runtime_target or target["graphics"] != "x11"):
         raise DesktopError("shared ARM construction requires a declared X11 target")
     if (len(manifest.sources) != 1 or [m.type for m in manifest.modules] != ["files", "check"]
@@ -172,6 +181,9 @@ def _portable(manifest, size):
           or not mapping["target"].lower().endswith(".exe") or manifest.modules[-1].file["sha256"] != source.sha256):
         raise DesktopError("expected a direct copy of the pinned executable")
 
+    if target.get("launcher") == "umu":
+        # Proton owns prefix initialization. Only the checked portable files form the seed.
+        return plan, ""
     operations, script = compile_build_script(manifest, settle_prefix=True)
     plan["operationsDigest"] = digest_json(operations)
     plan["helpers"] = {Path(m.__file__).name: sha256_file(Path(m.__file__))
@@ -219,6 +231,8 @@ def launch_plan(recipe, plan, updates):
 
 def check_executable(root, relative, manifest):
     prefix = desktop._real_path(root, relative)
+    if manifest and proton.lock(manifest.runtime.provider):
+        prefix = desktop._real_path(prefix, "pfx")
     if (desktop._real_path(prefix, "dosdevices") / "c:").readlink() != Path("../drive_c"):
         raise desktop.DesktopError("changed application drive")
     exe = desktop.windows_path(prefix, manifest.launch.entrypoint)
@@ -269,6 +283,9 @@ def verify_delivery(payload, info, approval=None):
         raise DesktopError("mounted device permissions differ from signed plan")
     app = mounted["Application"]
     instance = mounted["Instance"]
+    # Proton graphics mounts are authorized with the exact Tools deployment.
+    if plan["target"].get("launcher") != "umu" and instance.get("app-extensions", "").strip(";"):
+        raise DesktopError("unexpected mounted application extensions")
     commit = instance["runtime-commit"]
     compatible = None
     if approval is not None:
@@ -300,7 +317,10 @@ def authenticate(info):
     if target.get("windowsArchitecture") == "i386":
         from compat.static_analysis import pe_file_machine
         modules = target.get("wineDllDirectory", "lib/wine")
-        dll = desktop._real_path(RUNTIME, modules + "/i386-windows/ntdll.dll")
+        # Check the real extraction root. The signed /usr/cage/ge alias is
+        # validated separately and must never bypass _real_path's link guard.
+        root = RUNTIME.parent / "share/cage/ge/extra" if target.get("launcher") == "umu" else RUNTIME
+        dll = desktop._real_path(root, modules + "/i386-windows/ntdll.dll")
         if not dll.is_file() or pe_file_machine(dll) != 0x14C:
             raise DesktopError("the mounted Wine runtime lacks i386 Windows modules")
     if "mono" in plan:
@@ -347,7 +367,7 @@ def stage(payload, manifest, plan, scratch):
     return inputs
 
 
-def admit_construction(root):
+def admit_construction(root, *, umu=False):
     """Budget an ordinary copy, even on reflink filesystems."""
     from artifact.storage import usage
     mib = 1024 ** 2
@@ -377,7 +397,7 @@ def admit_construction(root):
                         or transaction.get("previous") != record["active"]):
                     raise DesktopError("Missing trial receipt. Review saved work before updating.")
         for name in sources:
-            users = desktop._real_path(root, name + "/drive_c/users")
+            users = desktop._real_path(root, name + ("/pfx" if umu else "") + "/drive_c/users")
             if users.is_dir():
                 size = usage(users, count_copies=True)
                 extra += size["logicalBytes"] + 16384 * size["files"]
@@ -436,7 +456,8 @@ def share_wine_files(seed, runtime, target=None):
 @contextmanager
 def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check):
     """Keep the verified scratch seed alive only for the state transaction."""
-    admit_construction(owner)
+    umu = plan and plan["target"].get("launcher") == "umu"
+    admit_construction(owner, umu=umu)
     # Publish the private work directory only after its matching receipt.
     if SCRATCH.is_symlink() or SCRATCH.exists():
         raise DesktopError("existing construction directory retained")
@@ -451,15 +472,19 @@ def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check):
             from runtime.shared_flatpak.chocolatey import build
             seed, inventory = build(manifest, plan, SCRATCH, lock_fd, check)
         else:
-            seed = _build_portable(payload, manifest, plan, script, lock_fd, check)
-            inventory = normalize_seed(seed)
-        share_wine_files(seed, RUNTIME, plan["target"])
+            seed = _build_portable(payload, manifest, plan, script, lock_fd, check, owner)
+            # Proton links to the immutable tool inside the child namespace.
+            inventory = desktop.inventory_tree(seed, state_snapshot=True) if umu else normalize_seed(seed)
+        if not umu:
+            share_wine_files(seed, RUNTIME, plan["target"])
         yield seed, inventory
     finally:
+        if umu:
+            proton.quiescent(owner)
         _discard_work(owner / "work.json")
 
 
-def _build_portable(payload, manifest, plan, script, lock_fd, check):
+def _build_portable(payload, manifest, plan, script, lock_fd, check, owner):
     inputs = stage(payload, manifest, plan, SCRATCH)
     from compat.static_analysis import pe_file_machine
     inventory = desktop.inventory_tree(inputs)
@@ -470,6 +495,30 @@ def _build_portable(payload, manifest, plan, script, lock_fd, check):
                 binary = stream.read(2) == b"MZ"
             if (binary or path.suffix.lower() in {".exe", ".dll"}) and pe_file_machine(path) != guest_machine(manifest.runtime_target):
                 raise DesktopError("unsupported portable application architecture")
+    if plan["target"].get("launcher") == "umu":
+        seed = SCRATCH / "compat"
+        prefix = seed / "pfx"
+        (prefix / "drive_c").mkdir(parents=True)
+        (prefix / "dosdevices").mkdir()
+        (prefix / "dosdevices/c:").symlink_to("../drive_c")
+        # Ask the approved tool to initialize its own clean prefix before
+        # recording the seed. No application or migrated data is present yet.
+        env = os.environ.copy()
+        command = proton.command(owner, seed, env)
+        with check(operation=lambda: subprocess.Popen(
+                [*command, "getcompatpath", "/"], env=env, cwd=SCRATCH,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, pass_fds=(lock_fd,))) as child:
+            if child.wait():
+                raise DesktopError("Proton prefix setup failed")
+        proton.quiescent(owner)
+        proton.check_setup(seed)
+        check()
+        mapping, = manifest.modules[0].mappings
+        windows_paths.copy_into_drive(prefix / "drive_c", split_path(mapping["target"])[1],
+                                      inputs / mapping["source"], merge=mapping.get("mode") == "merge",
+                                      exclusions=tuple(mapping.get("exclude", ())), sha256=mapping.get("sha256"))
+        check_executable(SCRATCH, seed.name, manifest)
+        return seed
     bundle = SCRATCH / "bundle"
     create_bundle(manifest, SCRATCH / "output", dry_run=False).rename(bundle)
     run = bundle / "build/run.sh"
@@ -610,6 +659,22 @@ def recover_construction(root, launch, confirm, *, app_commit, routes=()):
         raise DesktopError("Ambiguous partial construction retained")
     proof = _partial_proof(root, prefix if prefix.exists() else partial, identity)
     if prefix.exists():
+        if contract["target"].get("launcher") == "umu":
+            state = desktop._real_path(root, "state.json")
+            if (not desktop._has_drive(prefix, proton=True)
+                    or read_json(prefix / ".cage-state.json") != identity
+                    or receipt.exists() and read_json(receipt) != intent):
+                raise DesktopError("changed initial Proton trial")
+            # Only the original release can retry an unfinished trial. An
+            # approved successor can finish cleanup after both records commit.
+            if not state.exists():
+                if commit != app_commit or not proof:
+                    raise DesktopError("missing or changed initial trial receipt")
+                return intent
+            if not receipt.exists() or read_json(state) != identity:
+                raise DesktopError("inconsistent initial trial")
+            _finish_construction(root, intent, proof)
+            return
         # The prefix may have been promoted before either external record was durable.
         marker = desktop._real_path(prefix, ".cage-state.json")
         inventory = [i for i in desktop.inventory_tree(prefix) if i["path"] != marker.name]
@@ -654,7 +719,10 @@ def construct(payload, manifest, plan, script, root, launch, lock_fd, *, check, 
         identity = desktop.plan_identity(dict(launch, seedDigest=digest_json(inventory)))
         intent = dict(constructionDigest=launch["constructionDigest"], identity=identity, appCommit=app_commit)
         check(operation=lambda: desktop._write_state_record(root / "origin.pending", intent))
-        desktop.initialize_state(seed, inventory, root, identity, durable=True, authorize=check)
+        umu = launch["target"].get("launcher") == "umu"
+        desktop.initialize_state(seed, inventory, root, identity, durable=True, authorize=check, proton=umu)
+        if umu:
+            return intent
         proof = _partial_proof(root, root / "prefix", identity)
         desktop._write_state_record(root / "origin.json", intent)
         _finish_construction(root, intent, proof)

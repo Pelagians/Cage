@@ -57,9 +57,13 @@ def stage_desktop_fonts(destination, platform_root):
         '</fontconfig>\n')
 
 
-def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, stored=False):
+def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, stored=False, shared=False):
     manifest = manifest.for_target()
-    target = desktop_target(manifest.runtime.provider)
+    target = None
+    if shared:
+        from runtime.shared_flatpak import proton
+        target = proton.lock(manifest.runtime.provider)
+    target = target or desktop_target(manifest.runtime.provider)
     if not manifest.desktop or not manifest.launch:
         raise DesktopError("desktop export requires desktop metadata and a default launch")
     if manifest.runtime.provider != target["provider"] or manifest.runtime.version != target["version"]:
