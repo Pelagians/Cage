@@ -2,6 +2,34 @@
 
 This publisher API is a release candidate. The CLI's eager local export and the managed release commands keep their own existing delivery contracts. Their existing packages do not acquire the new policy automatically. Keep original artifacts, hosts and sealed runtime inputs available for recovery. A changed v1 launcher hash changes the contract and requires a qualified transition. The v2 compatibility identity excludes the adapter hash while release verification still covers the adapter.
 
+## Managed GE-Proton pilot
+
+Only the private GE-Proton profile with Flatpak extra data, an embedded construction pin,
+runtime-owned Mesa and the signed application's `cage-check` entry supports these operations.
+Use trusted, preconfigured signed user remotes, the native architecture and the stable app branch.
+The host needs Flatpak and its Python GI bindings. The normal catalog has no GE provider.
+
+```sh
+cage apps install APP_ID --remote applications --runtime-remote runtimes
+cage apps check APP_ID
+cage apps repair APP_ID --runtime-remote runtimes
+```
+
+Install selects a new app or previews a replacement against the actual user runtime.
+Close the app and pause independent updates first. Keep the old dependencies available.
+A replacement requires space for a temporary bundle and deployment and may read the installer again.
+Repair fills missing dependencies of the selected app. Neither command switches an installed shared
+runtime to match a different app. Resolve masks, partial refs and conflicting origins explicitly.
+
+Check executes the installed checker offline. It can remember a signed withdrawal and take
+the lifecycle lock, but never runs Windows or completes interrupted migrations. Success verifies
+the current deployment, not first-launch completion. Exit 15 means verification or installation
+failed. Some deployments may already have changed. Inspect the selected refs and check again before
+retrying. Independent updates and already resolved launches can race maintenance.
+
+Use `cage apps list` and `cage apps inspect APP_ID` for passive discovery. Ordinary Wine,
+earlier experimental layouts and eager exports keep their existing installation procedures.
+
 ## Building a private test installation
 
 Start from an installed, non-editable Cage wheel. The producer needs Flatpak and GnuPG. Never publish a test key or grant distribution rights based only on a checksum. Verify upstream signatures and preserve matching sources, patches, licenses and notices before any binary distribution.

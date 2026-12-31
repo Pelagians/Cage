@@ -72,6 +72,18 @@ def cmd_component_check(args):
     return 0
 
 
+def cmd_installation(args):
+    from artifact.flatpak_install import InstallError, manage
+    try:
+        result = manage(args.operation, args.app_id, getattr(args, "remote", None),
+                        getattr(args, "runtime_remote", None))
+    except InstallError as exc:
+        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        return 15
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
 def cmd_apps(args):
     from artifact.installed import discover
     result = discover(getattr(args, 'app_id', None), installation=getattr(args, 'installation', None),
@@ -1049,7 +1061,7 @@ def build_parser():
     check.add_argument("--engine", choices=["podman", "docker"], help="Local OCI inspection engine")
     check.set_defaults(func=cmd_component_check)
 
-    apps = sub.add_parser('apps', help='Inspect native Cage Flatpaks and retained data without launching')
+    apps = sub.add_parser('apps', help='Inspect and manage Cage Flatpaks and retained data')
     commands = apps.add_subparsers(required=True)
     commands.add_parser('list', help='List installed Cage applications and retained state').set_defaults(func=cmd_apps)
     inspect = commands.add_parser('inspect', help='Select one installed application or retained state by ID')
@@ -1058,6 +1070,20 @@ def build_parser():
     inspect.add_argument('--arch')
     inspect.add_argument('--branch')
     inspect.set_defaults(func=cmd_apps)
+    for name, help_text in (("check", "Run the installed verification command without starting Windows"),
+                            ("repair", "Install missing dependencies of the installed user application"),
+                            ("install", "Install or update a user application and verify its deployment")):
+        command = commands.add_parser(
+            name, help=f"GE-Proton pilot only. {help_text}",
+            description=f"{help_text}. Requires a signed Cage GE-Proton user Flatpak on stable, "
+                        "runtime-owned Mesa and Flatpak Python GI bindings. Use apps inspect for passive discovery.",
+        )
+        command.add_argument("app_id", metavar="APP_ID")
+        if name == "install":
+            command.add_argument("--remote", required=True, help="Configured signed application remote")
+        if name != "check":
+            command.add_argument("--runtime-remote", required=True, help="Configured signed runtime remote")
+        command.set_defaults(func=cmd_installation, operation=name)
 
     storage = sub.add_parser('storage', help='Inspect protected state and preview cleanup of completed export staging')
     storage_sub = storage.add_subparsers(dest='storage_command', required=True)
