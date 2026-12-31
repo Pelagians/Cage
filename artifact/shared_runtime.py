@@ -233,6 +233,43 @@ def _stage_payloads(output, ref, arch, rows, downloads):
                f"version={version}\nno-autodownload=false\nautodelete=false\n")
 
 
+def _graphics(files, target, proton):
+    arch = target["architecture"]
+
+    def gl(name, abi, selector):
+        return (f"[Extension org.freedesktop.Platform.{name}]\n{selector}\n"
+                f"directory=lib/{abi}-linux-gnu/GL\nsubdirectories=true\nno-autodownload=true\n"
+                "autodelete=false\nadd-ld-path=lib\ndownload-if=active-gl-driver\n"
+                "enable-if=active-gl-driver\nautoprune-unless=active-gl-driver\n"
+                f"merge-dirs={GL_MERGE_DIRS}\n\n")
+
+    if not proton:
+        branch = target["branch"]
+        return gl("GL", arch, f"versions={branch};{branch}-extra;1.4\nversion=1.4")
+
+    # A private branch named for the reviewed upstream commit selects one
+    # deployment. The signed Tools grant binds the actual republished commit.
+    def version(name, pin):
+        if not re.fullmatch(re.escape("org.freedesktop.Platform." + name + "=") + "[0-9a-f]{64}", pin):
+            raise DesktopError("invalid graphics release")
+        return "version=" + pin.split("=")[1]
+
+    native, = target["runtimeExtensions"]
+    result = gl("GL", arch, version("GL.default", native))
+    if arch == "x86_64":
+        compat, driver = target["extensions"]
+        # Freedesktop delegates this path to /app. The runtime owns both ABIs.
+        directory = real_path(files / "lib") / "i386-linux-gnu"
+        if not directory.is_symlink() or os.path.normpath(Path("/usr/lib") / directory.readlink()) != "/app/lib/i386-linux-gnu":
+            raise DesktopError("unexpected platform i386 layout")
+        directory.unlink()
+        directory.mkdir()
+        result += ("[Extension org.freedesktop.Platform.Compat.i386]\n"
+                   f"{version('Compat.i386', compat)}\ndirectory=lib/i386-linux-gnu\nadd-ld-path=.\n\n")
+        result += gl("GL32", "i386", version("GL32.default", driver))
+    return result
+
+
 def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_digest,
                   wine_digest, wine_source, wine_version, mono=None, provider=None):
     """Return a new build-export context. No acquisition, signing or publication.
@@ -328,14 +365,7 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
     # Finish runtime metadata only after verifying both inputs.
     (output / "metadata").write_text(
         f"[Runtime]\nname={ref.split('/')[0]}\nruntime={ref}\nsdk={ref}\n\n"
-        # Mirror the pinned Freedesktop platform's native GL extension point.
-        # Both PE widths use the same 64-bit Unix loader.
-        "[Extension org.freedesktop.Platform.GL]\n"
-        f"versions={target['branch']};{target['branch']}-extra;1.4\nversion=1.4\n"
-        f"directory=lib/{arch}-linux-gnu/GL\nsubdirectories=true\nno-autodownload=true\n"
-        "autodelete=false\nadd-ld-path=lib\ndownload-if=active-gl-driver\n"
-        "enable-if=active-gl-driver\nautoprune-unless=active-gl-driver\n"
-        f"merge-dirs={GL_MERGE_DIRS}\n\n"
+        f"{_graphics(files, target, ge is not None)}"
         f"[Extension {EXTENSION}]\ndirectory=share/cage/policy\nversion=1\n"
         "no-autodownload=false\nautodelete=false\n")
     if ge:

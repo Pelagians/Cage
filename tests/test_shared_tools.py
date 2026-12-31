@@ -219,3 +219,48 @@ def test_graphics_policy_only_approves_complete_combinations(prefix, arch):
         with pytest.raises(policy.Refusal):
             select(NATIVE, apps)
         assert select(newer, changed) == new
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_single_release_owned_by_runtime(tmp_path, prefix, arch):
+    from configparser import ConfigParser
+    from artifact.shared_runtime import GL_MERGE_DIRS, _graphics
+
+    target = dict(architecture=arch, runtimeExtensions=NATIVE[-1:])
+    components = NATIVE[-1:]
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    if arch == "x86_64":
+        target["extensions"] = APP_EXTENSIONS[:2]
+        components += target["extensions"]
+        (lib / "i386-linux-gnu").symlink_to("../../app/lib/i386-linux-gnu")
+    metadata = ConfigParser()
+    metadata.read_string(_graphics(tmp_path, target, True))
+    assert len(metadata.sections()) == len(components)
+    for component in components:
+        name, version = component.split("=")
+        section = metadata["Extension " + name.removesuffix(".default")]
+        assert section["version"] == version and "versions" not in section
+        if name.endswith(".default"):
+            for field in ("enable-if", "download-if", "autoprune-unless"):
+                assert section[field] == "active-gl-driver"
+            assert section.getboolean("no-autodownload")
+            assert section["merge-dirs"] == GL_MERGE_DIRS
+        else:
+            assert not section.getboolean("no-autodownload", fallback=False)
+    if arch == "x86_64":
+        assert (lib / "i386-linux-gnu").is_dir() and not (lib / "i386-linux-gnu").is_symlink()
+    ref = REF.replace("x86_64", arch)
+    native = components + NATIVE[:2]
+    target = dict(TARGET, runtime=ref)
+    key, scope = policy.tools_approval(target["provider"], ref, COMMIT, TOOL, prefix, native=native, app=[])
+    value = decision(approved={COMMIT: ref, key: scope})
+
+    def select(rows):
+        return policy.require_tools(value, {"runtime-commit": COMMIT,
+                                    "runtime-extensions": ";".join([*rows, policy.TOOLS + "=" + TOOL])}, target)
+
+    assert select(native) == key
+    for bad in (native[::-1], native[1:], native + APP_EXTENSIONS, [*native, native[0]]):
+        with pytest.raises(policy.Refusal):
+            select(bad)
