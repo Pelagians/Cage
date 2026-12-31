@@ -190,11 +190,21 @@ def test_writer_requires_success_of_every_carrier():
 def test_smoke_verifies_exact_versions_paths_adapter_and_results():
     d = updates.RELEASES["dxvk"].version
     v = ".".join(map(str, updates.version_key(updates.RELEASES["vkd3d-proton"].version)))
-    markers = [f"DXVK: {d}", f"vkd3d-proton - applicationVersion: {v}.", "DXGI adapter: llvmpipe (LLVM)",
+    markers = [*(f"info:  Game: {exe}.exe\ninfo:  DXVK: {d}\ninfo:  Creating device:\n"
+                 "info:  llvmpipe (LLVM):\ninfo:    Driver   : llvmpipe 26"
+                 for exe in ["direct3d", "direct3d32"]), f"vkd3d-proton - applicationVersion: {v}.", "DXGI adapter: llvmpipe (LLVM)",
+               "D3D9 PE32 adapter: llvmpipe", "D3D9 PE64 adapter: llvmpipe", "PE32 child exit 0",
+               *(rf"D3D9 PE{width} blue pixel + present OK C:\windows\{folder}\d3d9.dll "
+                 + updates.RELEASES["dxvk"].files[f"x{width}/d3d9.dll"]
+                 for width, folder in [(32, "syswow64"), (64, "system32")]),
                "D3D11 red pixel + present OK", "D3D12 green pixel + present OK",
                *(rf"C:\windows\system32\{x}.dll" for x in ("dxgi", "d3d11", "d3d12", "d3d12core"))]
     log = "\n".join(markers)
     check(log)
+    files = updates.RELEASES["dxvk"].files
+    for wrong in [files["x64/d3d9.dll"], "WineD3D"]:
+        with pytest.raises(ValueError):
+            check(log.replace(files["x32/d3d9.dll"], wrong))
     for marker in markers:
         with pytest.raises(ValueError):
             check(log.replace(marker, ""))

@@ -43,7 +43,8 @@ def run_flatpak(arguments, *, store, timeout=1200):
 def ensure_target(target, store, *, offline=False):
     if platform.system().lower() != target["os"]:
         raise DesktopError(f"desktop target requires {target['os']}; this host is {platform.system()}")
-    if platform.machine() != target["architecture"]:
+    from runtime.catalog import host_architecture
+    if host_architecture(platform.machine()) != target["architecture"]:
         raise DesktopError(f"desktop target requires {target['architecture']}; this host is {platform.machine()}; use an appropriate build runner")
     commits = ensure_flatpak_refs(target, store, offline=offline)
     if target.get("base"):
@@ -152,6 +153,7 @@ def _wine_graphics_names(wine):
 
 def eager_target(manifest, format, *, mono=False, locked_dependencies=False):
     """Check managed intent before touching inputs. Shared builds have a separate compiler."""
+    manifest = manifest.for_target()
     manifest.require_standard_installers()
     if manifest.schema_version == "cage.app/v1":
         from core.capabilities import compile_capabilities, require_supported
@@ -161,6 +163,7 @@ def eager_target(manifest, format, *, mono=False, locked_dependencies=False):
 
 def build_flatpak_bundle(manifest, output, *, workspace, store, timeout=900, mono_inputs=None,
                          mono_feed=None, format="flatpak", foundation_cache=None, dependency_lock=None, module_cache_dir=None):
+    manifest = manifest.for_target()
     target = eager_target(manifest, format, mono=mono_inputs is not None, locked_dependencies=dependency_lock is not None)
     options = dict(target=target, workspace=workspace, store=store, timeout=timeout, mono_inputs=mono_inputs,
                    mono_feed=mono_feed, format=format, foundation_cache=foundation_cache,
@@ -203,7 +206,8 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
         if target.get("payload") == "rpm":
             # The extracted RPM lacks the alternatives links set up by RPM
             # installation. Let wineboot seed Wine's own DLLs under both names.
-            _wine_graphics_names(build_dir / "files/lib64/wine-wow64/wine")
+            from runtime.arm64ec import WINE_DLL_DIRECTORY
+            _wine_graphics_names(build_dir / "files" / WINE_DLL_DIRECTORY)
         if target['graphics'] == 'wayland':
             from runtime.desktop_launch import verify_wayland_driver
             verify_wayland_driver(build_dir/'files/bin/wine', target)
@@ -295,7 +299,7 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
                           notes=["Built by the existing ordered pipeline under the pinned desktop target; OCI binding describes recipe intent only."])
         (bundle / "metadata/provenance.json").write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
         verification = verify_bundle(bundle)
-        if not verification["valid"] or (mono and not verification["runnable"]):
+        if not verification["valid"] or ((mono or manifest.runtime_target) and not verification["runnable"]):
             raise DesktopError("desktop build failed existing bundle verification")
         from artifact.revisions import record_build
         revision = record_build(bundle, manifest)

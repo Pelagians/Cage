@@ -41,7 +41,8 @@ def _binding(release):
 
 def _accept(release, contract):
     app=release['manifest']['application']['id'];kind=release['entry']['format'];plan=release['entry']['plan']
-    capabilities=compile_capabilities(plan['recipe'],kind);require_supported(capabilities)
+    capabilities = compile_capabilities(plan['recipe'], kind, execution_target=plan['target'])
+    require_supported(capabilities)
     local=local_bindings(app,kind)
     if contract != capabilities['contractDigest'] and local.get('acceptedContractDigest')!=capabilities['contractDigest']:
         raise r.ReleaseError('review the release capability plan and pass --accept-permissions '+capabilities['contractDigest'])

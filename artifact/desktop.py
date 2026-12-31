@@ -13,6 +13,7 @@ from artifact.graph import DESKTOP_SCHEMA_VERSION
 from artifact.linux_state import declared_outputs
 from core.compatibility import compatibility_environment, compile_wine_dll_overrides
 from core.manifest import Manifest
+from runtime.catalog import desktop_target
 from runtime.desktop_launch import DesktopError, copy_file, digest_json, inventory_tree, verify_inventory, windows_path
 
 
@@ -56,20 +57,15 @@ def stage_desktop_fonts(destination, platform_root):
         '</fontconfig>\n')
 
 
-def desktop_target(provider="wine"):
-    if provider == "wine-arm64ec":
-        from runtime.arm64ec import runtime_target
-        return runtime_target()
-    return json.loads((Path(__file__).resolve().parents[1] / "runtime/desktop-wine-11.0.json").read_text())
-
-
 def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, stored=False):
+    manifest = manifest.for_target()
     target = desktop_target(manifest.runtime.provider)
     if not manifest.desktop or not manifest.launch:
         raise DesktopError("desktop export requires desktop metadata and a default launch")
     if manifest.runtime.provider != target["provider"] or manifest.runtime.version != target["version"]:
         raise DesktopError("the desktop target requires its pinned Wine provider/version")
-    if manifest.runtime.image or manifest.runtime.digest or manifest.runtime.source or manifest.runtime.channel:
+    if (manifest.runtime.image or manifest.runtime.digest or manifest.runtime.source
+            or manifest.runtime.channel and manifest.runtime_target is None):
         raise DesktopError("custom OCI images/runners cannot be substituted for a qualified desktop runtime")
     wayland = manifest.runtime.wine_graphics == 'wayland'
     if wayland:
@@ -135,8 +131,17 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
     return target
 
 
+def _stored_manifest(manifest, sealed):
+    if manifest.runtime_target or not manifest.execution.get("runtimeTargets"):
+        return manifest
+    if not isinstance(sealed, dict) or not sealed.get("architecture"):
+        raise DesktopError("missing desktop execution architecture")
+    return manifest.for_target(sealed["architecture"])
+
+
 def stored_desktop_target(manifest, sealed, *, mono=False, locked_dependencies=False):
     """Admit an exact beta seal for export without rebinding it to today's pins."""
+    manifest = _stored_manifest(manifest, sealed)
     current = validate_desktop_recipe(manifest, mono=mono, locked_dependencies=locked_dependencies, stored=True)
     if sealed == current:
         return current
@@ -254,7 +259,7 @@ def create_desktop_export_plan(bundle, *, format=None):
     parse_payload, graph, _, fields = read_build(bundle)
     if "compatibility" in parse_payload:
         parse_payload["compatibility"] = {k: v for k, v in parse_payload["compatibility"].items() if k != "schemaVersion"}
-    manifest = Manifest.from_dict(parse_payload, stored=True)
+    manifest = _stored_manifest(Manifest.from_dict(parse_payload, stored=True), graph.get("executionTarget"))
     if declared_outputs(bundle):
         raise DesktopError("absolute Linux-state outputs are not portable desktop assets")
     path = bundle / "metadata/desktop-build.json"
@@ -302,21 +307,16 @@ def create_desktop_export_plan(bundle, *, format=None):
     if not inventory or digest_json(inventory) != receipt.get("seedDigest"):
         raise DesktopError("desktop inventory seal is invalid")
     verify_inventory(bundle / "prefix", inventory)
-    executable = windows_path(bundle / "prefix", manifest.launch.entrypoint)
-    if not executable.is_file():
-        raise DesktopError("desktop entrypoint is missing")
-    from compat.static_analysis import AnalysisError, pe_file_machine
+    if not manifest.runtime_target:
+        # Declared widths were checked by verify_bundle. Legacy AMD64 also accepts WoW64.
+        from compat.static_analysis import AnalysisError, pe_file_machine
 
-    try:
-        machine = pe_file_machine(executable)
-    except AnalysisError as exc:
-        raise DesktopError("desktop entrypoint is not a Windows PE executable") from exc
-    machines = {0x8664}
-    # The pinned native Wine 11 runtime includes its i386 WoW64 modules.
-    if target["provider"] == "wine" and target["architecture"] == "x86_64":
-        machines.add(0x14C)
-    if machine not in machines:
-        raise DesktopError("desktop entrypoint architecture is unsupported by the pinned Wine target")
+        try:
+            machine = pe_file_machine(windows_path(bundle / "prefix", manifest.launch.entrypoint))
+        except (OSError, AnalysisError) as exc:
+            raise DesktopError("desktop entrypoint is not a Windows PE executable") from exc
+        if machine != 0x8664 and not (machine == 0x14C and target["architecture"] == "x86_64"):
+            raise DesktopError("desktop entrypoint architecture is unsupported by the pinned Wine target")
     from runtime import desktop_launch
     launcher_hash = hashlib.sha256(Path(desktop_launch.__file__).read_bytes()).hexdigest()
     environment = {**compatibility_environment(manifest.compatibility), **manifest.launch.env}
@@ -342,6 +342,8 @@ def create_desktop_export_plan(bundle, *, format=None):
             plan["seedDigest"] = digest_json(deployed)
     if locked:
         plan["dependencyLock"] = locked
+    if format == "flatpak" and (manifest.runtime_target or {}).get("flatpakMultiarchFor"):
+        plan["multiarchFor"] = manifest.runtime_target["flatpakMultiarchFor"]
     if manifest.schema_version == 'cage.app/v1':
         if target.get('architecture') != 'x86_64' or manifest.runtime.provider != 'wine' or manifest.runtime.version != '11.0':
             raise DesktopError('managed v1 desktop exports initially require native x86_64 Wine 11.0')

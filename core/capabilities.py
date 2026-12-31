@@ -122,6 +122,34 @@ def check_graphics_environment(env):
             raise CapabilityError('renderer selection conflicts with environment key: ' + key)
 
 
+def normalize_runtime_targets(value, *, desktop_id=None):
+    from runtime.catalog import host_architecture
+
+    if not isinstance(value, list) or not 1 <= len(value) <= 16:
+        raise CapabilityError('expected a bounded nonempty runtimeTargets list')
+    fields = TARGET_FIELDS | {'channel'}
+    if desktop_id:
+        fields.add('flatpakMultiarchFor')
+    rows = []
+    for item in value:
+        row = _object(item, fields, 'runtime target', TARGET_FIELDS)
+        for key, field in row.items():
+            _string(field, key, r'[a-zA-Z0-9._-]+', limit=180 if key == 'flatpakMultiarchFor' else 64)
+        try:
+            row['architecture'] = host_architecture(row['architecture'])
+        except ValueError as exc:
+            raise CapabilityError(str(exc)) from exc
+        _enum(row['windowsArchitecture'], {'x86_64', 'i386'}, 'Windows PE architecture')
+        _enum(row['prefixArchitecture'], {'win64'}, 'Wine prefix architecture')
+        if 'flatpakMultiarchFor' in row and (row['architecture'] != 'x86_64' or row['provider'] != 'wine'
+                or row['flatpakMultiarchFor'] != desktop_id):
+            raise CapabilityError('Flatpak multiarch must name this AMD64 Wine application')
+        rows.append(row)
+    if len({(row['architecture'], row['provider'], row['version']) for row in rows}) != len(rows):
+        raise CapabilityError('duplicate runtime target')
+    return sorted(rows, key=digest)
+
+
 def normalize(app_id, execution, permissions, desktop_id=None):
     app_id = _string(app_id, 'id', r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){2,}', 180)
     if desktop_id is not None and desktop_id != app_id:
@@ -134,16 +162,7 @@ def normalize(app_id, execution, permissions, desktop_id=None):
             raise CapabilityError('renderer requires local-desktop')
     execution['targets'] = _set(execution['targets'], 'execution.targets', TARGETS)
     if 'runtimeTargets' in execution:
-        rows = execution['runtimeTargets']
-        if not isinstance(rows, list) or not 1 <= len(rows) <= 16:
-            raise CapabilityError('expected a bounded nonempty runtimeTargets list')
-        for row in rows:
-            _object(row, TARGET_FIELDS, 'runtime target', TARGET_FIELDS)
-            for key, value in row.items():
-                _string(value, key, r'[a-zA-Z0-9._-]+', limit=64)
-        if len({digest(row) for row in rows}) != len(rows):
-            raise CapabilityError('duplicate runtime target')
-        rows.sort(key=digest)
+        execution['runtimeTargets'] = normalize_runtime_targets(execution['runtimeTargets'])
     permissions = _object(permissions, {'requests'}, 'permissions', ['requests'])
     if not isinstance(permissions['requests'], list) or len(permissions['requests']) > 256:
         raise CapabilityError('permissions.requests must be a bounded list')
@@ -252,16 +271,41 @@ def normalize(app_id, execution, permissions, desktop_id=None):
     return {'id': app_id, 'execution': execution, 'permissions': {'requests': sorted(requests, key=lambda r: r['id'])}}
 
 
-def require_standard_execution(execution, permissions):
-    if 'runtimeTargets' in execution or any(r['kind'] == 'multiarch' for r in permissions['requests']):
-        raise CapabilityError('runtime targets and multiarch require shared Flatpak construction')
+def require_standard_execution(permissions, manifest=None):
+    if any(r['kind'] == 'multiarch' for r in permissions['requests']):
+        raise CapabilityError('multiarch requires shared Flatpak construction')
+    if manifest is None:
+        return
+    row = manifest.runtime_target
+    if manifest.runtime.provider == 'wine-arm64ec' or row and (row['provider'], row['version']) != ('wine', '11.0'):
+        raise CapabilityError('managed v1 builds require native x86_64 Wine 11.0')
 
 
-def compile_capabilities(manifest, target, *, decisions=None, bindings=None):
+def compile_capabilities(manifest, target, *, decisions=None, bindings=None, execution_target=None):
     """Compile intent only. Successful host preflight is still required to run."""
-    manifest = manifest.to_dict() if hasattr(manifest, 'to_dict') else manifest
+    bound = manifest if hasattr(manifest, 'for_target') else None
+    manifest = bound.to_dict() if bound else manifest
     contract = normalize(manifest.get('id'), manifest.get('execution'), manifest.get('permissions'), manifest.get('desktop', {}).get('id'))
-    require_standard_execution(contract['execution'], contract['permissions'])
+    # Only new builds can select by host. Replay uses the sealed desktop
+    # target or the OCI runner, whose AMD64 records omit architecture.
+    if 'runtimeTargets' in contract['execution'] and execution_target is not None:
+        from core.manifest import Manifest
+        runner = execution_target
+        if target == 'oci' and isinstance(runner, dict):
+            runner = runner.get('runtime')
+        if not isinstance(runner, dict):
+            raise CapabilityError('missing execution runtime')
+        arch = runner.get('architecture', 'x86_64' if target == 'oci' else None)
+        if not arch:
+            raise CapabilityError('missing execution architecture')
+        bound = (bound or Manifest.from_dict(manifest, stored=True)).for_target(arch)
+        if (runner.get('provider'), runner.get('version')) != (bound.runtime.provider, bound.runtime.version):
+            raise CapabilityError('execution runtime differs from the selected target')
+    elif bound:
+        bound = bound.for_target()
+    elif 'runtimeTargets' in contract['execution']:
+        raise CapabilityError('a stored recipe with runtime targets needs its execution target')
+    require_standard_execution(contract['permissions'], bound)
     if target not in contract['execution']['targets']:
         raise CapabilityError('target not selected by recipe')
     decisions, bindings = decisions or {}, bindings or {}
@@ -269,7 +313,7 @@ def compile_capabilities(manifest, target, *, decisions=None, bindings=None):
     if set(decisions) - ids or set(bindings) - ids or any(v not in ('allow', 'deny') for v in decisions.values()):
         raise CapabilityError('unresolved local decision/binding')
     network = any(r['kind'] == 'network' and decisions.get(r['id']) != 'deny' for r in contract['permissions']['requests'])
-    runtime = manifest.get('runtime', {})
+    runtime = bound.runtime.to_dict() if bound else manifest.get('runtime', {})
     if 'renderer' in contract['execution']:
         check_graphics_environment(manifest.get('launch', {}).get('env', {}))
         check_graphics_environment(manifest.get('compatibility', {}).get('env', {}))

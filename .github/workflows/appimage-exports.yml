@@ -15,13 +15,11 @@ jobs:
         include:
           - runner: ubuntu-24.04
             arch: x86_64
-            recipe: notepadplusplus-portable
             store: .cage/flatpak
             ubuntu22: docker.io/library/ubuntu@sha256:98510ac07bb4545e389be502a8918b385c018bfe4ceeb5ac7e0375c782268b04
             ubuntu: docker.io/library/ubuntu@sha256:42527649dbc4f9197a6073f426f488cbff0e9cc9f2afce32d91c383e4875634a
           - runner: ubuntu-24.04-arm
             arch: aarch64
-            recipe: notepadplusplus-portable-arm64
             store: .cage/flatpak-arm64
             ubuntu22: docker.io/library/ubuntu@sha256:88881eb36da489f9ff8746ece8048ca16cc94f80e8cd3ae7e8335d8822631591
             ubuntu: docker.io/library/ubuntu@sha256:7f787d965bc0e4cd42b5f74c013515d6e24ce691c881c81c42e4db59a791e5ce
@@ -55,9 +53,9 @@ jobs:
           mkdir -p dist/appimage-evidence
           dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' bash -eu -o pipefail <<'SH'
           openbox >dist/appimage-evidence/window-manager.log 2>&1 &
-          python -m cage build recipes/${{ matrix.recipe }}.cage.yaml --target appimage \
+          python -m cage build recipes/notepadplusplus-portable.cage.yaml --target appimage \
             --flatpak-store ${{ matrix.store }} --output dist/appimage-bundles >dist/appimage-evidence/build.json
-          python -m cage export appimage dist/appimage-bundles/${{ matrix.recipe }}-8.8.8 \
+          python -m cage export appimage dist/appimage-bundles/notepadplusplus-portable-8.8.8 \
             --allow-host-access --flatpak-store ${{ matrix.store }} \
             --output dist/notepadplusplus-8.8.8-${{ matrix.arch }}.AppImage >dist/appimage-evidence/export.json
           # Retain receipts, not multiple unpacked copies of the same multi-GB
@@ -67,7 +65,7 @@ jobs:
           cp dist/*.AppImage.build/AppDir/usr/share/cage/*/component-sources.json dist/appimage-evidence/payload/
           cp dist/*.AppImage.build/appdir-inventory.json dist/appimage-evidence/payload/
           rm -rf -- dist/notepadplusplus-8.8.8-${{ matrix.arch }}.AppImage.build
-          rm -rf -- dist/appimage-bundles/${{ matrix.recipe }}-8.8.8/build/flatpak
+          rm -rf -- dist/appimage-bundles/notepadplusplus-portable-8.8.8/build/flatpak
           # Prove the private runtime on the old 2.35 host ABI as well as
           # contemporary userlands; these share only X11 and test paths.
           CAGE_TEST_EXPECT_GLIBC=2.35 CAGE_TEST_EVIDENCE="$PWD/dist/appimage-evidence/ubuntu22-consumer" \

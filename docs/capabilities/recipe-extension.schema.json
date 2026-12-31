@@ -39,7 +39,7 @@
           "uniqueItems": true
         },
         "runtimeTargets": {
-          "description": "Shared Flatpak only. Each deployment selects one exact target.",
+          "description": "Each build selects one pinned host runtime independently of format.",
           "type": "array",
           "uniqueItems": true,
           "minItems": 1,
@@ -47,7 +47,7 @@
           "items": {
             "type": "object",
             "required": ["architecture", "windowsArchitecture", "prefixArchitecture", "provider", "version"],
-            "maxProperties": 5,
+            "propertyNames": {"enum": ["architecture", "windowsArchitecture", "prefixArchitecture", "provider", "version", "channel"]},
             "additionalProperties": {"type": "string", "pattern": "^[a-zA-Z0-9._-]{1,64}$"}
           }
         },

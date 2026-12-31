@@ -24,13 +24,18 @@ from artifact.installed import discover
 from artifact.shared_flatpak import stage_application, stage_policy
 from artifact.shared_runtime import stage_runtime
 from core.manifest import Manifest
+from compat.static_analysis import pe_file_machine
+from runtime.catalog import host_architecture
 from core.sources import sha256_file as sha
 from runtime import desktop_launch as cage
 from runtime.shared_flatpak.policy import EXTENSION, runtime_policy
 
 root = Path.cwd()
 home = Path.home()
-ordinary = "io.github.Pelagians.Cage.Wine/x86_64/11"
+arch = host_architecture(os.uname().machine)
+lock = desktop_target("wine-arm64ec" if arch == "aarch64" else "wine")
+ordinary = f"io.github.Pelagians.Cage.Wine/{arch}/11"
+print("native", arch, "page size", os.sysconf("SC_PAGE_SIZE"), lock["id"], os.environ["STABLE_DIGEST"])
 special = "io.github.Pelagians.Cage.Specialist/x86_64/11"
 apps = ["org.example.Cage.ZipOne", "org.example.Cage.ZipTwo"]
 specialist = Path("/inputs/r3/payload").is_dir()
@@ -84,9 +89,9 @@ def export(repo, directory, ref):
 def publish_runtime(ref, source, version, pin):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         path = stage_runtime(Path(tmp) / "runtime", "/platform", source, ref,
-                             platform_commit=desktop_target()["platformCommit"],
+                             platform_commit=lock["platformCommit"],
                              platform_digest=os.environ["PLATFORM_DIGEST"], wine_digest=pin,
-                             wine_version=version, wine_source="org.winehq.Wine" if ref == ordinary else "WineBuilder")
+                             wine_version=version, wine_source=lock["baseSource"] if ref == ordinary else "WineBuilder")
         return export("runners", path, ref)
 
 
@@ -95,7 +100,7 @@ def publish_decision(sequence, revoked, approved):
         value = runtime_policy(sequence, sorted(revoked), approved=approved, retired={})
         path = stage_policy(Path(tmp) / "extension", ordinary, value, sign, reviewer=reviewer)
         print("policy", sequence, sum(item.stat().st_size for item in (path / "files").iterdir()))
-        return export("runners", path, EXTENSION + "/x86_64/1")
+        return export("runners", path, EXTENSION + f"/{arch}/1")
 
 
 @contextlib.contextmanager
@@ -113,7 +118,7 @@ def planned(path, proposal):
 
 def publish_app(app, ref, commit, histories=(), *, reuse=None, version="1", adopt=False):
     exe = "C:/Program Files/Portable/" + program.name
-    args = ["a", "-y", "C:/result.7z", "7z.exe"] if archive else ["/d", "/c", "echo tested>C:\\result.txt"]
+    args = ["a", "-y", "C:/result.7z", "7z.exe"] if archive else ["-", r"C:\result.txt", "tested"]
     recipe = dict(schemaVersion="cage.app/v0", name="portable", version=version,
                   runtime=dict(provider="wine", version="11.0", network="none"),
                   desktop=dict(id=app, name="Cage " + app.split(".")[-1], summary="Test local application construction",
@@ -124,6 +129,21 @@ def publish_app(app, ref, commit, histories=(), *, reuse=None, version="1", adop
                   modules=[dict(type="files", mappings=[dict(source="sources/local/media",
                                 target="C:/Program Files/Portable", mode="merge")]),
                            dict(type="check", file=dict(path=exe, sha256=sha(program)))])
+    wine_version = "11.22" if ref == special else None
+    if not archive:
+        recipe["execution"] = dict(runtimeTargets=[
+            dict(architecture=row["architecture"], provider=row["provider"], version=row["version"],
+                 windowsArchitecture="i386", prefixArchitecture="win64")
+            for row in (desktop_target(), desktop_target("wine-arm64ec"))])
+        amd, arm = recipe["execution"]["runtimeTargets"]
+        amd["flatpakMultiarchFor"] = app
+        if app == apps[1]:
+            # Exercise explicit AMD64 Wine selection with ARM as the primary.
+            recipe["runtime"].update(provider=arm["provider"], version=arm["version"])
+            if arch == amd["architecture"]:
+                wine_version = amd["version"]
+        if ref == special:
+            recipe["execution"]["runtimeTargets"].append(dict(amd, version=wine_version))
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         path = Path(tmp) / "app"
         proposal = revision_ledger.plan(Manifest.from_dict(recipe)) if adopt else None
@@ -131,9 +151,10 @@ def publish_app(app, ref, commit, histories=(), *, reuse=None, version="1", adop
             contract = stage_application(path, recipe, ref, commit, histories=histories, sign=sign, reuse_commit=reuse,
                                          reviewer=reviewer, release_date=date.today(),
                                          updates=dict(profile="archive/v1", settings=[], documents=[]),
-                                         wine_version="11.22" if ref == special else None)
+                                         multiarch_for=app if not archive and arch == "x86_64" else None,
+                                         wine_version=wine_version)
         run("appstreamcli", "validate", "--no-net", path / "files/share/metainfo" / (app + ".metainfo.xml"))
-        return contract, export("applications", path, app + "/x86_64/stable")
+        return contract, export("applications", path, app + f"/{arch}/stable")
 
 
 def data(app):
@@ -191,7 +212,7 @@ def check_launch(app, deny=False, *, rollback=False):
                 except BaseException:
                     process.kill()
                     raise
-                assert process.returncode == 0, output[-2000:]
+                assert process.returncode == 0, (app, process.returncode, output[-2000:])
                 print("inspected", app, "busy during construction")
         else:
             output = fp("run", app, *(["--cage-rollback"] if rollback else []), failure=deny)
@@ -214,6 +235,10 @@ def check_launch(app, deny=False, *, rollback=False):
                 assert (drive / "result.7z").read_bytes().startswith(b"7z")
             else:
                 assert (drive / "result.txt").read_bytes().strip() == b"tested"
+                assert pe_file_machine(drive / "Program Files/Portable/portable.exe") == 0x14C
+                grant = "multiarch" in fp("info", "--show-permissions", app)
+                assert grant == (arch == "x86_64")
+                print("PE32 GDI pixel readback, exit 0, multiarch", grant, app)
             return observed
     finally:
         os.close(fd)
@@ -244,7 +269,7 @@ def editor_proof():
     run("git", "init", "-q")
     run("git", "remote", "add", "origin", str(root / "qa.git"))
     wm = sp.Popen(["openbox"])
-    ref = app + "/x86_64/stable"
+    ref = app + f"/{arch}/stable"
 
     def observe(deployed, committed, expected="initialized"):
         observed = inspect_app(app, expected)
@@ -408,13 +433,15 @@ for name in ("applications", "runners", "reviewer"):
     run("gpg", "--output", name + ".gpg", "--export", keys[name])
 reviewer = (root / "reviewer.gpg").read_bytes()
 payload = root / "payload.zip"
-# Public CI reuses the x64 command interpreter in its pinned Wine input.
 # A privately prepared archive fixture can exercise an independent payload.
-program = Path("/inputs/seven/7z.exe") if archive else Path("/inputs/stable/lib/wine/x86_64-windows/cmd.exe")
+program = Path("/inputs/seven/7z.exe") if archive else Path("/inputs/portable.exe")
+if not archive:
+    assert pe_file_machine(program) == 0x14C
+    print("PE32 GDI pixel probe", sha(program))
 with zipfile.ZipFile(payload, "w") as zipped:
     for file in ([program, program.with_name("7z.dll")] if archive else [program]):
         zipped.writestr(zipfile.ZipInfo(file.name), file.read_bytes())
-stable = publish_runtime(ordinary, "/inputs/stable", "11.0", os.environ["STABLE_DIGEST"])
+stable = publish_runtime(ordinary, "/stable", lock["version"], os.environ["STABLE_DIGEST"])
 approved = {stable: ordinary}
 if specialist:
     r3 = publish_runtime(special, "/inputs/r3/payload", "11.22", os.environ["R3_DIGEST"])
@@ -445,6 +472,14 @@ for i, app in enumerate(apps):
     shutil.copyfile(payload, data(app) / "payload.zip")
     (data(app) / "document.txt").write_text("retained")
     print(run("du", "-sk", data(app), "FLATPAK_USER_DIR"), "peak", peak)
+if not specialist:
+    survivor, removed = apps[:2]
+    assert data(survivor).resolve() != data(removed).resolve()
+    fp("uninstall", "-y", removed)
+    assert fp("info", "--show-commit", ordinary) == stable
+    check_launch(survivor)
+    fp("install", "-y", "applications", removed)
+    check_launch(removed)
 if Path("/inputs/editor.json").exists():
     editor_proof()
     # Upgrade the exact original unnumbered package, then run its own launcher
@@ -479,6 +514,10 @@ for sequence in (2, 3):
     for app_id in apps[:2]:
         contract, previous = contracts[app_id]
         contracts[app_id] = publish_app(app_id, ordinary, stable, [([contract], [previous])], reuse=builder)
+    if sequence == 2:
+        # A policy-approved runtime is still wrong for an older signed app.
+        fp("update", "-y", EXTENSION, ordinary)
+        check_launch(apps[0], deny=True)
     fp("update", "-y", EXTENSION, ordinary, *apps[:2])
     for app_id in apps[:2]:
         observed = check_launch(app_id)

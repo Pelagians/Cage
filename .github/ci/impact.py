@@ -47,10 +47,10 @@ DEPENDENCIES = (
       "runtime/appimage-tools.json", "scripts/appimage_consumer.py"), ("appimage", *STATE)),
     (("builder/flatpak.py", "builder/desktop_construction.py", "artifact/flatpak.py",
       "scripts/test-flatpak.py"), ("flatpak", "appimage", "arm", *STATE)),
-    (("runtime/shared_flatpak/", "artifact/shared_flatpak.py", "artifact/shared_runtime.py",
+    (("runtime/shared_flatpak/", "tests/probes/dependency_order.c", "artifact/shared_flatpak.py", "artifact/shared_runtime.py",
       "compat/static_analysis.py", "scripts/test-shared-flatpak.py", "scripts/test-shared-flatpak.sh", "tests/test_shared_policy.py",
       "tests/test_shared_runtime.py", "tests/test_migration_authorization.py", "tests/test_first_launch.py",
-      "tests/test_flatpak_workspace.py", "tests/test_flatpak_activation.py"), ("flatpak",)),
+      "tests/test_flatpak_workspace.py", "tests/test_flatpak_activation.py"), ("flatpak", "arm")),
     # Public tests check offline specialist admission without downloading a third-party runner.
     (("scripts/qualify_specialist.py", "tests/test_specialist.py"), ("fast",)),
     ((".github/ci/flatpak-consumer.sh",), ("flatpak", "arm")),
@@ -142,7 +142,9 @@ def main():
     if args.source_only and not args.full:
         reasons = {lane: matched if lane == "fast" else [] for lane, matched in reasons.items()}
     direct3d = not args.source_only and (args.full or not paths or any(
-        "direct3d" in path or path.startswith(".github/actions/revisions/") or path in {
+        "direct3d" in path or path.startswith((".github/actions/revisions/", "container/runtimes/candidate/")) or path in {
+            "runtime/catalog.py", "runtime/catalog.json", "core/manifest/manifest.py", "core/capabilities.py",
+            "runtime/release_candidate.py", "runtime/release_discovery.py", "tests/probes/dependency_order.c",
             "action.yml", "artifact/revisions.py", "artifact/revision_ledger.py",
             ".github/ci/revision-ledger.sh", ".github/workflows/containers.yml",
         } for path in paths))

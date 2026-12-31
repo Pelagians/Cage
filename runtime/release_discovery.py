@@ -29,13 +29,16 @@ def _tags(output: str) -> dict[str, tuple[str, str]]:
             for ref, identity in refs.items() if not ref.endswith("^{}")}
 
 
-def discover(*, family: str | None = None, previous: Path | None = None, limit: int = 3) -> dict:
+def discover(*, family: str | None = None, previous: Path | None = None, limit: int = 3,
+             paired_platform: str | None = None) -> dict:
     if not 1 <= limit <= 20:
         raise ValueError("release discovery limit must be between 1 and 20 per family")
     catalog = load_catalog()
     sources = catalog["releaseSources"]
     if family and family not in sources:
         raise ValueError(f"unknown monitored runtime family: {family}")
+    if paired_platform is not None and (family != "soda" or paired_platform not in sources["soda"]["paired"]["assets"]):
+        raise ValueError("unsupported paired release platform")
     known = {}
     if previous:
         if previous.stat().st_size > 8 * 1024**2:
@@ -65,6 +68,12 @@ def discover(*, family: str | None = None, previous: Path | None = None, limit: 
             match = re.fullmatch(policy["tags"], tag, flags=re.ASCII)
             if not match:
                 continue
+            if paired_platform is not None:
+                pin = policy["paired"]
+                if tag != pin["tag"]:
+                    continue
+                if tag_object != pin["revision"] or revision != pin["revision"]:
+                    raise ValueError("paired Soda tag moved")
             version = match[1]
             key = f"{name}/{tag}"
             identity = {"repository": repository, "tagObject": tag_object, "sourceRevision": revision}
@@ -76,11 +85,14 @@ def discover(*, family: str | None = None, previous: Path | None = None, limit: 
         if not versions:
             raise ValueError(f"upstream returned no uncatalogued releases for {name}")
         for _, tag, version, identity in sorted(versions, reverse=True)[:limit]:
-            digest = hashlib.sha256(json.dumps([name, version, identity], sort_keys=True).encode()).hexdigest()
+            key = [name, version, identity]
+            if paired_platform is not None:
+                key.append(paired_platform)
+            digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
             candidates.append({
                 "id": f"{name}-{version}-{digest[:20]}",
                 "family": name, "version": version, "tag": tag, **identity,
-                "platform": policy["platform"], "backend": policy["backend"],
+                "platform": paired_platform or policy["platform"], "backend": policy["backend"],
                 "identityLevel": "observed-git-object",
                 "capabilities": dict.fromkeys(CAPABILITIES, "NOT TESTED"),
             })

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from artifact.bundle import update_bundle_execution_metadata
 from core.windows_paths import prefix_target
+from tests.test_static_analysis import pe
 
 
 def synthetic_foundation_profile() -> dict:
@@ -51,7 +52,7 @@ def materialize_runnable_prefix(
 
     executable = prefix_target(prefix, entrypoint)
     executable.parent.mkdir(parents=True, exist_ok=True)
-    executable.write_bytes(b"MZ-test-executable")
+    executable.write_bytes(pe())
 
     if chocolatey:
         choco = prefix / "drive_c/ProgramData/chocolatey/choco.exe"

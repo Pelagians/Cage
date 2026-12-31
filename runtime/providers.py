@@ -151,6 +151,7 @@ def required_foundation_image(manifest) -> str | None:
 
 def resolve_manifest_runtime(manifest) -> RuntimeBinding:
     """Resolve a manifest runtime, honoring its exact foundation image."""
+    manifest = manifest.for_target()
     binding = resolve_runtime(manifest.runtime)
     artifact = required_foundation_artifact(manifest)
     if artifact is None:

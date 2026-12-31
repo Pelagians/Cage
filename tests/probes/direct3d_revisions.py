@@ -68,7 +68,7 @@ def main():
     release_number = args.prepare_release or args.release
     app = ("local.cage.Direct3DRelease" if release_number else
            "local.cage.Direct3DRevision" + work.name.split(".")[-1])
-    recipe = probe_recipe(revision_app_id=app)
+    recipe = probe_recipe(revision_app_id=app, installer=target == "oci" and not release_number)
     pinned = {"dxvk"} if release_number == 1 else set()
     if release_number:
         # Only the choice to pin changes. The official DLLs stay identical.
@@ -158,6 +158,8 @@ def main():
             package = work / (label + (".flatpak" if target == "flatpak" else ".AppImage"))
             extra = (["--allow-host-access", "--tool-cache", os.environ.get("CAGE_TEST_TOOLS", work / "tools")]
                      if target == "appimage" else [])
+            if target == "flatpak" and os.uname().machine == "x86_64":
+                extra = ["--multiarch-for", app]
             receipt = capture(label + "-export", [*cage, "export", target, bundle, "--output", package,
                                                  "--context-dir", directory / "export", "--flatpak-store", store,
                                                  "--timeout", "1800", *extra], timeout=1900)
@@ -205,6 +207,8 @@ def main():
         record = _read_generations(state)
         prefix = state / record["active"]
         verify_files(prefix, releases[revision])
+        if target == "oci" and not release_number:
+            assert prefix_target(prefix, "C:/installed.txt").read_bytes() == b"i686"
         if target != "oci":
             report(label + "-installed", [app, "--format", target], revision)
         print(f"{target} {label} passed revision {revision} at {prefix}", flush=True)
@@ -230,12 +234,16 @@ def main():
 
 
 def verify_files(prefix, releases):
-    assert sha256_file(prefix_target(prefix, "C:/Demo/direct3d.exe")) == sha256_file(Path("direct3d.exe"))
+    from compat.static_analysis import pe_file_machine
+    for name, machine in (("direct3d.exe", 0x8664), ("direct3d32.exe", 0x14c)):
+        path = prefix_target(prefix, "C:/Demo/" + name)
+        assert sha256_file(path) == sha256_file(Path(name)) and pe_file_machine(path) == machine
     for release in releases.values():
         for member, digest in release.files.items():
-            if member.startswith("x64/"):
-                path = prefix_target(prefix, "C:/windows/system32/" + member.split("/")[1])
-                assert sha256_file(path) == digest, path
+            width, name = member.split("/")
+            directory, machine = ("system32", 0x8664) if width == "x64" else ("syswow64", 0x14c)
+            path = prefix_target(prefix, f"C:/windows/{directory}/{name}")
+            assert sha256_file(path) == digest and pe_file_machine(path) == machine, path
 
 
 if __name__ == "__main__":

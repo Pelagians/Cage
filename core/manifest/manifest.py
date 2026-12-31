@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from core.chocolatey.assets.runtime_artifact import matches_runner_target, profile_identity
@@ -363,6 +363,35 @@ class Manifest:
     execution: dict[str, Any] = field(default_factory=dict)
     permissions: dict[str, Any] = field(default_factory=dict)
 
+    # Build-time binding only. Serializing always yields the complete declaration.
+    declared_runtime: RuntimeSpec | None = None
+    runtime_target: dict[str, str] | None = None
+
+    def for_target(self, architecture=None, *, wine_version=None):
+        """Bind a build or replay a seal without rewriting the authored runtime."""
+        import platform
+        from runtime.catalog import desktop_target, select_runtime_target
+
+        rows = self.execution.get("runtimeTargets")
+        if not rows or self.runtime_target is not None and architecture is None and wine_version is None:
+            return self
+        declared = self.declared_runtime or self.runtime
+        try:
+            row = select_runtime_target(rows, declared, platform.machine() if architecture is None else architecture,
+                                        wine_version=wine_version)
+        except ValueError as exc:
+            raise ManifestError(str(exc)) from exc
+        if self.runtime_target is not None and self.runtime_target != row:
+            raise ManifestError("conflicting runtime selection")
+        if self.compatibility.get("arch", "win64") != row["prefixArchitecture"]:
+            raise ManifestError("conflicting prefix architecture")
+        # Signed Wine alternates use the same qualified construction tools.
+        # The exact runtime version is bound by the shared plan.
+        selected = replace(declared, provider=row["provider"],
+                           version=desktop_target()["version"] if wine_version is not None else row["version"],
+                           channel=row.get("channel"))
+        return replace(self, runtime=selected, declared_runtime=declared, runtime_target=row)
+
     def require_standard_installers(self) -> None:
         """Only the shared Flatpak compiler binds external installers to exact package calls."""
         if any(m.type == "chocolatey" and "installerOverrides" in (m.install or {}) for m in self.modules):
@@ -372,7 +401,9 @@ class Manifest:
         self.require_standard_installers()
         if self.schema_version == "cage.app/v1":
             from core.capabilities import require_standard_execution
-            require_standard_execution(self.execution, self.permissions)
+            require_standard_execution(self.permissions, self.for_target())
+            if "runtimeTargets" in self.execution and "oci" not in self.execution["targets"]:
+                raise ManifestError("OCI target not selected by recipe")
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, stored: bool = False) -> Manifest:
@@ -383,9 +414,20 @@ class Manifest:
         if not isinstance(data, dict):
             raise ManifestError("manifest must be an object")
         v1 = data.get("schemaVersion") == "cage.app/v1"
-        fields = ROOT_FIELDS | ({"id", "execution", "permissions"} if v1 else set())
+        fields = ROOT_FIELDS | {"execution"} | ({"id", "permissions"} if v1 else set())
         _reject_unknown(data, fields, "manifest")
         capabilities = None
+        execution = {}
+        if not v1 and "execution" in data:
+            from core.capabilities import normalize_runtime_targets
+            if not isinstance(data["execution"], dict) or set(data["execution"]) != {"runtimeTargets"}:
+                raise ManifestError("v0 execution only accepts runtimeTargets")
+            try:
+                desktop = data.get("desktop")
+                execution["runtimeTargets"] = normalize_runtime_targets(
+                    data["execution"]["runtimeTargets"], desktop_id=desktop.get("id") if isinstance(desktop, dict) else None)
+            except ValueError as exc:
+                raise ManifestError(str(exc)) from exc
         if v1:
             from core.capabilities import normalize, CapabilityError
             if isinstance(data.get('runtime'), dict) and 'network' in data['runtime']:
@@ -532,7 +574,7 @@ class Manifest:
             file_associations=file_associations,
             desktop=normalize_desktop(data.get("desktop")),
             application_id=capabilities['id'] if capabilities else None,
-            execution=capabilities['execution'] if capabilities else {},
+            execution=capabilities['execution'] if capabilities else execution,
             permissions=capabilities['permissions'] if capabilities else {},
         )
 
@@ -542,11 +584,13 @@ class Manifest:
             "schemaVersion": self.schema_version,
             "name": self.name,
             "version": self.version,
-            "runtime": self.runtime.to_dict(),
+            "runtime": (self.declared_runtime or self.runtime).to_dict(),
         }
         if self.schema_version == 'cage.app/v1':
             result['runtime'].pop('network', None)
             result.update(id=self.application_id, execution=self.execution, permissions=self.permissions)
+        elif self.execution:
+            result['execution'] = self.execution
         if self.build.network != "none":
             result["build"] = self.build.to_dict()
         

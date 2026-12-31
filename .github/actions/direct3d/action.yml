@@ -17,7 +17,7 @@ runs:
         sudo rm -rf /usr/share/dotnet /usr/local/lib/android
         sudo apt-get update
         sudo apt-get install -y flatpak podman uidmap slirp4netns fuse-overlayfs rpm2cpio squashfs-tools \
-          binutils patchelf xvfb openbox xauth xdg-utils gcc-mingw-w64-x86-64 zstd mesa-vulkan-drivers libvulkan1
+          binutils patchelf xvfb openbox xauth xdg-utils gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 zstd mesa-vulkan-drivers libvulkan1
         python -m pip install PyYAML setuptools wheel
         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         mkdir -p "$HOME/.config/containers" "$HOME/Documents"

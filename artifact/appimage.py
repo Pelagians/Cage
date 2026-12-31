@@ -72,7 +72,7 @@ def create_appimage_export_plan(bundle, *, allow_host_access=False):
     if managed:
         from core.capabilities import compile_capabilities, require_supported
         from runtime.appimage_runtime import MATERIALIZER_ABI
-        capabilities = compile_capabilities(source['recipe'], 'appimage')
+        capabilities = compile_capabilities(source['recipe'], 'appimage', execution_target=target)
         require_supported(capabilities)
         plan.update(capabilities=capabilities, managedNamespace=True, materializerABI=MATERIALIZER_ABI,
                     permissions={'isolation':'cage.local-desktop/v1','hostCageRequired':True},

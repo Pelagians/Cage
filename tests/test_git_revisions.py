@@ -249,3 +249,48 @@ def test_missing_record_cannot_silently_restart_at_one(publishers, tmp_path, cap
     git(damaged, "push", "-q", "origin", "HEAD")
     cli(capsys, "plan", "--initialize", ok=False)
     cli(capsys, "publish", "plan.json", ok=False)
+
+
+@pytest.mark.parametrize("order", [("AMD64", "arm64", "x86_64"), ("aarch64", "amd64", "ARM64")])
+@pytest.mark.parametrize("ledger", [False, True])
+@pytest.mark.parametrize("change", ["pin", "recipe"])
+def test_one_revision_across_native_builds(publishers, tmp_path, monkeypatch, order, ledger, change):
+    from artifact import revision_ledger, revisions
+    from artifact.inspection import verify_bundle
+    from core.manifest import Manifest
+
+    path = Path(__file__).parents[1] / "recipes/notepadplusplus-portable.cage.yaml"
+    raw = load_manifest(path).to_dict()
+    original = revisions.identity(Manifest.from_dict(raw))
+    for revision in (1, 2):
+        if revision == 2:
+            if change == "pin":
+                raw["execution"]["runtimeTargets"].append(
+                    dict(architecture="x86_64", provider="wine", version="11.2",
+                         windowsArchitecture="x86_64", prefixArchitecture="win64"))
+            else:
+                raw["desktop"]["summary"] += " (updated)"
+        declared = Manifest.from_dict(raw)
+        if ledger:
+            proposal = revision_ledger.plan(declared, initialize=revision == 1)
+            Path("plan.json").write_text(json.dumps(proposal))
+            monkeypatch.setenv("CAGE_REVISION_PLAN", str(Path("plan.json").absolute()))
+        for index, arch in enumerate(order):
+            raw["execution"]["runtimeTargets"].reverse()
+            selected = Manifest.from_dict(raw).for_target(arch)
+            assert revisions.identity(selected) == revisions.identity(declared)
+            assert (revisions.identity(selected) == original) == (revision == 1)
+            bundle = build(tmp_path / f"{revision}-{index}", selected)
+            recipe, graph, provenance, fields = revisions.read_build(bundle)
+            assert fields["appRevision"] == revision
+            assert recipe == declared.to_dict()
+            assert provenance["runtimeTarget"] == selected.runtime_target
+            assert graph["runnerRuntime"]["provider"] == selected.runtime.provider
+            if ledger:
+                assert provenance["appBuild"]["inputsSha256"] == proposal["inputsSha256"]
+        if ledger:
+            assert revision_ledger.publish(declared, proposal)["changed"]
+            assert revision_ledger.plan(declared)["appRevision"] == revision
+    provenance["runtimeTarget"]["architecture"] = "wrong"
+    (bundle / "metadata/provenance.json").write_text(json.dumps(provenance))
+    assert "runtime does not match the declared target" in verify_bundle(bundle)["errors"]

@@ -206,7 +206,8 @@ def prepare(release, root, *, accepted=None, create=False):
     if os.getuid()==0:raise r.ReleaseError('managed v1 runs as a regular desktop user')
     local = local_bindings(app,kind)
     if local.get('conflicted'):raise r.ReleaseError('conflicted native binding receipt; rerun bind after reconciliation')
-    capabilities = compile_capabilities(plan['recipe'],kind,**applicable_inputs(plan['recipe'],local))
+    capabilities = compile_capabilities(plan['recipe'], kind, execution_target=plan['target'],
+                                        **applicable_inputs(plan['recipe'], local))
     require_supported(capabilities)
     if accepted != capabilities['contractDigest'] and local.get('acceptedContractDigest') != capabilities['contractDigest']:
         raise r.ReleaseError('permissions require explicit acceptance of contract ' + capabilities['contractDigest'] + '; inspect the release plan first')

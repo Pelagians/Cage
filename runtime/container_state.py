@@ -60,10 +60,12 @@ def managed_plan(bundle, image=None, *, seed_inventory=None):
             'target': {'runtime': runtime, 'image': image or runtime['image']}}
     if managed_v1:
         from core.capabilities import compile_capabilities, require_supported
-        if manifest['runtime']['provider'] != 'wine' or manifest['runtime']['version'] != '11.0' or runtime.get('architecture','x86_64') not in ('amd64','x86_64'):
+        selected = runtime if 'runtimeTargets' in manifest['execution'] else recipe_runtime
+        if selected['provider'] != 'wine' or selected['version'] != '11.0' or runtime.get('architecture','x86_64') not in ('amd64','x86_64'):
             raise state.DesktopError('managed v1 OCI initially requires native x86_64 Wine 11.0')
         if any(k.startswith('CAGE_') or k in {'DISPLAY','WAYLAND_DISPLAY','WAYLAND_SOCKET','XAUTHORITY'} for k in environment):raise state.DesktopError('reserved managed environment variable')
-        capabilities = compile_capabilities(manifest,'oci');require_supported(capabilities)
+        capabilities = compile_capabilities(manifest, 'oci', execution_target=plan['target'])
+        require_supported(capabilities)
         if 'renderer' in manifest['execution']:
             from core.capabilities import check_graphics_environment
             check_graphics_environment({**(runtime.get('environment') or {}), **environment,

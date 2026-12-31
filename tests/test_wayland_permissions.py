@@ -24,6 +24,59 @@ def wayland_recipe():
 
 
 class WaylandPermissionsTests(unittest.TestCase):
+    def test_paired_runtime_replays_native_display_from_the_artifact(self):
+        from artifact.appimage import create_appimage_export_plan
+        from artifact.bundle import create_bundle
+        from artifact.desktop import seal_desktop_bundle
+        from artifact.flatpak import create_flatpak_export_plan
+        from artifact.revisions import identity
+        from builder.flatpak import eager_target
+        from core.manifest import load_manifest
+        from runtime.container_state import managed_plan
+        from tests.bundle_fixtures import materialize_runnable_prefix
+
+        editor = load_manifest(Path(__file__).parents[1] / "recipes/notepadplusplus-portable.cage.yaml")
+        for provider, version in (("wine-arm64ec", "11.20"), ("wine", "11.0")):
+            for backend in ("wayland", "x11"):
+                with self.subTest(provider=provider, backend=backend), tempfile.TemporaryDirectory() as tmp:
+                    raw = wayland_recipe() if backend == "wayland" else recipe()
+                    raw["runtime"].update(provider=provider, version=version)
+                    raw["execution"]["runtimeTargets"] = editor.execution["runtimeTargets"].copy()
+                    declared = Manifest.from_dict(raw)
+                    raw["execution"]["runtimeTargets"].reverse()
+                    selected = Manifest.from_dict(raw).for_target("amd64")
+                    self.assertEqual(identity(selected), identity(declared))
+                    with patch("platform.machine", return_value="x86_64"):
+                        self.assertEqual(declared.for_target(), selected)
+                    with patch("platform.machine", side_effect=AssertionError("host-dependent replay")):
+                        target = eager_target(selected, "flatpak")
+                        self.assertEqual(target, eager_target(selected, "appimage"))
+                        bundle = create_bundle(selected, Path(tmp), dry_run=True)
+                        materialize_runnable_prefix(bundle, entrypoint=selected.launch.entrypoint)
+                        oci = managed_plan(bundle, "sha256:" + "a" * 64)
+                        (bundle / "prefix/dosdevices").mkdir()
+                        seal_desktop_bundle(bundle, target, {"wineVersion": target["wineVersionOutput"]})
+                        (bundle / "metadata/execution-target.json").write_text(json.dumps(target))
+                        flatpak = create_flatpak_export_plan(bundle)
+                        self.assertIn("--socket=" + backend, flatpak["permissions"])
+                        for item in (oci, flatpak, create_appimage_export_plan(bundle)):
+                            self.assertEqual(item["recipe"], declared.to_dict())
+                            self.assertEqual(item["target"].get("graphics", "x11"), backend)
+                            self.assertEqual(item["capabilities"], compile_capabilities(selected, item["format"]))
+
+    def test_paired_replay_requires_matching_evidence(self):
+        from artifact.desktop import desktop_target
+        from core.capabilities import CapabilityError
+        from tests.test_first_launch import _shared, recipe as portable
+
+        raw = _shared(portable()[0])
+        with patch("platform.machine", side_effect=AssertionError("host-dependent replay")):
+            for target in (None, {}, dict(desktop_target(), architecture=None),
+                           dict(desktop_target(), version="10.0"), dict(desktop_target(), provider="staging"),
+                           desktop_target("wine-arm64ec")):
+                with self.subTest(target=target), self.assertRaises(CapabilityError):
+                    compile_capabilities(raw, "flatpak", execution_target=target)
+
     def test_real_oci_export_keeps_wayland_managed_desktop_mode(self):
         from artifact.bundle import create_bundle
         from artifact.oci import create_oci_export_plan

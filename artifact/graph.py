@@ -26,6 +26,7 @@ SUPPORTED_GRAPHICS_MODES = ["headless", "selkies"]
 
 def build_execution_graph(manifest: Manifest, *, phase_plan=None) -> dict[str, Any]:
     """Return a deterministic resolved execution graph for *manifest*."""
+    manifest = manifest.for_target()
     runtime = resolve_manifest_runtime(manifest)
     runtime_node_id = _runtime_node_id(runtime)
     manifest_node_id = f"manifest:{manifest.name}:{manifest.version}"

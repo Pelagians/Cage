@@ -1222,6 +1222,8 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
     )}
     environment.update(plan["environment"])
     environment.update(WINEARCH="win64")
+    if plan.get("format") == "flatpak" and "wineDllDirectory" in plan["target"]:
+        environment["WINEDLLPATH"] = str(runtime_root / plan["target"]["wineDllDirectory"])
     if plan.get('display') and plan.get('format') == 'flatpak':
         environment['FONTCONFIG_FILE'] = str(runtime_root / 'share/cage/fonts.conf')
         environment['FONTCONFIG_PATH'] = str(runtime_root / 'share/cage')

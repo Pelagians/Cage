@@ -29,6 +29,7 @@ def bundle_path_for(manifest: Manifest, output_dir: Path) -> Path:
 
 def create_bundle(manifest: Manifest, output_dir: Path, *,
                   dry_run: bool) -> Path:
+    manifest = manifest.for_target()
     bundle, runtime = begin_bundle(manifest, output_dir, dry_run=dry_run)
     record_bundle_plan(bundle, manifest, runtime, build_plan(manifest), dry_run=dry_run)
     return bundle
@@ -154,6 +155,8 @@ def record_bundle_plan(bundle_path, manifest, runtime, plan, *, dry_run):
         "modules": graph["modules"],
         "notes": notes,
     }
+    if manifest.runtime_target:
+        provenance["runtimeTarget"] = manifest.runtime_target
     _write_json(bundle_path / "metadata/provenance.json", provenance)
     return provenance
 

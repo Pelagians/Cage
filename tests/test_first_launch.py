@@ -1045,6 +1045,60 @@ def _shared(item, grant=False):
     return item
 
 
+def test_shared_pe32_needs_installed_wow64(tmp_path, monkeypatch):
+    from tests.test_static_analysis import pe
+    raw = _shared(recipe()[0])
+    raw["execution"]["runtimeTargets"][0]["windowsArchitecture"] = "i386"
+    envelope = pilot.compile_plan(raw, REF, COMMIT)[0]
+    monkeypatch.setattr(pilot, "RUNTIME", tmp_path)
+    monkeypatch.setattr(pilot, "_signed_bytes", lambda _: pilot.canonical(envelope))
+    dll = tmp_path / "lib/wine/i386-windows/ntdll.dll"
+    with pytest.raises(DesktopError, match="i386"):
+        pilot.authenticate(mounted())
+    dll.parent.mkdir(parents=True)
+    dll.write_bytes(pe(dll=True))
+    with pytest.raises(DesktopError, match="i386"):
+        pilot.authenticate(mounted())
+    dll.write_bytes(pe(0x14C, dll=True))
+    assert pilot.authenticate(mounted())[1]["target"]["windowsArchitecture"] == "i386"
+
+
+@pytest.mark.parametrize("arm_primary", [False, True])
+def test_shared_wine_selection_preserves_recipe_and_reconstructs(arm_primary):
+    from artifact.desktop import desktop_target
+    from artifact.revisions import identity
+    from core.capabilities import CapabilityError, compile_capabilities
+    from core.manifest import Manifest
+
+    raw = _shared(recipe()[0])
+    rows = raw["execution"]["runtimeTargets"]
+    if arm_primary:
+        raw["runtime"].update(provider=rows[1]["provider"], version=rows[1]["version"])
+    pin = desktop_target()["version"]
+    implicit = pilot.compile_plan(raw, REF, COMMIT)[2]
+    assert pilot.compile_plan(raw, REF, COMMIT, wine_version=pin)[2] == implicit
+    with pytest.raises(DesktopError, match="not requested"):
+        pilot.compile_plan(raw, REF, COMMIT, wine_version="11.22")
+    rows.append(dict(rows[0], version="11.22"))
+    declared = Manifest.from_dict(raw)
+    for version in (pin, "11.22"):
+        rows.reverse()
+        envelope, bound, plan, script = pilot.compile_plan(raw, REF, COMMIT, wine_version=version)
+        assert bound.runtime.version == pin
+        assert bound.runtime_target["version"] == plan["target"]["version"] == version
+        assert bound.to_dict() == declared.to_dict() and identity(bound) == identity(declared)
+        assert pilot.verify_delivery(pilot.canonical(envelope), mounted()) == (bound, plan, script, None)
+        with pytest.raises(ValueError, match="conflicting"):
+            bound.for_target("arm64")
+    with pytest.raises(CapabilityError):
+        compile_capabilities(bound, "flatpak")  # A signed alternate is not an eager carrier.
+    if arm_primary:
+        with pytest.raises(DesktopError, match="ambiguous"):
+            pilot.compile_plan(raw, REF, COMMIT)
+    else:
+        assert pilot.compile_plan(raw, REF, COMMIT)[2]["target"]["version"] == pin
+
+
 def test_explicit_execution_targets_and_portable_grant():
     from core.capabilities import CapabilityError, compile_capabilities
     raw = _shared(recipe()[0], True)
@@ -1057,8 +1111,13 @@ def test_explicit_execution_targets_and_portable_grant():
     assert plan["target"]["architecture"] == plan["target"]["windowsArchitecture"] == "x86_64"
     pilot.compile_overlap(envelope, plan, "b"*64)
     targets = raw["execution"]["runtimeTargets"]
+    arm_ref = REF.replace("x86_64", "aarch64")
+    arm, _, arm_plan, _ = pilot.compile_plan(raw, arm_ref, COMMIT, multiarch_for=APP)
+    assert arm_plan["target"]["provider"] == "wine-arm64ec"
+    assert arm_plan["target"]["wineVersionOutput"] == "wine-11.20 (Staging)"
+    assert arm["constructionDigest"] != envelope["constructionDigest"]
     with pytest.raises(DesktopError):
-        pilot.compile_plan(raw, REF.replace("x86_64", "aarch64"), COMMIT, multiarch_for=APP)
+        pilot.compile_plan(raw, arm_ref, COMMIT, wine_version="11.0", multiarch_for=APP)
     with pytest.raises(DesktopError):
         pilot.compile_plan(raw, REF, COMMIT, wine_version="11.2", multiarch_for=APP)
     targets.append(dict(targets[0], version="11.2"))
@@ -1263,18 +1322,31 @@ def test_portable_publisher_rejects_substitution_before_signing(tmp_path, public
 
 
 @pytest.mark.parametrize("case,target,reason", [
-    ("targets", "flatpak", "shared Flatpak"),
+    ("arm", "flatpak", "native x86_64 Wine 11.0"),
+    ("arm", "appimage", "native x86_64 Wine 11.0"),
+    ("arm", "container", "native x86_64 Wine 11.0"),
+    ("arm-direct", "container", "native x86_64 Wine 11.0"),
+    ("arm-direct", "flatpak", "native x86_64 Wine 11.0"),
+    ("targets", "flatpak", "unknown runtime target"),
     ("mixed", "flatpak", "shared Flatpak"),
-    ("targets", "container", "shared Flatpak"),
+    ("targets", "container", "unknown runtime target"),
     ("mixed", "container", "shared Flatpak"),
     ("eager", "appimage", "not selected"),
 ])
 @pytest.mark.parametrize("dry", [False, True])
-def test_eager_preflight_before_sources(tmp_path, capsys, case, target, reason, dry):
+def test_eager_preflight_before_sources(tmp_path, capsys, case, target, reason, dry, monkeypatch):
     from cage.cli import main
 
     raw = _shared(recipe()[0], case == "mixed")
-    if case != "targets":
+    if case.startswith("arm"):
+        monkeypatch.setattr("platform.machine", lambda: "aarch64")
+        raw["execution"]["targets"] = ["oci" if target == "container" else target]
+        if case == "arm-direct":
+            del raw["execution"]["runtimeTargets"]
+            raw["runtime"].update(provider="wine-arm64ec", version="11.20")
+    elif case == "targets":
+        raw["execution"]["runtimeTargets"][1]["provider"] = "unknown"
+    else:
         del raw["execution"]["runtimeTargets"]
     path = tmp_path / "app.json"
     path.write_text(json.dumps(raw))

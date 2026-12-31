@@ -26,7 +26,7 @@ jobs:
       - name: Install build and GUI test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak podman uidmap slirp4netns fuse-overlayfs rpm2cpio xvfb openbox xdotool scrot xdg-utils cmake ninja-build gcc-mingw-w64-x86-64 zstd
+          sudo apt-get install -y flatpak podman uidmap slirp4netns fuse-overlayfs rpm2cpio ostree appstream gnupg xvfb openbox xdotool scrot xdg-utils cmake ninja-build gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 zstd
           python -m pip install PyYAML setuptools wheel
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           # The GUI proof creates a private D-Bus session, not a systemd user bus.
@@ -40,6 +40,7 @@ jobs:
         run: python scripts/rebuild-fex-shutdown.py --work "$RUNNER_TEMP/cage-fex-rebuild" --jobs 2
       - name: Prepare pinned Windows application and ARM runtime
         run: |
+          python -m cage sources prepare tests/fixtures/notepadplusplus-update.cage.yaml --stage-name notepadplusplus-update
           python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
           python - <<'PY'
           from container.manager import build_container
@@ -54,18 +55,23 @@ jobs:
           openbox >dist/arm64-evidence/window-manager.log 2>&1 &
           mkdir -p "$HOME/Documents" "$HOME/.config"
           printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$HOME/.config/user-dirs.dirs"
-          python -m cage build recipes/notepadplusplus-portable-arm64.cage.yaml --engine podman \
+          python -m cage build recipes/notepadplusplus-portable.cage.yaml --engine podman \
             --output dist/arm-container >dist/arm64-evidence/container-build.json
-          python scripts/test-arm-container.py dist/arm-container/notepadplusplus-portable-arm64-8.8.8
+          python scripts/test-arm-container.py dist/arm-container/notepadplusplus-portable-8.8.8
           bash tests/smoke-direct3d.sh
-          python -m cage build recipes/notepadplusplus-portable-arm64.cage.yaml --target flatpak \
+          python -m cage build recipes/notepadplusplus-portable.cage.yaml --target flatpak \
             --flatpak-store .cage/flatpak-arm64 --output dist/arm-desktop >dist/arm64-evidence/flatpak-build.json
-          python -m cage export flatpak dist/arm-desktop/notepadplusplus-portable-arm64-8.8.8 \
+          python -m cage export flatpak dist/arm-desktop/notepadplusplus-portable-8.8.8 \
             --flatpak-store .cage/flatpak-arm64 --timeout 1800 \
             --output dist/notepadplusplus-8.8.8-aarch64.flatpak >dist/arm64-evidence/flatpak-export.json
           CAGE_TEST_WINE_VERSION='wine-11.20 (Staging)' bash .github/ci/flatpak-consumer.sh \
             "$PWD/.cage/consumer-arm64" "$PWD/dist/arm64-evidence/flatpak" dist/notepadplusplus-8.8.8-aarch64.flatpak
           SH
+      - name: Verify signed shared ARM runtime and editor recovery offline
+        run: |
+          dbus-run-session -- xvfb-run -a bash scripts/test-shared-flatpak.sh .cage/flatpak-arm64 /usr/bin --notepad \
+            2>&1 | tee dist/arm64-evidence/shared.log
+        shell: bash
       - name: Retain native package and workflow evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -77,5 +83,5 @@ jobs:
           path: |
             dist/*.flatpak.json
             dist/arm64-evidence/**
-            dist/arm-container/notepadplusplus-portable-arm64-8.8.8/metadata/*.json
-            dist/arm-container/notepadplusplus-portable-arm64-8.8.8/logs/*
+            dist/arm-container/notepadplusplus-portable-8.8.8/metadata/*.json
+            dist/arm-container/notepadplusplus-portable-8.8.8/logs/*

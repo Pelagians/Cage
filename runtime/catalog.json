@@ -13,7 +13,22 @@
       "repository": "https://github.com/bottlesdevs/wine.git",
       "tags": "soda-(\\d+\\.\\d+(?:-\\d+)?)",
       "platform": "linux/amd64",
-      "backend": "wine"
+      "backend": "wine",
+      "paired": {
+        "tag": "soda-11.0-10",
+        "revision": "75ceacbc281484a46704131ed3c338fbd08d3d3c",
+        "releaseId": 384188732,
+        "assets": {
+          "linux/amd64": {
+            "id": 549005120, "size": 174028776,
+            "sha256": "14633fabd180d308d2c1ebcb84a16f36d0484dded5809c64f8a7c93e654d7296"
+          },
+          "linux/arm64": {
+            "id": 549005122, "size": 223244440,
+            "sha256": "c277585a98989ea05c8f76f0f6f907ee718c7f5a90e222f302eaff8aa5fe50c1"
+          }
+        }
+      }
     },
     "soda-experimental": {
       "repository": "https://github.com/bottlesdevs/wine.git",

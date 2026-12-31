@@ -15,6 +15,7 @@ import urllib.request
 from runtime.desktop_launch import DesktopError, inventory_tree, verify_inventory, copy_file
 
 LOCK = Path(__file__).with_name("wine-arm64ec-11.20-fex-2610.json")
+WINE_DLL_DIRECTORY = "lib64/wine-wow64/wine"
 NATIVE_EXIT_VENDOR = Path(__file__).parent / 'vendor/wine-11.20-exit1'
 
 
@@ -72,7 +73,7 @@ def install_termination_guard(root):
             raise DesktopError('FEX termination guard archive checksum mismatch')
     if len(data) != record['size'] or hashlib.sha256(data).hexdigest() != record['sha256']:
         raise DesktopError('FEX termination guard DLL checksum mismatch')
-    destination = Path(root) / 'lib64/wine-wow64/wine/aarch64-windows/libarm64ecfex.dll'
+    destination = Path(root) / WINE_DLL_DIRECTORY / 'aarch64-windows/libarm64ecfex.dll'
     if destination.is_symlink() or not destination.is_file() or sha256_file(destination) != patch['rpmDllSha256']:
         raise DesktopError('FEX termination guard requires the exact pinned RPM DLL')
     temporary = destination.with_suffix('.dll.cage-new')

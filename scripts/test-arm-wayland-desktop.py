@@ -117,7 +117,7 @@ def main():
     store = work / "flatpak"
     env = {**os.environ, "FLATPAK_USER_DIR": str(store), "XDG_DATA_HOME": str(work / "data"),
            "APPIMAGE_EXTRACT_AND_RUN": "1"}
-    manifest = load_manifest(ROOT / "recipes/notepadplusplus-portable-arm64.cage.yaml")
+    manifest = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml")
     raw = manifest.to_dict()
     raw.get("compatibility", {}).pop("schemaVersion", None)
     app = raw["desktop"]["id"] + ".HostedWayland"

@@ -237,8 +237,9 @@ def run_case(release,record,work,paths,case,port,abstract,device,host_process,sh
     else:
         active=paths['replacement'] if case=='rebound' else paths['write']
     if kind=='flatpak':write(evidence/'native-policy.json',permissions.native_snapshot(release))
-    effective=compile_capabilities(release['entry']['plan']['recipe'],kind,
-        **permissions.applicable_inputs(release['entry']['plan']['recipe'],permissions.local_bindings(app,kind)))
+    plan = release['entry']['plan']
+    effective = compile_capabilities(plan['recipe'], kind, execution_target=plan['target'],
+        **permissions.applicable_inputs(plan['recipe'], permissions.local_bindings(app, kind)))
     devices_granted=any(x['grant'] and x['grant']['kind']=='device-class' for x in effective['requests'])
     linux_path,win_path,ready,ack=config(app,kind,paths,active,case,port,abstract,device,host_process,shm,evidence,counter,devices_granted)
     compositor_offset = compositor_log.stat().st_size if compositor_log else 0
@@ -364,7 +365,12 @@ def main():
     source_sha=prepare_payload(workspace,args.probe)
     recipe=fixture_recipe(app,workspace,paths)
     if args.display=='wayland':
-        recipe['runtime']['wineGraphics']='wayland'
+        # Exercise the non-primary Wine row through all three managed adapters.
+        from core.manifest import load_manifest
+        rows = load_manifest(ROOT/'recipes/notepadplusplus-portable.cage.yaml').execution['runtimeTargets']
+        primary = next(row for row in rows if row['architecture'] == 'aarch64')
+        recipe['execution']['runtimeTargets'] = rows
+        recipe['runtime'].update(provider=primary['provider'], version=primary['version'], wineGraphics='wayland')
         next(r for r in recipe['permissions']['requests'] if r['kind']=='display')['backend']='wayland'
         recipe['launch']['env']={'WAYLAND_DEBUG':'client','WINEDEBUG':'+loaddll'}
     if args.installed_releases:

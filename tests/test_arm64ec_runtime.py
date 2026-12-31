@@ -23,6 +23,7 @@ from runtime.arm64ec import extract_cpio, runtime_target, verify_container_runti
 from runtime.desktop_launch import DesktopError, digest_json
 from runtime.providers import resolve_runtime, resolve_manifest_runtime
 from tests.bundle_fixtures import materialize_runnable_prefix
+from tests.test_static_analysis import pe
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -42,10 +43,10 @@ class ARMRuntimeTests(unittest.TestCase):
     def test_native_wayland_target_is_exact_and_separate_from_retained_x11(self):
         from core.manifest import Manifest
         from runtime.desktop_launch import verify_wayland_driver
-        manifest=load_manifest(ROOT/'recipes/notepadplusplus-portable-arm64.cage.yaml').to_dict()
-        original=validate_desktop_recipe(Manifest.from_dict(manifest))
+        manifest=load_manifest(ROOT/'recipes/notepadplusplus-portable.cage.yaml').to_dict()
+        original=validate_desktop_recipe(Manifest.from_dict(manifest).for_target("ARM64"))
         manifest['runtime']['wineGraphics']='wayland'
-        native=validate_desktop_recipe(Manifest.from_dict(manifest))
+        native=validate_desktop_recipe(Manifest.from_dict(manifest).for_target("ARM64"))
         self.assertEqual(native,{**original,'id':original['id']+'-wayland','graphics':'wayland'})
         self.assertEqual(existing_runtime_target(native),native)
         with self.assertRaises(DesktopError):existing_runtime_target({**native,'payloadDigest':'0'*64})
@@ -239,7 +240,58 @@ class ARMRuntimeTests(unittest.TestCase):
             self.assertEqual(build.call_args.args[:2], ("wine-arm64ec", "11.20"))
 
     def recipe(self):
-        return load_manifest(ROOT / "recipes/notepadplusplus-portable-arm64.cage.yaml")
+        return load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml").for_target("aarch64")
+
+    def test_paired_targets_preserve_the_declaration_and_reject_conflicts(self):
+        from core.manifest import Manifest
+        raw = self.recipe().to_dict()
+        target = raw["execution"]["runtimeTargets"]
+        for alias, arch, provider in [("AMD64", "x86_64", "wine"), ("ARM64", "aarch64", "wine-arm64ec")]:
+            m = Manifest.from_dict(raw).for_target(alias)
+            self.assertEqual(m.to_dict(), raw)
+            self.assertEqual(m.runtime.provider, provider)
+            self.assertEqual(validate_desktop_recipe(m)["architecture"], arch)
+            self.assertEqual(m.for_target(arch), m)
+            with self.assertRaises(ManifestError):
+                m.for_target("arm64" if alias == "AMD64" else "amd64")
+        for change in ({"architecture": "bad"}, {"channel": "wrong"}, {"provider": "unknown"},
+                       {"prefixArchitecture": "win32"}, {"version": "latest"}, {"architecture": target[1]["architecture"]}):
+            with self.assertRaises(ManifestError):
+                Manifest.from_dict(dict(raw, execution=dict(runtimeTargets=[dict(target[0], **change), target[1]]))).for_target()
+        for rows in ([target[0]], [*target, dict(target[0], windowsArchitecture="i386")]):
+            with self.assertRaises(ManifestError):
+                Manifest.from_dict(dict(raw, execution=dict(runtimeTargets=rows))).for_target(
+                    "AMD64" if target[0]["architecture"] == "aarch64" else "ARM64")
+        with self.assertRaises(ManifestError):
+            Manifest.from_dict(raw).for_target("riscv64")
+
+    def test_arm_oci_installer_requires_matching_offline_pe32_input(self):
+        from builder.executor import _check_arm_modules
+        from core.manifest import Manifest
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            raw = self.recipe().to_dict()
+            raw["build"] = {"network": "none"}
+            for machine in (0x14c, 0x8664):
+                data = pe(machine)
+                (root / "setup.exe").write_bytes(data)
+                digest = hashlib.sha256(data).hexdigest()
+                raw["sources"] = [dict(id="setup", type="installer", path="setup.exe", sha256=digest,
+                                       policy="synthetic-fixture")]
+                operation = dict(type="install", source="setup.exe", sha256=digest, settleWine=True)
+                raw["modules"] = [operation]
+                def check():
+                    _check_arm_modules(Manifest.from_dict(raw).for_target("aarch64"), root)
+                if machine == 0x14C:
+                    check()
+                    for change in (dict(settleWine=False), dict(sha256="a"*64)):
+                        raw["modules"] = [{**operation, **change}]
+                        with self.assertRaises(ManifestError):
+                            check()
+                else:
+                    with self.assertRaises(ManifestError):
+                        check()
 
     def test_recipe_resolves_same_native_lock_for_both_adapters(self):
         manifest = self.recipe()
@@ -355,6 +407,33 @@ class ARMRuntimeTests(unittest.TestCase):
         for result in (inspect("amd64"), inspect(override={"io.cage.runtime.target-sha256": "bad"})):
             with patch("runtime.arm64ec.subprocess.run", return_value=result), self.assertRaises(DesktopError):
                 verify_container_runtime("podman", "test")
+
+    def test_amd64_target_refuses_incompatible_immutable_carrier_before_run(self):
+        from builder.executor import execute_inside_container
+        manifest = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml").for_target("amd64")
+        labels = {"org.pelagian.cage.session-contract": "cage.selkies-wayland/v1"}
+        image = "sha256:" + "a" * 64
+        for arch, meta in (("arm64", labels), ("amd64", {}), ("amd64", {**labels, "io.cage.runtime.candidate": "soda"})):
+            with self.subTest(arch=arch, labels=meta), tempfile.TemporaryDirectory() as directory:
+                bundle = create_bundle(manifest, Path(directory), dry_run=False)
+                record = {"Id": image, "Os": "linux", "Architecture": arch, "Config": {"Labels": meta}}
+                result = subprocess.CompletedProcess([], 0, json.dumps([record]), "")
+                with (patch("builder.executor.subprocess.run", return_value=result),
+                      patch("builder.executor._run_container_command", side_effect=AssertionError("started container")),
+                      self.assertRaisesRegex(RuntimeError, "declared AMD64")):
+                    execute_inside_container(manifest, bundle, engine="podman", image_ref=image)
+
+    def test_declared_amd64_requires_the_inspected_identity(self):
+        ref = "example.org/wine@sha256:" + "b" * 64
+        config = "a" * 64
+        record = dict(Id=config, RepoDigests=[ref], Os="linux", Architecture="amd64",
+                      Config={"Labels": {"org.pelagian.cage.session-contract": "cage.selkies-wayland/v1"}})
+        result = subprocess.CompletedProcess([], 0, json.dumps([record]), "")
+        with patch("builder.executor.subprocess.run", return_value=result):
+            for image in ("sha256:" + config, ref):
+                self.assertEqual(_immutable_image_ref("podman", image, declared_amd64=True), image)
+                with self.assertRaises(RuntimeError):
+                    _immutable_image_ref("podman", image[:-1] + "f", declared_amd64=True)
 
     def test_podman_local_repository_and_bare_image_ids_are_frozen(self):
         digest = "a" * 64

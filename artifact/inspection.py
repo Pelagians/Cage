@@ -242,6 +242,7 @@ def verify_prefix_materialization(
     bundle_path: Path | str,
     *,
     manifest: dict[str, Any] | None = None,
+    runtime_target: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Verify the canonical prefix and application-specific readiness gates."""
     bundle = Path(bundle_path)
@@ -292,7 +293,8 @@ def verify_prefix_materialization(
     }]
     if materialization_ok:
         if (manifest_payload.get("runtime") or {}).get("provider") in WINE_PREFIX_PROVIDERS:
-            expected_arch = (manifest_payload.get("compatibility") or {}).get("arch")
+            expected_arch = (runtime_target["prefixArchitecture"] if runtime_target else
+                             (manifest_payload.get("compatibility") or {}).get("arch"))
             architecture = None
             registry_error = None
             try:
@@ -369,6 +371,16 @@ def verify_prefix_materialization(
     entrypoint = launch.get("entrypoint")
     launch_path = _prefix_path_for_windows_path(prefix, entrypoint) if isinstance(entrypoint, str) else None
     launch_ok = _is_contained_regular_file(launch_path, prefix)
+    if launch_ok and runtime_target:
+        from compat.static_analysis import pe_file_machine
+        from runtime.catalog import guest_machine
+        try:
+            matches = pe_file_machine(launch_path) == guest_machine(runtime_target)
+        except (OSError, ValueError):
+            matches = False
+        checks.append({"id": "launch-machine", "ok": matches,
+                       "message": "entrypoint matches declared PE machine" if matches else
+                                  "entrypoint does not match declared PE machine"})
     checks.append({
         "id": "launch-executable",
         "ok": launch_ok,
@@ -546,6 +558,23 @@ def verify_bundle_with_native_plan(bundle_path: Path | str) -> tuple[dict[str, A
 
     graph_builder = graph.get("builderRuntime", {})
     graph_runner = graph.get("runnerRuntime", {})
+    execution = manifest.get("execution")
+    runtime_target = None
+    if (isinstance(execution, dict) and "runtimeTargets" in execution) or "runtimeTarget" in provenance:
+        from core.manifest import Manifest
+        try:
+            selected = provenance["runtimeTarget"]
+            declared = Manifest.from_dict(manifest, stored=True).for_target(selected["architecture"])
+            target = runtime.get("executionTarget") or runtime
+            binding_ok = (declared.runtime_target == selected
+                          and selected["architecture"] == target.get("architecture", "x86_64")
+                          and (selected["provider"], selected["version"]) == (runtime["provider"], runtime["version"]))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            binding_ok = False
+        if binding_ok:
+            runtime_target = selected
+        add_check("runtime-target", binding_ok, "runtime matches the selected declared target",
+                  error="runtime does not match the declared target")
     add_check(
         "builtin-wine-runtime",
         not archive_runner_declared(manifest, runtime, graph),
@@ -948,7 +977,7 @@ def verify_bundle_with_native_plan(bundle_path: Path | str) -> tuple[dict[str, A
               error="declared Linux artifact outputs require intact sealed state")
 
     structural_valid = bool(checks) and all(check["ok"] for check in checks)
-    prefix_verification = verify_prefix_materialization(bundle, manifest=manifest)
+    prefix_verification = verify_prefix_materialization(bundle, manifest=manifest, runtime_target=runtime_target)
     runnability_checks = prefix_verification["checks"]
     materialized_prefix = (
         structural_valid

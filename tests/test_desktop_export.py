@@ -31,6 +31,7 @@ from runtime import desktop_launch
 from runtime.desktop_launch import DesktopError, digest_json, initialize_state, inventory_tree, verify_inventory, windows_path, _run_application
 from runtime.launcher import build_run_plan, RunError
 from tests.bundle_fixtures import materialize_runnable_prefix
+from tests.test_static_analysis import pe
 
 ROOT = Path(__file__).resolve().parents[1]
 FLATHUB = "flathub\thttps://dl.flathub.org/repo/"
@@ -165,11 +166,11 @@ def test_beta_bundle_keeps_its_exact_pins_on_reexport(tmp_path):
 def test_beta_arm_runtime_requires_the_exact_graphics_and_payload(graphics):
     from runtime.arm64ec import existing_runtime_target
     previous = json.loads((ROOT / "runtime/legacy/wine-arm64ec-11.20-fex-2610-exit1.json").read_text())
-    manifest = load_manifest(ROOT / "recipes/notepadplusplus-portable-arm64.cage.yaml").to_dict()
+    manifest = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml").to_dict()
     if graphics == "wayland":
         manifest["runtime"]["wineGraphics"] = graphics
         previous = dict(previous, graphics=graphics, id=previous["id"] + "-wayland")
-    recipe = Manifest.from_dict(manifest)
+    recipe = Manifest.from_dict(manifest).for_target("aarch64")
     assert existing_runtime_target(previous) == stored_desktop_target(recipe, previous) == previous
     assert previous != validate_desktop_recipe(recipe)
     for suffix in ("", "-cage1"):
@@ -181,6 +182,7 @@ def test_beta_arm_runtime_requires_the_exact_graphics_and_payload(graphics):
 
 def app():
     value = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml").to_dict()
+    value.pop("execution")
     value["name"] = "desktop-fixture"
     value.pop("sources")
     value.pop("modules")
@@ -235,13 +237,63 @@ def bundle_at(directory, machine=b"\x64\x86", *, target=None):
     (prefix / "dosdevices").mkdir()
     (prefix / "dosdevices/c:").symlink_to("../drive_c")
     executable = windows_path(prefix, manifest.launch.entrypoint)
-    pe = bytearray(128)
-    pe[:2], pe[60:64], pe[64:70] = b"MZ", (64).to_bytes(4, "little"), b"PE\0\0" + machine
-    executable.write_bytes(pe)
+    executable.write_bytes(pe(int.from_bytes(machine, "little")))
     target = target or desktop_target()
     seal_desktop_bundle(bundle, target, {"wineVersion": "wine-11.0"})
     (bundle / "metadata/execution-target.json").write_text(json.dumps(target))
     return bundle
+
+
+@pytest.mark.parametrize("mismatch", ["exe", "prefix"])
+def test_declared_width_is_required_for_runnable_bundle(tmp_path, monkeypatch, mismatch):
+    fixture = app()
+    fixture["execution"] = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml").execution
+    monkeypatch.setattr("platform.machine", lambda: "AMD64")
+    monkeypatch.setattr("tests.test_desktop_export.app", lambda: fixture)
+    bundle = bundle_at(tmp_path, b"\x4c\x01" if mismatch == "exe" else b"\x64\x86")
+    if mismatch == "prefix":
+        assert verify_bundle(bundle)["runnable"]
+        for hive in (bundle / "prefix").glob("*.reg"):
+            hive.write_bytes(hive.read_bytes().replace(b"win64", b"win32"))
+        seal_desktop_bundle(bundle, desktop_target(), {"wineVersion": "wine-11.0"})
+    assert not verify_bundle(bundle)["runnable"]
+    with pytest.raises(DesktopError):
+        create_desktop_export_plan(bundle)
+
+
+def test_multiarch_needs_both_target_request_and_matching_flatpak_publisher(tmp_path, monkeypatch):
+    from tests.test_first_launch import APP, COMMIT, REF, recipe
+    from runtime.shared_flatpak.first_launch import compile_plan
+
+    raw = recipe()[0]
+    rows = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml").to_dict()["execution"]["runtimeTargets"]
+    raw["execution"] = dict(runtimeTargets=rows)
+    amd = next(row for row in rows if row["architecture"] == "x86_64")
+    arm = next(row for row in rows if row["architecture"] == "aarch64")
+    amd["windowsArchitecture"] = arm["windowsArchitecture"] = "i386"
+    assert "multiarchFor" not in compile_plan(raw, REF, COMMIT)[0]
+    with pytest.raises(DesktopError, match="multiarch"):
+        compile_plan(raw, REF, COMMIT, multiarch_for=APP)
+    amd["flatpakMultiarchFor"] = APP
+    for approval in (None, APP + "Other"):
+        with pytest.raises(DesktopError, match="multiarch"):
+            compile_plan(raw, REF, COMMIT, multiarch_for=approval)
+    assert compile_plan(raw, REF, COMMIT, multiarch_for=APP)[0]["multiarchFor"] == APP
+    assert "multiarchFor" not in compile_plan(raw, REF.replace("x86_64", "aarch64"), COMMIT)[0]
+    arm["flatpakMultiarchFor"] = APP
+    with pytest.raises(ManifestError, match="multiarch"):
+        Manifest.from_dict(raw)
+    del arm["flatpakMultiarchFor"]
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    fixture = app()
+    amd["flatpakMultiarchFor"] = name = fixture["desktop"]["id"]
+    fixture["execution"] = raw["execution"]
+    monkeypatch.setattr("tests.test_desktop_export.app", lambda: fixture)
+    bundle = bundle_at(tmp_path, b"\x4c\x01")
+    for approval in (None, name + "Other"):
+        with pytest.raises(DesktopError, match="multiarch"):
+            create_flatpak_export_plan(bundle, multiarch_for=approval)
+    assert "--allow=multiarch" in create_flatpak_export_plan(bundle, multiarch_for=name)["permissions"]
 
 
 def test_flatpak_metainfo_and_shared_catalog(tmp_path):
@@ -378,7 +430,9 @@ class DesktopContractTests(unittest.TestCase):
                 "recipes/notepadplusplus-portable.cage.yaml", "--target", "flatpak", "--dry-run",
                 "--output", str(output)], cwd=ROOT, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["target"]["architecture"], "x86_64")
+            from runtime.catalog import host_architecture
+            import platform
+            self.assertEqual(json.loads(result.stdout)["target"]["architecture"], host_architecture(platform.machine()))
             self.assertFalse(output.exists())
 
     def test_metadata_roundtrip_and_strict_validation(self):
