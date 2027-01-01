@@ -148,9 +148,13 @@ def private_podman():
     graph,run=root/'storage',root/'run'
     graph.mkdir();run.mkdir()
     owned={path:path.stat() for path in (graph,run)}
-    config=root/'storage.conf'
+    # Older Podman treats CONTAINERS_STORAGE_CONF as a system configuration
+    # and substitutes rootless defaults. Use this consumer's private user file.
+    config=real_path(Path(os.environ['XDG_CONFIG_HOME'])/'containers/storage.conf')
+    owned_work(config)
+    config.parent.mkdir(mode=0o700)
     config.write_text(f'[storage]\ndriver="overlay"\ngraphroot={json.dumps(str(graph))}\nrunroot={json.dumps(str(run))}\n')
-    os.environ['CONTAINERS_STORAGE_CONF']=str(config)
+    os.environ.pop('CONTAINERS_STORAGE_CONF', None)
     if os.environ.get('CONTAINER_HOST') or os.environ.get('CONTAINER_CONNECTION'):
         raise RuntimeError('runtime parity requires local Podman')
     podman=['podman','--remote=false']
