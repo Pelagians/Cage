@@ -1614,3 +1614,18 @@ def test_shared_registry_uses_existing_wine_pipeline(arch):
     raw["modules"][1] = dict(type="registry", file="sources/other.reg", sha256=PIN)
     with pytest.raises(DesktopError, match="inline"):
         pilot.compile_plan(raw, ref, COMMIT)
+
+
+def test_portable_launch_settings_do_not_change_setup():
+    raw = _shared(recipe()[0])
+    ref = REF.replace("x86_64", "aarch64")
+    _, _, _, original = pilot.compile_plan(raw, ref, COMMIT)
+    env = raw["launch"]["env"] = dict(TZ="UTC", FEX_MONOHACKS="0")
+    envelope, manifest, plan, script = pilot.compile_plan(raw, ref, COMMIT)
+    assert pilot.verify_delivery(pilot.canonical(envelope), mounted().replace(REF, ref))[1] == plan
+    assert original.partition("Configuring launch")[0] == script.partition("Configuring launch")[0]
+    assert pilot.launch_plan(manifest.to_dict(), plan, {})["environment"] == env
+    for key, value in [("TZ", "/tmp/file"), ("FEX_MONOHACKS", "1"), ("LD_PRELOAD", "library")]:
+        raw["launch"]["env"] = {key: value}
+        with pytest.raises(DesktopError, match="environment"):
+            pilot.compile_plan(raw, ref, COMMIT)

@@ -84,9 +84,16 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
     except ValueError as exc:
         raise DesktopError(str(exc)) from exc
     if (manifest.compatibility or not manifest.launch
-            or manifest.launch.env or manifest.runtime.network != "none"
+            or manifest.runtime.network != "none"
             or not manifest.modules or manifest.modules[-1].type != "check"):
         raise DesktopError("construction requires an offline recipe and a pinned executable")
+    if manifest.launch.env:
+        from dataclasses import replace
+        env = manifest.launch.env
+        if mono is not None or not env.items() <= {("TZ", "UTC"), ("FEX_MONOHACKS", "0")}:
+            raise DesktopError("unsupported portable launch environment")
+        # The pipeline emits exports in insertion order. Match canonical signed JSON.
+        manifest = replace(manifest, launch=replace(manifest.launch, env=dict(sorted(env.items()))))
     check = manifest.modules[-1].file
     if (not check or check.get("path") != manifest.launch.entrypoint or not check.get("exists", True)
             or not SHA256.fullmatch(check.get("sha256") or "")):
@@ -243,6 +250,7 @@ def launch_plan(recipe, plan, updates):
         target.update({k: lock[k] for k in TARGET_FIELDS - target.keys()})
     target["flatpakRef"] = target.pop("runtime")
     environment = {"WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=b;mshtml="} if "mono" in plan else {}
+    environment.update(recipe["launch"].get("env", {}))
     options = {}
     if "renderer" in recipe.get("execution", {}):
         options = dict(permissions=["--device=dri"] if plan.get("gpu") else [],

@@ -106,6 +106,10 @@ no GPU devices. The x86-64 shared deployment still needs hardware testing.
 
 Use one offline X11/XWayland recipe with one source, a single `files` mapping into a dedicated directory under `C:/Program Files`, `C:/Program Files (x86)` or `C:/Games`, and a final `check.file` for the launch path and exact executable SHA-256.
 
+Signed portable recipes may explicitly set `TZ=UTC` and `FEX_MONOHACKS=0`
+in `launch.env`. The publisher and launcher use the same canonical key order.
+Setup starts with its original private environment.
+
 A single structured `registry.changes` module can follow `files` before
 the executable check. Wine uses the regular build pipeline. UMU runs the
 clean prefix's regedit with the same registry compiler before copying
