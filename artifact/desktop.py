@@ -152,9 +152,8 @@ def stored_desktop_target(manifest, sealed, *, mono=False, locked_dependencies=F
     if current["provider"] == "wine-arm64ec":
         from runtime.arm64ec import existing_runtime_target
         previous = existing_runtime_target(sealed)
-        # The exporter materializes the current RPM payload. Older FEX variants
-        # remain readable by their own retained launchers, never repackaged.
-        if previous["payloadDigest"] == current["payloadDigest"] and previous["graphics"] == current["graphics"]:
+        # The exporter can also materialize the pre-audio exit1 package set.
+        if "nativeExit" in previous and previous["graphics"] == current["graphics"]:
             return previous
     else:
         previous = json.loads((Path(__file__).resolve().parents[1] / "runtime/legacy/desktop-wine-11.0.json").read_text())

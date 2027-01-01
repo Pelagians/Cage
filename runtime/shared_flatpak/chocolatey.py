@@ -137,29 +137,35 @@ def _isolated(info, expected, run):
     instance = parser["Instance"]
     if (not instance.getboolean("sandbox", False) or _mounted(parser) != expected or instance.get("app-extensions")
             or "instance-path" in instance or (run / "doc").exists() or (run / "bus").exists()
-            or any(Path("/tmp/.X11-unix").glob("*"))):
+            or (run / "pulse/native").exists() or any(Path("/tmp/.X11-unix").glob("*"))):
         raise DesktopError("installer isolation or deployment changed")
 
 
 def child(directory, *expected):
-    """The portal mounts only one empty output directory and the pinned deployments."""
+    """Verify the restricted portal mount before running either build script."""
     from runtime.shared_flatpak.first_launch import authenticate
 
     info = Path("/.flatpak-info").read_text()
     _isolated(info, list(expected), Path("/run/user") / str(os.getuid()))
     _, plan, script, _ = authenticate(info)
+    output = Path(directory).resolve(strict=True)
+    if (not re.fullmatch(
+            r"/(?:var/)?home/[A-Za-z0-9_.-]+/\.var/app/" + re.escape(expected[0])
+            + r"/cache/tmp/cage-first-launch" + ("/out" if "mono" in plan else ""), str(output))):
+        raise DesktopError("unexpected installer sandbox or directory")
+    if "mono" not in plan:
+        from runtime.shared_flatpak.first_launch import SCRATCH, portable_environment
+        if "audio" not in plan:
+            raise DesktopError("unexpected portable construction sandbox")
+        subprocess.run(["/usr/bin/bash", "-ec", script.replace(str(SCRATCH), str(output))],
+                       cwd=output, env=portable_environment(output, plan), check=True, stdin=subprocess.DEVNULL)
+        return
     downloads = plan["mono"]["downloads"]
     check_mount(EXTRA, downloads)
     for item in downloads:
         verify_file(EXTRA / item["name"], item["sha256"])
-    output = Path(directory).resolve(strict=True)
     if not output.is_dir() or any(output.iterdir()):
         raise DesktopError("expected an empty installer output directory")
-    # The portal exposes the canonical host path. Wine helpers reject
-    # symlink ancestors. Only substitute a shell-safe, fixed cache location.
-    if (not re.fullmatch(r"/(?:var/)?home/[A-Za-z0-9_.-]+/\.var/app/" + re.escape(expected[0])
-                         + r"/cache/tmp/cage-first-launch/out", str(output))):
-        raise DesktopError("unexpected installer directory")
     script = script.replace("/opt/cage", str(output)).replace("/workspace", "/tmp/inputs")
     for name in ("build", "metadata", "logs", "home"):
         (output / name).mkdir()
@@ -197,7 +203,24 @@ def build(manifest, plan, scratch, lock_fd, check):
     # The portal resolves /var/tmp in the host namespace. Pass the matching app-cache path.
     output = scratch / "out"
     output.mkdir()
-    exposed = Path(os.environ["XDG_CACHE_HOME"]) / "tmp" / scratch.name / output.name
+    isolated_build(output, lock_fd, check)
+    seed = check_executable(output, "prefix", manifest)
+    inventory = normalize_seed(seed)
+    for docs in _real_path(seed, "drive_c/users").glob("*/Documents"):
+        if docs.is_symlink() or not docs.is_dir() or any(docs.iterdir()):
+            raise DesktopError("unexpected installer documents")
+    evidence = _real_path(output, "metadata/chocolatey-package-evidence.json")
+    # Each module emits a numbered report. Reserve the aggregate path
+    # exclusively for the parent's independent inventory and SHA-512 check.
+    if evidence.exists() or not _write_host_chocolatey_package_evidence(manifest, output, verified):
+        raise DesktopError("installed packages differ from the verified offline feed")
+    return seed, inventory
+
+
+def isolated_build(output, lock_fd, check):
+    exposed = Path(os.environ["XDG_CACHE_HOME"]) / "tmp/cage-first-launch"
+    if output.name == "out":
+        exposed /= "out"
     if not exposed.samefile(output):
         raise DesktopError("cannot expose private installer scratch")
     bootstrap = ('import sys; sys.path.insert(0,"/app/libexec/cage"); '
@@ -216,14 +239,3 @@ def build(manifest, plan, scratch, lock_fd, check):
         if process.wait():
             raise DesktopError("isolated installation failed")
     check()
-    seed = check_executable(output, "prefix", manifest)
-    inventory = normalize_seed(seed)
-    for docs in _real_path(seed, "drive_c/users").glob("*/Documents"):
-        if docs.is_symlink() or not docs.is_dir() or any(docs.iterdir()):
-            raise DesktopError("unexpected installer documents")
-    evidence = _real_path(output, "metadata/chocolatey-package-evidence.json")
-    # Each module emits a numbered report. Reserve the aggregate path
-    # exclusively for the parent's independent inventory and SHA-512 check.
-    if evidence.exists() or not _write_host_chocolatey_package_evidence(manifest, output, verified):
-        raise DesktopError("installed packages differ from the verified offline feed")
-    return seed, inventory

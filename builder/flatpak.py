@@ -54,7 +54,7 @@ def ensure_target(target, store, *, offline=False):
             raise DesktopError("Wine base uses a different Freedesktop platform")
     else:
         from runtime.arm64ec import materialize_payload
-        materialize_payload(Path(store) / "arm64ec")
+        materialize_payload(Path(store) / "arm64ec", target=target)
     return commits
 
 
@@ -133,7 +133,7 @@ def initialize_flatpak(build_dir, app_id, target, store):
                  target["sdk"], target["platform"], target["branch"]], store=store)
     if target.get("payload") == "rpm":
         from runtime.arm64ec import materialize_payload
-        shutil.copytree(materialize_payload(Path(store) / "arm64ec"), Path(build_dir) / "files", symlinks=True, dirs_exist_ok=True, copy_function=copy_file)
+        shutil.copytree(materialize_payload(Path(store) / "arm64ec", target=target), Path(build_dir) / "files", symlinks=True, dirs_exist_ok=True, copy_function=copy_file)
     # New application policy: never inherit the Wine base application's permissions.
     (Path(build_dir) / "metadata").write_text(
         f"[Application]\nname={app_id}\nruntime={target['platform']}/{target['architecture']}/{target['branch']}\n"

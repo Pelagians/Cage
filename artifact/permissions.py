@@ -8,7 +8,7 @@ import re
 import subprocess
 
 from artifact import authority, releases as r
-from core.capabilities import compile_capabilities, location, digest
+from core.capabilities import replay_capabilities, location, digest
 from runtime.capability_guard import policy_snapshot, policy_digest
 from runtime.desktop_launch import lifecycle_lock, _write_state_record
 
@@ -152,7 +152,7 @@ def inspect(app, kind):
         raise r.ReleaseError('permissions commands require a managed v1 recipe')
     local = local_bindings(app, kind)
     inputs = applicable_inputs(recipe, local)
-    capabilities = compile_capabilities(recipe, kind, execution_target=plan['target'], **inputs)
+    capabilities = replay_capabilities(plan, kind, **inputs)
     result = {'applicationId':app,'format':kind,'capabilities':capabilities,'activeReleaseSha256':release['digest'],
               'nativeOverridesWritten':False}
     result['inactiveRetainedInputs'] = {
@@ -172,13 +172,13 @@ def bind(app, kind, request_id, new_location):
     plan = release['entry']['plan']
     recipe = plan.get('recipe', {})
     local = local_bindings(app,kind)
-    before = compile_capabilities(recipe, kind, execution_target=plan['target'], **applicable_inputs(recipe, local))
+    before = replay_capabilities(plan, kind, **applicable_inputs(recipe, local))
     request = next((x['resolved'] for x in before['requests'] if x['id']==request_id),None)
     if not request or request['kind']!='filesystem':raise r.ReleaseError('binding requires an existing filesystem request')
     new_location = location(new_location)
     next_bindings = {**local.get('bindings',{}),request_id:new_location}
     inputs = applicable_inputs(recipe, {**local, 'bindings': next_bindings})
-    after = compile_capabilities(recipe, kind, execution_target=plan['target'], **inputs)
+    after = replay_capabilities(plan, kind, **inputs)
     resolve_files(after, app, ledger_root)
     old_path,new_path = resolve_location(request['location']),resolve_location(new_location)
     independent=[item['id'] for item in after['requests'] if item['id']!=request_id and item['grant']

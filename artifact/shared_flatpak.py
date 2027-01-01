@@ -164,8 +164,7 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
         first_launch.bind_revision(envelope, plan, counter)
     downloads = plan.get("mono", plan).get("downloads", [])
     extra = _extra_data_args(downloads)
-    if plan.get("gpu"):
-        extra.append("--device=dri")
+    extra.extend(first_launch.device_flags(plan))
     if "multiarchFor" in plan:
         extra.append("--allow=multiarch")
     if manifest.desktop.get("updates", updates) != updates:

@@ -942,9 +942,12 @@ def test_foundation_and_portal_binding(tmp_path):
                       info.replace(COMMIT, "e"*64), info.replace("1"*64, "2"*64)):
             with pytest.raises(DesktopError):
                 choco._isolated(other, expected, tmp_path)
-        (tmp_path / "doc").mkdir()
-        with pytest.raises(DesktopError):
-            choco._isolated(info, expected, tmp_path)
+        for directory in ("doc", "pulse/native"):
+            denied = tmp_path / directory
+            denied.mkdir(parents=True)
+            with pytest.raises(DesktopError):
+                choco._isolated(info, expected, tmp_path)
+            denied.rmdir()
 
 
 @pytest.mark.parametrize("damage", ["none", "installed", "report", "documents", "entrypoint", "linked", "pin"])
@@ -1629,3 +1632,24 @@ def test_portable_launch_settings_do_not_change_setup():
         raw["launch"]["env"] = {key: value}
         with pytest.raises(DesktopError, match="environment"):
             pilot.compile_plan(raw, ref, COMMIT)
+
+
+def test_portable_requires_isolated_build(tmp_path):
+    from runtime.shared_flatpak import chocolatey
+    raw, payload = recipe()
+    _shared(raw)["permissions"]["requests"].append(
+        dict(id="sound", kind="audio", access="playback-and-capture", reason="Voice"))
+    local = tmp_path / "payload.zip"
+    local.write_bytes(payload)
+    scratch = tmp_path / "scratch"
+    with (patch.object(pilot, "SCRATCH", scratch), patch.object(pilot, "admit_construction"),
+          patch("compat.static_analysis.pe_file_machine", return_value=0x8664),
+          patch.object(chocolatey, "isolated_build", side_effect=DesktopError("portal unavailable")) as spawn,
+          patch.object(subprocess, "Popen") as direct):
+        _, manifest, plan, script = pilot.compile_plan(raw, REF, COMMIT)
+        with pytest.raises(DesktopError, match="portal unavailable"):
+            with pilot.prepared_seed(local, manifest, plan, script, 1, owner=tmp_path, check=allow):
+                pytest.fail("unisolated seed")
+        spawn.assert_called_once_with(scratch, 1, allow)
+        direct.assert_not_called()
+        assert not scratch.exists()

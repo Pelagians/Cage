@@ -149,9 +149,14 @@ def inside(files, *, rollback=False):
     umu = plan["target"].get("launcher") == "umu"
     tools = policy.require_tools(decision, instance, plan["target"])
     tip = instance["app-commit"]
-    # The owner must use the same approved tools, graphics extensions and GPU grant.
+    if "audio" in plan and mounted.getboolean("Instance", "sandbox", fallback=False):
+        raise cage.DesktopError("installer sandbox cannot launch the application")
+    # Do not forward a restricted launch to an owner with different device or audio grants.
     devices = mounted.get("Context", "devices", fallback="").split(";")
-    release = cage.digest_json([tip, plan, decision, "dri" in devices,
+    grants = ["dri" in devices]
+    if "audio" in plan:
+        grants.append("pulseaudio" in mounted.get("Context", "sockets", fallback="").split(";"))
+    release = cage.digest_json([tip, plan, decision, *grants,
                                 os.environ.get("CAGE_RENDERER", launch.get("renderer")),
                                 *([tools] if umu else [])]).encode()
     args = ["editor", *files]

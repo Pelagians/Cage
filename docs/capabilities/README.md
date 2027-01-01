@@ -9,7 +9,9 @@ capabilities must be granted for export and launch. See the
 
 - Strict v1 parsing and semantic normalization, preserving v0 parsing and launch
   paths. The supported subset is local desktop, filesystem folders, shared
-  networking, X11, startup GPU access and All Devices. Known advanced capabilities report
+  networking, X11, startup GPU access, Flatpak audio
+  and All Devices.
+  Known advanced capabilities report
   unsupported; malformed/unknown/removed fields reject. Required unsupported or
   denied capabilities block export/launch.
 - `cage permissions plan RECIPE --format FORMAT`, `inspect APP --format FORMAT`,
@@ -342,3 +344,15 @@ specification. No vendor application release was issued.
 - [Installed release qualification](installed-release-qualification.md): exact
   signed install, policy updates, rollback, recovery, and adoption are tested
   separately. The signed fixture does not qualify physical USB devices.
+
+## Flatpak audio
+
+Request `{"id":"sound","kind":"audio","access":"playback-and-capture","required":false,"reason":"Game sound. The socket also allows microphone access."}`.
+Flatpak exposes both capabilities through `--socket=pulseaudio`. A playback-only
+or capture-only request cannot grant this socket. A standalone v0 export needs
+explicit `--allow-audio`. Old grants do not opt in. Rebuild old ARM64EC
+bundles with the matching Wine drivers before enabling audio.
+
+Shared Wine builds run setup in the restricted installer sandbox. UMU needs
+the spawn portal during setup, so it omits optional audio and rejects required
+audio. No host sound device grant is needed.

@@ -52,8 +52,13 @@ def _authorize(manifest, target, multiarch_for):
     execution = manifest.execution
     requests = manifest.permissions.get("requests", [])
     gpu = next((r for r in requests if r.get("class") == "gpu"), None)
+    audio = next((r for r in requests if r["kind"] == "audio"), None)
     if manifest.schema_version == "cage.app/v1":
-        required = [r for r in requests if r is not gpu]
+        required = [r for r in requests if r is not gpu and r is not audio]
+        if audio and audio["access"] != "playback-and-capture":
+            if audio["required"]:
+                raise DesktopError("PulseAudio requires combined playback and capture access")
+            audio = None
         if (execution["targets"] != ["flatpak"] or execution["environment"] != "local-desktop"
                 or execution["fallbacks"] or manifest.runtime.wine_graphics != "xwayland"
                 or (gpu and ("renderer" not in execution or gpu["hotplug"] != "startup-only"))
@@ -70,7 +75,22 @@ def _authorize(manifest, target, multiarch_for):
         if (not manifest.runtime_target or manifest.schema_version != "cage.app/v1"
                 or requested != (target["architecture"] == "x86_64")):
             raise DesktopError("Proton requires an explicit target and AMD64 multiarch approval")
-    return gpu
+        # UMU needs the Flatpak spawn portal for its own nested runtime.
+        # The restricted installer has no bus, so it cannot prepare Proton.
+        if audio and audio["required"]:
+            raise DesktopError("Proton setup cannot isolate required audio")
+        audio = None
+    grants = {"gpu": gpu} if gpu else {}
+    if audio:
+        grants["audio"] = audio
+    return grants
+
+
+def device_flags(plan):
+    flags = ["--device=dri"] if plan.get("gpu") else []
+    if "audio" in plan:
+        flags.append("--socket=pulseaudio")
+    return flags
 
 
 def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch_for=None,
@@ -130,10 +150,8 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
     elif match["architecture"] == "aarch64":
         from runtime.arm64ec import WINE_DLL_DIRECTORY
         target.update(wineDllDirectory=WINE_DLL_DIRECTORY, payloadDigest=plan["target"]["payloadDigest"])
-    gpu = _authorize(manifest, target, multiarch_for)
+    plan.update(_authorize(manifest, target, multiarch_for))
     approval = {"multiarchFor": multiarch_for} if multiarch_for is not None else {}
-    if gpu:
-        plan["gpu"] = gpu
     plan.update(approval)
     plan.update(schemaVersion=SCHEMA, manifestDigest=hashlib.sha256(normalized).hexdigest(),
                 target=dict(target, runtime=ref, commit=commit),
@@ -253,8 +271,9 @@ def launch_plan(recipe, plan, updates):
     environment.update(recipe["launch"].get("env", {}))
     options = {}
     if "renderer" in recipe.get("execution", {}):
-        options = dict(permissions=["--device=dri"] if plan.get("gpu") else [],
-                        renderer=recipe["execution"]["renderer"])
+        options["renderer"] = recipe["execution"]["renderer"]
+    if "renderer" in options or "audio" in plan:
+        options["permissions"] = device_flags(plan)
     counter = revision_fields(plan)
     if counter:
         # A same-version rebuild cannot silently change handlers or grants.
@@ -316,8 +335,15 @@ def verify_delivery(payload, info, approval=None):
     expected = {"multiarch"} if "multiarchFor" in plan else set()
     if granted != expected or "network" in mounted.get("Context", "shared", fallback="").split(";"):
         raise DesktopError("mounted multiarch or network permissions differ from signed plan")
+    installer = mounted.getboolean("Instance", "sandbox", fallback=False)
+    sockets = mounted.get("Context", "sockets", fallback="").split(";")
+    if "pulseaudio" in sockets:
+        if installer or "audio" not in plan or "!pulseaudio" in sockets:
+            raise DesktopError("unexpected PulseAudio socket")
+    elif not installer and plan.get("audio", {}).get("required"):
+        raise DesktopError("required PulseAudio socket is missing")
     devices = {d for d in mounted.get("Context", "devices", fallback="").split(";") if d and not d.startswith("!")}
-    gpu = None if mounted.getboolean("Instance", "sandbox", fallback=False) else plan.get("gpu")
+    gpu = None if installer else plan.get("gpu")
     if devices - ({"dri"} if gpu else set()) or (gpu and gpu["required"] and not devices):
         raise DesktopError("mounted device permissions differ from signed plan")
     app = mounted["Application"]
@@ -597,23 +623,34 @@ def _build_portable(payload, manifest, plan, script, lock_fd, check, owner):
     run = bundle / "build/run.sh"
     run.write_text(script)
     verify_staging(bundle, plan, inputs, inventory)
-    home = SCRATCH / "home"
-    home.mkdir()
-    env = {key: os.environ[key] for key in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR") if key in os.environ}
-    env.update(HOME=str(home), PATH=f"{RUNTIME}/bin:/usr/bin", LANG="C.UTF-8",
-               CAGE_BUILD_PREFIX=str(SCRATCH / "wine"), PYTHONSAFEPATH="1", WINEDEBUG="-all")
-    if "wineDllDirectory" in plan["target"]:
-        env["WINEDLLPATH"] = str(RUNTIME / plan["target"]["wineDllDirectory"])
-    def start():
-        # Reserve stdin and stdout for the application, including its first invocation.
-        return subprocess.Popen(["/usr/bin/bash", run], cwd=SCRATCH, env=env,
-                                stdin=subprocess.DEVNULL, stdout=2, pass_fds=(lock_fd,))
+    if "audio" in plan:
+        # Device and socket flags cover the entire outer sandbox, including wineboot.
+        from runtime.shared_flatpak.chocolatey import isolated_build
+        isolated_build(SCRATCH, lock_fd, check)
+    else:
+        env = portable_environment(SCRATCH, plan)
+        env.update({k: os.environ[k] for k in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR") if k in os.environ})
 
-    with check(operation=start) as child:
-        if child.wait():
-            raise DesktopError("construction failed")
+        def start():
+            # Reserve stdin and stdout for the application, including its first invocation.
+            return subprocess.Popen(["/usr/bin/bash", run], cwd=SCRATCH, env=env,
+                                    stdin=subprocess.DEVNULL, stdout=2, pass_fds=(lock_fd,))
+
+        with check(operation=start) as child:
+            if child.wait():
+                raise DesktopError("construction failed")
     verify_staging(bundle, plan, inputs, inventory)
     return bundle / "prefix"
+
+
+def portable_environment(scratch, plan):
+    home = scratch / "home"
+    home.mkdir()
+    env = dict(HOME=str(home), PATH=f"{RUNTIME}/bin:/usr/bin", LANG="C.UTF-8",
+               CAGE_BUILD_PREFIX=str(scratch / "wine"), PYTHONSAFEPATH="1", WINEDEBUG="-all")
+    if "wineDllDirectory" in plan["target"]:
+        env["WINEDLLPATH"] = str(RUNTIME / plan["target"]["wineDllDirectory"])
+    return env
 
 
 def _discard_work(work, *, confirm=None):

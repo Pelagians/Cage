@@ -285,7 +285,7 @@ def require_standard_execution(permissions, manifest=None):
         raise CapabilityError('managed v1 builds require native x86_64 Wine 11.0')
 
 
-def compile_capabilities(manifest, target, *, decisions=None, bindings=None, execution_target=None):
+def compile_capabilities(manifest, target, *, decisions=None, bindings=None, execution_target=None, legacy_audio=False):
     """Compile intent only. Successful host preflight is still required to run."""
     bound = manifest if hasattr(manifest, 'for_target') else None
     manifest = bound.to_dict() if bound else manifest
@@ -321,6 +321,12 @@ def compile_capabilities(manifest, target, *, decisions=None, bindings=None, exe
     if 'renderer' in contract['execution']:
         check_graphics_environment(manifest.get('launch', {}).get('env', {}))
         check_graphics_environment(manifest.get('compatibility', {}).get('env', {}))
+    requests = contract['permissions']['requests']
+    audio = [r for r in requests if r['kind'] == 'audio']
+    native_audio = target == 'flatpak' and not legacy_audio and any(
+        r['access'] == 'playback-and-capture' for r in audio)
+    if native_audio and len(audio) != 1:
+        raise CapabilityError('PulseAudio requires a single combined playback and capture request')
     records = []
     for original in contract['permissions']['requests']:
         request = copy.deepcopy(original)
@@ -346,6 +352,8 @@ def compile_capabilities(manifest, target, *, decisions=None, bindings=None, exe
         supported |= kind == 'device-class' and request['class'] == 'all' and (request['hotplug'] == 'startup-only' or network)
         supported |= ('renderer' in contract['execution'] and kind == 'device-class'
                       and request['class'] == 'gpu' and request['hotplug'] == 'startup-only')
+        if kind == 'audio':
+            supported = native_audio
         grant, fallback = copy.deepcopy(request), None
         if not supported and decisions.get(rid) != 'deny':
             fallback = next((f for f in contract['execution']['fallbacks'] if f['target'] == target and f['request'] == rid), None)
@@ -368,12 +376,22 @@ def compile_capabilities(manifest, target, *, decisions=None, bindings=None, exe
             if x == y or x in y.parents or y in x.parents:
                 if (first['enforcement'] == 'denied') != (second['enforcement'] == 'denied') or a['access'] != b['access']:
                     raise CapabilityError('overlapping filesystem grant defeats a denial/read-only scope')
+    # An acceptance from when this exact request was inert cannot authorize new access.
+    consent = [contract, '--socket=pulseaudio'] if native_audio else contract
     return {'schemaVersion': 'cage.capability-plan/v1', 'applicationId': contract['id'],
             'target': target, 'environment': contract['execution']['environment'],
-            'contract': contract, 'contractDigest': digest(contract), 'requests': records,
+            'contract': contract, 'contractDigest': digest(consent), 'requests': records,
             'launchAllowed': not any(r['required'] and r['enforcement'] in {'denied', 'unsupported'} for r in records),
             'baseline': 'cage.local-desktop/v1', 'networkScope': 'host-ip-and-abstract' if network else 'private',
             'qualification': 'planned-not-runtime-qualified'}
+
+
+def replay_capabilities(plan, kind, *, recipe=None, **inputs):
+    # Older signed Flatpaks could contain optional, unsupported audio requests.
+    # Never turn one into a grant, even if the host has since added an override.
+    return compile_capabilities(recipe or plan['recipe'], kind, execution_target=plan.get('target'),
+                                legacy_audio=kind == 'flatpak' and '--socket=pulseaudio' not in plan.get('permissions', []),
+                                **inputs)
 
 
 def require_supported(plan):
@@ -395,6 +413,10 @@ def flatpak_permissions(plan):
             continue
         r = item['grant']; kind = r['kind']
         if kind == 'network': flags.append('--share=network')
+        elif kind == 'audio':
+            if r.get('access') != 'playback-and-capture' or r != item.get('resolved'):
+                raise CapabilityError('audio grant differs from combined playback and capture request')
+            flags.append('--socket=pulseaudio')
         elif kind == 'display': flags.append('--socket=' + r['backend'])
         elif kind == 'filesystem':
             loc = r['location']; path = loc.get('path', '')

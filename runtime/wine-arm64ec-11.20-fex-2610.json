@@ -1,6 +1,6 @@
 {
   "schemaVersion": "cage.desktop-runtime/v0",
-  "id": "wine-arm64ec-11.20-exit1-fex-2610-cage1-aarch64",
+  "id": "wine-arm64ec-11.20-exit1-fex-2610-cage1-aarch64-audio1",
   "os": "linux",
   "architecture": "aarch64",
   "windowsArchitecture": "x86_64",
@@ -51,6 +51,18 @@
       "version": "11.20-ec1.fc44",
       "url": "https://download.copr.fedorainfracloud.org/results/lacamar/wine-arm64ec/fedora-44-aarch64/Packages/w/wine-filesystem-11.20-ec1.fc44.noarch.rpm",
       "sha256": "6c2d3658fff162bb3f1b12a6ac83e787de07fb0c07c1907a46bbe36f85961b3d"
+    },
+    {
+      "name": "wine-alsa",
+      "version": "11.20-ec1.fc44",
+      "url": "https://download.copr.fedorainfracloud.org/results/lacamar/wine-arm64ec/fedora-44-aarch64/Packages/w/wine-alsa-11.20-ec1.fc44.aarch64.rpm",
+      "sha256": "844353069468cf520ddcc83fe13260da9e7b72208af663db3dd1fe4d0be8aee3"
+    },
+    {
+      "name": "wine-pulseaudio",
+      "version": "11.20-ec1.fc44",
+      "url": "https://download.copr.fedorainfracloud.org/results/lacamar/wine-arm64ec/fedora-44-aarch64/Packages/w/wine-pulseaudio-11.20-ec1.fc44.aarch64.rpm",
+      "sha256": "78363afe1104bdd08e25b52d0da490fb53670a621b6778bf8d6215938defac7b"
     }
   ],
   "baseSource": "https://github.com/lacamar/wine-arm64ec-rpm/tree/9d4dab54af9ae2b80977cf865743bc50167d8d04",
@@ -66,8 +78,8 @@
   "containerBase": "registry.fedoraproject.org/fedora@sha256:d458dbabce9d9400db66c046ec07bec6b75759f85ea737b1e3235ef2b702f036",
   "sessionContract": "cage.native-wine/v1",
   "qualification": "experimental; per-application acceptance required",
-  "payloadDigest": "8e9b8cde2aeb430177b40062e0a5704a35d5a4fe7aff8b4ac8ef4ad19208b652",
-  "rpmPayloadDigest": "e1be53dcd30bf7a9cd6dee073573fdf9a5815fc64ed794455fc38234061503d7",
+  "payloadDigest": "674131263e135c9f362efd8a98d64e53fc2d7f7cfb2e2690ebeb5c95f7a8f428",
+  "rpmPayloadDigest": "5b7dc298278c85e59248cf8d8162868755f8330ab683a1d0929fbaa916db1e89",
   "nativeExit": {
     "id": "wine-11.20-exit1",
     "sourceSha256": "12475cc5ff93cbd49967f5e1b7e2e02b96a96277921d1be6e7256415a2c9283d"

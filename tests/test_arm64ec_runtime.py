@@ -61,8 +61,8 @@ class ARMRuntimeTests(unittest.TestCase):
         from runtime.arm64ec import materialize_payload
         from runtime.desktop_launch import inventory_tree
         with tempfile.TemporaryDirectory() as td:
-            root=Path(td);payload=root/'files-fex-cage1-wine-exit1';payload.mkdir();(payload/'canary').write_bytes(b'pinned')
-            inventory=inventory_tree(payload);(root/'inventory-fex-cage1-wine-exit1.json').write_text(json.dumps(inventory))
+            root=Path(td);payload=root/'files-fex-cage1-wine-exit1-audio1';payload.mkdir();(payload/'canary').write_bytes(b'pinned')
+            inventory=inventory_tree(payload);(root/'inventory-fex-cage1-wine-exit1-audio1.json').write_text(json.dumps(inventory))
             target=runtime_target();target['payloadDigest']=digest_json(inventory)
             with patch('runtime.arm64ec.runtime_target',return_value=target),patch('runtime.arm64ec.acquire_packages') as acquire:
                 self.assertEqual(materialize_payload(root),payload)
@@ -126,7 +126,7 @@ class ARMRuntimeTests(unittest.TestCase):
             process.wait.return_value = 0
             with self.assertRaisesRegex(DesktopError, "differs from pinned RPM payload"):
                 materialize_payload(cache)
-            acquire.assert_called_once_with(cache / "packages")
+            acquire.assert_called_once_with(cache / "packages", pin=runtime_target())
             popen.assert_called_once_with(["rpm2cpio", "input.rpm"], stdout=subprocess.PIPE)
             repair.assert_not_called()
 
