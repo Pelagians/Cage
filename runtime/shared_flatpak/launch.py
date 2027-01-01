@@ -279,7 +279,7 @@ def inside(files, *, rollback=False):
             try:
                 authorize(lambda: retirement.retire_runner_files(root, record, fd))
             except (storage.StorageError, cage.DesktopError, OSError, KeyError, ValueError, TypeError):
-                print("Storage cleanup deferred.", file=sys.stderr)
+                activation.diagnostic("Storage cleanup deferred.")
 
         def before_trial(prefix, pending):
             nonlocal trial
@@ -335,16 +335,11 @@ def main():
         args = sys.argv[1:]
         rollback = args == ["--cage-rollback"]
         return inside([] if rollback else args, rollback=rollback)
-    except (policy.Refusal, cage.GraphicsError) as exc:
+    except (policy.Refusal, cage.GraphicsError, activation.ActivationError) as exc:
         message = str(exc)
     except (ValueError, OSError, KeyError, TypeError, AttributeError, IndexError,
             RuntimeError, subprocess.SubprocessError, storage.StorageError, configparser.Error):
         message = "Unable to verify or open this application. Check Software Updates and access to your files."
-    print(message, file=sys.stderr)
-    if os.environ.get("DISPLAY") and os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
-        try:
-            subprocess.run(["/usr/bin/zenity", "--error", "--no-markup", "--text=" + message],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
-        except (OSError, subprocess.SubprocessError):
-            pass
+    activation.diagnostic(message)
+    activation.dialog(message)
     return 1

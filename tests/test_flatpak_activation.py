@@ -1,5 +1,7 @@
 """Linux-only activation trial. Real sockets, locks and short-lived child processes."""
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import io
 import os
 from pathlib import Path
 import sys
@@ -11,7 +13,7 @@ from unittest.mock import patch
 
 from artifact import storage
 from runtime import desktop_launch as cage
-from runtime.shared_flatpak import activation as trial
+from runtime.shared_flatpak import activation as trial, launch, policy
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Flatpak pilot")
@@ -140,7 +142,7 @@ while not Path('stop').exists():
                     malformed.connect(str(self.endpoint))
                     self.assertEqual(malformed.recv(64), self.release)
                     malformed.send(raw)
-                    self.assertFalse(malformed.recv(1))
+                    self.assertEqual(malformed.recv(1), b"N")
             for release, args in ((b"b"*64, ["editor"]), (self.release, ["editor", "/etc/passwd"])):
                 with self.assertRaises(cage.DesktopError):
                     send(release, args)
@@ -163,6 +165,186 @@ while not Path('stop').exists():
             self.assertEqual(send(self.release, ["editor"]), 0)
         self.assertEqual((self.root / "received").read_text().splitlines(), ["started"] * 2)
         self.assertFalse(self.endpoint.exists())
+
+    @contextlib.contextmanager
+    def gated(self, validate=lambda prefix, operation: operation()):
+        """Each real child awaits an independent decision after exec."""
+        program = """
+import socket
+with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as gate:
+    gate.settimeout(10)
+    gate.connect('gate')
+    result = gate.recv(1)
+    if result == b'Y':
+        gate.send(b'entered')
+        result = gate.recv(1)
+    raise SystemExit(result[0] if result else 1)
+"""
+        with trial.connection() as gate, ThreadPoolExecutor(6) as pool, contextlib.ExitStack() as clients:
+            gate.bind(str(self.root / "gate"))
+            gate.settimeout(5)
+            gate.listen()
+            finish = threading.Event()
+            run = trial.session(self.root, self.release, ["editor"], self.folder, validate)
+            owner = pool.submit(run, [sys.executable, "-c", program], cwd=self.root, finish=finish.set,
+                                env=dict(os.environ, WINEPREFIX=str(self.prefix)))
+
+            def accept():
+                client = clients.enter_context(gate.accept()[0])
+                client.settimeout(5)
+                return client
+
+            def submit():
+                return pool.submit(trial.forward, self.endpoint, self.release, ["editor"],
+                                   check=lambda existing, operation: operation())
+
+            primary = accept()
+            yield submit, accept
+            self.assertFalse(finish.is_set())
+            primary.send(bytes([27]))
+            self.assertEqual(owner.result(5), 27)
+            self.assertTrue(finish.is_set())
+
+    def test_forward_observes_exits_without_serializing_requests(self):
+        with patch.object(trial, "OBSERVE", 10), self.gated() as (submit, accept):
+            request = submit()
+            refused = accept()
+            second = submit()
+            accept().send(bytes([0]))
+            self.assertEqual(second.result(5), 0)
+            self.assertFalse(request.done())
+            refused.send(bytes([1]))
+            with self.assertRaises(trial.ActivationError):
+                request.result(5)
+            # Even an intentional exit cannot tell us if the operation succeeded.
+            retry = submit()
+            admitted = accept()
+            admitted.send(b"Y")
+            self.assertEqual(admitted.recv(32), b"entered")
+            admitted.send(bytes([29]))
+            with self.assertRaisesRegex(trial.ActivationError, "Check whether"):
+                retry.result(5)
+
+    def test_late_failure_does_not_block_owner_or_policy(self):
+        shown = threading.Event()
+        close = threading.Event()
+        policy_root = self.root / "policy"
+
+        def record(sequence, operation=None):
+            value = policy.runtime_policy(sequence, [], approved={}, retired={})
+            return policy._record(policy_root, value, "b" * 64, learn=not operation, operation=operation)
+
+        def notify(message, *, timeout):
+            shown.set()
+            close.wait(10)
+
+        record(1)
+        with patch.object(trial, "dialog", side_effect=notify), patch.object(trial, "OBSERVE", 0), \
+                self.gated(lambda prefix, op: record(1, op)) as (submit, accept):
+            try:
+                operation = submit()
+                launcher = accept()
+                self.assertEqual(operation.result(5), 0)
+                launcher.send(bytes([1]))
+                self.assertTrue(shown.wait(5))
+                another = submit()
+                held = accept()
+                self.assertEqual(another.result(5), 0)
+                record(2)
+                with self.assertRaisesRegex(trial.ActivationError, "refused"):
+                    submit().result(5)
+                held.send(bytes([0]))
+            finally:
+                close.set()
+
+    def test_closed_stderr_preserves_pending_result_and_refusal_dialog(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        with (io.TextIOWrapper(os.fdopen(writer, "wb", 0), write_through=True) as broken,
+              contextlib.redirect_stderr(broken), patch.object(trial, "OBSERVE", 0),
+              self.gated() as (submit, accept)):
+            pending = submit()
+            child = accept()
+            self.assertEqual(pending.result(4), 0)
+            child.send(bytes([0]))
+            with (patch.object(launch, "inside", side_effect=trial.ActivationError("refused")),
+                  patch.object(trial, "dialog") as notify):
+                self.assertEqual(launch.main(), 1)
+                notify.assert_called_once_with("refused")
+
+    def test_full_stderr_does_not_block_owner_or_caller(self):
+        import fcntl
+        shown = threading.Event()
+        with (patch.object(trial, "dialog", side_effect=lambda *args, **kw: shown.set()),
+              patch.object(trial, "OBSERVE", 0), self.gated() as (submit, accept)):
+            first = submit()
+            child = accept()
+            self.assertEqual(first.result(4), 0)
+            reader, writer = os.pipe()
+            with (os.fdopen(reader, "rb", 0) as drain, os.fdopen(writer, "w", 1) as full,
+                  contextlib.redirect_stderr(full)):
+                size = fcntl.fcntl(writer, fcntl.F_GETPIPE_SZ)
+                self.assertEqual(os.write(writer, b"x" * size), size)
+                try:
+                    child.send(bytes([1]))
+                    self.assertTrue(shown.wait(4))
+                    second = submit()
+                    window = accept()
+                    self.assertEqual(second.result(4), 0)
+                    window.send(bytes([0]))
+                    self.assertTrue(os.get_blocking(writer))
+                finally:
+                    drain.read(size)
+
+    def test_socket_diagnostic_preserves_inherited_flags(self):
+        import socket
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            with writer.makefile("w") as stream, contextlib.redirect_stderr(stream):
+                trial.diagnostic("pending")
+                reader.settimeout(2)
+                self.assertEqual(reader.recv(32), b"pending\n")
+                previous = socket.getdefaulttimeout()
+                try:
+                    socket.setdefaulttimeout(1)
+                    trial.diagnostic("optional")
+                finally:
+                    socket.setdefaulttimeout(previous)
+                self.assertTrue(os.get_blocking(writer.fileno()))
+
+    def test_missing_diagnostics_do_not_replace_the_error(self):
+        with (patch.object(launch, "inside", side_effect=trial.ActivationError("refused")),
+              patch.dict(os.environ, DISPLAY=":1", DBUS_SESSION_BUS_ADDRESS="test"),
+              patch.object(trial.subprocess, "run", side_effect=trial.subprocess.TimeoutExpired("zenity", 1)) as show):
+            for stream in (None, io.StringIO()):
+                with contextlib.redirect_stderr(stream):
+                    self.assertEqual(launch.main(), 1)
+            self.assertEqual(show.call_count, 2)
+            with patch.dict(os.environ, DBUS_SESSION_BUS_ADDRESS=""):
+                trial.dialog("refused")
+            self.assertEqual(show.call_count, 2)
+
+    def test_dialog_does_not_require_an_error_icon(self):
+        with (patch.dict(os.environ, DISPLAY=":1", DBUS_SESSION_BUS_ADDRESS="test"),
+              patch.object(trial.subprocess, "run", side_effect=OSError) as show):
+            trial.dialog(trial.EXIT_NOTICE)
+        self.assertIn("--icon-name=", show.call_args.args[0])
+        self.assertIn("--no-markup", show.call_args.args[0])
+
+    def test_reply_loss_never_resends(self):
+        with trial.connection() as peer, ThreadPoolExecutor(1) as pool:
+            peer.bind(str(self.endpoint))
+            peer.listen()
+            peer.settimeout(5)
+            result = pool.submit(trial.forward, self.endpoint, self.release, ["editor"],
+                                 check=lambda existing, operation: operation())
+            with peer.accept()[0] as client:
+                client.settimeout(5)
+                client.sendall(self.release)
+                self.assertEqual(client.recv(32), b"editor")
+            with self.assertRaisesRegex(trial.ActivationError, "Could not confirm"):
+                result.result(5)
+            self.assertFalse(trial.select.select([peer], [], [], 0)[0])
 
     def test_unowned_endpoint(self):
         self.endpoint.write_bytes(b"keep")
