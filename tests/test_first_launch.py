@@ -1237,7 +1237,8 @@ def test_portable_extra_data(tmp_path, executable, publication):
     assert "--unshare=network" in args and "--allow=multiarch" not in args
     assert not (tmp_path / "app/files/extra").exists()
     env = signed.call_args_list[0].args[1]
-    _, _, original, _ = pilot.compile_plan(raw, REF, COMMIT, portable_size=len(data))
+    _, _, original, _ = pilot.compile_plan(raw, REF, COMMIT, portable_size=len(data),
+                                            portable_budget=pilot.portable_inventory(local, not executable))
     approval, _ = pilot.compile_overlap(env, original, "c"*64)
     manifest, plan, _, alternate = pilot.verify_delivery(pilot.canonical(env), mounted(), pilot.canonical(approval))
     assert alternate["target"]["commit"] == "c"*64
@@ -1315,7 +1316,7 @@ def test_portable_publisher_rejects_substitution_before_signing(tmp_path, public
     linked.symlink_to(valid)
     for recipe_data, path, reason in [(raw, wrong, "incorrect installer input or portable source"),
                                      (raw, linked, "regular publisher input"), (raw, None, "explicit portable acquisition"),
-                                     (recipe()[0], valid, "invalid extra-data URL")]:
+                                     (recipe()[0], valid, "incorrect installer input or portable source")]:
         with patch("artifact.shared_flatpak._signed") as signer, pytest.raises(DesktopError, match=reason):
             stage_application(tmp_path / "app", recipe_data, REF, COMMIT, portable=path, **publication)
         signer.assert_not_called()
@@ -1489,3 +1490,72 @@ def test_shared_graphics_extensions(tmp_path, monkeypatch, publication, provider
     assert ("--allow=multiarch" in args) == bool(approval)
     assert not (output / "files/lib/i386-linux-gnu").exists()
     assert not any(str(arg).startswith("--extension=") for arg in args)
+
+
+def test_reviewed_local_media_binds_inventory_without_acquisition(tmp_path, publication, monkeypatch):
+    from artifact import shared_flatpak as publisher
+    from runtime.shared_flatpak import launch
+
+    raw, payload = recipe()
+    local = tmp_path / "payload.zip"
+    local.write_bytes(payload)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(pilot, "ZIP_LIMIT", len(payload) - 1)
+    monkeypatch.setattr(pilot, "EXPANDED_LIMIT", 1)
+    monkeypatch.setattr(pilot, "ENTRY_LIMIT", 0)
+    with (patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
+          patch.object(publisher, "_signed") as signed, patch.object(subprocess, "run") as finish):
+        publisher.stage_application(tmp_path / "app", raw, REF, COMMIT, portable=local, **publication)
+    assert not any("--extra-data=" in str(arg) for arg in finish.call_args.args[0])
+    envelope = signed.call_args_list[0].args[1]
+    assert "portableSize" not in envelope
+    manifest, plan, _, _ = pilot.verify_delivery(pilot.canonical(envelope), mounted())
+    assert plan["portableBudget"] == dict(size=len(payload), expanded=11, entries=1)
+    assert launch.select_input(manifest, plan) == local
+    inputs = pilot.stage(local, manifest, plan, tmp_path / "ok")
+    assert (inputs / "sources/local/media/app.exe").read_bytes() == b"application"
+    for field in plan["portableBudget"]:
+        changed = dict(plan["portableBudget"])
+        changed[field] += 1
+        with pytest.raises(DesktopError, match="digest"):
+            pilot.verify_delivery(pilot.canonical(dict(envelope, portableBudget=changed)), mounted())
+        with patch.object(pilot, "stage_media") as extract, pytest.raises(DesktopError, match="reviewed"):
+            pilot.stage(local, manifest, dict(plan, portableBudget=changed), tmp_path / field)
+        extract.assert_not_called()
+
+
+def test_reviewed_extra_data_and_legacy_limits():
+    raw, data = _download(True)
+    size = pilot.ZIP_LIMIT + 1
+    budget = dict(size=size, expanded=size, entries=1)
+    _, _, plan, _ = pilot.compile_plan(raw, REF, COMMIT, portable_size=size, portable_budget=budget)
+    assert plan["downloads"][0]["size"] == size
+    for bad in (None, {}, dict(budget, size=size-1), dict(budget, entries=True),
+                dict(budget, expanded=0), dict(budget, entries=2), dict(budget, unknown=1)):
+        with pytest.raises(DesktopError):
+            pilot.compile_plan(raw, REF, COMMIT, portable_size=size, portable_budget=bad)
+
+
+@pytest.mark.parametrize("separate", [True, False])
+def test_portable_space_before_work(tmp_path, monkeypatch, separate):
+    from types import SimpleNamespace
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(pilot, "SCRATCH", scratch / "work")
+    stat = type(tmp_path).stat
+    if separate:
+        monkeypatch.setattr(type(tmp_path), "stat", lambda p, **kw:
+                            SimpleNamespace(st_dev=-1) if p == scratch else stat(p, **kw))
+    budget = dict(size=200, expanded=700, entries=2)
+    payload = 700 + 2 * 16384
+    mib = 1024**2
+    free = {tmp_path: 1408*mib + payload}
+    free[scratch if separate else tmp_path] = free.get(scratch if separate else tmp_path, 0) + (
+        (2688 if separate else 2560) * mib + 200 + 2 * payload)
+    monkeypatch.setattr(pilot.shutil, "disk_usage", lambda p: SimpleNamespace(free=free[p]))
+    pilot.admit_construction(tmp_path, budget=budget)
+    for directory in free:
+        free[directory] -= 1
+        with pytest.raises(DesktopError, match="Insufficient"):
+            pilot.admit_construction(tmp_path, budget=budget)
+        free[directory] += 1

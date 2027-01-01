@@ -108,13 +108,21 @@ Use one offline X11/XWayland recipe with one source, a single `files` mapping in
 
 | Source | Publisher input | Construction |
 | --- | --- | --- |
-| Local ZIP | `bring-your-own-files`, `sources/payload.zip`, no URL or publisher file | Merge `sources/local/media` from the private file or chooser. |
+| Local ZIP | `bring-your-own-files`, `sources/payload.zip`, no URL, optional local review copy via `portable=path_to_zip` | Merge `sources/local/media` from the private file or chooser. |
 | Upstream ZIP | `redistributable` archive, `sources/<name>.zip`, HTTPS URL, `portable=path_to_zip` | Merge `sources/<stage>/media`. Existing top-level exclusions apply. |
 | Upstream executable | `redistributable` files source, `sources/<name>.exe`, HTTPS URL, `portable=path_to_exe` | Copy that exact file to the launch path. The check and source pins must agree. |
 
-Supply the original verified publisher file to `stage_application`. Cage checks the recipe SHA-256 and signs the byte count with the source and construction decision. Flatpak fetches the file as extra-data at install or update. Only acquisition metadata ships in the app ref. URLs must omit credentials, queries and fragments. Review source rights independently. Portable construction runs offline without an installer. Multiarch is off by default and requires both a recipe request and explicit publisher approval.
+For upstream downloads, supply the original verified publisher file to `stage_application`. Cage checks the recipe SHA-256 and signs the byte count with the source and construction decision. Flatpak fetches the file as extra-data at install or update. Only acquisition metadata ships in the app ref. URLs must omit credentials, queries and fragments. Review source rights independently. Portable construction runs offline without an installer. Multiarch is off by default and requires both a recipe request and explicit publisher approval.
 
-Before constructing offline, Cage checks the mounted input set, bounds the private copy to 64 MiB, verifies its digest and uses the existing source preflight, safe ZIP extraction and PE checks. Missing or changed inputs stop construction. Automatic acquisition never falls back to the local chooser or Chocolatey. Retain the original input and signed decision for recovery. A fresh installation can still fail if upstream removes the file.
+Pass `portable=` for large local ZIPs too. Cage verifies the source pin and signs
+the input size, expanded bytes and entry count. A local review copy stays
+private and never becomes a download. Deliveries without an inventory keep
+the existing 64 MiB input, 256 MiB expansion and 4,096 entry ceilings.
+
+Before setup, Cage budgets for the private copy, extracted files, seed and new
+generation on each affected filesystem, including 16 KiB per entry per copy.
+It bounds snapshot writes, verifies the digest and rechecks the exact inventory
+before extraction. Cage checks the mounted input set and uses the existing source preflight, safe ZIP extraction and PE checks. Missing or changed inputs stop construction. Automatic acquisition never falls back to the local chooser or Chocolatey. Retain the original input and signed decision for recovery. A fresh installation can still fail if upstream removes the file.
 
 Private Mono, locked installers and native Wayland have separate qualification boundaries. The publisher cannot make a new Wine build compatible by editing a version string. A distinct upstream build requires review of that exact complete deployment and its native dependencies.
 

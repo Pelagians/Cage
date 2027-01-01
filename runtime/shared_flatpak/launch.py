@@ -15,11 +15,12 @@ from runtime.shared_flatpak import activation, authorization as auth, first_laun
 from runtime.shared_flatpak import policy, proton, retirement, workspace
 
 
-def select_input(manifest):
+def select_input(manifest, plan=None):
     if manifest.modules[0].type == "chocolatey" or manifest.sources[0].url:
         return None
     archive = Path(os.environ["XDG_DATA_HOME"]) / "payload.zip"
-    if (not archive.is_symlink() and archive.is_file() and archive.stat().st_size <= construction.ZIP_LIMIT
+    limit = (plan or {}).get("portableBudget", {}).get("size", construction.ZIP_LIMIT)
+    if (not archive.is_symlink() and archive.is_file() and archive.stat().st_size <= limit
             and construction.sha256_file(archive) == manifest.sources[0].sha256):
         return archive
     result = subprocess.run(["/usr/bin/zenity", "--file-selection", "--title=Choose the application ZIP"],
@@ -235,7 +236,7 @@ def inside(files, *, rollback=False):
             if version != plan["target"]["wineVersionOutput"]:
                 raise cage.DesktopError("unexpected mounted Wine version")
         if action == "initialize" and not initial:
-            payload = select_input(manifest)
+            payload = select_input(manifest, plan)
             check()
             initial = construction.construct(payload, manifest, plan, script, root, launch, fd,
                                              check=check, app_commit=tip)
@@ -288,7 +289,7 @@ def inside(files, *, rollback=False):
         seed = cage._real_path(root, source["prefix"])
         inventory = None
         if action == "update":
-            payload = select_input(manifest)
+            payload = select_input(manifest, plan)
             check()
             staging = stack.enter_context(ExitStack())
             seed, inventory = staging.enter_context(

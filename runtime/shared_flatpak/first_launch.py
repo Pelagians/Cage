@@ -36,7 +36,10 @@ DELIVERY = Path("/app/share/cage/plan.json")
 # Flatpak's /tmp can be a small per-user tmpfs. Compile the private disk
 # path into the reviewed script. Never reuse an existing scratch tree.
 SCRATCH = Path("/var/tmp/cage-first-launch")
+# Preserve the bounds of existing signed deliveries with no reviewed inventory.
 ZIP_LIMIT = 64 * 1024**2
+EXPANDED_LIMIT = 256 * 1024**2
+ENTRY_LIMIT = 4096
 SCHEMA = "cage.flatpak-first-launch/v1"
 SHA256 = re.compile("[0-9a-f]{64}")
 
@@ -70,7 +73,8 @@ def _authorize(manifest, target, multiarch_for):
     return gpu
 
 
-def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch_for=None, portable_size=None):
+def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch_for=None,
+                 portable_size=None, portable_budget=None):
     """Compile on both sides. The shared runner replaces the eager SDK/base target."""
     match = REF.fullmatch(ref)
     if not match or not SHA256.fullmatch(commit):
@@ -94,11 +98,11 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
         raise DesktopError("ARM shared construction requires the exact portable Wine/FEX target")
     if mono is not None:
         from runtime.shared_flatpak.chocolatey import compile_mono
-        if wine_version is not None or portable_size is not None:
+        if wine_version is not None or portable_size is not None or portable_budget is not None:
             raise DesktopError("unexpected Wine or portable source substitution for Mono")
         plan, script = compile_mono(manifest, mono)
     else:
-        plan, script = _portable(manifest, portable_size)
+        plan, script = _portable(manifest, portable_size, portable_budget)
     umu = plan["target"].get("launcher") == "umu"
     if umu and wine_version is not None:
         raise DesktopError("cannot substitute Wine for Proton")
@@ -131,6 +135,8 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
                     constructionDigest=digest_json(plan), **approval)
     if wine_version is not None:
         envelope["wineVersion"] = wine_version
+    if portable_budget is not None:
+        envelope["portableBudget"] = portable_budget
     if portable_size is not None:
         envelope["portableSize"] = portable_size
     if mono is not None:
@@ -138,7 +144,18 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
     return envelope, manifest, plan, script
 
 
-def _portable(manifest, size):
+def portable_inventory(path, archive):
+    size = path.stat().st_size
+    if not archive:
+        return dict(size=size, expanded=size, entries=1)
+    if not zipfile.is_zipfile(path):
+        raise DesktopError("expected a ZIP archive")
+    with zipfile.ZipFile(path) as z:
+        items = z.infolist()
+        return dict(size=size, expanded=sum(i.file_size for i in items), entries=len(items))
+
+
+def _portable(manifest, size, budget):
     target = validate_desktop_recipe(manifest, shared=True)
     if target["architecture"] == "aarch64" and (not manifest.runtime_target or target["graphics"] != "x11"):
         raise DesktopError("shared ARM construction requires a declared X11 target")
@@ -152,6 +169,13 @@ def _portable(manifest, size):
             or mapping.get("sha256") not in (None, source.sha256)):
         raise DesktopError("expected a single checksum-pinned portable input")
     plan = dict(target=target, inputs={mapping["source"]: source.id})
+    if budget is not None:
+        if (not isinstance(budget, dict) or set(budget) != {"size", "expanded", "entries"}
+                or any(type(n) is not int or not 0 < n < 2**63 for n in budget.values())
+                or (size is not None and budget["size"] != size)
+                or (not archive and (budget["expanded"] != size or budget["entries"] != 1))):
+            raise DesktopError("invalid portable construction budget")
+        plan["portableBudget"] = budget
     if size is None:
         if (source.policy != "bring-your-own-files" or source.url or not archive
                 or source.path != "sources/payload.zip" or mapping["source"] != "sources/local/media"
@@ -160,7 +184,7 @@ def _portable(manifest, size):
     else:
         https(source.url)
         extension = "zip" if archive else "exe"
-        if (source.policy != "redistributable" or type(size) is not int or not 0 < size <= ZIP_LIMIT
+        if (source.policy != "redistributable" or type(size) is not int or not 0 < size <= (budget["size"] if budget else ZIP_LIMIT)
                 or not re.fullmatch(r"sources/[A-Za-z0-9][A-Za-z0-9._-]{0,126}\." + extension, source.path)):
             raise DesktopError("expected one bounded, redistributable ZIP or executable")
         plan["downloads"] = [dict(name=Path(source.path).name, size=size, url=source.url, sha256=source.sha256)]
@@ -266,7 +290,8 @@ def verify_delivery(payload, info, approval=None):
     value = json.loads(payload)
     envelope, manifest, plan, script = compile_plan(
         value["recipe"], value["runtime"], value["commit"], wine_version=value.get("wineVersion"),
-        mono=value.get("mono"), portable_size=value.get("portableSize"), multiarch_for=value.get("multiarchFor"))
+        mono=value.get("mono"), portable_size=value.get("portableSize"),
+        portable_budget=value.get("portableBudget"), multiarch_for=value.get("multiarchFor"))
     if counter := verified_revision(value, manifest):
         bind_revision(envelope, plan, counter)
     if canonical(envelope) != payload:
@@ -342,22 +367,29 @@ def stage(payload, manifest, plan, scratch):
     if payload.is_symlink() or not payload.is_file():
         raise DesktopError("expected a regular portable input")
     with os.fdopen(os.open(payload, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
-        if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+        info = os.fstat(src.fileno())
+        if not stat.S_ISREG(info.st_mode):
             raise DesktopError("expected a regular file")
+        budget = plan.get("portableBudget")
+        limit = budget["size"] if budget else ZIP_LIMIT
+        if info.st_size > limit or (budget and info.st_size != limit):
+            raise DesktopError("portable input differs from reviewed size limit")
         with snapshot.open("xb") as dst:
             while chunk := src.read(1024 * 1024):
-                if dst.tell() + len(chunk) > ZIP_LIMIT:
-                    raise DesktopError("portable source exceeds 64 MiB construction limit")
+                if dst.tell() + len(chunk) > limit:
+                    raise DesktopError("portable source exceeds reviewed size limit")
                 dst.write(chunk)
     verify_file(snapshot, source.sha256)
     name, = plan["inputs"]
     staged = snapshot
-    if source.type == "archive":
-        if not zipfile.is_zipfile(snapshot):
-            raise DesktopError("expected a ZIP archive")
-        with zipfile.ZipFile(snapshot) as z:
-            if len(z.infolist()) > 4096 or sum(i.file_size for i in z.infolist()) > 256 * 1024**2:
-                raise DesktopError("ZIP exceeds construction extraction limits")
+    archive = source.type == "archive"
+    actual = portable_inventory(snapshot, archive)
+    if budget:
+        if actual != budget:
+            raise DesktopError("portable input differs from reviewed inventory")
+    elif actual["entries"] > ENTRY_LIMIT or actual["expanded"] > EXPANDED_LIMIT:
+        raise DesktopError("ZIP exceeds construction extraction limits")
+    if archive:
         staged = Path(stage_media(snapshot, name=Path(name).parent.name, workspace=workspace)["stagedPath"])
     preflight_sources(manifest, workspace, plan=plan)
     inputs = scratch / "inputs"
@@ -367,7 +399,7 @@ def stage(payload, manifest, plan, scratch):
     return inputs
 
 
-def admit_construction(root, *, umu=False):
+def admit_construction(root, *, umu=False, budget=None):
     """Budget an ordinary copy, even on reflink filesystems."""
     from artifact.storage import usage
     mib = 1024 ** 2
@@ -402,11 +434,14 @@ def admit_construction(root, *, umu=False):
                 size = usage(users, count_copies=True)
                 extra += size["logicalBytes"] + 16384 * size["files"]
     scratch = SCRATCH.parent
-    budgets = {root: 1280 * mib + extra}
+    # The snapshot, extracted input and seed coexist with the next generation.
+    payload = budget["expanded"] + 16384 * budget["entries"] if budget else 0
+    work = 2560 * mib + (budget["size"] + 2 * payload if budget else 0)
+    budgets = {root: 1280 * mib + extra + payload}
     if root.stat().st_dev == scratch.stat().st_dev:
-        budgets[root] += 2560 * mib
+        budgets[root] += work
     else:
-        budgets[scratch] = 2560 * mib
+        budgets[scratch] = work
     for directory, needed in budgets.items():
         if shutil.disk_usage(directory).free < needed + 128 * mib:
             raise DesktopError("Insufficient space before construction. Existing files retained.")
@@ -457,7 +492,7 @@ def share_wine_files(seed, runtime, target=None):
 def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check):
     """Keep the verified scratch seed alive only for the state transaction."""
     umu = plan and plan["target"].get("launcher") == "umu"
-    admit_construction(owner, umu=umu)
+    admit_construction(owner, umu=umu, budget=plan and plan.get("portableBudget"))
     # Publish the private work directory only after its matching receipt.
     if SCRATCH.is_symlink() or SCRATCH.exists():
         raise DesktopError("existing construction directory retained")

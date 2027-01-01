@@ -146,18 +146,22 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     if mono is not None:
         from runtime.shared_flatpak.chocolatey import acquisition
         mono = acquisition(recipe, *mono)
-    size = None
+    size = budget = None
     if portable is not None:
         portable = Path(portable)
         if portable.is_symlink() or not portable.is_file():
             raise DesktopError("expected a regular publisher input")
-        size = portable.stat().st_size
+        from core.manifest import Manifest
+        source, = Manifest.from_dict(recipe).sources
+        verify_file(portable, source.sha256)
+        budget = first_launch.portable_inventory(portable, source.type == "archive")
+        if source.policy != "bring-your-own-files":
+            size = budget["size"]
     envelope, manifest, plan, _ = first_launch.compile_plan(
-        recipe, ref, commit, wine_version=wine_version, mono=mono, multiarch_for=multiarch_for, portable_size=size)
+        recipe, ref, commit, wine_version=wine_version, mono=mono, multiarch_for=multiarch_for,
+        portable_size=size, portable_budget=budget)
     if counter := planned_counter(manifest):
         first_launch.bind_revision(envelope, plan, counter)
-    if portable is not None:
-        verify_file(portable, manifest.sources[0].sha256)
     downloads = plan.get("mono", plan).get("downloads", [])
     extra = _extra_data_args(downloads)
     if plan.get("gpu"):
