@@ -327,6 +327,43 @@ def test_flatpak_metainfo_and_shared_catalog(tmp_path):
     assert catalog.read_bytes() == gzip.compress(b"<components>" + body + b"</components>", mtime=0)
 
 
+def test_compose_shared_flatpak_catalog(tmp_path):
+    from datetime import date
+    import gzip
+    import shutil
+    from xml.etree import ElementTree
+
+    if not shutil.which("desktop-file-validate") or not shutil.which("appstreamcli"):
+        pytest.skip("needs desktop-file-utils and AppStream")
+    if subprocess.run(["appstreamcli", "compose", "--version"], capture_output=True).returncode:
+        pytest.skip("needs the AppStream Compose add-on")
+
+    recipe = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml")
+    app = recipe.desktop["id"]
+    files = tmp_path / "staged files"
+    stage_desktop_files(files, {"desktop": recipe.desktop}, "cage-desktop-launch",
+                        release=(recipe.version, date(2026, 12, 27)))
+    command = [ROOT / "scripts/compose-flatpak-catalog.sh", files, app]
+    subprocess.run(command, check=True)
+    info = files / "share/app-info"
+    catalog = info / "xmls" / (app + ".xml.gz")
+    original = catalog.read_bytes()
+    component = ElementTree.fromstring(gzip.decompress(original)).find("component")
+    assert component.findtext("id") == app
+    assert component.find("releases/release").get("version") == recipe.version
+    assert "TextEditor" in [node.text for node in component.findall("categories/category")]
+    icons = component.findall("icon[@type='cached']")
+    assert {icon.get("width") for icon in icons} == {"64", "128"}
+    for icon in icons:
+        size = icon.get("width")
+        assert icon.text == app + ".png"
+        assert (info / "icons/flatpak" / f"{size}x{size}" / icon.text).is_file()
+
+    (files / "share/applications" / (app + ".desktop")).unlink()
+    assert subprocess.run(command).returncode != 0
+    assert catalog.read_bytes() == original
+
+
 @pytest.mark.parametrize("mono", [False, True])
 def test_flatpak_stages_its_own_seed_inventory(tmp_path, mono):
     bundle = bundle_at(tmp_path)

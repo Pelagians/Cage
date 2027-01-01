@@ -8,7 +8,7 @@ Start from an installed, non-editable Cage wheel. The producer needs Flatpak and
 
 1. Call `artifact.shared_runtime.stage_runtime` with the verified Freedesktop platform files, reviewed Wine tree, exact runtime ref, source revision, version and independently reviewed inventories. The platform commit must match the desktop target. Export each context as a complete runtime with `flatpak build-export --runtime --files=files`. Sign with the private runtime repository's signing identity. Record the resulting OSTree commits.
 2. Use `runtime.shared_flatpak.policy.runtime_policy` with a positive increasing sequence, a sorted list of all revoked commits and approved and retired maps from exact commits to full refs such as `org.example.Cage.Wine/x86_64/11`. Issue just one cumulative decision per sequence for the whole authority. Pass it to `artifact.shared_flatpak.stage_policy` with one parent ref. Supply an exported public OpenPGP reviewer key and a callback returning detached signatures. Export as a runtime on branch `1` in the runtime repository. Only the JSON and signature ship in the extension.
-3. Call `artifact.shared_flatpak.stage_application` with a v0 or shared v1 recipe, exact runtime ref and commit, release date, the independently trusted reviewer public key, signer and reviewed update policy. Supply each allowed ordered predecessor history as contracts and corresponding app commits. Use the returned contract when reviewing a successor. Sign and export the finished application on `stable` with the application repository's signing identity. Sign repository summaries and make both remotes available to the user. Flatpak resolves the dependency. Never substitute a different deployment with the same ref.
+3. Call `artifact.shared_flatpak.stage_application` with a v0 or shared v1 recipe, exact runtime ref and commit, release date, the independently trusted reviewer public key, signer and reviewed update policy. Supply each allowed ordered predecessor history as contracts and corresponding app commits. Use the returned contract when reviewing a successor. For a graphical catalogue, [compose the desktop metadata](#composing-a-software-centre-catalogue) before export. Sign and export the finished application on `stable` with the application repository's signing identity. Sign repository summaries and make both remotes available to the user. Flatpak resolves the dependency. Never substitute a different deployment with the same ref.
 4. Validate installation and plain `flatpak run` from a clean user store. The test in [scripts/test-shared-flatpak.py](../scripts/test-shared-flatpak.py) uses ephemeral independent signing keys, real Wine, inotify on the deployed executables and a private offline namespace. Publication, runtime selection and policy changes are separate review decisions.
 
 Run the two-app smoke test on native Linux x86_64 and aarch64 workers with
@@ -29,6 +29,29 @@ cage sources prepare tests/fixtures/notepadplusplus-update.cage.yaml --stage-nam
 sha256sum sources/notepadplusplus-{portable,update}/media/notepad++.exe
 dbus-run-session -- xvfb-run -a bash scripts/test-shared-flatpak.sh .cage/flatpak /usr/bin --notepad
 ```
+
+### Composing a software centre catalogue
+
+For a browsable application remote, run this optional publisher step on a
+single application after `stage_application` and before `flatpak build-export`.
+Use the staged application's desktop ID. The publisher needs
+`desktop-file-validate`, `appstreamcli` and its Compose add-on with SVG support.
+
+```sh
+scripts/compose-flatpak-catalog.sh "$stage/files" "$app_id"
+```
+
+The staged component already carries the release version and date.
+Composition reads the desktop entry and scalable icon offline and adds
+categories and cached 64 and 128 pixel icons to the catalogue. Stop on
+error and restage before retrying. Export and sign the app as usual, then
+regenerate the application repository's AppStream index and signed summary
+with `flatpak build-update-repo`. Keep the application remote enumerable.
+
+This step changes the exported application commit. It adds no consumer
+dependencies or permissions. Check the catalogue in a clean user installation
+with both signed remotes configured, then test the exported launcher offline.
+A searchable application can still have missing runtime components.
 
 ### Rebuilding the same version
 
