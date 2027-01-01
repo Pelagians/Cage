@@ -38,41 +38,46 @@ jobs:
           getconf PAGE_SIZE
       - name: Reproduce the pinned ARM64EC termination guard from source
         if: github.workflow == 'ARM64 Wine FEX proof' || inputs.rebuild_fex
-        run: python scripts/rebuild-fex-shutdown.py --work "$RUNNER_TEMP/cage-fex-rebuild" --jobs 2
-      - name: Prepare pinned Windows application and ARM runtime
+        run: python scripts/rebuild-fex-shutdown.py --jobs 2
+      - name: Prepare pinned application and prove container and installed Flatpak
         run: |
-          python -m cage sources prepare tests/fixtures/notepadplusplus-update.cage.yaml --stage-name notepadplusplus-update
-          python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
+          python scripts/qualification.py --evidence dist/arm64-evidence --require container-build.json \
+            --require container/functional-test.json --require flatpak-build.json --require flatpak-export.json \
+            --require shared/eager-build.json --require shared/command.log --require storage.json --require flatpak/functional-test.json -- dbus-run-session -- xvfb-run -a \
+            -s '-screen 0 1280x900x24' bash -euo pipefail <<'PROOF'
+          work=$CAGE_TEST_WORK
+          proof=$CAGE_TEST_EVIDENCE
+          python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --workspace "$work" \
+            --stage-name notepadplusplus-portable >"$proof/source.json"
+          python -m cage sources prepare tests/fixtures/notepadplusplus-update.cage.yaml --workspace "$work" \
+            --stage-name notepadplusplus-update >"$proof/update-source.json"
           python - <<'PY'
           from container.manager import build_container
           result = build_container('wine-arm64ec', '11.20', build_cmd='podman')
           print(result.log)
           assert result.success
           PY
-      - name: Build and prove container and installed Flatpak
-        run: |
-          mkdir -p dist/arm64-evidence/flatpak
-          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' bash -eu -o pipefail <<'SH'
-          openbox >dist/arm64-evidence/window-manager.log 2>&1 &
-          mkdir -p "$HOME/Documents" "$HOME/.config"
-          printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$HOME/.config/user-dirs.dirs"
-          python -m cage build recipes/notepadplusplus-portable.cage.yaml --engine podman \
-            --output dist/arm-container >dist/arm64-evidence/container-build.json
-          python scripts/test-arm-container.py dist/arm-container/notepadplusplus-portable-8.8.8
+          openbox >"$proof/window-manager.log" 2>&1 &
+          recipe=recipes/notepadplusplus-portable.cage.yaml
+          bundle="$work/container/notepadplusplus-portable-8.8.8"
+          python scripts/collect-proof-evidence.py --source "$bundle" --destination "$proof/container-bundle" --build \
+            "$recipe" --engine podman --workspace "$work" \
+            >"$proof/container-build.json"
+          CAGE_TEST_EVIDENCE="$proof/container" python scripts/test-arm-container.py "$bundle"
+          python scripts/test-storage.py --retire-stage "$work/container"
           bash tests/smoke-direct3d.sh
-          python -m cage build recipes/notepadplusplus-portable.cage.yaml --target flatpak \
-            --flatpak-store .cage/flatpak-arm64 --output dist/arm-desktop >dist/arm64-evidence/flatpak-build.json
-          python -m cage export flatpak dist/arm-desktop/notepadplusplus-portable-8.8.8 \
-            --flatpak-store .cage/flatpak-arm64 --timeout 1800 \
-            --output dist/notepadplusplus-8.8.8-aarch64.flatpak >dist/arm64-evidence/flatpak-export.json
-          CAGE_TEST_WINE_VERSION='wine-11.20 (Staging)' bash .github/ci/flatpak-consumer.sh \
-            "$PWD/.cage/consumer-arm64" "$PWD/dist/arm64-evidence/flatpak" dist/notepadplusplus-8.8.8-aarch64.flatpak
-          SH
-      - name: Verify signed shared ARM runtime and editor recovery offline
-        run: |
-          dbus-run-session -- xvfb-run -a bash scripts/test-shared-flatpak.sh .cage/flatpak-arm64 /usr/bin --notepad \
-            2>&1 | tee dist/arm64-evidence/shared.log
-        shell: bash
+          bundle="$work/desktop/notepadplusplus-portable-8.8.8"
+          package="$work/notepadplusplus-8.8.8-aarch64.flatpak"
+          python scripts/collect-proof-evidence.py --source "$bundle" --destination "$proof/desktop-bundle" --build \
+            "$recipe" --target flatpak --workspace "$work" \
+            --flatpak-store "$work/store" >"$proof/flatpak-build.json"
+          python -m cage export flatpak "$bundle" --flatpak-store "$work/store" --timeout 1800 \
+            --output "$package" >"$proof/flatpak-export.json"
+          python scripts/test-storage.py "$package.build" "$proof/storage.json"
+          CAGE_TEST_WINE_VERSION='wine-11.20 (Staging)' bash .github/ci/flatpak-consumer.sh "$proof/flatpak" "$package"
+          python scripts/test-storage.py --retire-stage "$work/desktop"
+          CAGE_TEST_EVIDENCE="$proof/shared" bash scripts/test-shared-flatpak.sh "$work/store" /usr/bin --notepad "$work"
+          PROOF
       - name: Retain native package and workflow evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -82,7 +87,6 @@ jobs:
           retention-days: 14
           # Generated packages have no distribution approval; retain evidence only.
           path: |
-            dist/*.flatpak.json
+            dist/fex-rebuild/*/*.json
+            dist/fex-rebuild/*/*.log
             dist/arm64-evidence/**
-            dist/arm-container/notepadplusplus-portable-8.8.8/metadata/*.json
-            dist/arm-container/notepadplusplus-portable-8.8.8/logs/*

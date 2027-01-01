@@ -9,6 +9,9 @@ import yaml
 
 from foundations.mono.producer import record
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from qualification import qualification, retire_stage
+
 
 NOTEPAD = {"id": "notepadplusplus.install", "version": "8.8.7",
            "sha512": "e5e47833dfd02b54cce2ce1860741161d985b8489ac5830e5d783f6f26d48f2fdcfbbc4d434a7af9e07f17b9a1f7b2fc738f121fa1071adb62c525f9364beba1"}
@@ -40,6 +43,11 @@ def verify(selection, cache, vendor, output, source):
                                text=True, timeout=45).strip() != "true":
         raise ValueError("ordinary Mono CI replay requires private rootless Podman")
     output.mkdir(mode=0o700)
+    with qualification(output, "comparison.json") as work:
+        compare(selection, cache, vendor, output, source, work)
+
+
+def compare(selection, cache, vendor, output, source, work):
     results = {}
     for name, recipe, public in fixture_paths(source, selection["image"]):
         manifest = output / f"{name}.json"
@@ -51,7 +59,7 @@ def verify(selection, cache, vendor, output, source):
         (output / f"{name}-foundation-plan.json").write_text(json.dumps(planned, indent=2) + "\n")
         with (output / f"{name}-build.log").open("w") as log:
             result = json.loads(subprocess.check_output([
-                *cage, "build", str(manifest), "--output", str(output / "bundles"),
+                *cage, "build", str(manifest), "--output", str(work / name),
                 "--engine", "podman", "--foundation-offline",
                 "--foundation-cache-dir", str(cache), "--foundation-inputs", str(vendor),
                 "--timeout", "900", *(["--verified-chocolatey-inputs"] if public else []),
@@ -97,6 +105,7 @@ def verify(selection, cache, vendor, output, source):
                 raise ValueError("ordinary 7-Zip headless launch did not pass")
         results[name] = {"recipe": manifest.name, "bundleVerified": True, "bundleRunnable": verification["runnable"],
                          "publicPackageEvidence": public, "headlessLaunch": name == "7zip"}
+        retire_stage(work / name)
     (output / "comparison.json").write_text(json.dumps({
         "constructionSha256": selection["constructionSha256"], "image": selection["image"],
         "checks": results, "notepadPackage": NOTEPAD, "scope": "private candidate comparison",

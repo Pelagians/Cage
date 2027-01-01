@@ -31,3 +31,22 @@ def test_preinstalled_engine_cannot_be_used_by_native_trial():
     with pytest.raises(ValueError, match='container engine was invoked'):
         with HARNESS.native_only():
             assert subprocess.run(['podman', '--version'], check=False).returncode == 126
+
+
+def test_engine_attempt_does_not_mask_failed_workload(tmp_path):
+    with pytest.raises(AssertionError, match='workload') as failure:
+        with HARNESS.native_only(tmp_path):
+            assert subprocess.run(['docker', '--version'], check=False).returncode == 126
+            raise AssertionError('workload')
+    assert 'engine was invoked' in failure.value.__notes__[0]
+    assert not list(tmp_path.iterdir())
+
+
+def test_signed_trial_retires_partial_cache_on_failed_verification(tmp_path, evidence, failed_proof):
+    original = tmp_path / 'release.json'
+    original.write_text('incomplete release')
+    failed_proof('qualify-native-v2-lifecycle.py', original, original, '--format', 'appimage',
+                 '--key', tmp_path / 'missing.pem', '--work', evidence, '--settings', 'unused', '--document', 'unused')
+    assert original.read_text() == 'incomplete release'
+    assert 'fetch_release' in (evidence / 'qualification.log').read_text()
+    assert not (evidence / 'cache').exists()

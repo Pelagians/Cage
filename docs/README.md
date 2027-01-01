@@ -35,6 +35,7 @@
 - [Application updates and rollback](export-updates.md)
 - [Runtime migrations](runtime-migrations.md)
 - [Storage management](storage-controls.md)
+- [Qualification storage and recovery](qualification-lifecycle.md)
 - [Security and execution contracts](core-hardening.md)
 
 ## Development

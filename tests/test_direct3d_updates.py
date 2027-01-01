@@ -1,7 +1,10 @@
 """Offline coverage for the scheduled translator qualification and PR boundary."""
 from dataclasses import asdict, replace
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -12,6 +15,36 @@ from tests.probes.direct3d_check import check
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "b" * 40
+
+
+def test_failed_release_preserves_prepared_inputs_and_diagnostics(tmp_path):
+    # Stop at the Action CLI boundary, after validating the prepared recipe.
+    # No compiler, network or desktop session is needed.
+    script = ROOT / "tests/smoke-direct3d.sh"
+    prepared = tmp_path / "prepared"
+    compiler = tmp_path / "x86_64-w64-mingw32-gcc"
+    compiler.write_text("#!/bin/sh\nprintf MZ > direct3d.exe\n")
+    compiler32 = tmp_path / "i686-w64-mingw32-gcc"
+    compiler32.write_text("#!/bin/sh\nprintf MZ32 > direct3d32.exe\n")
+    cli = tmp_path / "cage"
+    cli.write_text('#!/bin/sh\necho "$HOME" >&2\necho build-diagnostic\nexit 13\n')
+    for tool in (cli, compiler, compiler32):
+        tool.chmod(0o700)
+    env = dict(os.environ, PATH=f"{tmp_path}:{Path(sys.executable).parent}:{os.environ['PATH']}",
+               CAGE_TEST_SCRATCH=str(tmp_path), CAGE_TEST_KEEP="0")
+    subprocess.run(["bash", script, "--prepare-release", prepared, "1"], env=env, cwd=tmp_path, check=True)
+    files = {p.name: p.read_bytes() for p in prepared.iterdir()}
+    env["CAGE_REVISION_PLAN"] = str(prepared / "proof.json")
+    result = subprocess.run(["bash", script, "--release", prepared, "1", "--target", "flatpak"],
+                            env=env, cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode and "r1-build exited 13" in result.stdout
+    evidence, = (tmp_path / "dist/qualification").iterdir()
+    claim = json.loads((evidence / "qualification.log").read_text().splitlines()[0])
+    assert str(Path(claim["root"]) / "work/home") in result.stdout
+    assert not Path(claim["root"]).exists()
+    assert (evidence / "r1-build.json").read_bytes() == b"build-diagnostic\n"
+    assert (evidence / "proof.json").read_bytes() == files["proof.json"]
+    assert {p.name: p.read_bytes() for p in prepared.iterdir()} == files
 
 
 def release(project, version):

@@ -1,25 +1,18 @@
 #!/usr/bin/env python3
-"""Require real completed staging cleanup without changing its retained export."""
-from pathlib import Path
+"""Verify staging cleanup and optionally preserve the original package sidecar."""
 import json
+from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from artifact.storage import MARKER, read_json, prune_context, _verify_artifact
-
-
-def main():
-    context = Path(sys.argv[1]).absolute()
-    preview = prune_context(context, min_age_hours=0)
-    assert preview['eligible'], preview
-    artifact = read_json(context / MARKER)['artifact']
-    result = prune_context(context, min_age_hours=0, apply=True)
-    assert result['removed'] and result['provenanceRetained'], result
-    assert read_json(context / MARKER)['status'] == 'cleaned'
-    _verify_artifact(artifact, context)
-    assert (context / 'export-plan.json').is_file() or (context / 'Containerfile').is_file()
-    print(json.dumps({'status': 'passed', 'retainedArtifactVerified': True, 'cleanup': result}, indent=2))
-
+from qualification import prune_export, retire_stage
 
 if __name__ == '__main__':
-    main()
+    match sys.argv[1:]:
+        case ['--retire-stage', stage]:
+            retire_stage(stage)
+        case [context, receipt]:
+            prune_export(context, Path(receipt), sidecar=True)
+        case [context] if context != '--retire-stage':
+            print(json.dumps(prune_export(context), indent=2))
+        case _:
+            sys.exit('Usage: test-storage.py CONTEXT [EVIDENCE.json] | --retire-stage PATH')

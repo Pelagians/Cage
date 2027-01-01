@@ -1,5 +1,12 @@
 # CI verification and runtime maintenance
 
+See [qualification storage](qualification-lifecycle.md) for invocation ownership,
+evidence, failure recovery and the bounded cross-architecture storage check.
+The pytest job uses a short private base and records the combined log. Modern
+pytest releases successful test directories by default. For a single local
+debug run use `-o tmp_path_retention_policy=all` and, if using the supervisor,
+`CAGE_TEST_KEEP=1`.
+
 `Cage verification` is the public PR entry point. It tests GitHub's merge
 revision with read-only permissions. It cancels superseded runs for the same
 PR number, including fork PRs. Revision-unique concurrency groups keep

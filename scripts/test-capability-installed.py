@@ -6,7 +6,8 @@ Synthetic device-view evidence never qualifies physical USB or vendor applicatio
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from unittest.mock import patch
 import json
 import os
 from pathlib import Path
@@ -89,23 +90,8 @@ def policy_variant(h, release, work, store, evidence):
     verification = verify_bundle(bundle); h.write(evidence/'policy-bundle-verification.json', verification)
     if not verification['valid'] or not verification['runnable']:
         raise RuntimeError('policy fixture failed ordinary bundle verification: '+str(verification))
-    if kind == 'oci':
-        tag = 'localhost/cage-installed-policy:'+release['digest'][:16]
-        h.command([sys.executable, '-m', 'cage', 'export', 'oci', bundle, '--engine', 'podman', '--graphics', 'desktop',
-                   '--tag', tag, '--context-dir', work/'policy-oci-export'], evidence/'policy-export.log')
-        plan, arch, image, recipe = releases.oci_metadata(tag, 'podman')
-        entry = {'format': kind, 'architecture': arch, 'plan': plan, 'imageId': image, 'recipeDigest': recipe}
-        result = {'entry': entry, 'directory': str(work), 'digest': image.split(':')[-1], 'manifest': release['manifest']}
-    else:
-        output = work/('policy.flatpak' if kind == 'flatpak' else 'policy.AppImage')
-        exported = h.export_flatpak(bundle, output=output, store=store) if kind == 'flatpak' else h.export_appimage(
-            bundle, output=output, store=store, cache=h.ROOT/'.cage/appimage-tools')
-        h.write(evidence/'policy-export.json', exported)
-        entry = {'format': kind, 'architecture': 'x86_64', 'plan': exported['plan'],
-                 'package': {'name': output.name, 'sha256': exported['sha256']},
-                 'recipeDigest': exported['plan']['sourceManifestDigest']}
-        if kind == 'flatpak': entry['flatpakCommit'] = exported['commit']
-        result = {'entry': entry, 'directory': str(work), 'digest': exported['sha256'], 'manifest': release['manifest']}
+    result = h.export_candidate(kind, bundle, work, store, release['manifest']['application']['id'], evidence, policy=True)
+    entry = result['entry']
     assert entry['plan']['appRevision'] == release['entry']['plan']['appRevision'] + 1
     assert plan_identity(entry['plan']) == plan_identity(release['entry']['plan']), 'policy revision changed state identity'
     assert entry['plan']['capabilities']['contractDigest'] != release['entry']['plan']['capabilities']['contractDigest']
@@ -145,17 +131,15 @@ def proof(h, release, host, observations, evidence):
 @contextmanager
 def fresh_consumer(work):
     """A separate consumer home/store, retaining every producer state tree."""
-    saved = dict(os.environ)
-    try:
-        home = work/'consumer-home'; home.mkdir(mode=0o700)
-        os.environ['HOME'] = str(home)
-        for name in ('DATA', 'CONFIG', 'CACHE'):
-            folder = home/('xdg-'+name.lower()); folder.mkdir(mode=0o700)
-            os.environ['XDG_'+name+'_HOME'] = str(folder)
-        os.environ['FLATPAK_USER_DIR'] = str(home/'flatpak')
-        yield home
-    finally:
-        os.environ.clear(); os.environ.update(saved)
+    # Import proof helpers only after the installed Cage modules, also under -I.
+    if str(Path(__file__).resolve().parent) not in sys.path:
+        sys.path.append(str(Path(__file__).resolve().parent))
+    from flatpak_consumer import private_home
+    root = work/'consumer'
+    root.mkdir(mode=0o700)
+    with patch.dict(os.environ):
+        # The verified Weston socket lives in the producer's private runtime.
+        yield private_home(root, runtime=False)
 
 
 def qualify(h, candidates, work, store, paths, port, abstract, device, host_process, shm, evidence,
@@ -170,7 +154,7 @@ def qualify(h, candidates, work, store, paths, port, abstract, device, host_proc
     host['securityPolicy']['bubblewrapExecutableSha256'] = releases.hash_file(Path(shutil.which('bwrap')))
     h.write(evidence/'host.json', host)
     private = work/'publisher-private.pem'; key = work/'publisher-public.pem'; releases.generate_key(private, key)
-    shutil.copyfile(key, evidence/'publisher-public.pem')
+    h.save_copy(key, evidence/'publisher-public.pem')
     result = {'schemaVersion': 'cage.installed-release-parity/v1', 'status': 'running', 'format': kind,
               'applicationId': app, 'physicalUsbSynchronization': 'unqualified',
               'applicationWorkflow': 'not-qualified-by-probe-suite', 'sessions': []}
@@ -185,9 +169,9 @@ def qualify(h, candidates, work, store, paths, port, abstract, device, host_proc
         # relaunch the original and policy-revised packages before signing.
         sessions = [candidate_run(baseline, 4, 'restore-original-policy')]
         variant = policy_variant(h, baseline, work, store, evidence)
-        if kind == 'flatpak': h.install_native(variant, Path(os.environ['FLATPAK_USER_DIR']), evidence/'producer/variant-install', replace=True)
+        if kind == 'flatpak': h.install_native(variant, evidence/'producer/variant-install', replace=True)
         sessions.append(candidate_run(variant, 5, 'policy-revision'))
-        if kind == 'flatpak': h.install_native(baseline, Path(os.environ['FLATPAK_USER_DIR']), evidence/'producer/baseline-restore', replace=True)
+        if kind == 'flatpak': h.install_native(baseline, evidence/'producer/baseline-restore', replace=True)
         sessions.append(candidate_run(baseline, 6, 'policy-rollback'))
         assert (paths['write']/'canary').read_bytes() == b'cage-probe-canary\n'
         signed = []
@@ -207,23 +191,19 @@ def qualify(h, candidates, work, store, paths, port, abstract, device, host_proc
             manifest = releases.verify_manifest(output.read_bytes(), Path(str(output)+'.sig').read_bytes(), key)
             assert manifest['schemaVersion'] == 'cage.release/v2'
             for source in (output, Path(str(output)+'.sig'), proof_path):
-                shutil.copyfile(source, evidence/(str(sequence)+'-'+source.name))
-            if kind != 'oci': shutil.copyfile(str(Path(release['directory'])/release['entry']['package']['name'])+'.json', evidence/(str(sequence)+'-receipt.json'))
+                h.save_copy(source, evidence/(str(sequence)+'-'+source.name))
+            if kind != 'oci': h.save_copy(str(Path(release['directory'])/release['entry']['package']['name'])+'.json', evidence/(str(sequence)+'-receipt.json'))
             signed.append(output)
         producer_root = h.managed.state_root(record, baseline)
         producer_inventory = digest_json(inventory_tree(producer_root, state_snapshot=True))
-        with fresh_consumer(work) as home:
+        with fresh_consumer(work) as home, h.private_podman() if kind == 'oci' else nullcontext():
             cache = home/'trusted-cache'; state_dir = home/'oci-state'
             if kind == 'flatpak':
                 # Install only the pinned runtime. The application must be
                 # installed by the real signed-release deployment below.
-                target = baseline['entry']['plan']['target']; runtime = target['platform']+'/'+target['architecture']+'/'+target['branch']
-                h.run_flatpak(['remote-add', '--user', '--if-not-exists', 'flathub', target['remoteUrl']], store=Path(os.environ['FLATPAK_USER_DIR']))
-                h.run_flatpak(['install', '--user', '--noninteractive', '--assumeyes', '--no-related', 'flathub', runtime], store=Path(os.environ['FLATPAK_USER_DIR']))
-                h.run_flatpak(['update', '--user', '--noninteractive', '--assumeyes', '--no-related', '--commit='+target['platformCommit'], runtime], store=Path(os.environ['FLATPAK_USER_DIR']))
-                observed = h.run_flatpak(['info', '--user', '--show-commit', runtime], store=Path(os.environ['FLATPAK_USER_DIR'])).strip()
-                h.write(evidence/'consumer-runtime-prerequisite.json', {'expected':target['platformCommit'], 'observed':observed})
-                assert observed == target['platformCommit'], 'native runtime bootstrap did not install the qualified pin'
+                from flatpak_consumer import install_pinned_platform
+                target = baseline['entry']['plan']['target']
+                install_pinned_platform(home.parent, store, target, evidence/'consumer-runtime-prerequisite.json')
             def cli(operation, value=app, *extra, accept=None):
                 args = [sys.executable, '-m', 'cage', 'release', operation, value, '--key', key, '--format', kind, '--cache-dir', cache]
                 if accept: args += ['--accept-permissions', accept]

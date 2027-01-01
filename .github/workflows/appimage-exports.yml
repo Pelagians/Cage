@@ -15,12 +15,10 @@ jobs:
         include:
           - runner: ubuntu-24.04
             arch: x86_64
-            store: .cage/flatpak
             ubuntu22: docker.io/library/ubuntu@sha256:98510ac07bb4545e389be502a8918b385c018bfe4ceeb5ac7e0375c782268b04
             ubuntu: docker.io/library/ubuntu@sha256:42527649dbc4f9197a6073f426f488cbff0e9cc9f2afce32d91c383e4875634a
           - runner: ubuntu-24.04-arm
             arch: aarch64
-            store: .cage/flatpak-arm64
             ubuntu22: docker.io/library/ubuntu@sha256:88881eb36da489f9ff8746ece8048ca16cc94f80e8cd3ae7e8335d8822631591
             ubuntu: docker.io/library/ubuntu@sha256:7f787d965bc0e4cd42b5f74c013515d6e24ce691c881c81c42e4db59a791e5ce
     runs-on: ${{ matrix.runner }}
@@ -49,35 +47,40 @@ jobs:
           podman pull registry.fedoraproject.org/fedora:44
       - name: Build shared recipe, export and exercise clean consumers
         run: |
-          python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
-          mkdir -p dist/appimage-evidence
-          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' bash -eu -o pipefail <<'SH'
-          openbox >dist/appimage-evidence/window-manager.log 2>&1 &
-          python -m cage build recipes/notepadplusplus-portable.cage.yaml --target appimage \
-            --flatpak-store ${{ matrix.store }} --output dist/appimage-bundles >dist/appimage-evidence/build.json
-          python -m cage export appimage dist/appimage-bundles/notepadplusplus-portable-8.8.8 \
-            --allow-host-access --flatpak-store ${{ matrix.store }} \
-            --output dist/notepadplusplus-8.8.8-${{ matrix.arch }}.AppImage >dist/appimage-evidence/export.json
-          # Retain receipts, not multiple unpacked copies of the same multi-GB
-          # Wine payload. All following consumer checks use the actual image.
-          mkdir -p dist/appimage-evidence/payload
-          cp dist/*.AppImage.build/AppDir/usr/share/cage/*/native-dependencies.json dist/appimage-evidence/payload/
-          cp dist/*.AppImage.build/AppDir/usr/share/cage/*/component-sources.json dist/appimage-evidence/payload/
-          cp dist/*.AppImage.build/appdir-inventory.json dist/appimage-evidence/payload/
-          rm -rf -- dist/notepadplusplus-8.8.8-${{ matrix.arch }}.AppImage.build
-          rm -rf -- dist/appimage-bundles/notepadplusplus-portable-8.8.8/build/flatpak
-          # Prove the private runtime on the old 2.35 host ABI as well as
-          # contemporary userlands; these share only X11 and test paths.
-          CAGE_TEST_EXPECT_GLIBC=2.35 CAGE_TEST_EVIDENCE="$PWD/dist/appimage-evidence/ubuntu22-consumer" \
-            python scripts/test-appimage-consumer.py dist/notepadplusplus-8.8.8-${{ matrix.arch }}.AppImage \
-            ${{ matrix.ubuntu22 }}
-          CAGE_TEST_EVIDENCE="$PWD/dist/appimage-evidence/ubuntu-consumer" \
-            python scripts/test-appimage-consumer.py dist/notepadplusplus-8.8.8-${{ matrix.arch }}.AppImage \
-            ${{ matrix.ubuntu }}
-          CAGE_TEST_EVIDENCE="$PWD/dist/appimage-evidence/fedora-consumer" \
-            python scripts/test-appimage-consumer.py dist/notepadplusplus-8.8.8-${{ matrix.arch }}.AppImage \
-            registry.fedoraproject.org/fedora:44
-          SH
+          python scripts/qualification.py --evidence dist/appimage-evidence --require build.json \
+            --require export.json --require storage.json --require payload/appdir-inventory.json \
+            --require payload/native-dependencies.json --require payload/component-sources.json \
+            --require ubuntu22-consumer/functional-test.json --require ubuntu-consumer/functional-test.json \
+            --require fedora-consumer/functional-test.json -- dbus-run-session -- xvfb-run -a \
+            -s '-screen 0 1280x900x24' bash -euo pipefail <<'PROOF'
+          producer="$CAGE_TEST_WORK/producer"
+          proof=$CAGE_TEST_EVIDENCE
+          openbox >"$proof/window-manager.log" 2>&1 &
+          python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --workspace "$producer" \
+            --stage-name notepadplusplus-portable >"$proof/source.json"
+          bundle="$producer/bundles/notepadplusplus-portable-8.8.8"
+          package="$CAGE_TEST_WORK/notepadplusplus-8.8.8-${{ matrix.arch }}.AppImage"
+          python scripts/collect-proof-evidence.py --source "$bundle" --destination "$proof/bundle" --build \
+            recipes/notepadplusplus-portable.cage.yaml --target appimage --workspace "$producer" \
+            --flatpak-store "$producer/store" >"$proof/build.json"
+          python -m cage export appimage "$bundle" --allow-host-access --flatpak-store "$producer/store" \
+            --tool-cache "$producer/tools" --output "$package" >"$proof/export.json"
+          # Save the exact dependency and inventory evidence before pruning staging.
+          mkdir "$proof/payload"
+          for record in "$package.build"/AppDir/usr/share/cage/*/{native-dependencies,component-sources}.json \
+                        "$package.build/appdir-inventory.json"; do
+            cp -n "$record" "$proof/payload/" && cmp "$record" "$proof/payload/${record##*/}" || { touch "$CAGE_TEST_WORK/.retain"; exit 1; }
+          done
+          python scripts/test-storage.py "$package.build" "$proof/storage.json"
+          python scripts/test-storage.py --retire-stage "$producer"
+          # The clean consumer distributions share only X11 and private proof paths.
+          CAGE_TEST_EXPECT_GLIBC=2.35 CAGE_TEST_EVIDENCE="$proof/ubuntu22-consumer" \
+            python scripts/test-appimage-consumer.py "$package" ${{ matrix.ubuntu22 }}
+          CAGE_TEST_EVIDENCE="$proof/ubuntu-consumer" \
+            python scripts/test-appimage-consumer.py "$package" ${{ matrix.ubuntu }}
+          CAGE_TEST_EVIDENCE="$proof/fedora-consumer" \
+            python scripts/test-appimage-consumer.py "$package" registry.fedoraproject.org/fedora:44
+          PROOF
       - name: Retain package and bounded qualification evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -87,11 +90,10 @@ jobs:
           if-no-files-found: warn
           # Generated packages have no distribution approval; retain evidence only.
           path: |
-            dist/*.AppImage.json
             dist/appimage-evidence/*.json
             dist/appimage-evidence/*.log
             dist/appimage-evidence/*-consumer/*.json
             dist/appimage-evidence/*-consumer/*.log
             dist/appimage-evidence/*-consumer/*.png
-            dist/appimage-bundles/*/logs/*
+            dist/appimage-evidence/bundle/**
             dist/appimage-evidence/payload/*.json

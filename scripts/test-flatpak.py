@@ -1,76 +1,62 @@
 #!/usr/bin/env python3
 """Real installed Notepad++ GUI workflow; requires an X11 test desktop."""
+from contextlib import contextmanager
 from pathlib import Path
-import json
 import os
 import subprocess
-import time
-import xml.etree.ElementTree as ET
+import sys
 import configparser
 import shutil
 
-APP = "io.github.Pelagians.Cage.NotepadPlusPlus"
-ROOT = Path(__file__).resolve().parents[1]
+import proof_diagnostics as gui
+from proof_diagnostics import APP, ROOT, command, screenshot, wait_for
+from qualification import cleanup, qualification, save_copy
+
 EVIDENCE = Path(os.environ.get("CAGE_TEST_EVIDENCE", str(ROOT / "dist/desktop-evidence")))
 
 
-def command(*argv):
-    return subprocess.check_output(argv, text=True, timeout=30).strip()
-
-
-def wait_for(function, description, seconds=120):
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
+@contextmanager
+def gui_log():
+    # Capture inherited tool descriptors too. Restore the terminal before
+    # Python emits its traceback, including when a GUI subprocess fails.
+    path = EVIDENCE / "gui-test.log"
+    with path.open("xb") as log, os.fdopen(os.dup(1), "wb") as out, os.fdopen(os.dup(2), "wb") as err:
         try:
-            result = function()
-            if result:
-                return result
-        except (OSError, subprocess.SubprocessError):
-            pass
-        time.sleep(0.5)
-    raise AssertionError("timed out: " + description)
-
-
-def window():
-    return command("xdotool", "search", "--onlyvisible", "--name", "Notepad\\+\\+").splitlines()[-1]
-
-
-def focus_editor(handle):
-    """Focus the real editor after load, not just the Wine top-level window."""
-    command("xdotool", "windowactivate", "--sync", handle)
-    wait_for(lambda: command("xdotool", "getactivewindow") == handle, "application activation")
-    geometry = dict(line.split("=", 1) for line in
-                    command("xdotool", "getwindowgeometry", "--shell", handle).splitlines())
-    # The pinned Notepad++ default layout puts the editor in the client center.
-    # A top-level activation alone can precede Scintilla's first focus event.
-    command("xdotool", "mousemove", "--window", handle,
-            str(int(geometry["WIDTH"]) // 2), str(int(geometry["HEIGHT"]) // 2))
-    command("xdotool", "click", "--clearmodifiers", "1")
+            os.dup2(log.fileno(), 1)
+            os.dup2(log.fileno(), 2)
+            yield
+        finally:
+            with cleanup("finish desktop log"):
+                try:
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                    os.fsync(log.fileno())
+                finally:
+                    os.dup2(out.fileno(), 1)
+                    os.dup2(err.fileno(), 2)
+                with path.open("rb") as saved:
+                    shutil.copyfileobj(saved, err if sys.exception() else out)
 
 
 def launch(desktop, document):
     subprocess.run(["gio", "launch", str(desktop), str(document)], check=True)
-    handle = wait_for(window, "real Notepad++ window")
-    wait_for(lambda: document.name in command("xdotool", "getwindowname", handle), "requested document loaded")
-    focus_editor(handle)
-    return handle
+    return gui.focus_document(document, seconds=120)
 
 
-def close_application():
-    command("xdotool", "key", "--clearmodifiers", "alt+F4")
-    def no_window():
-        return subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Notepad\\+\\+"],
-                              capture_output=True, timeout=10).returncode != 0
-    wait_for(no_window, "application window closed without a save prompt", seconds=30)
-    wait_for(lambda: APP not in command("flatpak", "ps", "--columns=application"), "application shutdown", seconds=45)
-
-
-def main():
-    EVIDENCE.mkdir(parents=True, exist_ok=True)
-    home = Path.home()
+def main(home, package):
+    assert not command("flatpak", "ps", "--columns=instance")
+    if package:
+        assert not command("flatpak", "list", "--user")
+        subprocess.run(["flatpak", "remote-add", "--user", "flathub",
+                        "https://dl.flathub.org/repo/flathub.flatpakrepo"], check=True)
+        subprocess.run(["flatpak", "install", "--user", "--noninteractive", "-y", package], check=True)
+    (EVIDENCE / "consumer-installed.txt").write_text(command("flatpak", "list", "--user") + "\n")
     docs = home / "Documents/Cage"
     docs.mkdir(parents=True, exist_ok=True)
-    document = docs / os.environ.get("CAGE_TEST_DOCUMENT", "Desktop proof café.txt")
+    name = os.environ.get("CAGE_TEST_DOCUMENT", "Desktop proof café.txt")
+    if name != Path(name).name:
+        raise ValueError("expected a document filename")
+    document = docs / name
     document.write_text("Original document\n")
     user_store = Path(os.environ["FLATPAK_USER_DIR"])
     desktop = user_store / "exports/share/applications" / (APP + ".desktop")
@@ -87,64 +73,37 @@ def main():
     immutable = command("flatpak", "info", "--user", "--show-commit", APP)
     handle = launch(desktop, document)
     print("Installed desktop entry opened the requested document", flush=True)
-    command("xdotool", "key", "--clearmodifiers", "ctrl+a")
-    command("xdotool", "type", "--clearmodifiers", "--delay", "15", "Cage Flatpak saved through the real application")
-    command("xdotool", "key", "--clearmodifiers", "Return", "ctrl+s")
-    expected = "Cage Flatpak saved through the real application\n"
-    wait_for(lambda: document.read_text() == expected, "application saved exact host document contents")
-    # Pinned 8.8.8 English resource: View's seventh selectable item is Zoom.
-    # Use the actual menu command rather than an Xvfb keypad/modifier mapping.
-    command("xdotool", "key", "--clearmodifiers", "alt+v")
-    command("xdotool", "key", "--delay", "80", "Home", *(["Down"] * 6), "Right", "Home")
-    subprocess.run(["scrot", str(EVIDENCE / "zoom-menu.png")], check=True)
-    command("xdotool", "key", "Return")
+    expected = gui.save(document, "Cage Flatpak saved through the real application")
+    gui.zoom_in(EVIDENCE / "zoom-menu.png")
     command("xdotool", "key", "--clearmodifiers", "ctrl+s")
     wait_for(lambda: document.read_text() == expected and not command("xdotool", "getwindowname", handle).startswith("*"),
              "document is unchanged by zoom and has no unsaved marker")
     print("Real application saved the edited document", flush=True)
-    subprocess.run(["scrot", str(EVIDENCE / "first-launch-saved.png")], check=True)
-    close_application()
+    screenshot(EVIDENCE / "first-launch-saved.png")
+    gui.close_application()
     print("Application and its Wine services stopped", flush=True)
     prefix = home / ".var/app" / APP / "data" / APP / "prefix"
-    # Pinned Notepad++ disables doLocalConf.xml under Program Files (UAC),
-    # even for the portable archive. Inspect its actual per-user settings.
-    configs = list(prefix.glob("drive_c/users/*/AppData/Roaming/Notepad++/config.xml"))
-    assert len(configs) == 1, f"expected one active Notepad++ user configuration: {configs}"
-    config = configs[0]
-    shutil.copyfile(config, EVIDENCE / "persisted-config.xml")
-    original_config = ET.parse(config).getroot()
-    zoom = original_config.find(".//GUIConfig[@name='ScintillaPrimaryView']").attrib["zoom"]
-    assert zoom != "0", "GUI zoom change was not persisted"
-    state_path = prefix.parent / "state.json"
-    state_before = state_path.read_bytes()
-    launch(desktop, document)
-    # Appending through the reopened editor and checking the whole saved file
-    # proves it loaded the previous contents, without a host clipboard dependency.
-    command("xdotool", "key", "--clearmodifiers", "ctrl+End")
-    command("xdotool", "type", "--clearmodifiers", "--delay", "15", "Relaunch verified")
-    command("xdotool", "key", "--clearmodifiers", "Return", "ctrl+s")
-    second_expected = expected + "Relaunch verified\n"
-    wait_for(lambda: document.read_text() == second_expected, "reopened editor preserved and extended saved text", seconds=30)
-    print("Relaunched application reopened, extended and saved the original text", flush=True)
-    subprocess.run(["scrot", str(EVIDENCE / "relaunch-reopened.png")], check=True)
-    close_application()
-    assert state_before == state_path.read_bytes(), "prefix was reinitialized"
-    assert ET.parse(config).getroot().find(".//GUIConfig[@name='ScintillaPrimaryView']").attrib["zoom"] == zoom
+    with gui.relaunch(prefix.parent) as (config, zoom, _):
+        save_copy(config, EVIDENCE / "persisted-config.xml")
+        launch(desktop, document)
+        gui.save(document, "Relaunch verified", expected, seconds=30)
+        print("Relaunched application reopened, extended and saved the original text", flush=True)
+        screenshot(EVIDENCE / "relaunch-reopened.png")
+        gui.close_application()
     assert command("flatpak", "info", "--user", "--show-commit", APP) == immutable
     # Verify the mounted seed is still sealed after actual application use.
-    subprocess.run(["flatpak", "run", "--command=python3", APP, "-c",
+    subprocess.run(["flatpak", "run", "--user", "--command=python3", APP, "-c",
         "import json,sys;sys.path.insert(0,'/app/libexec');import importlib.util;"
         "s=importlib.util.spec_from_file_location('launch','/app/libexec/cage-desktop-launch.py');"
         "m=importlib.util.module_from_spec(s);s.loader.exec_module(m);"
         "from pathlib import Path;p=Path('/app/share/cage/" + APP + "');"
         "m.verify_inventory(p/'seed',json.loads((p/'seed-inventory.json').read_text()))"], check=True)
     runtime_ref = command("flatpak", "info", "--user", "--show-runtime", APP)
-    # The app may resolve its shared runtime from a system installation.
-    # Inspect the actual mounted instance rather than assuming user scope.
+    # Record the actual mounted deployment, including a borrowed runtime.
     instance = configparser.ConfigParser()
-    instance.read_string(command("flatpak", "run", "--command=cat", APP, "/.flatpak-info"))
+    instance.read_string(command("flatpak", "run", "--user", "--command=cat", APP, "/.flatpak-info"))
     runtime_commit = instance.get("Instance", "runtime-commit")
-    wine_version = command("flatpak", "run", "--command=wine", APP, "--version")
+    wine_version = command("flatpak", "run", "--user", "--command=wine", APP, "--version")
     assert wine_version == os.environ.get("CAGE_TEST_WINE_VERSION", "wine-11.0"), wine_version
     result = {"schemaVersion": "cage.desktop-functional-test/v0", "status": "passed", "appId": APP,
               "packageCommit": immutable, "install": True, "desktopLaunch": True, "save": True,
@@ -156,14 +115,27 @@ def main():
               "host": command("uname", "-srmo"), "flatpakVersion": command("flatpak", "--version")}
     result["kernelPageSize"] = os.sysconf("SC_PAGE_SIZE")
     result["installedRef"] = command("flatpak", "info", "--user", "--show-ref", APP)
-    (EVIDENCE / "functional-test.json").write_text(json.dumps(result, indent=2) + "\n")
-    print(json.dumps(result, indent=2))
+    gui.save_result(EVIDENCE, result)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except BaseException:
-        subprocess.run(["scrot", str(EVIDENCE / "failure.png")], check=False)
-        subprocess.run(["flatpak", "kill", APP], check=False, timeout=30)
-        raise
+    from flatpak_consumer import private_home
+
+    package = sys.argv[1] if len(sys.argv) > 1 else None
+    with qualification(EVIDENCE, "consumer-installed.txt", "functional-test.json", "permissions.txt",
+                       "persisted-config.xml", "zoom-menu.png", "first-launch-saved.png",
+                       "relaunch-reopened.png", "gui-test.log") as work, gui_log():
+        home = private_home(work, installed=not package)
+        try:
+            with gui.gui_session(EVIDENCE, home / ".var/app" / APP / "data" / APP):
+                main(home, package)
+        except BaseException:
+            with cleanup("stop private Flatpak"):
+                # gio launches asynchronously. This fresh XDG_RUNTIME_DIR
+                # contains only instances created by the current proof.
+                for instance in command("flatpak", "ps", "--columns=instance").splitlines():
+                    if not instance.isdigit() or not (work / "run/.flatpak" / instance / "info").is_file():
+                        raise RuntimeError(f"Unexpected Flatpak instance {instance}")
+                    command("flatpak", "kill", instance)
+                wait_for(lambda: not command("flatpak", "ps", "--columns=instance"), "Flatpak shutdown", 30)
+            raise

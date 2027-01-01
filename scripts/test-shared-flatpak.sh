@@ -1,12 +1,20 @@
 #!/bin/bash
 # Installed producer and two consumers in a fresh, disconnected Linux namespace.
 set -euo pipefail
+if [[ ${1:-} != --owned ]]; then
+    exec python scripts/qualification.py ${CAGE_TEST_EVIDENCE:+--evidence "$CAGE_TEST_EVIDENCE"} \
+        -- bash "$0" --owned "$@"
+fi
+shift
 store=$(realpath -e "${1:?pass the pinned Flatpak build store}")
 tools=$(realpath -e "${2:-/usr/bin}")
 LC_ALL=C lscpu | grep -E "^(Architecture|Model name|Vendor ID):"
-tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
-python -m pip install --no-build-isolation --no-deps --target "$tmp/wheel" .
+tmp=${CAGE_TEST_WORK:?}/shared
+mkdir -m700 "$tmp"
+export PYTHONDONTWRITEBYTECODE=1
+python -m pip install --no-index --no-cache-dir --no-build-isolation --no-deps --target "$tmp/wheel" \
+    --config-settings=--global-option=build --config-settings=--global-option=--build-base="$tmp/build" \
+    --config-settings=--global-option=egg_info --config-settings=--global-option=--egg-base="$tmp" .
 mkdir -p "$tmp/inputs"
 i686-w64-mingw32-gcc -s -Wl,--no-insert-timestamp -Wall -Wextra -Werror -DPORTABLE_GUI \
     tests/probes/dependency_order.c -o "$tmp/inputs/portable.exe" -lgdi32
@@ -18,7 +26,7 @@ from artifact.desktop import validate_desktop_recipe
 from builder.flatpak import ensure_target
 from core.manifest import load_manifest
 from runtime.arm64ec import materialize_payload
-from runtime.desktop_launch import digest_json, inventory_tree
+from runtime.desktop_launch import copy_file, digest_json, inventory_tree
 
 store, tmp = map(Path, sys.argv[1:])
 target = validate_desktop_recipe(load_manifest(Path("recipes/notepadplusplus-portable.cage.yaml")))
@@ -35,7 +43,7 @@ else:
     for alias in ("wineboot", "winecfg"):
         (wine / "bin" / alias).symlink_to("wine")
     for folder in ("lib/wine", "share/wine"):
-        shutil.copytree(base / folder, wine / folder, symlinks=True)
+        shutil.copytree(base / folder, wine / folder, symlinks=True, copy_function=copy_file)
 
 (tmp / "stable").symlink_to(wine)
 (tmp / "platform").symlink_to(platform)
@@ -45,25 +53,26 @@ PY
 if [[ ${3:-} == --notepad ]]; then
     # Use a private Wine document in the disconnected namespace. No host portal,
     # filesystem override or workspace grant is available in this test.
-    python - "$tmp/inputs" <<'PY'
+    sources=$(realpath -e "${4:-$PWD}")
+    python - "$tmp/inputs" "$sources" <<'PY'
 import json
 from pathlib import Path
-import shutil
 import sys
+from runtime.desktop_launch import copy_file
 from core.manifest import load_manifest
 from core.sources import sha256_file
 
-inputs = Path(sys.argv[1])
+inputs, sources = map(Path, sys.argv[1:])
 for path, name in (("recipes/notepadplusplus-portable.cage.yaml", "editor"),
                    ("tests/fixtures/notepadplusplus-update.cage.yaml", "next")):
     recipe = load_manifest(Path(path)).to_dict()
     source, = recipe["sources"]
-    archive = Path(source["path"])
-    exe = Path(recipe["modules"][0]["mappings"][0]["source"]) / "notepad++.exe"
+    archive = sources / source["path"]
+    exe = sources / recipe["modules"][0]["mappings"][0]["source"] / "notepad++.exe"
     assert sha256_file(archive) == source["sha256"]
     assert sha256_file(exe) == recipe["modules"][-1]["file"]["sha256"]
-    print(recipe["version"], "ZIP", sha256_file(archive), "EXE", sha256_file(exe))
-    shutil.copyfile(archive, inputs / archive.name)
+    print(recipe["version"], "ZIP", source["sha256"], "EXE", recipe["modules"][-1]["file"]["sha256"])
+    copy_file(archive, inputs / archive.name)
     recipe["desktop"]["updates"]["documents"] = ["drive_c/users/*/Documents/proof.txt"]
     for command in (recipe["launch"], recipe["entrypoints"][0]):
         command["args"].append(r"C:\users\Public\Documents\proof.txt")
@@ -77,21 +86,26 @@ PY
         git init -q
         git remote add origin "$tmp/publisher.git"
         python -m cage revisions plan inputs/editor.json --initialize > inputs/plan.json
-        CAGE_REVISION_PLAN="$tmp/inputs/plan.json" python -m cage build inputs/editor.json \
-            --workspace "$workspace" --target flatpak --flatpak-store "$store" --output eager > build.json
-        python - <<'PY'
+        CAGE_REVISION_PLAN="$tmp/inputs/plan.json" python "$workspace/scripts/collect-proof-evidence.py" \
+            --source "$tmp/eager/notepadplusplus-portable-8.8.8" --destination "$CAGE_TEST_EVIDENCE/eager" \
+            --build inputs/editor.json --workspace "$sources" --target flatpak \
+            --flatpak-store "$store" >"$CAGE_TEST_EVIDENCE/eager-build.json"
+        PYTHONPATH="$tmp/wheel:$workspace/scripts" python - <<'PY'
 from artifact.revisions import read_build, revision_key
 import json
+import os
 from pathlib import Path
+from qualification import retire_stage
 
-recipe, _, provenance, fields = read_build(json.loads(Path("build.json").read_text())["bundle"])
+receipt = Path(os.environ["CAGE_TEST_EVIDENCE"]) / "eager-build.json"
+recipe, _, provenance, fields = read_build(json.loads(receipt.read_text())["bundle"])
 plan = json.loads(Path("inputs/plan.json").read_text())
 assert revision_key(recipe) == plan["key"] and fields == dict(appRevision=1, components={})
 assert provenance["appBuild"] == dict(appRevision=1, inputsSha256=plan["inputsSha256"], components={})
-print("eager Flatpak matched", plan)
+print("eager Flatpak matched", plan, flush=True)
+retire_stage(Path("eager"))
 PY
     )
-    rm -rf -- "$tmp/eager"
 fi
 mkdir "$tmp/work"
 mask=()
@@ -110,7 +124,7 @@ bwrap --unshare-user --unshare-net --unshare-pid --unshare-ipc --die-with-parent
     --ro-bind scripts/compose-flatpak-catalog.sh /proof/compose-flatpak-catalog.sh \
     --ro-bind "$(realpath -e "$tmp/platform")" /platform --ro-bind "$tmp/inputs" /inputs \
     --ro-bind "$(realpath -e "$tmp/stable")" /stable --ro-bind "$tools" /tools --ro-bind "$tmp/wheel" /wheel --ro-bind scripts/test-shared-flatpak.py /proof/test.py \
-    --ro-bind scripts/test-flatpak.py /proof/gui.py \
+    --ro-bind scripts/proof_diagnostics.py /proof/gui.py \
     --clearenv --setenv PYTHONPATH /wheel --setenv PATH /tools:/usr/bin --setenv LANG C.UTF-8 \
     --setenv HOME /work/home --setenv DISPLAY :87 --setenv PYTHONDONTWRITEBYTECODE 1 \
     --setenv PLATFORM_DIGEST "$(cat "$tmp/platform.sha")" --setenv STABLE_DIGEST "$(cat "$tmp/wine.sha")" \

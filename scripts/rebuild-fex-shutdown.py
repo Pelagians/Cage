@@ -6,7 +6,6 @@ submodules, provider patches and the compiler are pinned in source.json.
 """
 from pathlib import Path
 import argparse
-import hashlib
 import json
 import lzma
 import os
@@ -16,14 +15,11 @@ import subprocess
 import tarfile
 import tempfile
 import urllib.request
+from qualification import EvidenceError, check_space, qualification
+from runtime.release_candidate import digest
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / 'runtime/vendor/fex-2610-cage1'
-
-
-def digest(path):
-    with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
 def download(item, path, limit):
@@ -49,8 +45,18 @@ def main():
     patch = (VENDOR / lock['patch']['path']).resolve()
     if digest(patch) != lock['patch']['sha256']:raise RuntimeError('local source patch changed')
     # A caller-selected directory must be new; never reset a user's checkout.
-    work = args.work.resolve() if args.work else Path(tempfile.mkdtemp(prefix='cage-fex-rebuild-'))
-    if args.work:work.mkdir(parents=True, exist_ok=False)
+    if args.work:
+        args.work.mkdir(parents=True)
+        rebuild(args.work.resolve(), args.jobs, lock, patch, args.work)
+        return
+    base = ROOT / 'dist' / 'fex-rebuild'
+    base.mkdir(parents=True, exist_ok=True)
+    evidence = Path(tempfile.mkdtemp(dir=base))
+    with qualification(evidence, 'result.json') as work:
+        rebuild(work, args.jobs, lock, patch, evidence)
+
+
+def rebuild(work, jobs, lock, patch, evidence):
     print('Build directory: ' + str(work), flush=True)
     env = dict(os.environ, SOURCE_DATE_EPOCH=str(lock['sourceDateEpoch']))
     def run(command):
@@ -58,9 +64,12 @@ def main():
     archive = work / 'toolchain.tar.xz'
     download(lock['toolchain'], archive, 80 * 1024**2)
     with tarfile.open(archive) as source:
-        if sum(item.size for item in source.getmembers()) > 1024**3:
+        size = sum(item.size for item in source.getmembers())
+        check_space(work, size)
+        if size > 1024**3:
             raise RuntimeError('compiler extraction exceeds size bound')
         source.extractall(work, filter='data')
+    archive.unlink()
     env['PATH'] = str(work / lock['toolchain']['directory'] / 'bin') + os.pathsep + env['PATH']
     source = work / 'FEX'
     run(['git', 'init', str(source)])
@@ -84,14 +93,17 @@ def main():
          '-DOVERRIDE_VERSION=' + lock['source']['version'], '-DOVERRIDE_HASH=' + actual])
     ninja = build / 'build.ninja'
     ninja.write_text(ninja.read_text().replace('arm64ec-w64-mingw32-dlltool', 'llvm-dlltool -m arm64ec'))
-    run(['ninja', '-C', str(build), '-j' + str(args.jobs), 'arm64ecfex'])
+    run(['ninja', '-C', str(build), '-j' + str(jobs), 'arm64ecfex'])
     dll = build / 'Bin/libarm64ecfex.dll'
     archive = VENDOR / lock['dll']['path']
     if (digest(dll) != lock['dll']['sha256']
             or (archive.is_file() and dll.read_bytes() != lzma.decompress(archive.read_bytes()))):
-        raise RuntimeError('rebuild differs from the pinned DLL; retained build requires review')
-    print(json.dumps({'reproduced': True, 'sha256': digest(dll), 'source': actual,
-                      'work': str(work), 'dll': str(dll)}))
+        raise EvidenceError('rebuild differs from the pinned DLL; retained build requires review')
+    result = dict(reproduced=True, sha256=digest(dll), source=actual, inputs=lock)
+    if evidence.resolve() == work:
+        result.update(work=str(work), dll=str(dll))
+    (evidence / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    print(json.dumps(result))
 
 
 if __name__ == '__main__':main()

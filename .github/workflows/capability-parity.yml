@@ -105,20 +105,21 @@ jobs:
         run: |
           podman pull ghcr.io/pelagians/cage-wine@sha256:768cafe6424009b16dc1304db3f09e4f616966e7b803bc69a7ac1f561a0ddc9f
           python scripts/test-ordered-dependencies.py dist/runtime-parity "$RUNNER_TEMP" --servicing
-      - name: Build actual exports and run Linux and Windows probes through all adapters
+      - name: Share one producer through runtime parity and locked desktop servicing
         run: |
+          CAGE_TEST_SCRATCH="$RUNNER_TEMP" python scripts/qualification.py --evidence dist/runtime-parity/producer \
+            -- bash -euo pipefail <<'PROOF'
           dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' bash -eu -o pipefail <<'SH'
           openbox >dist/runtime-parity/window-manager.log 2>&1 &
           python scripts/test-capability-runtimes.py \
             --workspace "$RUNNER_TEMP/cage-runtime-parity" \
-            --store .cage/flatpak \
+            --store "$CAGE_TEST_WORK/store" \
             --probe "$RUNNER_TEMP/cage-parity-probe/windows-probe.exe" \
             --evidence dist/runtime-parity
           SH
-      - name: Qualify locked servicing through native Flatpak and AppImage
-        run: |
           dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' \
-            python scripts/test-locked-desktop-dependencies.py dist/runtime-parity "$RUNNER_TEMP" .cage/flatpak
+            python scripts/test-locked-desktop-dependencies.py dist/runtime-parity "$RUNNER_TEMP" "$CAGE_TEST_WORK/store"
+          PROOF
       - name: Observe exact Experimental Eagle provider events
         if: ${{ !cancelled() }}
         run: python scripts/test-eagle-carrier.py dist/runtime-parity/eagle-carrier.json
@@ -164,7 +165,6 @@ jobs:
           openbox >dist/wayland-parity/window-manager.log 2>&1 &
           python scripts/test-capability-runtimes.py \
             --workspace "$RUNNER_TEMP/cage-wayland-parity" \
-            --store .cage/flatpak \
             --probe "$RUNNER_TEMP/cage-parity-probe/windows-probe.exe" \
             --evidence dist/wayland-parity --display wayland
           SH
@@ -213,7 +213,6 @@ jobs:
           openbox >dist/runtime-parity/window-manager.log 2>&1 &
           python scripts/test-capability-runtimes.py \
             --workspace "$RUNNER_TEMP/cage-runtime-parity" \
-            --store .cage/flatpak \
             --probe "$RUNNER_TEMP/cage-parity-probe/windows-probe.exe" \
             --evidence dist/runtime-parity \
              --format oci --installed-releases
@@ -317,7 +316,7 @@ jobs:
           options=()
           if [[ "$FORMAT" == appimage ]]; then options+=(--qualify-fuse); fi
           python -I "$GITHUB_WORKSPACE/scripts/test-capability-runtimes.py" \
-            --workspace "$RUNNER_TEMP/native-fixtures" --store "$RUNNER_TEMP/native-build-store" \
+            --workspace "$RUNNER_TEMP/native-fixtures" \
             --probe "$RUNNER_TEMP/windows-probe.exe" --evidence "$RUNNER_TEMP/native-evidence" \
             --format "$FORMAT" --display "$BACKEND" --installed-releases "${options[@]}"
           SH

@@ -18,6 +18,12 @@ You do not need to modify Cage's core to contribute.
 
 See [application onboarding](docs/application-onboarding.md) for writing and qualifying recipes and the [roadmap](docs/roadmap.md) for development priorities.
 
+Before running integration tests or writing a new proof, follow the
+[qualification storage guide](docs/qualification-lifecycle.md). Keep logs
+and receipts separate from private stores, prefixes and build directories.
+Scope outer producers and their consumers with the existing harness. Save
+bundle receipts with the proof collector before automatic retirement.
+
 ## Development principles
 
 - Prefer reproducible construction over manual configuration.

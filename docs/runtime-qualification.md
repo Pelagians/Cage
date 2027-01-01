@@ -158,9 +158,11 @@ Dispatch **Direct3D qualification** for a read-only upstream rehearsal even
 if both versions are current. PR verification tests the checked-in catalog.
 To repeat a desktop lane locally, run `bash tests/smoke-direct3d.sh --target flatpak`
 or `--target appimage` from a disposable X11 session with the workflow's
-build tools. AppImage runs with host access. These tests retain their work
-directory and download the pinned desktop runtime. The Flatpak uses its own
-store and application ID.
+build tools. AppImage runs with host access. Both lanes use the pinned
+desktop runtime and keep [proof evidence](qualification-lifecycle.md) under
+`dist/qualification/` by default. Set `CAGE_TEST_KEEP=1` for one debug run.
+A prepared `CAGE_TEST_STORE` can supply the builder and runtime. The Flatpak
+application and its writable state belong to the fresh consumer.
 
 The writer uses the built-in GitHub token with repository contents and
 pull-request write permissions. Organization and repository settings must

@@ -17,11 +17,15 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+import proof_diagnostics as gui
+from flatpak_consumer import private_home
+from qualification import prune_export, qualification, retire_stage, stop_process
 from artifact.appimage import appimage_target, tools_lock
 from artifact.desktop import validate_desktop_recipe
 from core.manifest import Manifest, load_manifest
 from core.sources import prepare_portable_source, sha256_file
 from runtime import arm64ec
+from runtime.release_candidate import write_json as write
 from runtime.desktop_launch import (
     DesktopError, digest_json, inventory_tree, plan_identity,
     runtime_migration_rule, verify_wayland_driver,
@@ -30,10 +34,6 @@ from runtime.desktop_launch import (
 
 def run(*args, env=None, timeout=90):
     return subprocess.check_output(args, text=True, env=env, timeout=timeout).strip()
-
-
-def write(path, value):
-    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 
 
 def window(pattern):
@@ -55,10 +55,10 @@ def application_modules(trace):
     return applications[0]
 
 
-def session(gui, command, label, document, evidence, env, *, compositor=None, compositor_window=None):
+def session(command, label, document, evidence, env, *, compositor=None, compositor_window=None):
     wayland = compositor is not None
     offset = compositor.stat().st_size if wayland else 0
-    expected = document.read_text() + label.replace("-", " ") + "\n"
+    previous = document.read_text()
     log = evidence / (label + ".log")
     with log.open("wb") as output:
         process = subprocess.Popen([*command, str(document)], env=env, stdout=output, stderr=subprocess.STDOUT)
@@ -79,19 +79,13 @@ def session(gui, command, label, document, evidence, env, *, compositor=None, co
 
             handle = gui.wait_for(rendered, label + " application window", seconds=180)
             gui.focus_editor(handle)
-            run("xdotool", "key", "--clearmodifiers", "ctrl+End")
-            run("xdotool", "type", "--clearmodifiers", "--delay", "40", label.replace("-", " "))
-            run("xdotool", "key", "--clearmodifiers", "Return", "ctrl+s")
-            gui.wait_for(lambda: document.read_text() == expected, label + " exact saved text", seconds=25)
+            gui.save(document, label.replace("-", " "), previous, delay=40, seconds=25)
             # Invoke Notepad++ File > Exit. An outer window manager would
             # interpret Alt+F4 as closing the entire nested compositor.
             run("xdotool", "key", "--clearmodifiers", "--delay", "200", "alt+f", "End", "Return")
             assert process.wait(timeout=90) == 0, f"{label}: nonzero shutdown"
         finally:
-            if process.poll() is None:
-                # Clean up only this disposable launched process.
-                process.terminate()
-                process.wait(timeout=10)
+            stop_process(process)
     modules = application_modules(log.read_text(errors="replace"))
     loaded = modules & {"winewayland.drv", "winex11.drv"}
     assert loaded == ({"winewayland.drv"} if wayland else {"winex11.drv"}), (label, loaded)
@@ -107,13 +101,12 @@ def main():
     args = parser.parse_args()
     if os.environ.get("GITHUB_ACTIONS") != "true" or platform.machine() != "aarch64" or os.getuid() == 0:
         parser.error("requires a disposable ARM64 GitHub-hosted job")
-    from importlib.util import module_from_spec, spec_from_file_location
-    spec = spec_from_file_location("desktop_gui", ROOT / "scripts/test-flatpak.py")
-    gui = module_from_spec(spec)
-    spec.loader.exec_module(gui)
-    work, evidence = args.workspace.resolve(), args.evidence.resolve()
-    work.mkdir(mode=0o700)
-    evidence.mkdir(parents=True)
+    with qualification(args.evidence, "result.json", workspace=args.workspace) as work:
+        exercise(work, args.evidence.absolute())
+
+
+def exercise(work, evidence):
+    private_home(work, runtime=False)
     store = work / "flatpak"
     env = {**os.environ, "FLATPAK_USER_DIR": str(store), "XDG_DATA_HOME": str(work / "data"),
            "APPIMAGE_EXTRACT_AND_RUN": "1"}
@@ -148,11 +141,14 @@ def main():
             options = ["--allow-host-access"] if kind == "appimage" else []
             subprocess.run([sys.executable, "-m", "cage", "export", kind, str(bundle),
                             "--flatpak-store", str(store), "--timeout", "1800", "--output", str(package),
+                            "--context-dir", str(work / label / (kind + "-export")),
                             *options], check=True, timeout=1900)
             receipt = json.loads(Path(str(package) + ".json").read_text())
             assert receipt["sha256"] == sha256_file(package)
             write(evidence / (label + "-" + kind + "-export.json"), receipt)
+            prune_export(work / label / (kind + "-export"), evidence / f"{label}-{kind}-storage.json")
             outputs[kind] = (package, receipt)
+        retire_stage(work / label)
         return outputs
 
     baseline = export(build("baseline"), "baseline")
@@ -226,7 +222,7 @@ def main():
                 update = [str(new), "--cage-update", "--"]
                 rollback = [str(old), "--cage-rollback", "--"]
             sessions = result["sessions"][kind] = {}
-            sessions["baseline"] = session(gui, initial, kind + "-baseline", document, evidence, env)
+            sessions["baseline"] = session(initial, kind + "-baseline", document, evidence, env)
             ledger = state / "state.json"
             before = ledger.read_bytes()
             original = state / json.loads(before)["active"]
@@ -236,7 +232,7 @@ def main():
                                          capture_output=True, timeout=60)
                 assert refused.returncode and "different seed/runtime" in refused.stderr, refused.stderr
                 assert ledger.read_bytes() == before
-            sessions["update"] = session(gui, update, kind + "-update", document, evidence, wayland,
+            sessions["update"] = session(update, kind + "-update", document, evidence, wayland,
                                          compositor=compositor, compositor_window=compositor_window)
             assert digest_json(inventory_tree(original, state_snapshot=True)) == original_digest
             migrated = json.loads(ledger.read_text())
@@ -250,10 +246,10 @@ def main():
                 parser.read_string(permissions)
                 assert set(parser["Context"]["sockets"].strip(";").split(";")) == {"wayland"}
                 assert "network" not in parser["Context"].get("shared", "").split(";")
-            sessions["relaunch"] = session(gui, relaunch, kind + "-relaunch", document, evidence, wayland,
+            sessions["relaunch"] = session(relaunch, kind + "-relaunch", document, evidence, wayland,
                                            compositor=compositor, compositor_window=compositor_window)
             assert json.loads(ledger.read_text()) == migrated
-            sessions["rollback"] = session(gui, rollback, kind + "-rollback", document, evidence, env)
+            sessions["rollback"] = session(rollback, kind + "-rollback", document, evidence, env)
             rolled_back = json.loads(ledger.read_text())
             recovered = next(row for row in rolled_back["generations"] if row["prefix"] == rolled_back["active"])
             assert recovered["identity"] == plan_identity(old_receipt["plan"])
@@ -265,8 +261,7 @@ def main():
         write(evidence / "result.json", result)
         raise
     finally:
-        weston.terminate()
-        weston.wait(timeout=10)
+        stop_process(weston)
     # The cache is private and disposable. Restore original bytes even on a
     # failed assertion; qualification never edits a shared or existing cache.
     driver_path = payload / driver["files"][0]["path"]

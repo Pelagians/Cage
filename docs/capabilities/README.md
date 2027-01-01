@@ -190,7 +190,8 @@ The GLX diagnostic covers OpenGL only.
 
 Use `bash tests/smoke-direct3d.sh [runtime-image]` from an X11 session
 with rootless Podman, i686 and x86_64 MinGW GCC and zstd. The test builds
-a private bundle and runs without a GPU grant. Use its printed work directory
+a private bundle and runs without a GPU grant. Set `CAGE_TEST_KEEP=1` for
+one [retained proof](../qualification-lifecycle.md) and use its printed work directory
 to repeat with `cage run dist/vulkanproof-1.0 --engine podman --graphics desktop
 --network none --allow-gpu --renderer hardware` or build the same `proof.json`
 for desktop export. [The Windows probe](../../tests/probes/direct3d.c) checks

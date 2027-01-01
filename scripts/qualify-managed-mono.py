@@ -5,13 +5,16 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 
 from artifact import capability_runtime, managed_launch, releases
-from runtime.desktop_launch import digest_json, inventory_tree, plan_identity, state_info, verify_inventory
+from runtime.desktop_launch import copy_file, digest_json, inventory_tree, plan_identity, state_info, verify_inventory
+
+sys.path.append(str(Path(__file__).resolve().parent))
+from flatpak_consumer import desktop_candidate, install_pinned_platform, private_home, private_profile
+from qualification import EvidenceError, qualification, save_copy, save_receipt
 
 
 def require(condition, message):
@@ -45,10 +48,10 @@ def ci_admission(allow_private_ci, environment):
 
 
 @contextmanager
-def native_only():
+def native_only(work=None):
     """Prove native execution does not need an engine, even on preloaded VMs."""
     original_path = os.environ.get("PATH", os.defpath)
-    with tempfile.TemporaryDirectory(prefix="cage-no-engine-") as directory:
+    with tempfile.TemporaryDirectory(dir=work, prefix="cage-no-engine-") as directory:
         tools = Path(directory)
         attempts = tools / "invoked"
         for name in ("docker", "podman"):
@@ -60,7 +63,11 @@ def native_only():
             yield
         finally:
             os.environ["PATH"] = original_path
-            require(not attempts.exists(), "a container engine was invoked by the native consumer")
+            if attempts.exists():
+                message = "a container engine was invoked by the native consumer"
+                if sys.exception() is None:
+                    raise ValueError(message)
+                sys.exception().add_note(message)
 
 
 def verified_inputs(args):
@@ -76,13 +83,7 @@ def verified_inputs(args):
             "requires a native Mono V2 archive")
     require(plan["launch"]["args"] == ["/d", "/c", r"C:\CageWorkloads\run.cmd"],
             "archive must contain the reviewed workload launcher")
-    entry = {"format": kind, "architecture": "x86_64", "plan": plan,
-             "package": {"name": args.package.name, "sha256": args.sha256},
-             "recipeDigest": plan["sourceManifestDigest"]}
-    if kind == "flatpak":
-        entry["flatpakCommit"] = receipt["commit"]
-    return {"entry": entry, "directory": str(args.package.parent), "digest": args.sha256,
-            "manifest": {"application": {"id": plan["desktop"]["id"]}}}
+    return desktop_candidate(args.package, receipt, plan["desktop"]["id"])
 
 
 def verify_checkout(tree, plan):
@@ -113,13 +114,10 @@ def workload_receipts(prefix):
     return {str(path.relative_to(drive)): releases.hash_file(path) for path in paths}
 
 
-def exercise_instance(release, work, selector, accepted, mode):
+def exercise_instance(release, work, evidence, selector, accepted, mode):
     sandbox = work / selector
     sandbox.mkdir(mode=0o700)
-    home = sandbox / "home"
-    home.mkdir(mode=0o700)
-    os.environ.update(HOME=str(home), XDG_DATA_HOME=str(home / ".local/share"),
-                      XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"))
+    private_profile(sandbox)
     entry = release["entry"]
     plan = entry["plan"]
     root = managed_launch.state_root({}, release)
@@ -134,7 +132,7 @@ def exercise_instance(release, work, selector, accepted, mode):
         if attempt:
             # The fixture edits this document afresh on every invocation.
             # Check the previously saved bytes before giving it control again.
-            saved = Path(observations[0]["prefix"]) / "drive_c/CageEditor/document.txt"
+            saved = work / observations[0]["prefix"] / "drive_c/CageEditor/document.txt"
             require(releases.hash_file(saved) == observations[0]["receipts"]["CageEditorReceipts/proof.txt"],
                     "previously saved document did not persist to restart")
         managed_launch.launch({}, release, work / "adapter", sandbox / "ledger", accepted=accepted,
@@ -145,9 +143,15 @@ def exercise_instance(release, work, selector, accepted, mode):
         require(active["identity"] == identity, "launch did not use the exact state identity")
         prefix = root / info["active"]
         receipts = workload_receipts(prefix)
+        for filename, digest in receipts.items():
+            retained = evidence / selector / str(attempt) / filename
+            save_copy(prefix / "drive_c" / filename, retained)
+            if releases.hash_file(retained) != digest:
+                raise EvidenceError("saved workload receipt changed")
+        generation = str(prefix.relative_to(work))
         marker = prefix / "drive_c" / "cage-qualification-marker.txt"
         if attempt:
-            require(marker.read_text() == selector and observations[0]["prefix"] == str(prefix),
+            require(marker.read_text() == selector and observations[0]["prefix"] == generation,
                     "restart did not reuse the same writable generation")
             require(receipts == observations[0]["receipts"], "restart workload receipts changed")
         else:
@@ -156,13 +160,11 @@ def exercise_instance(release, work, selector, accepted, mode):
             if selector == "first-instance":
                 for filename in receipts:
                     (prefix / "drive_c" / filename).unlink()
-        observations.append({"prefix": str(prefix), "receipts": receipts})
+        observations.append({"prefix": generation, "receipts": receipts, "receiptsRoot": f"{selector}/{attempt}"})
     return {"observations": observations, "policy": policy}
 
 
-def qualify(args, release):
-    work = args.work
-    work.mkdir(mode=0o700)
+def qualify(args, release, work):
     entry = release["entry"]
     plan = entry["plan"]
     app = plan["desktop"]["id"]
@@ -170,13 +172,9 @@ def qualify(args, release):
     require(args.appimage_mode == "extract" or kind == "appimage", "FUSE requires an AppImage input")
     accepted = plan["capabilities"]["contractDigest"]
     if kind == "flatpak":
-        require(args.flatpak_store and args.flatpak_store.is_dir(), "provide a dedicated prepared Flatpak store")
-        os.environ["FLATPAK_USER_DIR"] = str(args.flatpak_store)
-        runtime = f"{plan['target']['platform']}/x86_64/{plan['target']['branch']}"
-        require(command("flatpak", "info", "--user", "--show-commit", runtime) == plan["target"]["platformCommit"],
-                "wrong or absent pinned Flatpak runtime")
-        prior = command("flatpak", "list", "--user", "--app", "--columns=application")
-        require(not prior, "dedicated Flatpak store must contain no installed app")
+        install_pinned_platform(work, args.flatpak_store, plan["target"])
+        require(not command("flatpak", "list", "--user", "--app", "--columns=application"),
+                "private Flatpak installation unexpectedly contains an app")
         command("flatpak", "install", "--user", "--noninteractive", "--assumeyes", "--no-deps",
                 "--no-related", "--bundle", str(args.package))
         require(command("flatpak", "info", "--user", "--show-commit", app) == entry["flatpakCommit"],
@@ -192,7 +190,7 @@ def qualify(args, release):
     # record link targets without resolving them against the host. The
     # installed commit and seed above still undergo their exact checks.
     before = digest_json(inventory_tree(checkout, state_snapshot=kind == "flatpak"))
-    results = [exercise_instance(release, work, name, accepted, args.appimage_mode)
+    results = [exercise_instance(release, work, args.work, name, accepted, args.appimage_mode)
                for name in ("first-instance", "isolated-instance")]
     require(before == digest_json(inventory_tree(checkout, state_snapshot=kind == "flatpak")),
             "installed payload changed")
@@ -202,8 +200,9 @@ def qualify(args, release):
     if kind == "appimage":
         folder = work / "tamper"
         folder.mkdir(mode=0o700)
-        damaged = shutil.copyfile(args.package, folder / args.package.name)
-        with Path(damaged).open("r+b") as handle:
+        damaged = copy_file(args.package, folder / args.package.name)
+        damaged.chmod(0o600)
+        with damaged.open("r+b") as handle:
             handle.write(b"\0")
         try:
             tampered = {**release, "directory": str(folder)}
@@ -219,6 +218,7 @@ def qualify(args, release):
             raise ValueError("managed import accepted changed archive bytes")
     return {"archiveSha256": args.sha256, "receiptSha256": args.receipt_sha256, "format": kind,
             "appImageMode": args.appimage_mode if kind == "appimage" else None,
+            "flatpakCommit": entry.get("flatpakCommit"), "platformCommit": plan["target"].get("platformCommit"),
             "foundation": plan["foundation"]["construction"]["constructionSha256"],
             "stateIdentity": plan_identity(plan), "instances": results, "tamperRefused": tamper_refused,
             "scope": "managed local exact archive; no signed lifecycle or Wayland observer proof"}
@@ -230,7 +230,7 @@ def main():
     parser.add_argument("receipt", type=lambda name: Path(name).resolve(strict=True))
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--receipt-sha256", required=True)
-    parser.add_argument("--work", required=True, type=lambda name: Path(name).resolve())
+    parser.add_argument("--work", type=Path, help="Fresh private evidence directory")
     parser.add_argument("--flatpak-store", type=lambda name: Path(name).resolve(strict=True))
     parser.add_argument("--appimage-mode", choices=("extract", "fuse"), default="extract")
     parser.add_argument("--allow-private-ci", action="store_true",
@@ -239,6 +239,8 @@ def main():
                         help="Write identities and result counts only, for approved private retention")
     parser.add_argument("--check-inputs", action="store_true", help="Only validate archive/receipt identity; no host or execution credit")
     args = parser.parse_args()
+    if not args.check_inputs and args.work is None:
+        parser.error("--work is required when running the workload")
     try:
         ci_admission(args.allow_private_ci, os.environ)
         release = verified_inputs(args)
@@ -246,17 +248,18 @@ def main():
             print(json.dumps({"archiveSha256": release["digest"], "scope": "inputs only"}))
             return
         admission()
-        with native_only():
-            result = qualify(args, release)
-        (args.work / "result.json").write_text(json.dumps(result, indent=2) + "\n")
-        if args.compact_receipt:
-            compact = {key: result[key] for key in ("archiveSha256", "receiptSha256", "format",
-                                                    "appImageMode", "foundation", "stateIdentity")}
-            compact.update(status="passed", engineInvoked=False, instances=len(result["instances"]),
-                           launches=sum(len(row["observations"]) for row in result["instances"]))
-            with args.compact_receipt.open("x") as output:
-                json.dump(compact, output, indent=2)
-                output.write("\n")
+        args.work.mkdir(mode=0o700)
+        with qualification(args.work, "result.json") as work:
+            private_home(work, runtime=False)
+            with native_only(work):
+                result = qualify(args, release, work)
+            save_receipt(args.work / "result.json", result)
+            if args.compact_receipt:
+                compact = {key: result[key] for key in ("archiveSha256", "receiptSha256", "format",
+                                                        "appImageMode", "foundation", "stateIdentity")}
+                compact.update(status="passed", engineInvoked=False, instances=len(result["instances"]),
+                               launches=sum(len(row["observations"]) for row in result["instances"]))
+                save_receipt(args.compact_receipt, compact)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         sys.exit(f"Managed Mono qualification: {exc}")
 

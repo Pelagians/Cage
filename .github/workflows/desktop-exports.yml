@@ -29,30 +29,32 @@ jobs:
           # Ubuntu restricts unprivileged user namespaces by default; Flatpak
           # needs them in this disposable CI machine.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Prepare both pinned portable versions
+      - name: Prove the installed GUI and shared revisions on one producer
         run: |
-          python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
-          python -m cage sources prepare tests/fixtures/notepadplusplus-update.cage.yaml --stage-name notepadplusplus-update
-      - name: Build, export, install and exercise actual GUI
-        run: |
-          mkdir -p dist/desktop-evidence
-          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' bash -eu -o pipefail <<'SH'
-          openbox >dist/desktop-evidence/window-manager.log 2>&1 &
-          mkdir -p "$HOME/Documents"
-          mkdir -p "$HOME/.config"
-          printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$HOME/.config/user-dirs.dirs"
-          python -m cage build recipes/notepadplusplus-portable.cage.yaml --target flatpak \
-            --output dist/desktop >dist/desktop-evidence/build.json
-          python -m cage export flatpak dist/desktop/notepadplusplus-portable-8.8.8 \
-            --output dist/notepadplusplus-8.8.8.flatpak >dist/desktop-evidence/export.json
-          bash .github/ci/flatpak-consumer.sh "$PWD/.cage/consumer" "$PWD/dist/desktop-evidence" \
-            dist/notepadplusplus-8.8.8.flatpak
+          python scripts/qualification.py --evidence dist/desktop-evidence --require build.json \
+            --require export.json --require storage.json --require gui/functional-test.json \
+            --require shared/command.log --require shared/eager-build.json -- bash -euo pipefail <<'PROOF'
+          export work=$CAGE_TEST_WORK proof=$CAGE_TEST_EVIDENCE
+          python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --workspace "$work" \
+            --stage-name notepadplusplus-portable >"$proof/source.json"
+          python -m cage sources prepare tests/fixtures/notepadplusplus-update.cage.yaml --workspace "$work" \
+            --stage-name notepadplusplus-update >"$proof/update-source.json"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' bash -euo pipefail <<'SH'
+          openbox >"$proof/window-manager.log" 2>&1 &
+          bundle="$work/eager/notepadplusplus-portable-8.8.8"
+          package="$work/eager/notepadplusplus-8.8.8.flatpak"
+          python scripts/collect-proof-evidence.py --source "$bundle" --destination "$proof/bundle" --build \
+            recipes/notepadplusplus-portable.cage.yaml --target flatpak --workspace "$work" \
+            --flatpak-store "$work/store" >"$proof/build.json"
+          python -m cage export flatpak "$bundle" --flatpak-store "$work/store" --output "$package" >"$proof/export.json"
+          python scripts/test-storage.py "$package.build" "$proof/storage.json"
+          bash .github/ci/flatpak-consumer.sh "$proof/gui" "$package"
           SH
-      - name: Verify signed shared revisions, editor recovery, runtime reuse and revocation
-        run: |
-          dbus-run-session -- xvfb-run -a bash scripts/test-shared-flatpak.sh .cage/flatpak /usr/bin --notepad \
-            2>&1 | tee dist/desktop-evidence/shared.log
-        shell: bash
+          # Only the store and verified source inputs are needed by the signed offline trial.
+          python scripts/test-storage.py --retire-stage "$work/eager"
+          CAGE_TEST_EVIDENCE="$proof/shared" dbus-run-session -- xvfb-run -a \
+            bash scripts/test-shared-flatpak.sh "$work/store" /usr/bin --notepad "$work"
+          PROOF
       - name: Retain package metadata and behavioral evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -61,8 +63,4 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
           # Generated packages have no distribution approval; retain evidence only.
-          path: |
-            dist/*.flatpak.json
-            dist/desktop-evidence/**
-            dist/desktop/notepadplusplus-portable-8.8.8/logs/*
-            dist/desktop/notepadplusplus-portable-8.8.8/metadata/*.json
+          path: dist/desktop-evidence/

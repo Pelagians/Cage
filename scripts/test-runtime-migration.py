@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise Wine 10 -> 11 with current Cage and an unchanged Windows probe."""
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from qualification import cleanup, podman_image, prune_export, qualification, retire_stage
 from core.manifest import load_manifest
 from runtime.container_state import managed_plan
 from runtime.desktop_launch import inventory_tree, lifecycle_lock, plan_identity, runtime_migration_rule
@@ -23,10 +25,14 @@ PROBE = Path('drive_c/CageProbe/probe.exe')
 RECEIPT = Path('drive_c/CageProbe/receipt.txt')
 
 
-def main(work):
-    work.mkdir(parents=True)
-    evidence = work / 'evidence'
-    evidence.mkdir()
+def main(output):
+    output.mkdir(parents=True)
+    evidence = output / 'evidence'
+    with qualification(evidence, 'bundle-result.json', 'result.json') as work, ExitStack() as images:
+        exercise_migration(work, evidence, images)
+
+
+def exercise_migration(work, evidence, images):
     workspace = work / 'workspace'
     workspace.mkdir()
     cage = [sys.executable, '-m', 'cage']
@@ -51,33 +57,42 @@ def main(work):
 
     def export(label, bundle, *, dry=False):
         tag = f'localhost/cage-migration-probe-{token}:{label}'
+        if not dry:
+            images.enter_context(podman_image(tag, work / f'{label}-context'))
         result = json.loads(run(f'{label}-export', [*cage, 'export', 'oci', bundle, '--graphics', 'desktop',
                                 '--engine', 'podman', '--tag', tag, '--context-dir', work / f'{label}-context',
                                 *(['--dry-run'] if dry else [])]))
         if dry:
             return result['managedState']
+        prune_export(work / f'{label}-context', evidence / f'{label}-storage.json')
         from artifact.releases import oci_metadata
         return tag, oci_metadata(tag, 'podman')[0]
 
     token = uuid.uuid4().hex
     preferred = load_manifest(RECIPE).to_dict()
     probe = workspace / 'probe.exe'
-    run('compile-probe', ['x86_64-w64-mingw32-gcc', '-Wall', '-Wextra', '-Werror',
-                          ROOT / 'tests/probes/dependency_order.c', '-o', probe])
+    source = evidence / 'probe.c'
+    source.write_bytes((ROOT / 'tests/probes/dependency_order.c').read_bytes())
+    compiler = ['x86_64-w64-mingw32-gcc', '-Wall', '-Wextra', '-Werror', '-s', '-Wl,--no-insert-timestamp']
+    run('compiler-version', [compiler[0], '--version'])
+    run('compile-probe', [*compiler, source, '-o', probe])
     expected_probe = probe.read_bytes()
     probe_sha = hashlib.sha256(expected_probe).hexdigest()
+    (evidence / 'probe.json').write_text(json.dumps({
+        'command': [*compiler, source.name, '-o', probe.name], 'sha256': probe_sha,
+        'sourceSha256': hashlib.sha256(source.read_bytes()).hexdigest()}, indent=2) + '\n')
     preferred['modules'][0]['mappings'][0]['sha256'] = probe_sha
     old_runtime = preferred['runtime']['image']
     for label, image, version in (('previous', old_runtime, '10.0'), ('stable', STABLE, '11.0')):
         run(f'{label}-pull', ['podman', 'pull', image])
         assert f'wine-{version}' in run(f'{label}-version', ['podman', 'run', '--rm', '--net=none',
             '--pull=never', '--entrypoint', 'wine', image, '--version'])
-    baseline = work / 'baseline.json'
+    baseline = evidence / 'baseline.json'
     baseline.write_text(json.dumps(preferred))
     previous = build('previous', baseline)
     previous_plan = export('previous-plan', previous, dry=True)
     preferred['runtime'].update(version='11.0', image=STABLE)
-    unbound = work / 'unbound.json'
+    unbound = evidence / 'unbound.json'
     unbound.write_text(json.dumps(preferred))
     unbound_bundle = build('unbound', unbound)
     plan = export('proposal', unbound_bundle, dry=True)
@@ -88,7 +103,7 @@ def main(work):
     preferred['desktop']['updates']['runtimeMigrations'] = list(
         {json.dumps(rule, sort_keys=True): rule for rule in rules.values()}.values()
     )
-    recipe = work / 'candidate.json'
+    recipe = evidence / 'candidate.json'
     recipe.write_text(json.dumps(preferred))
     candidate = build('candidate', recipe)
     candidate_plan = export('candidate-plan', candidate, dry=True)
@@ -128,7 +143,8 @@ def main(work):
                         '-v', f'{state}:/var/lib/cage/state', package,
                         *([f'--cage-{action}'] if action else [])])
                 except subprocess.TimeoutExpired:
-                    subprocess.run(['podman', 'rm', '--force', container], timeout=30, check=False)
+                    with cleanup(f'stop migration container {container}'):
+                        subprocess.run(['podman', 'rm', '--ignore', '--force', container], timeout=30, check=True)
                     raise
             with lifecycle_lock(root):
                 record = json.loads((root / 'state.json').read_text())
@@ -165,12 +181,15 @@ def main(work):
         assert (restored / DOCUMENT).read_bytes() == b'edited after migration\r\n'
         assert (migrated / SETTINGS).read_bytes() == b'candidate setting\r\n'
         assert inventory_tree(original, state_snapshot=True) == original_inventory
+        (evidence / f'{adapter}-state.json').write_bytes((root / 'state.json').read_bytes())
         return {'sourceImageIds': ids, 'migration': rule, 'rollback': rolled['identity'],
                 'documentSha256': hashlib.sha256((restored / DOCUMENT).read_bytes()).hexdigest(),
                 'probeSha256': probe_sha}
 
     results = {'bundle': exercise('bundle', (previous, candidate))}
     (evidence / 'bundle-result.json').write_text(json.dumps(results['bundle'], indent=2) + '\n')
+    for directory in ('bundle-state', 'unbound'):
+        retire_stage(work / directory)
     previous_tag, previous_export = export('previous', previous)
     candidate_tag, candidate_export = export('candidate', candidate)
     assert plan_identity(previous_export) == plan_identity(previous_plan)

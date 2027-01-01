@@ -13,7 +13,6 @@ jobs:
     timeout-minutes: 140
     env:
       PYTHONDONTWRITEBYTECODE: '1'
-      CAGE_TEST_DISCARD_PREFIXES: '1'
       CAGE_TEST_DESKTOP_INTEGRATION: '1'
       CAGE_TEST_SOURCE_REVISION: ${{ github.sha }}
     steps:
@@ -31,55 +30,80 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           mkdir -p "$HOME/.config/containers"
           printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > "$HOME/.config/containers/containers.conf"
-      # The test installs the generated application in this store. Keep it job-local.
-      - name: Acquire both pinned releases
+      - name: Prove upgrade and rollback from the same two pinned builds
         run: |
-          python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
-          python -m cage sources prepare tests/fixtures/notepadplusplus-update.cage.yaml --stage-name notepadplusplus-update
-      - name: Build two versions and prove Flatpak upgrade and rollback
-        run: |
-          mkdir -p dist/update-evidence "$HOME/Documents" "$HOME/.config"
-          printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$HOME/.config/user-dirs.dirs"
-          dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1440x24' bash -eu -o pipefail <<'SH'
-          openbox >dist/update-evidence/window-manager-flatpak.log 2>&1 &
-          python -m cage build recipes/notepadplusplus-portable.cage.yaml --target flatpak --flatpak-store .cage/flatpak --output dist/update-bundles >dist/update-evidence/baseline-build.json
-          python -m cage build tests/fixtures/notepadplusplus-update.cage.yaml --target flatpak --flatpak-store .cage/flatpak --output dist/update-bundles >dist/update-evidence/candidate-build.json
+          python scripts/qualification.py --evidence dist/update-evidence --require flatpak/result.json \
+            --require appimage/result.json --require baseline-build.json --require candidate-build.json \
+            -- bash -euo pipefail <<'PROOF'
+          export work=$CAGE_TEST_WORK proof=$CAGE_TEST_EVIDENCE
+          python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --workspace "$work" \
+            --stage-name notepadplusplus-portable >"$proof/source.json"
+          python -m cage sources prepare tests/fixtures/notepadplusplus-update.cage.yaml --workspace "$work" \
+            --stage-name notepadplusplus-update >"$proof/update-source.json"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1440x24' bash -euo pipefail <<'SH'
+          openbox >"$proof/window-manager-flatpak.log" 2>&1 &
+          bundles="$work/producer/bundles"
+          store="$work/producer/store"
+          python scripts/collect-proof-evidence.py --source "$bundles/notepadplusplus-portable-8.8.8" --destination "$proof/bundle-8.8.8" --build \
+            recipes/notepadplusplus-portable.cage.yaml --target flatpak --workspace "$work" \
+            --flatpak-store "$store" >"$proof/baseline-build.json"
+          python scripts/collect-proof-evidence.py --source "$bundles/notepadplusplus-portable-8.8.9" --destination "$proof/bundle-8.8.9" --build \
+            tests/fixtures/notepadplusplus-update.cage.yaml --target flatpak --workspace "$work" \
+            --flatpak-store "$store" >"$proof/candidate-build.json"
+          mkdir "$work/flatpak"
           for version in 8.8.8 8.8.9; do
-            python -m cage bundle verify "dist/update-bundles/notepadplusplus-portable-$version" >"dist/update-evidence/bundle-$version.json"
-            python -m cage export flatpak dist/update-bundles/notepadplusplus-portable-$version --flatpak-store .cage/flatpak --output dist/update-$version.flatpak >dist/update-evidence/flatpak-export-$version.json
-            python scripts/test-storage.py dist/update-$version.flatpak.build >dist/update-evidence/storage-flatpak-$version.json
+            bundle="$bundles/notepadplusplus-portable-$version"
+            package="$work/flatpak/update-$version.flatpak"
+            python -m cage bundle verify "$bundle" >"$proof/bundle-$version.json"
+            python -m cage export flatpak "$bundle" --flatpak-store "$store" --output "$package" \
+              >"$proof/flatpak-export-$version.json"
+            python scripts/test-storage.py "$package.build" "$proof/storage-flatpak-$version.json"
           done
-          export FLATPAK_USER_DIR="$PWD/.cage/flatpak"
-          CAGE_TEST_EVIDENCE="$PWD/dist/update-evidence/flatpak" python scripts/test-update.py flatpak dist/update-8.8.8.flatpak dist/update-8.8.9.flatpak sources/npp.8.8.8.portable.x64.zip sources/npp.8.8.9.portable.x64.zip
+          FLATPAK_USER_DIR="$store" CAGE_TEST_EVIDENCE="$proof/flatpak" python scripts/test-update.py flatpak \
+            "$work/flatpak/update-8.8.8.flatpak" "$work/flatpak/update-8.8.9.flatpak" \
+            "$work/sources/npp.8.8.8.portable.x64.zip" "$work/sources/npp.8.8.9.portable.x64.zip"
           SH
-      - name: Export both AppImages and prove clean consumer update and rollback
-        run: |
+          python scripts/test-storage.py --retire-stage "$work/flatpak"
           for version in 8.8.8 8.8.9; do
-            python -m cage export appimage dist/update-bundles/notepadplusplus-portable-$version --allow-host-access --flatpak-store .cage/flatpak --output dist/update-$version.AppImage >dist/update-evidence/appimage-export-$version.json
-            python scripts/test-storage.py dist/update-$version.AppImage.build >dist/update-evidence/storage-appimage-$version.json
+            package="$work/update-$version.AppImage"
+            python -m cage export appimage "$work/producer/bundles/notepadplusplus-portable-$version" \
+              --allow-host-access --flatpak-store "$work/producer/store" --tool-cache "$work/producer/tools" \
+              --output "$package" >"$proof/appimage-export-$version.json"
+            python scripts/test-storage.py "$package.build" "$proof/storage-appimage-$version.json"
           done
-          # Contemporary glibc consumer; Python/X11 tools only drive the test.
-          # Wine and the application come exclusively from the AppImages.
-          podman build -t localhost/cage-update-proof-tools -f - . <<'CONTAINER'
+          python scripts/test-storage.py --retire-stage "$work/producer"
+          # Contemporary glibc consumer. Wine and the application come exclusively from the AppImages.
+          python -c '
+          import os, signal, subprocess, uuid
+          from pathlib import Path
+          from scripts.qualification import podman_image
+          signal.signal(signal.SIGTERM, signal.default_int_handler)
+          tag = "localhost/cage-update-proof-tools:" + uuid.uuid4().hex
+          with podman_image(tag, Path(os.environ["CAGE_TEST_WORK"])):
+              subprocess.run(["bash", "-euo", "pipefail"], check=True, env=dict(os.environ, CAGE_UPDATE_TOOLS=tag))
+          ' <<'TOOLS'
+          mkdir "$work/tools"
+          echo "Building $CAGE_UPDATE_TOOLS"
+          podman build -t "$CAGE_UPDATE_TOOLS" --iidfile "$work/.cage-oci-image-id" -f - "$work/tools" <<'CONTAINER'
           FROM registry.fedoraproject.org/fedora:44
           RUN dnf -y --setopt=install_weak_deps=False install python3 python3-pyyaml python3-cryptography xdotool scrot xdg-utils desktop-file-utils xrdb glibc-langpack-en && dnf clean all
           CONTAINER
-          mkdir -p .cage/update-consumer-home .cage/update-appimage-tmp
-          dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1440x24' bash -eu -o pipefail <<'SH'
-          openbox >dist/update-evidence/window-manager-appimage.log 2>&1 &
-          cidfile="$RUNNER_TEMP/update-consumer.cid"
-          python scripts/observe-appimage-proof.py --cidfile "$cidfile" --evidence dist/update-evidence/appimage -- \
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1440x24' bash -euo pipefail <<'SH'
+          openbox >"$proof/window-manager-appimage.log" 2>&1 &
+          cidfile="$work/update-consumer.cid"
+          python scripts/observe-appimage-proof.py --cidfile "$cidfile" --evidence "$proof/appimage" -- \
             podman run --rm --cidfile "$cidfile" --net=none --userns=keep-id --user "$(id -u):$(id -g)" --hostname "$(hostname)" \
             --security-opt label=disable -v "$PWD:$PWD" -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
             -v "$XAUTHORITY:$XAUTHORITY:ro" -w "$PWD" -e DISPLAY -e XAUTHORITY \
-            -e HOME="$PWD/.cage/update-consumer-home" -e APPIMAGE_EXTRACT_AND_RUN=1 \
-            -e TMPDIR="$PWD/.cage/update-appimage-tmp" -e CAGE_TEST_DISCARD_PREFIXES=1 -e CAGE_TEST_DESKTOP_INTEGRATION=1 \
+            -e APPIMAGE_EXTRACT_AND_RUN=1 -e CAGE_TEST_DESKTOP_INTEGRATION=1 \
             -e CAGE_TEST_HOST_DIAGNOSTICS=1 -e CAGE_TEST_SOURCE_REVISION \
-            -e CAGE_TEST_EVIDENCE="$PWD/dist/update-evidence/appimage" \
-            localhost/cage-update-proof-tools python3 scripts/test-update.py appimage \
-            dist/update-8.8.8.AppImage dist/update-8.8.9.AppImage sources/npp.8.8.8.portable.x64.zip sources/npp.8.8.9.portable.x64.zip
+            -e CAGE_TEST_SCRATCH -e CAGE_TEST_KEEP -e CAGE_TEST_WORK -e CAGE_TEST_EVIDENCE="$proof/appimage" \
+            --pull=never "$CAGE_UPDATE_TOOLS" python3 scripts/test-update.py appimage \
+            "$work/update-8.8.8.AppImage" "$work/update-8.8.9.AppImage" \
+            "$work/sources/npp.8.8.8.portable.x64.zip" "$work/sources/npp.8.8.9.portable.x64.zip"
           SH
-          rm -rf -- .cage/update-appimage-tmp
+          TOOLS
+          PROOF
       - name: Collect records without following Wine drive links
         if: always()
         run: python scripts/collect-proof-evidence.py --source dist/update-evidence --destination dist/update-ci-evidence
@@ -90,7 +114,4 @@ jobs:
           name: desktop-updates-${{ github.sha }}
           retention-days: 14
           # Generated packages have no distribution approval; retain evidence only.
-          path: |
-            dist/update-*.AppImage.json
-            dist/update-*.flatpak.json
-            dist/update-ci-evidence/
+          path: dist/update-ci-evidence/

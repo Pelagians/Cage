@@ -1,4 +1,4 @@
-include scripts/rebuild-fex-shutdown.py
+include scripts/rebuild-fex-shutdown.py scripts/qualification.py scripts/flatpak_consumer.py
 include CONTRIBUTING.md
 include docs/licensing/cage-gpl-migration.md
 include docs/licensing/bottles-eagle-rights.md

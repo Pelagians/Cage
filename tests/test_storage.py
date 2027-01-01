@@ -1,5 +1,4 @@
 """Storage controls must fail closed around user work and recovery artifacts."""
-from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -26,6 +25,23 @@ def test_usage_counts_hard_links_once_unless_budgeting_copies(tmp_path):
     assert copied["allocatedBytes"] - shared["allocatedBytes"] == source.stat().st_blocks * 512
 
 
+def register_export(root):
+    context = root / 'export.AppImage.build'
+    (context / 'AppDir/usr/share').mkdir(parents=True)
+    (context / 'AppDir/usr/share/program').write_bytes(b'old-build-content')
+    (context / 'export-plan.json').write_text('{"proof": true}')
+    (context / 'appdir-inventory.json').write_text('[]')
+    bundle = root / 'source-bundle'
+    bundle.mkdir()
+    (bundle / 'settings').write_text('keep source')
+    package = root / 'export.AppImage'
+    package.write_bytes(b'complete installable package')
+    artifact = {'kind': 'file', 'path': str(package), 'sha256': hashlib.sha256(package.read_bytes()).hexdigest()}
+    with storage.build_lock(context):
+        storage.complete_export(context, bundle, 'appimage', artifact)
+    return context, package, bundle
+
+
 class StorageTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -35,22 +51,6 @@ class StorageTests(unittest.TestCase):
                                                    'XDG_DATA_HOME': str(self.root / 'data')})
         self.environment.start()
         self.addCleanup(self.environment.stop)
-
-    def context(self):
-        context = self.root / 'export.AppImage.build'
-        (context / 'AppDir/usr/share').mkdir(parents=True)
-        (context / 'AppDir/usr/share/program').write_bytes(b'old-build-content')
-        (context / 'export-plan.json').write_text('{"proof": true}')
-        (context / 'appdir-inventory.json').write_text('[]')
-        bundle = self.root / 'source-bundle'
-        bundle.mkdir()
-        (bundle / 'settings').write_text('keep source')
-        package = self.root / 'export.AppImage'
-        package.write_bytes(b'complete installable package')
-        artifact = {'kind': 'file', 'path': str(package), 'sha256': hashlib.sha256(package.read_bytes()).hexdigest()}
-        with storage.build_lock(context):
-            storage.complete_export(context, bundle, 'appimage', artifact)
-        return context, package, bundle
 
     def state(self):
         root = self.root / 'user-state'
@@ -89,7 +89,7 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.contents(root), before)
 
     def test_preview_then_prune_preserves_package_bundle_and_provenance(self):
-        context, package, bundle = self.context()
+        context, package, bundle = register_export(self.root)
         before = self.contents(self.root)
         preview = storage.prune_context(context, min_age_hours=0)
         self.assertTrue(preview['eligible'], preview)
@@ -106,7 +106,7 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(storage.prune_context(context, min_age_hours=0, apply=True)['removed'], [])
 
     def test_untracked_failed_or_changed_staging_is_never_deleted(self):
-        context, package, _ = self.context()
+        context, package, _ = register_export(self.root)
         (context / 'AppDir/user-document.txt').write_text('saved work')
         result = storage.prune_context(context, min_age_hours=0, apply=True)
         self.assertFalse(result['eligible'])
@@ -120,7 +120,7 @@ class StorageTests(unittest.TestCase):
             storage.complete_export(context, self.root / 'source-bundle', 'appimage', {'kind': 'file', 'path': str(package), 'sha256': hashlib.sha256(package.read_bytes()).hexdigest()})
 
     def test_changed_bytes_detected_even_when_size_and_mtime_restored(self):
-        context, _, _ = self.context()
+        context, _, _ = register_export(self.root)
         file = context / 'AppDir/usr/share/program'
         old = file.stat()
         file.write_bytes(b'new-build-content')
@@ -129,7 +129,7 @@ class StorageTests(unittest.TestCase):
         self.assertTrue(file.exists())
 
     def test_missing_or_changed_retained_package_blocks_cleanup(self):
-        context, package, _ = self.context()
+        context, package, _ = register_export(self.root)
         package.write_bytes(b'altered package')
         self.assertFalse(storage.prune_context(context, min_age_hours=0, apply=True)['eligible'])
         package.unlink()
@@ -137,7 +137,7 @@ class StorageTests(unittest.TestCase):
         self.assertTrue((context / 'AppDir').exists())
 
     def test_links_never_lead_cleanup_outside_context(self):
-        context, _, bundle = self.context()
+        context, _, bundle = register_export(self.root)
         (context / 'AppDir/link').symlink_to(bundle, target_is_directory=True)
         # A producer's symlink is recorded but never followed.
         marker = storage.read_json(context / storage.MARKER)
@@ -153,13 +153,13 @@ class StorageTests(unittest.TestCase):
             storage.prune_context(linked / 'child', min_age_hours=0, apply=True)
 
     def test_protected_state_and_current_interpreter_overlap_blocks_cleanup(self):
-        context, _, _ = self.context()
+        context, _, _ = register_export(self.root)
         self.assertFalse(storage.prune_context(context, min_age_hours=0, protected=[context / 'AppDir'], apply=True)['eligible'])
         with patch('artifact.storage.sys.base_prefix', str(context / 'AppDir/usr/python')):
             self.assertFalse(storage.prune_context(context, min_age_hours=0, apply=True)['eligible'])
 
     def test_busy_producer_refuses_cleanup_in_another_process(self):
-        context, _, _ = self.context()
+        context, _, _ = register_export(self.root)
         process = subprocess.Popen([sys.executable, '-c',
             'import sys;from artifact.storage import build_lock;'
             '\nwith build_lock(sys.argv[1]):\n print("locked",flush=True);sys.stdin.read()\n', str(context)],
@@ -173,7 +173,7 @@ class StorageTests(unittest.TestCase):
             process.communicate('', timeout=10)
 
     def test_changes_after_preview_are_rechecked_under_lock(self):
-        context, _, _ = self.context()
+        context, _, _ = register_export(self.root)
         real = storage.inspect_context
         def change(*args, **kwargs):
             result = real(*args, **kwargs)
@@ -186,7 +186,7 @@ class StorageTests(unittest.TestCase):
         self.assertTrue((context / 'AppDir/usr/share/program').exists())
 
     def test_late_unknown_file_is_retained_even_after_deletion_started(self):
-        context, package, _ = self.context()
+        context, package, _ = register_export(self.root)
         unlink = os.unlink
         def add_work(name, **kwargs):
             if name == 'program':
@@ -228,7 +228,7 @@ class StorageTests(unittest.TestCase):
         self.assertFalse((self.root / 'dist').exists())
 
     def test_corrupt_index_blocks_pruning_and_corrupt_state_is_reported(self):
-        context, _, _ = self.context()
+        context, _, _ = register_export(self.root)
         index = self.root / 'index.json'
         index.write_text('[]')
         with self.assertRaises(storage.StorageError):
@@ -286,7 +286,7 @@ class StorageTests(unittest.TestCase):
                 self.assertTrue((context / 'export-plan.json').exists())
 
     def test_special_files_and_state_namespaces_cannot_be_registered_as_disposable(self):
-        context, package, bundle = self.context()
+        context, package, bundle = register_export(self.root)
         artifact = {'kind': 'file', 'path': str(package), 'sha256': hashlib.sha256(package.read_bytes()).hexdigest()}
         os.mkfifo(context / 'AppDir/pipe')
         result = storage.record_export(context, bundle, 'appimage', artifact)
@@ -298,7 +298,7 @@ class StorageTests(unittest.TestCase):
             storage.complete_export(protected, bundle, 'appimage', artifact)
 
     def test_parent_swap_after_validation_cannot_delete_external_files(self):
-        context, _, _ = self.context()
+        context, _, _ = register_export(self.root)
         outside = self.root / 'outside'
         outside.mkdir()
         (outside / 'program').write_text('external user work')
@@ -327,13 +327,13 @@ class StorageTests(unittest.TestCase):
         (state / 'launch.lock').unlink()
         os.mkfifo(state / 'launch.lock')
         self.assertIn('error', storage.inspect_state(state))
-        context, _, _ = self.context()
+        context, _, _ = register_export(self.root)
         storage.lock_path(context).unlink()
         os.mkfifo(storage.lock_path(context))
         self.assertFalse(storage.prune_context(context, min_age_hours=0, apply=True)['eligible'])
 
     def test_retained_package_flush_failure_prevents_any_deletion(self):
-        context, _, _ = self.context()
+        context, _, _ = register_export(self.root)
         with patch('artifact.storage.os.fsync', side_effect=OSError('disk I/O error')):
             with self.assertRaises(OSError):
                 storage.prune_context(context, min_age_hours=0, apply=True)
@@ -352,7 +352,7 @@ class StorageTests(unittest.TestCase):
         self.assertIn('JSON object required', ' '.join(result['problems']))
 
     def test_cli_preview_apply_and_doctor_exit_codes(self):
-        context, package, _ = self.context()
+        context, package, _ = register_export(self.root)
         base = [sys.executable, '-m', 'cage']
         flags = ['--output-dir', str(self.root), '--min-age-hours', '0']
         process = subprocess.run([*base, 'storage', 'prune', *flags], capture_output=True, text=True)

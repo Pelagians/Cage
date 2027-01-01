@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
 # Run the public case, receipt, status and read-only document fixture on a selected carrier.
 set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ ${1:-} != --owned ]]; then
+    args=(--require build.json --require bundle.json)
+    for test_case in amd64 exit37 pe32; do
+        args+=(--require "run-$test_case.json" --require "receipt-$test_case/receipt.json" --require "receipt-$test_case/data.bin")
+    done
+    if [[ -n "${CAGE_CORE_PROOF_DIR:-}" ]]; then
+        mkdir "$CAGE_CORE_PROOF_DIR"
+        args+=(--evidence "$CAGE_CORE_PROOF_DIR")
+    fi
+    exec python3 "$root/scripts/qualification.py" "${args[@]}" -- bash "$0" --owned "$@"
+fi
+shift
 image="${1:?supply the exact candidate Wine image}"
 cage_cli="${CAGE_CLI:-cage}"
 engine="${CONTAINER_ENGINE:-podman}"
-root="$(cd "$(dirname "$0")/.." && pwd)"
-if [[ -n "${CAGE_CORE_PROOF_DIR:-}" ]]; then
-    workspace="$(realpath -m "$CAGE_CORE_PROOF_DIR")"
-    mkdir "$workspace"
-else
-    workspace="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cage-core-proof.XXXXXX")"
-fi
-echo "Cage core proof evidence: $workspace"
+workspace="${CAGE_TEST_WORK:?}"
+evidence="${CAGE_TEST_EVIDENCE:?}"
 cd "$workspace"
 printf '%s\n' "Cage case fixture" > payload.txt
 printf 'CAGE_CASE_OK\r\n' > stale.txt
@@ -55,10 +62,11 @@ print(json.dumps({
     ],
 }))
 PY
+cp case.cage.json "$evidence/"
 "$cage_cli" build case.cage.json --engine "$engine" --workspace "$workspace" \
-    --output "$workspace/dist" --module-cache-dir "$workspace/module-cache" --timeout 180 > build.json
+    --output "$workspace/dist" --module-cache-dir "$workspace/module-cache" --timeout 180 > "$evidence/build.json"
 bundle="$workspace/dist/cage-core-proof-1"
-"$cage_cli" bundle verify "$bundle" > bundle.json
+"$cage_cli" bundle verify "$bundle" > "$evidence/bundle.json"
 test -s "$bundle/prefix/system.reg"
 test -s "$bundle/prefix/user.reg"
 test -s "$bundle/prefix/userdef.reg"
@@ -73,25 +81,28 @@ for test_case in amd64 exit37 pe32; do
     rc=0
     "$cage_cli" run "$bundle" --engine "$engine" --graphics headless --timeout 75 \
          --receipt C:/CageReceipts/token.txt --receipt-sha256 "$hash" \
-         --receipt-output "$workspace/receipt-$test_case" "${args[@]}" "$workspace/Résumé Δ.txt" \
-         > "run-$test_case.json" || rc=$?
+         --receipt-output "$evidence/receipt-$test_case" "${args[@]}" "$workspace/Résumé Δ.txt" \
+         > "$evidence/run-$test_case.json" || rc=$?
     test "$rc" -eq "$code"
-    cmp stale.txt "receipt-$test_case/data.bin"
+    cmp stale.txt "$evidence/receipt-$test_case/data.bin"
     cmp "Résumé Δ.txt" <(printf '%s\n' "granted bytes")
 done
-python3 - <<'PY'
+python3 - "$evidence" <<'PY'
 import json
 from pathlib import Path
+import sys
 from compat.static_analysis import pe_file_machine
+
+evidence = Path(sys.argv[1])
 
 for path, machine in (("system32", 0x8664), ("syswow64", 0x14c)):
     assert pe_file_machine(Path(f"dist/cage-core-proof-1/prefix/drive_c/windows/{path}/cmd.exe")) == machine
 ids = set()
-build = json.loads(Path("build.json").read_text())
+build = json.loads((evidence / "build.json").read_text())
 assert build["execution"]["success"]
 assert build["execution"]["taskExitCode"] == build["execution"]["containerExitCode"] == 0
 for name, code in (("amd64", 0), ("exit37", 37), ("pe32", 0)):
-    result = json.loads(Path(f"run-{name}.json").read_text())
+    result = json.loads((evidence / f"run-{name}.json").read_text())
     ids.add(result["executionId"])
     assert result["taskExitCode"] == result["exitCode"] == code, result
     assert result["containerExitCode"] == 0, result

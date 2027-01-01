@@ -1,12 +1,11 @@
 """Offline, lab-only admission of reviewed 11.22 Wine Builder fixtures."""
 import json
-import shutil
+import argparse
 from pathlib import Path
-import sys
 import tarfile
 import tempfile
 
-from runtime.desktop_launch import digest_json, inventory_tree
+from runtime.desktop_launch import copy_file, digest_json, inventory_tree
 from runtime.release_candidate import digest, uploaded_asset
 
 REPO = "jfacemyer/Affinity-on-Linux-Wine-Builder"
@@ -70,15 +69,20 @@ def unpack(archive, directory):
 
 def stage(tag, release, ref, archive, destination):
     record = reviewed(tag, json.loads(release.read_bytes()), json.loads(ref.read_bytes()))
-    if not archive.is_file() or archive.stat().st_size != record["size"]:
+    if archive.is_symlink() or not archive.is_file() or archive.stat().st_size != record["size"]:
         raise ValueError("unexpected runner bytes")
+
+    def verify(path):
+        if path.stat().st_size != record["size"] or digest(path) != record["sha256"]:
+            raise ValueError("unexpected runner digest")
+
+    if destination is None:
+        verify(archive)
+        return dict(record, scope="inputs only")
     destination.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(dir=destination) as scratch:
-        # Extract only the bytes verified here, even if the input is replaced.
-        snapshot = Path(scratch) / "input.xz"
-        shutil.copyfile(archive, snapshot)
-        if snapshot.stat().st_size != record["size"] or digest(snapshot) != record["sha256"]:
-            raise ValueError("unexpected runner digest")
+        snapshot = copy_file(archive, Path(scratch) / "input.xz")
+        verify(snapshot)
         with tarfile.open(snapshot, "r|xz") as stream:
             tree = unpack(stream, Path(scratch))
         record["archiveInventory"] = digest_json(inventory_tree(tree))
@@ -96,6 +100,15 @@ def stage(tag, release, ref, archive, destination):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 6 or sys.argv[1] not in PINS:
-        sys.exit("expected TAG RELEASE_JSON REF_JSON ARCHIVE NEW_DIRECTORY")
-    stage(sys.argv[1], *map(Path, sys.argv[2:]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("tag", choices=PINS)
+    parser.add_argument("release", type=Path)
+    parser.add_argument("ref", type=Path)
+    parser.add_argument("archive", type=Path)
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("destination", nargs="?", type=Path)
+    output.add_argument("--check-inputs", action="store_true", help="Verify identity and bytes without staging Wine")
+    args = parser.parse_args()
+    result = stage(args.tag, args.release, args.ref, args.archive, args.destination)
+    if args.check_inputs:
+        print(json.dumps(result, sort_keys=True))

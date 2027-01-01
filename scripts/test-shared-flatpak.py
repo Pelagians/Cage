@@ -14,11 +14,10 @@ import shutil
 import stat
 import subprocess as sp
 import tempfile
-import threading
-import time
 import zipfile
 
 from artifact import revision_ledger
+from artifact.revisions import planned_counter
 from artifact.desktop import desktop_target
 from artifact.installed import discover
 from artifact.shared_flatpak import stage_application, stage_policy
@@ -28,6 +27,8 @@ from compat.static_analysis import pe_file_machine
 from runtime.catalog import host_architecture
 from core.sources import sha256_file as sha
 from runtime import desktop_launch as cage
+from runtime.shared_flatpak import first_launch
+from runtime.shared_flatpak.extra_data import verify_file
 from runtime.shared_flatpak.policy import EXTENSION, runtime_policy
 
 root = Path.cwd()
@@ -48,21 +49,12 @@ for var in ("XDG_RUNTIME_DIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOM
             "XDG_CONFIG_HOME", "GNUPGHOME", "FLATPAK_SYSTEM_DIR", "FLATPAK_USER_DIR"):
     (root / var).mkdir(mode=0o700)
     os.environ[var] = str(root / var)
-peak = 0
-
-
-def sample():
-    global peak
-    while True:
-        fs = os.statvfs(root)
-        peak = max(peak, (fs.f_blocks - fs.f_bfree) * fs.f_frsize)
-        time.sleep(.25)
 
 
 def run(*args, failure=False):
     result = sp.run(args, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=240, text=True, errors="replace")
     if bool(result.returncode) != failure:
-        print(*args, result.returncode, result.stdout[-2000:])
+        print(*args, result.returncode, result.stdout)
         raise AssertionError("unexpected status")
     return result.stdout.strip()
 
@@ -257,7 +249,6 @@ def commits():
 
 def editor_proof():
     """Publish to private remotes only after exercising the installed editor."""
-    import xml.etree.ElementTree as ET
     import gui
 
     inputs = Path("/inputs")
@@ -286,16 +277,20 @@ def editor_proof():
         # Use Flatpak's verified local extra-data cache in the disconnected store.
         cache = Path(os.environ["FLATPAK_USER_DIR"]) / "extra-data" / source["sha256"]
         cache.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(archive, cache / archive.name)
-        path = Path(tempfile.mkdtemp(dir=root)) / "app"
-        with planned(path.parent / "plan.json", proposal):
-            launch = stage_application(path, recipe, ordinary, stable, histories=history, sign=sign,
-                                       reviewer=reviewer, release_date=date.today(),
-                                       updates=recipe["desktop"]["updates"], portable=archive)
-        run("bash", "/proof/compose-flatpak-catalog.sh", path / "files", app)
-        for key in ("appRevision", "inputsSha256"):
-            assert launch["application"][key] == proposal[key]
-        return launch, path
+        cached = cache / archive.name
+        if not cached.exists():
+            cage.copy_file(archive, cached)
+        verify_file(cached, source["sha256"])
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            path = Path(tmp) / "app"
+            with planned(path.parent / "plan.json", proposal):
+                launch = stage_application(path, recipe, ordinary, stable, histories=history, sign=sign,
+                                           reviewer=reviewer, release_date=date.today(),
+                                           updates=recipe["desktop"]["updates"], portable=archive)
+            run("bash", "/proof/compose-flatpak-catalog.sh", path / "files", app)
+            for key in ("appRevision", "inputsSha256"):
+                assert launch["application"][key] == proposal[key]
+            return launch, export("applications", path, ref)
 
     saved = ""
     zoom = None
@@ -332,8 +327,7 @@ def editor_proof():
         saved += label
         gui.wait_for(lambda: not gui.command("xdotool", "getwindowname", handle).startswith("*"), "save")
         if zoom is None:
-            gui.command("xdotool", "key", "--clearmodifiers", "alt+v")
-            gui.command("xdotool", "key", "--delay", "80", "Home", *(["Down"] * 6), "Right", "Home", "Return")
+            gui.zoom_in()
         gui.close_application()
         assert process.wait(timeout=60) == 0
         record = json.loads(ledger.read_text())
@@ -341,8 +335,7 @@ def editor_proof():
         prefix = state / record["active"]
         document = prefix / "drive_c/users/Public/Documents/proof.txt"
         assert document.read_bytes() == saved.encode(), document.read_bytes()
-        config, = prefix.glob("drive_c/users/*/AppData/Roaming/Notepad++/config.xml")
-        actual = ET.parse(config).find(".//GUIConfig[@name='ScintillaPrimaryView']").attrib["zoom"]
+        actual = gui.zoom(gui.editor_config(prefix))
         assert actual != "0" and zoom in (None, actual)
         zoom = actual
         exe = prefix / "drive_c/Program Files/Notepad++/notepad++.exe"
@@ -362,8 +355,7 @@ def editor_proof():
 
     first = json.loads((inputs / "plan.json").read_text())
     assert revision_ledger.plan(Manifest.from_dict(recipe), initialize=True) == first
-    one, path = stage(recipe, first, [])
-    base = export("applications", path, ref)
+    one, base = stage(recipe, first, [])
     fp("install", "-y", "applications", app)
     fp("update", "--appstream", "applications")
     assert app in fp("search", "--columns=application", "Notepad").split()
@@ -377,21 +369,27 @@ def editor_proof():
     second = revision_ledger.plan(Manifest.from_dict(recipe))
     assert second["appRevision"] == 2 and first["inputsSha256"] != second["inputsSha256"]
     history = [([one], [base])]
-    two, path = stage(recipe, second, history)
+    two, candidate = stage(recipe, second, history)
     assert ledger.read_bytes() == initial and fp("info", "--show-commit", app) == base
-    candidate = export("applications", path, ref)
     fp("update", "-y", app)
     observe(2, 1)
     edit("interrupted", 2, 2, interrupt=True)
     updated = edit("update", 2, 2)
     tip = publish(second)
 
-    # A fresh publisher reproduces the package contract. Skip exporting a duplicate.
+    # A fresh publisher reproduces the contract without staging a duplicate wheel.
     run("git", "clone", "-q", "--no-checkout", "qa.git", "repeat")
     with contextlib.chdir(root / "repeat"):
         repeat = revision_ledger.plan(Manifest.from_dict(recipe))
         assert repeat == dict(second, baseCommit=tip)
-        assert stage(recipe, repeat, history)[0] == two
+        source, = recipe["sources"]
+        original = inputs / Path(source["path"]).name
+        verify_file(original, source["sha256"])
+        with planned(Path("plan.json").absolute(), repeat):
+            envelope, manifest, plan, _ = first_launch.compile_plan(
+                recipe, ordinary, stable, portable_size=original.stat().st_size)
+            first_launch.bind_revision(envelope, plan, planned_counter(manifest))
+            assert first_launch.launch_plan(manifest.to_dict(), plan, recipe["desktop"]["updates"]) == two
         assert publish(repeat, changed=False) == tip
     assert edit("repeat", 2, 2) == updated
     fp("update", "-y", "--commit=" + base, app)
@@ -404,8 +402,7 @@ def editor_proof():
     recipe = json.loads((inputs / "next.json").read_text())
     next_plan = revision_ledger.plan(Manifest.from_dict(recipe))
     assert next_plan["appRevision"] == 1 and next_plan["key"] != first["key"]
-    _, path = stage(recipe, next_plan, [([one, two], [base, candidate])])
-    export("applications", path, ref)
+    stage(recipe, next_plan, [([one, two], [base, candidate])])
     fp("update", "-y", app)
     observe(1, 2)
     edit("version", 1, 5)
@@ -422,7 +419,6 @@ if shutil.which("dbus-daemon"):
     sp.run(["dbus-daemon", "--session", "--fork", "--address=" + address], check=True)
     os.environ["DBUS_SYSTEM_BUS_ADDRESS"] = address
 
-threading.Thread(target=sample, daemon=True).start()
 # Flatpak 1.14 opens an existing system directory without initializing it.
 run("ostree", "init", "--repo=FLATPAK_SYSTEM_DIR/repo", "--mode=bare-user-only")
 assert not fp("list") and not fp("remotes") and not run("flatpak", "list", "--system")
@@ -435,6 +431,8 @@ for name in ("applications", "runners", "reviewer"):
     rows = run("gpg", "--with-colons", "--list-keys", name)
     keys[name] = next(line.split(":")[9] for line in rows.splitlines() if line.startswith("fpr:"))
     run("gpg", "--output", name + ".gpg", "--export", keys[name])
+assert len(set(keys.values())) == 3
+print("independent signing keys", keys)
 reviewer = (root / "reviewer.gpg").read_bytes()
 payload = root / "payload.zip"
 # A privately prepared archive fixture can exercise an independent payload.
@@ -475,7 +473,7 @@ for i, app in enumerate(apps):
     assert (state / "state.json").read_bytes() == ledger
     shutil.copyfile(payload, data(app) / "payload.zip")
     (data(app) / "document.txt").write_text("retained")
-    print(run("du", "-sk", data(app), "FLATPAK_USER_DIR"), "peak", peak)
+    print(run("du", "-sk", data(app), "FLATPAK_USER_DIR"))
 if not specialist:
     survivor, removed = apps[:2]
     assert data(survivor).resolve() != data(removed).resolve()
@@ -576,4 +574,4 @@ if specialist:
     fp("update", "-y", special)
     check_launch(victim)
 assert all((data(app) / "document.txt").read_text() == "retained" for app in apps)
-print("PASSED", run("du", "-sk", "FLATPAK_USER_DIR", home, "runners", "applications"), "peak", peak)
+print("PASSED", run("du", "-sk", "FLATPAK_USER_DIR", home, "runners", "applications"))

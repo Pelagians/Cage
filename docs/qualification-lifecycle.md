@@ -1,0 +1,81 @@
+# Linux qualification
+
+Give each outer invocation one fresh workspace, including producer stores, cloned homes
+and runtime construction. Run concurrent trials as separate processes. For example,
+
+```sh
+umask 077
+export CAGE_TEST_SCRATCH="$PWD/.cage/scratch"
+python scripts/qualification.py --private-home --require refs.txt -- \
+  sh -ec 'flatpak --version >"$CAGE_TEST_EVIDENCE/refs.txt"
+          flatpak list --user >>"$CAGE_TEST_EVIDENCE/refs.txt"'
+```
+
+The CLI keeps the current directory. Put scratch in `$CAGE_TEST_WORK` (also `TMPDIR`).
+Revision state is private. `--private-home` isolates HOME, XDG data, configuration,
+caches and Flatpak stores while preserving the session runtime for portals.
+Enforce disconnection separately. Keep cold stores, repos and signing keys independent.
+Only borrow verified inputs compatible with the trial. For example, managed Mono imports
+and rechecks just the pinned platform from `--flatpak-store` or `FLATPAK_USER_DIR`.
+
+From Python use `with qualification(evidence, "result.json", "launch.log") as work:`
+in the main thread. Pass paths to helpers. Use scoped temporary directories for short
+operations. Keep prefixes and rollback packages through the last relaunch. Once evidence
+is safe, release completed stages early with `retire_stage(path)` or
+`python scripts/test-storage.py --retire-stage "$stage"`. Stop children and unmount first.
+
+## Evidence and recovery
+
+Use a fresh `--evidence` outside all scratch. The default is a new folder in
+`dist/qualification/` or the parent proof's evidence. Save original logs, screenshots,
+unique inputs, revision, patch, reproduction command and identities here. Use relative
+references. Keep secrets out of logs. For manifest checks alone use `--check-inputs`
+with specialist or managed Mono. For builds, including failures, use
+
+```sh
+python scripts/collect-proof-evidence.py --source "$bundle" --destination "$proof/bundle" \
+  --build "$recipe" --workspace "$CAGE_TEST_WORK"
+```
+
+For existing bundles use `--bundle` in place of `--build …`. Save unique staging
+diagnostics before calling `prune_export(context, receipt)` while the artifact is live.
+`python scripts/test-storage.py "$context" "$proof/storage.json"` also saves the original
+package sidecar. Both use [locked staging cleanup](storage-controls.md).
+
+The proof checks semantics. Repeat `--require` to check freshness, content, JSON parsing
+and flushing. Ordinary failures leave traces and release scratch. Raise `EvidenceError`
+or touch `$CAGE_TEST_WORK/.retain` for missing diagnostics. Set `CAGE_TEST_KEEP=1` for
+one debug run. Shutdown and explicit production pruning tests still run.
+
+Inspect `qualification.log` and `command.log` after failure or interruption. Resume
+pending Cage operations inside the retained environment or rerun with fresh paths.
+Once stopped, preserve missing evidence and remove linked checkouts with Git. Review
+children before producers. Before moving anything, run on the original host and account
+
+```sh
+python scripts/qualification.py --retire "$evidence"
+```
+
+This explicitly releases even incomplete work. Resolve identity, mount, lock and open-file
+blockers before retrying. Investigate missing records manually. Procfs and cooperative
+locks cannot exclude hidden services, hostile changes or power-loss damage.
+
+## Budget and verify
+
+Check free bytes and inodes. Set `--minimum-bytes` for expansion, `CAGE_TEST_RESERVE_BYTES`
+for concurrent writers and `CAGE_TEST_METADATA_BYTES` for Btrfs metadata. These margins
+default to zero and allocate nothing. Recheck with `check_space(path, minimum_bytes)`.
+Check unallocated space, metadata commitments and global reserve manually if unavailable.
+Reflinks consume metadata. Stop under pressure.
+
+With user namespaces, Flatpak and verified DXVK and VKD3D-Proton inputs, run a fresh
+offline staging, install, launch and uninstall cycle on either architecture with
+
+```sh
+unshare --user --map-current-user --net python tests/qualify-storage.py \
+  dist/qualification/cycle-01 "${XDG_CACHE_HOME:-$HOME/.cache}/cage"
+```
+
+Report evidence and residuals separately. `peakFreeDrop` samples the filesystem every
+250 ms, includes other writers and can miss short peaks. Logical and stat-block counts
+deduplicate hard links within a tree and cannot establish exclusive bytes.

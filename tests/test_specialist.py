@@ -1,5 +1,6 @@
 """Admission negatives for the offline specialist trial. No downloads or Wine."""
 import io
+import json
 import tarfile
 
 import pytest
@@ -73,9 +74,24 @@ def test_archive_boundary(tmp_path, name, kind, mode, link):
                 lab.unpack(archive, tmp_path)
 
 
-def test_changed_archive_never_extracted(tmp_path, monkeypatch):
-    import json
+def test_inputs_only_verifies_bytes_without_building_a_runner(tmp_path, monkeypatch):
+    tag = "11.22-r3"
+    archive = tmp_path / "input.xz"
+    archive.write_bytes(b"reviewed")
+    expected = lab.digest(archive)
+    monkeypatch.setitem(lab.PINS, tag, (*lab.PINS[tag][:4], archive.stat().st_size, expected))
+    release, ref = tmp_path / "release", tmp_path / "ref"
+    for path, data in zip((release, ref), metadata(tag)):
+        path.write_text(json.dumps(data))
+    result = lab.stage(tag, release, ref, archive, None)
+    assert result["sha256"] == expected and result["scope"] == "inputs only"
+    assert "payloadInventory" not in result and set(tmp_path.iterdir()) == {archive, release, ref}
+    archive.write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="digest"):
+        lab.stage(tag, release, ref, archive, None)
 
+
+def test_changed_archive_never_extracted(tmp_path, monkeypatch):
     tag = "11.22-r3"
     release, ref = metadata(tag)
     bad = tmp_path / "changed.xz"

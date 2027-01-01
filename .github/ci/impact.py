@@ -17,7 +17,15 @@ STATE = ("capability", "updates", "migration", "installed", "arm-wayland")
 # Match exact paths, or directory prefixes ending in /. Multiple matches
 # add their dependents. Unknown paths deliberately have no default owner.
 DEPENDENCIES = (
-    (("README.md",), ()),
+    (("README.md", "AGENTS.md"), ()),
+    (("scripts/qualification.py",), LANES),
+    (("scripts/test-storage.py", "scripts/collect-proof-evidence.py"),
+     ("arm", "appimage", "flatpak", "updates", "capability")),
+    (("tests/conftest.py", "tests/test_qualification.py", "tests/test_flatpak_consumer.py", "tests/test_proof_state_cleanup.py"), ("fast",)),
+    (("scripts/proof_diagnostics.py",), ("arm", "arm-wayland", "appimage", "flatpak", "updates", "migration")),
+    (("scripts/flatpak_consumer.py",), ("flatpak", "appimage", "arm", *STATE)),
+    (("scripts/test-appimage-consumer.py", "scripts/test-appimage.py"), ("appimage",)),
+    (("scripts/test-arm-container.py",), ("arm",)),
     (("builder/dependency_lock.py", "builder/bottles_fonts.py", "builder/bottles_import.py",
       "compat/static_analysis.py", "compat/eagle_adapter.py", "compat/eagle_probe.py", "compat/eagle_hints.py",
       "core/bottles_cab.py", "core/modules/windows_service.py", "core/third_party/",
@@ -77,11 +85,11 @@ DEPENDENCIES = (
     ((".github/workflows/arm-wayland-desktop.yml", "scripts/test-arm-wayland-desktop.py"), ("arm-wayland",)),
     ((".github/workflows/appimage-exports.yml",), ("appimage",)),
     ((".github/workflows/desktop-exports.yml",), ("flatpak",)),
-    ((".github/workflows/export-updates.yml", "scripts/test-update.py", "scripts/proof_state.py"), ("updates",)),
+    ((".github/workflows/export-updates.yml", "scripts/test-update.py"), ("updates",)),
     ((".github/workflows/runtime-migrations.yml", "scripts/test-runtime-migration.py",
       "tests/fixtures/runtime-migration/"), ("migration",)),
     (("tests/probes/dependency_order.c",), ("capability", "migration")),
-    (("scripts/proof_diagnostics.py", "scripts/observe-appimage-proof.py",
+    (("scripts/observe-appimage-proof.py",
       "scripts/test-appimage-observer.py", "scripts/capture-owned-shutdown.py"), ("migration", "updates")),
     (("core/manifest/", "artifact/graph.py", "artifact/managed_launch.py", "builder/pipeline.py",
       "builder/executor.py", "runtime/launcher.py", "pyproject.toml", "uv.lock",
@@ -145,7 +153,7 @@ def main():
         "direct3d" in path or path.startswith((".github/actions/revisions/", "container/runtimes/candidate/")) or path in {
             "runtime/catalog.py", "runtime/catalog.json", "core/manifest/manifest.py", "core/capabilities.py",
             "runtime/release_candidate.py", "runtime/release_discovery.py", "tests/probes/dependency_order.c",
-            "action.yml", "artifact/revisions.py", "artifact/revision_ledger.py",
+            "action.yml", "scripts/qualification.py", "scripts/flatpak_consumer.py", "artifact/revisions.py", "artifact/revision_ledger.py",
             ".github/ci/revision-ledger.sh", ".github/workflows/containers.yml",
         } for path in paths))
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as outputs:
