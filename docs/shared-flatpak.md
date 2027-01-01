@@ -122,7 +122,11 @@ the existing 64 MiB input, 256 MiB expansion and 4,096 entry ceilings.
 Before setup, Cage budgets for the private copy, extracted files, seed and new
 generation on each affected filesystem, including 16 KiB per entry per copy.
 It bounds snapshot writes, verifies the digest and rechecks the exact inventory
-before extraction. Cage checks the mounted input set and uses the existing source preflight, safe ZIP extraction and PE checks. Missing or changed inputs stop construction. Automatic acquisition never falls back to the local chooser or Chocolatey. Retain the original input and signed decision for recovery. A fresh installation can still fail if upstream removes the file.
+before extraction. Cage checks the mounted input set and uses the existing source preflight, safe ZIP extraction and PE checks. Missing or changed inputs stop construction.
+The executable must still match the selected guest machine. A 64-bit payload
+may include PE32 AnyCPU DLLs with IL-only CLR metadata and only the CLR DLL
+bootstrap import. Native x86 DLLs and mixed-mode assemblies remain ineligible.
+ Automatic acquisition never falls back to the local chooser or Chocolatey. Retain the original input and signed decision for recovery. A fresh installation can still fail if upstream removes the file.
 
 Private Mono, locked installers and native Wayland have separate qualification boundaries. The publisher cannot make a new Wine build compatible by editing a version string. A distinct upstream build requires review of that exact complete deployment and its native dependencies.
 

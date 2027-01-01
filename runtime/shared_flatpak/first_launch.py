@@ -519,17 +519,26 @@ def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check):
         _discard_work(owner / "work.json")
 
 
-def _build_portable(payload, manifest, plan, script, lock_fd, check, owner):
-    inputs = stage(payload, manifest, plan, SCRATCH)
-    from compat.static_analysis import pe_file_machine
-    inventory = desktop.inventory_tree(inputs)
+def check_portable_architecture(inputs, inventory, expected, *, allow_il=False):
+    from compat.static_analysis import anycpu_library, pe_file_machine
+
     for item in inventory:
         path = inputs / item["path"]
-        if path.is_file():
-            with path.open("rb") as stream:
-                binary = stream.read(2) == b"MZ"
-            if (binary or path.suffix.lower() in {".exe", ".dll"}) and pe_file_machine(path) != guest_machine(manifest.runtime_target):
-                raise DesktopError("unsupported portable application architecture")
+        if not path.is_file():
+            continue
+        with path.open("rb") as stream:
+            if stream.read(2) != b"MZ" and path.suffix.lower() not in {".exe", ".dll"}:
+                continue
+        machine = pe_file_machine(path)
+        if machine != expected and not (allow_il and expected == 0x8664 and machine == 0x14C and anycpu_library(path)):
+            raise DesktopError("unsupported portable application architecture")
+
+
+def _build_portable(payload, manifest, plan, script, lock_fd, check, owner):
+    inputs = stage(payload, manifest, plan, SCRATCH)
+    inventory = desktop.inventory_tree(inputs)
+    check_portable_architecture(inputs, inventory, guest_machine(manifest.runtime_target),
+                                allow_il=manifest.launch.entrypoint.lower().endswith(".exe"))
     if plan["target"].get("launcher") == "umu":
         seed = SCRATCH / "compat"
         prefix = seed / "pfx"

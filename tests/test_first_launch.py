@@ -1559,3 +1559,39 @@ def test_portable_space_before_work(tmp_path, monkeypatch, separate):
         with pytest.raises(DesktopError, match="Insufficient"):
             pilot.admit_construction(tmp_path, budget=budget)
         free[directory] += 1
+
+
+@pytest.mark.parametrize("flags", [1, 9, 0, 3, 17, 0x20001])
+def test_portable_il_library_only(tmp_path, flags):
+    import struct
+    from tests.test_static_analysis import pe
+
+    data = pe(machine=0x14C, dll=True)
+    optional = 0x98
+    struct.pack_into("<H", data, optional, 0x10B)
+    struct.pack_into("<I", data, optional + 92, 16)
+    struct.pack_into("<II", data, optional + 96 + 8, 0x1000, 40)
+    struct.pack_into("<II", data, optional + 96 + 14*8, 0x1180, 72)
+    struct.pack_into("<IIII", data, 0x200, 0x1040, 0, 0, 0x1100)
+    struct.pack_into("<I", data, 0x240, 0x1060)
+    data[0x262:0x26d] = b"_CorDllMain"
+    data[0x300:0x30b] = b"mscoree.dll"
+    struct.pack_into("<IHHIII", data, 0x380, 72, 2, 5, 0x1200, 150, flags)
+    data[0x400:0x404] = b"BSJB"
+    struct.pack_into("<I", data, 0x40c, 12)
+    data[0x410:0x41c] = b"v4.0.30319\0\0"
+
+    def check(name, blob):
+        (tmp_path / name).write_bytes(blob)
+        pilot.check_portable_architecture(tmp_path, [{"path": name}], 0x8664, allow_il=True)
+
+    if flags in (1, 9):
+        check("library.dll", data)
+    else:
+        with pytest.raises(DesktopError):
+            check("library.dll", data)
+    for name, bad in [("entry.exe", data), ("library.dll", data.replace(b"BSJB", b"xxxx")),
+                      ("library.dll", data.replace(b"_CorDllMain", b"OtherSymbol")),
+                      ("native.dll", pe(machine=0x14C, dll=True))]:
+        with pytest.raises(DesktopError, match="architecture"):
+            check(name, bad)

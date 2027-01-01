@@ -59,6 +59,27 @@ def pe_file_machine(path):
         return _coff_header(stream.read(24))[0]
 
 
+def anycpu_library(path):
+    """Recognize PE32 IL-only libraries, with or without a strong name."""
+    if path.suffix.lower() != '.dll':
+        return False
+    with path.open('rb') as stream:
+        data = stream.read(MAX_FILE + 1)
+    if len(data) > MAX_FILE:
+        return False
+    try:
+        info = pe_observations(data)
+        optional = pe_identity(data)[0]
+    except AnalysisError:
+        return False
+    clr = info['clr']
+    return bool(data[optional:optional + 2] == b'\x0b\x01' and info['dll'] and clr
+                and clr['anyCpu'] and clr.get('metadataVersion')
+                and int(clr['flags'], 16) in (1, 9)
+                and info['imports'] == ['mscoree.dll'] and not info['delayImports']
+                and info['importSymbols'] == {'mscoree.dll': ['_CorDllMain']})
+
+
 def pe_observations(data):
     optional, machine, count, size, flags = pe_identity(data)
     directory_start = optional + size
