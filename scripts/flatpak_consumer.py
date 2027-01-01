@@ -1,6 +1,7 @@
 """Fresh desktop consumer state inside the current qualification's workspace."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 
@@ -24,7 +25,14 @@ def private_home(work, *, runtime=True, installed=False):
     else:
         store = work / "flatpak"
         store.mkdir(mode=0o700)
-        os.environ.update(FLATPAK_USER_DIR=str(store), FLATPAK_SYSTEM_DIR=str(home / "system"))
+        system = home / "system"
+        os.environ.update(FLATPAK_USER_DIR=str(store), FLATPAK_SYSTEM_DIR=str(system))
+        # Desktop exports and identity checks search both scopes. Older
+        # Flatpak clients fail if the private system repository is missing.
+        # Open the new empty path as a user store, without a system helper.
+        if shutil.which("flatpak"):
+            subprocess.run(["flatpak", "config", "--user", "--unset", "languages"], check=True, timeout=60,
+                           env=dict(os.environ, FLATPAK_USER_DIR=str(system)))
     if runtime:
         (work / "run").mkdir(mode=0o700)
         os.environ["XDG_RUNTIME_DIR"] = str(work / "run")

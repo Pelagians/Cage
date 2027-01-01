@@ -37,6 +37,15 @@ def test_independent_consumer_homes(tmp_path, evidence):
 
 
 @pytest.mark.skipif(not shutil.which("flatpak"), reason="native Flatpak required")
+def test_empty_private_installations_are_searchable(evidence):
+    with qualification(evidence) as work:
+        home = private_home(work)
+        assert (home / "system/repo/config").is_file()
+        assert not subprocess.check_output(["flatpak", "list", "--app", "--columns=ref,origin,installation"]).strip()
+        assert not subprocess.check_output(["flatpak", "remotes"]).strip()
+
+
+@pytest.mark.skipif(not shutil.which("flatpak"), reason="native Flatpak required")
 def test_failed_installed_proof_leaves_borrowed_store_and_home(tmp_path, evidence, failed_proof):
     # No display access, installation, pre-existing desktop entry or network.
     (tmp_path / "flatpak").symlink_to(shutil.which("flatpak"))
