@@ -56,9 +56,18 @@ children before producers. Before moving anything, run on the original host and 
 python scripts/qualification.py --retire "$evidence"
 ```
 
-This explicitly releases even incomplete work. Resolve identity, mount, lock and open-file
-blockers before retrying. Investigate missing records manually. Procfs and cooperative
-locks cannot exclude hidden services, hostile changes or power-loss damage.
+Automatic cleanup requires a cleaned export marker or a generation receipt verified
+against shared Flatpak state. Explicit retirement releases even incomplete work after
+review. Both paths check ownership, mounts, open files and locks. A read-only `.ref`
+can support shared runtime use but cannot provide the exclusive record lock required
+for deletion. Keep immutable inputs outside scratch. Never change their permissions.
+
+The command wrapper records its private process group in `command-group.json`.
+Automatic cleanup allows up to ten seconds for both the group and inherited command
+log lease to drain. Explicit retirement refuses immediately while either is busy.
+Recovery never signals a recorded group. A reused group number can delay cleanup.
+Inspect missing records and older runs without a group receipt manually. A detached
+service outside the group with no open files or lease cannot be detected reliably.
 
 ## Budget and verify
 

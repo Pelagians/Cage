@@ -467,3 +467,64 @@ def test_ambiguous_or_incomplete_marker_blocks_retirement(evidence, change):
         marker = context / '.cage-storage.json'
         marker.write_text(json.dumps(dict(json.loads(marker.read_text()), **change)))
     retire(evidence, work)
+
+
+@pytest.mark.parametrize('status', [0, 23, None])
+def test_worker_without_log_lease_can_still_read_workspace(evidence, status):
+    # The launcher exits without waiting. Its worker inherits only the test's
+    # stdin pipe, closes the command lease and opens the input only on demand.
+    worker = """
+import os, sys
+from pathlib import Path
+evidence = Path(os.environ['CAGE_TEST_EVIDENCE'])
+source = Path(os.environ['CAGE_TEST_WORK']) / 'input'
+sys.stdin.read(1)
+(evidence / 'read').write_text(source.read_text() if source.exists() else 'missing')
+"""
+    launcher = """
+import os, subprocess, sys
+from pathlib import Path
+(Path(os.environ['CAGE_TEST_WORK']) / 'input').write_text('original')
+worker = subprocess.Popen([sys.executable, '-c', sys.argv[1]], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, close_fds=True)
+print(worker.pid)
+sys.exit(int(sys.argv[2]))
+"""
+    with subprocess.Popen([sys.executable, SCRIPT, '--evidence', evidence, '--', sys.executable,
+                           '-c', launcher, worker, str(status or 0)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as owner:
+        assert select([owner.stdout], [], [], 8)[0]
+        work = Path(claim(evidence)['root']) / 'work'
+        with os.fdopen(os.pidfd_open(int(owner.stdout.readline())), 'rb') as child:
+            try:
+                assert work.exists()
+                with pytest.raises(subprocess.TimeoutExpired):
+                    owner.wait(timeout=1)
+                if status is None:
+                    owner.kill()
+                    assert owner.wait(timeout=5) == -9
+                    with pytest.raises(BlockingIOError):
+                        proof.recover(evidence)
+                assert work.is_dir()
+            finally:
+                owner.stdin.close()
+                assert select([child], [], [], 5)[0]
+        assert (evidence / 'read').read_text() == 'original'
+        if status is None:
+            retire(evidence, work)
+        else:
+            assert owner.wait(timeout=12) == status
+        assert not work.exists()
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason='root bypasses mode bits')
+def test_read_only_reference_blocks_automatic_and_explicit_retirement(evidence, tmp_path):
+    with pytest.raises(PermissionError, match='exclusive'), proof.qualification(evidence) as work:
+        reference = work / '.ref'
+        reference.touch()
+        reference.chmod(0o444)  # Only this test fixture, independent of umask.
+    with pytest.raises(PermissionError, match='exclusive'):
+        proof.recover(evidence)
+    assert reference.stat().st_mode & 0o777 == 0o444
+    reference.rename(tmp_path / 'saved')
+    retire(evidence, work)

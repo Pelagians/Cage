@@ -164,7 +164,13 @@ def _remove(path, expected, *, reviewed=False):
             for name in ('launch.lock', '.ref'):
                 if name in files and not (here / name).is_symlink():
                     mode = os.O_RDWR if name == '.ref' else os.O_RDONLY
-                    handle = os.open(name, os.O_NOFOLLOW | mode | os.O_NONBLOCK, dir_fd=fd)
+                    try:
+                        handle = os.open(name, os.O_NOFOLLOW | mode | os.O_NONBLOCK, dir_fd=fd)
+                    except OSError as error:
+                        if name == '.ref' and error.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+                            raise PermissionError(f'cannot open {here / name} for exclusive locking, '
+                                                  'workspace retained') from error
+                        raise
                     locks.callback(os.close, handle)
                     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     if name == '.ref':
@@ -304,6 +310,12 @@ def _retire(log, claim, *, reviewed=False):
         raise RuntimeError('ownership changed')
     work = root / 'work'
     command = real_path(Path(log.name).with_name('command.log'))
+    group = None
+    if 'command-group.json' in claim['required']:
+        record = read_json(command.with_name('command-group.json'))
+        group = record['group']
+        if type(group) is not int or group <= 1 or record['log'] != _identity(command):
+            raise RuntimeError('invalid command group receipt')
     if command.exists():
         with command.open('rb') as worker:
             # Desktop helpers can briefly outlive dbus-run-session and
@@ -312,6 +324,12 @@ def _retire(log, claim, *, reviewed=False):
             while True:
                 try:
                     fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if group is not None:
+                        # Probe only. A recycled group number can delay cleanup
+                        # but must never authorize signalling another command.
+                        with suppress(ProcessLookupError):
+                            os.killpg(group, 0)
+                            raise BlockingIOError(errno.EBUSY, 'qualification process group still active')
                     break
                 except BlockingIOError:
                     if reviewed or time.monotonic() >= deadline:
@@ -528,6 +546,7 @@ def _run(command, evidence):
         process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
                                    pass_fds=(output.fileno(),))
         try:
+            save_receipt(evidence / 'command-group.json', dict(group=process.pid, log=_identity(Path(output.name))))
             while process.returncode is None:
                 with suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=0.5)
@@ -562,7 +581,7 @@ def main():
         base = real_path(home_path(os.getenv('CAGE_TEST_EVIDENCE', 'dist')) / 'qualification')
         base.mkdir(parents=True, exist_ok=True)
         evidence = Path(tempfile.mkdtemp(dir=base))
-    with qualification(evidence, *args.require, minimum_bytes=args.minimum_bytes) as work:
+    with qualification(evidence, 'command-group.json', *args.require, minimum_bytes=args.minimum_bytes) as work:
         if args.private_home:
             from flatpak_consumer import private_home
             private_home(work, runtime=False)
