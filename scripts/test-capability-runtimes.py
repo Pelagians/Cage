@@ -165,7 +165,11 @@ def private_podman():
         if (not info['host']['security']['rootless'] or info['store']['graphRoot']!=str(graph)
                 or info['store']['runRoot']!=str(run)):
             raise RuntimeError('Podman did not select the private rootless store')
-        return subprocess.check_output([*podman,'image','ls','--no-trunc','--quiet'],text=True,timeout=60).splitlines()
+        # Loading the signed release can add another tag to the same image.
+        # Podman refuses removal by ID while multiple names still refer to it.
+        ref='{{if eq .Tag "<none>"}}{{.ID}}{{else}}{{.Repository}}:{{.Tag}}{{end}}'
+        return subprocess.check_output([*podman,'image','ls','--no-trunc','--format',ref],
+                                       text=True,timeout=60).splitlines()
     if images():
         raise RuntimeError('expected an empty Podman store')
     try:
@@ -175,6 +179,8 @@ def private_podman():
             remaining=images()
             if remaining and os.environ.get('CAGE_TEST_KEEP')!='1':
                 subprocess.run([*podman,'image','rm','--ignore',*remaining],check=True,timeout=180)
+                if images():
+                    raise RuntimeError('private Podman images remain after cleanup')
 
 
 def export_candidate(kind, bundle, work, store, app, evidence, *, policy=False):

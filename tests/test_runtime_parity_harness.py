@@ -34,6 +34,26 @@ class RuntimeParityHarnessTests(unittest.TestCase):
                 for key,leaf in [('graphroot','storage'),('runroot','run')]:
                     self.assertIn(key+'='+json.dumps(str(home/'podman'/leaf)),config.splitlines())
 
+    def test_podman_removes_both_release_names_without_forcing_digest_removal(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
+            with harness.qualification(Path(tmp)/'evidence') as work:
+                root=harness.private_home(work)/'podman'
+                info=json.dumps({'host':{'security':{'rootless':True}},
+                                 'store':{'graphRoot':str(root/'storage'),'runRoot':str(root/'run')}})
+                refs=['localhost/cage-runtime-parity:trial','localhost/sha256:'+'a'*64,'b'*64]
+                replies=[info,'',info,'\n'.join(refs),info,'']
+                with patch.object(subprocess,'check_output',side_effect=replies) as query, \
+                        patch.object(subprocess,'run') as remove:
+                    with harness.private_podman():
+                        pass
+                    listing=query.call_args_list[3].args[0]
+                    self.assertIn('--no-trunc',listing)
+                    self.assertIn('{{.Repository}}:{{.Tag}}',listing[-1])
+                    self.assertIn('{{.ID}}',listing[-1])
+                    remove.assert_called_once_with(['podman','--remote=false','image','rm','--ignore',*refs],
+                                                   check=True,timeout=180)
+                    self.assertEqual(query.call_count,len(replies))
+
     def test_real_fixture_declares_one_contract_for_all_formats(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);(root/'inputs').mkdir();(root/'inputs/probe.zip').write_bytes(b'fixture')
