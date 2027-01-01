@@ -128,7 +128,8 @@ def test_check_matches_each_mounted_commit_to_user_deployments(monkeypatch):
 
     def run(cmd, **kwargs):
         calls.append(cmd)
-        return SimpleNamespace(returncode=0, stdout=json.dumps(dict(application=APP, construction="original", commits=commits)))
+        receipt = dict(application=APP, construction="original", commits=commits, action="launch", policy=1, locked=False)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(receipt))
 
     monkeypatch.setattr(install.subprocess, "run", run)
     assert install._inspect("app", "runtime", "original", ["one", "two"], current)["commits"] == commits
@@ -202,6 +203,7 @@ def test_activation_guard_tracks_absent_app_and_actual_deployment():
 
     store, installed = Mock(), Mock()
     store.list_installed_refs.return_value = [installed]
+    store.get_remote_by_name.return_value.get_disabled.return_value = False
     installed.format_ref.return_value = "runtime"
     installed.get_subpaths.return_value = []
     installed.get_origin.return_value = "signed"
@@ -234,10 +236,11 @@ def test_preview_pins_the_candidate_and_keeps_the_live_user_store(monkeypatch):
     monkeypatch.setenv("FLATPAK_SYSTEM_DIR", "/ordinary")
     monkeypatch.setattr(install.subprocess, "run", run)
     current = {ref: candidate, "runtime": parent}
-    run.return_value.stdout = json.dumps(dict(application=APP, commits=commits))
+    receipt = dict(application=APP, commits=commits, action="launch", policy=1, locked=False)
+    run.return_value.stdout = json.dumps(receipt)
     with pytest.raises(install.InstallError, match="changed"):
         install._inspect(ref, "runtime", "live", [], current)
-    run.return_value.stdout = json.dumps(dict(application=APP, construction="old", commits=commits))
+    run.return_value.stdout = json.dumps(dict(receipt, construction="old"))
     install._inspect(ref, "runtime", "old", [], current, preview="/private")
     assert run.call_args.args[0] == [
         "flatpak", "run", "--system", "--commit=new", "--command=/app/bin/cage-check", ref]
@@ -249,10 +252,10 @@ def test_preview_pins_the_candidate_and_keeps_the_live_user_store(monkeypatch):
         install._inspect(ref, "runtime", "old", [], current, preview="/private", lock=7)
     assert run.call_args.kwargs["stdin"] == 7
     assert run.call_args.args[0][-1] == "--locked"
-    run.return_value.stdout = json.dumps(dict(application=APP, construction="old", commits=commits, locked=True))
+    run.return_value.stdout = json.dumps(dict(receipt, construction="old", locked=True))
     install._inspect(ref, "runtime", "old", [], current, lock=7)
     commits["app-commit"] = "previous"
-    run.return_value.stdout = json.dumps(dict(application=APP, construction="old", commits=commits))
+    run.return_value.stdout = json.dumps(dict(receipt, construction="old"))
     with pytest.raises(install.InstallError, match="changed"):
         install._inspect(ref, "runtime", "old", [], current, preview="/private")
 
@@ -264,6 +267,7 @@ def test_pulled_replacement_still_needs_the_original_selector(monkeypatch):
     F, store, previous = Mock(), Mock(), Mock()
     tx = F.Transaction.new_for_installation.return_value
     store.list_installed_refs.return_value = [previous]
+    store.get_remote_by_name.return_value.get_disabled.return_value = False
     previous.format_ref.return_value = ref
     previous.get_subpaths.return_value = []
     previous.get_origin.return_value = "apps"
@@ -396,3 +400,91 @@ def test_preview_requires_ostree_only_for_replacement(monkeypatch):
     monkeypatch.setitem(sys.modules, "gi", None)
     with pytest.raises(install.InstallError, match="OSTree"):
         install._import_preview(None, None, None, "apps", b"keys", "app", "commit")
+
+
+def test_installed_dependencies_require_a_signed_origin_without_a_transaction():
+    from unittest.mock import Mock
+
+    store, item, F = Mock(), Mock(), Mock()
+    item.format_ref.return_value = "runtime/Example/x86_64/stable"
+    item.get_subpaths.return_value = []
+    item.get_origin.return_value = "runtime"
+    item.get_commit.return_value = COMMIT
+    store.list_installed_refs.return_value = [item]
+    store.get_remote_by_name.return_value.get_gpg_verify.return_value = False
+    with pytest.raises(install.InstallError, match="signature"):
+        install._deploy(F, store, {item.format_ref(): ("runtime", None)})
+    F.Transaction.new_for_installation.return_value.run.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["check", "repair", "install"])
+@pytest.mark.parametrize("fault", ["unsigned", "disabled", "missing", "conflict", "partial", "changed", "ok"])
+def test_managed_origin_checks_also_cover_existing_refs(monkeypatch, operation, fault):
+    import sys
+    from unittest.mock import Mock
+
+    F, store, origin = Mock(), Mock(), Mock()
+    F.get_default_arch.return_value = "x86_64"
+    F.Installation.new_user.return_value = store
+    gi = Mock()
+    gi.repository.Flatpak = F
+    gi.repository.GLib.Error = RuntimeError
+    monkeypatch.setitem(sys.modules, "gi", gi)
+    monkeypatch.setitem(sys.modules, "gi.repository", gi.repository)
+    ref = f"app/{APP}/x86_64/stable"
+    parent = "runtime/" + REF
+    current = {}
+    for key in (ref, parent, "graphics"):
+        item = current[key] = Mock()
+        item.get_origin.return_value = "apps" if key == ref else "runtimes"
+        item.format_ref.return_value = key
+        item.get_commit.return_value = COMMIT
+        item.get_subpaths.return_value = []
+        item.load_metadata.return_value.get_data.return_value = b""
+    if fault == "conflict":
+        item.get_origin.return_value = "elsewhere"
+    if fault == "partial":
+        item.get_subpaths.return_value = ["bin"]
+    store.list_installed_refs.return_value = list(current.values())
+    store.fetch_remote_ref_sync.return_value = current[ref]
+    store.fetch_remote_metadata_sync.return_value.get_data.return_value = b""
+    origin.get_gpg_verify.return_value = fault != "unsigned"
+    origin.get_disabled.return_value = fault == "disabled"
+    apps = Mock()
+    apps.get_disabled.return_value = False
+    store.get_remote_by_name.side_effect = lambda name, _: apps if name == "apps" else None if fault == "missing" else origin
+    monkeypatch.setattr(install, "_runtime", lambda *a: (parent, COMMIT))
+    monkeypatch.setattr(install, "_extensions", lambda *a: ["graphics"])
+
+    def inspect(*args, **kwargs):
+        if fault == "changed":
+            origin.get_gpg_verify.return_value = False
+        return dict(selected={r: (i.get_origin(), COMMIT) for r, i in current.items()})
+
+    monkeypatch.setattr(install, "_inspect", inspect)
+    args = operation, APP, "apps" if operation == "install" else None, None if operation == "check" else "runtimes"
+    if fault == "ok":
+        assert install.manage(*args)["selected"][parent] == ("runtimes", COMMIT)
+    else:
+        with pytest.raises(install.InstallError):
+            install.manage(*args)
+    F.Transaction.new_for_installation.return_value.run.assert_not_called()
+    if operation != "install":
+        store.fetch_remote_ref_sync.assert_not_called()
+        store.fetch_remote_metadata_sync.assert_not_called()
+
+
+@pytest.mark.parametrize("receipt", ["{", "null", "[]", "{}", '{"commits":null}', '{"commits":[]}',
+                                     '{"commits":{"app-commit":false}}'])
+def test_invalid_checker_receipt(monkeypatch, receipt, capsys):
+    from types import SimpleNamespace
+    from cage.cli import cmd_installation
+    from unittest.mock import Mock
+
+    run = Mock()
+    run.return_value.returncode = 0
+    run.return_value.stdout = receipt
+    monkeypatch.setattr(install.subprocess, "run", run)
+    monkeypatch.setattr(install, "manage", lambda *a: install._inspect("app", "runtime", COMMIT, [], {"app": Mock()}))
+    assert cmd_installation(SimpleNamespace(operation="check", app_id=APP)) == 15
+    assert "cage-check" in json.loads(capsys.readouterr().err)["error"]

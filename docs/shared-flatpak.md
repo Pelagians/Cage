@@ -23,6 +23,14 @@ Flatpak may read the installer again.
 Repair fills missing dependencies of the selected app. Neither command switches an installed shared
 runtime to match a different app. Resolve masks, partial refs and conflicting origins explicitly.
 
+All three operations require enabled, signature-verifying user remotes, even for existing
+deployments. Extensions must share the parent runtime's origin. Check reads the local
+configuration. Repair can run offline when nothing is missing. Restore missing or disabled
+remotes first. Changing a key or enabling verification cannot authenticate earlier installs.
+Use a trusted initial installation and re-establish it after a trust change. Replacement
+verifies the proposed commit with the current application keys and checks for rotation
+during preview. Pause key changes and other maintenance until verification finishes.
+
 Check executes the installed checker offline. It can remember a signed withdrawal and take
 the lifecycle lock, but never runs Windows or completes interrupted migrations. Success verifies
 the current deployment, not first-launch completion. Exit 15 means verification or installation

@@ -63,8 +63,8 @@ def _extensions(app, runtime, arch):
 
 
 def _signed(store, name):
-    remote = store.get_remote_by_name(name, None)
-    if not remote.get_gpg_verify() or remote.get_disabled():
+    remote = name and store.get_remote_by_name(name, None)
+    if not remote or not remote.get_gpg_verify() or remote.get_disabled():
         raise InstallError(f"An enabled signature-verifying remote is required for {name}.")
 
 
@@ -99,6 +99,8 @@ def _masked(ref, patterns):
 
 def _unchanged(store, expected):
     current = _installed(store)
+    for origin in {origin for origin, _ in expected.values()}:
+        _signed(store, origin)
     for ref, (origin, commit) in expected.items():
         if commit is None:
             if ref in current:
@@ -125,6 +127,8 @@ def _deploy(F, store, requested, *, guard=None, pull_only=False, local_only=Fals
     tx.set_no_pull(local_only)
     changes = {}
     masks = None
+    for origin in {origin for origin, _ in requested.values()}:
+        _signed(store, origin)
     for ref, (origin, commit) in requested.items():
         item = current.get(ref)
         if item:
@@ -144,7 +148,6 @@ def _deploy(F, store, requested, *, guard=None, pull_only=False, local_only=Fals
                 continue
             tx.add_update(ref, None, None)
         else:
-            _signed(store, origin)
             tx.add_install(origin, ref, None)
         changes[ref] = (origin, commit)
     if not changes:
@@ -176,12 +179,13 @@ def _deploy(F, store, requested, *, guard=None, pull_only=False, local_only=Fals
         if planned.keys() != changes.keys():
             failures.append("Incomplete Flatpak plan. Check masks and available branches.")
             return False
-        if guard:
-            try:
-                _unchanged(store, guard)
-            except Exception as exc:
-                failures.append(str(exc))
-                return False
+        try:
+            before = {r: (origin, current[r].get_commit() if r in current else None)
+                      for r, (origin, _) in changes.items()}
+            _unchanged(store, {**before, **(guard or {})})
+        except Exception as exc:
+            failures.append(str(exc))
+            return False
         requested.update(planned)
         return True
 
@@ -278,18 +282,30 @@ def _inspect(ref, parent, pin, dependencies, current, *, preview=None, lock=None
     result = subprocess.run(args, stdin=lock, text=True, capture_output=True, timeout=300, env=env)
     if result.returncode:
         raise InstallError(result.stderr.strip() or "Sandbox verification failed.")
-    receipt = json.loads(result.stdout)
-    if lock is not None and receipt.pop("locked", None) is not True:
+    try:
+        receipt = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise InstallError("Invalid JSON from cage-check.") from exc
+    commits = receipt.get("commits") if isinstance(receipt, dict) else None
+    if (not isinstance(commits, dict)
+            or set(commits) != {"app-commit", "runtime-commit", "app-extensions", "runtime-extensions"}
+            or not all(isinstance(value, str) for value in commits.values())
+            or receipt.get("action") not in ("initialize", "launch", "reuse", "update")
+            or type(receipt.get("policy")) is not int or receipt["policy"] < 1):
+        raise InstallError("Invalid cage-check receipt or commit inventory.")
+    if receipt.get("locked") is not (lock is not None):
         raise InstallError("The candidate did not confirm the application lock.")
-    commits = receipt["commits"]
-    if (receipt.get("construction") != pin or receipt["application"] != app.get_name()
+    if lock is not None:
+        del receipt["locked"]
+    if (receipt.get("construction") != pin or receipt.get("application") != app.get_name()
             or commits["app-commit"] != app.get_commit()
             or commits["runtime-commit"] != current[parent].get_commit()):
         raise InstallError("Deployment changed during verification.")
     # The sandbox has verified mount order. Match it back to user deployments
     # without losing distinct commits of the same extension ID.
     expected = Counter(current[r].get_name() + "=" + current[r].get_commit() for r in dependencies)
-    if commits["app-extensions"] or Counter(filter(None, commits["runtime-extensions"].split(";"))) != expected:
+    mounted = commits["runtime-extensions"]
+    if commits["app-extensions"] or Counter(mounted.removesuffix(";").split(";") if mounted else []) != expected:
         raise InstallError("Mounted extensions differ from the selected user deployments.")
     receipt["selected"] = {r: [current[r].get_origin(), current[r].get_commit()]
                            for r in [ref, parent, *dependencies]}
@@ -322,6 +338,8 @@ def manage(action, app_id, remote=None, runtime_remote=None):
         else:
             item = current.get(ref)
             _require(item, ref)
+            remote = item.get_origin()
+            _signed(store, remote)
             metadata = item.load_metadata(None)
         app = parse_policy(metadata.get_data().decode())
         parent, pin = _runtime(app, arch)
@@ -332,6 +350,8 @@ def manage(action, app_id, remote=None, runtime_remote=None):
         if action != "check" and parent not in current:
             current = _deploy(F, store, {parent: (runtime_remote, None)}, parent_for=app)
         _require(current.get(parent), parent, runtime_remote)
+        runtime_remote = current[parent].get_origin()
+        _signed(store, runtime_remote)
         active = current[parent].get_commit()
         runtime = parse_policy(current[parent].load_metadata(None).get_data().decode())
         dependencies = _extensions(app, runtime, arch)
@@ -339,7 +359,7 @@ def manage(action, app_id, remote=None, runtime_remote=None):
             current = _deploy(F, store, {r: (runtime_remote, None) for r in dependencies})
         _require(current.get(parent), parent, runtime_remote, active)
         for key in dependencies:
-            _require(current.get(key), key)
+            _require(current.get(key), key, runtime_remote)
         with ExitStack() as stack:
             lock = None
             if action == "install" and (not previous or previous.get_commit() != item.get_commit()):
