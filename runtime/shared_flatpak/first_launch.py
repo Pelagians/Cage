@@ -434,10 +434,7 @@ def share_portable_files(previous, seed, target, inventory):
 def _share_files(directories):
     """Let Linux share equal extents without requiring shared storage."""
     import errno
-    import fcntl
-    import struct
 
-    # struct file_dedupe_range followed by one file_dedupe_range_info.
     # Unlike FICLONE this compares bytes in the kernel before changing extents.
     for source, destination, names in directories:
         try:
@@ -459,14 +456,35 @@ def _share_files(directories):
                             if (not os.path.samestat(original, os.fstat(a.fileno()))
                                     or not os.path.samestat(copy, os.fstat(b.fileno()))):
                                 continue
-                            request = bytearray(struct.pack("=QQHHIqQQiI", 0, copy.st_size, 1, 0, 0,
-                                                            b.fileno(), 0, 0, 0, 0))
-                            fcntl.ioctl(a, 0xc0189436, request)  # FIDEDUPERANGE, best effort.
+                            _dedupe_ranges(a, b, copy.st_size)
                     except OSError as exc:
                         if exc.errno in (errno.ENOTTY, errno.EOPNOTSUPP, errno.EXDEV):
                             return
         except OSError:
             continue
+
+
+def _dedupe_ranges(source, destination, size):
+    import fcntl
+    import struct
+
+    # file_dedupe_range with one destination. Linux can shorten a successful
+    # request. Keep mismatches local to one block-aligned window.
+    offset = 0
+    while offset < size:
+        length = min(64 * 1024**2, size - offset)
+        request = bytearray(struct.pack("=QQHHIqQQiI", offset, length, 1, 0, 0,
+                                        destination.fileno(), offset, 0, 0, 0))
+        fcntl.ioctl(source, 0xc0189436, request)  # FIDEDUPERANGE
+        done, status = struct.unpack_from("=Qi", request, 40)
+        if status == 1:  # FILE_DEDUPE_RANGE_DIFFERS
+            offset += length
+        elif status or not 0 < done <= length:
+            return
+        elif done < length and done % os.fstatvfs(source.fileno()).f_frsize:
+            return  # Cannot resume at an unaligned offset.
+        else:
+            offset += done
 
 
 @contextmanager
