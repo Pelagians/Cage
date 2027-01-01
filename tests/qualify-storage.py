@@ -42,7 +42,8 @@ def cycle(work, evidence, cache):
         # Stage both reviewed archives using Cage's own size, archive and PE checks.
         pins = {r.sha256: cache / 'direct3d' / r.sha256 for r in RELEASES.values()}
         assert all(path.is_file() and sha256_file(path) == pin for pin, path in pins.items())
-        (work / 'direct3d.exe').write_bytes(b'fixture for recipe construction only')
+        for program in ('direct3d.exe', 'direct3d32.exe'):
+            (work / program).write_bytes(b'fixture for recipe construction only')
         stage(Manifest.from_dict(probe_recipe()), work / 'dlls', cache)
         runtime = work / 'runtime'
         package = work / 'app'
