@@ -307,6 +307,13 @@ def test_signal_to_supervisor_and_abandoned_child(evidence, sig):
     assert not root.exists()
 
 
+def test_retirement_waits_for_inherited_command_log(evidence):
+    # A short-lived grandchild still owns the output after its launcher exits.
+    subprocess.run([sys.executable, SCRIPT, '--evidence', evidence, '--',
+                    'bash', '-c', 'sleep 1 &'], check=True, timeout=15)
+    assert not Path(claim(evidence)['root']).exists()
+
+
 def test_replaced_owner_cannot_authorize_stage_removal(stage, evidence):
     owner = stage.parent.parent / '.owner'
     log = evidence / 'qualification.log'

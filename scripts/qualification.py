@@ -271,7 +271,17 @@ def _retire(log, claim, *, reviewed=False):
     command = real_path(Path(log.name).with_name('command.log'))
     if command.exists():
         with command.open('rb') as worker:
-            fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Desktop helpers can briefly outlive dbus-run-session and
+            # xvfb-run. Never retire while a descendant holds the lease.
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if reviewed or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.1)
     if set(root.iterdir()) - {root / '.owner', work}:
         raise RuntimeError('unexpected sibling of work, inspect before retirement')
     if work.exists():
