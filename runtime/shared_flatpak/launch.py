@@ -256,7 +256,10 @@ def inside(files, *, rollback=False, check_only=False, lock_fd=None):
             construction.check_mount(construction.EXTRA, plan["downloads"])
             for item in plan["downloads"]:
                 construction.verify_file(construction.EXTRA / item["name"], item["sha256"])
-            if action in ("launch", "reuse") or same_initial_payload:
+            # bind_chain attaches the approved incoming rule only to a
+            # runtime transition, which must preserve application bytes.
+            if (action in ("launch", "reuse") or same_initial_payload
+                    or action == "update" and bound["desktop"]["updates"].get("runtimeMigrations")):
                 construction.check_executable(root, source["prefix"], manifest)
             if source:
                 proton.check_setup(cage._real_path(root, source["prefix"]))

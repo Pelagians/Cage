@@ -332,6 +332,7 @@ def installed(tmp_path, monkeypatch, request):
     seed = tmp_path / "seed"
     if proton:
         from tests.test_shared_proton import APP_EXTENSIONS, NATIVE, proton_recipe
+        native, extensions = (NATIVE[:-1] + APP_EXTENSIONS[:2], []) if managed else (NATIVE, APP_EXTENSIONS)
         raw, payload = proton_recipe(monkeypatch)
         if managed:
             raw["sources"][0].update(policy="redistributable", url="https://fixture.invalid/payload.zip")
@@ -416,10 +417,10 @@ def installed(tmp_path, monkeypatch, request):
             signed["runtime-policy.json"] = dict(signed["runtime-policy.json"], approved=approved)
             for parent in list(approved):
                 key, ref = policy.tools_approval(plan["target"]["provider"], REF, parent, tool, tools,
-                                                 native=NATIVE, app=APP_EXTENSIONS)
+                                                 native=native, app=extensions)
                 approved[key] = ref
-            mounted = mounted.rstrip() + ";".join([*NATIVE, f"{policy.TOOLS}={tool}"]) + "\n"
-            mounted += f"app-extensions={';'.join(APP_EXTENSIONS)}\n[Context]\nfeatures=multiarch;\n"
+            mounted = mounted.rstrip() + ";".join([*native, f"{policy.TOOLS}={tool}"]) + "\n"
+            mounted += f"app-extensions={';'.join(extensions)}\n[Context]\nfeatures=multiarch;\n"
         info.write_text(mounted)
 
         def session(root, release, args, folder, verify):
@@ -1260,3 +1261,59 @@ def test_replacement_checker_shares_only_the_matching_lock(installed, capsys):
         with pytest.raises(desktop.DesktopError, match="already running"):
             with desktop.lifecycle_lock(root):
                 pytest.fail("inspection released the installer's lock")
+
+
+@pytest.mark.parametrize("installed", ["managed"], indirect=True)
+@pytest.mark.parametrize("launches", [1, 2, 4])
+@pytest.mark.parametrize("damage", [None, "missing", "modified", "architecture", "setup"])
+def test_preview_runtime_migration_checks_the_committed_executable(installed, launches, damage, monkeypatch):
+    root, run = installed
+    for _ in range(launches):
+        old = run("1" * 64, COMMIT)
+    prefix = root / "prefix"
+    exe = prefix / "pfx/drive_c/Program Files/Portable/app.exe"
+    (prefix / "save").write_bytes(b"retained")
+    if damage == "missing":
+        exe.unlink()
+    elif damage == "modified":
+        exe.write_bytes(b"changed")
+    elif damage == "architecture":
+        monkeypatch.setattr("compat.static_analysis.pe_file_machine", lambda path: 0x14c)
+    elif damage == "setup":
+        (prefix / "version").unlink()
+    before = desktop.inventory_tree(root, state_snapshot=True)
+    with patch.object(desktop, "prepare_generation") as prepare, patch.object(desktop, "_launch_locked") as start:
+        if damage:
+            with pytest.raises((desktop.DesktopError, FileNotFoundError)):
+                run("2" * 64, "b" * 64, old, check=True)
+        else:
+            run("2" * 64, "b" * 64, old, check=True)
+        prepare.assert_not_called()
+        start.assert_not_called()
+    assert desktop.inventory_tree(root, state_snapshot=True) == before
+
+
+@pytest.mark.parametrize("installed", ["managed"], indirect=True)
+def test_preview_after_reuse_update_and_rollback(installed):
+    root, run = installed
+    first = run("1" * 64, COMMIT)
+    second = run("2" * 64, "b" * 64, first, reuse=COMMIT)
+
+    def preview(*history, version="1"):
+        record = desktop._read_generations(root, proton=True)
+        exe = root / record["active"] / "pfx/drive_c/Program Files/Portable/app.exe"
+        run("4" * 64, "c" * 64, *history, version=version, check=True)
+        original = exe.read_bytes()
+        exe.write_bytes(b"changed")
+        with pytest.raises(desktop.DesktopError, match="changed executable"):
+            run("4" * 64, "c" * 64, *history, version=version, check=True)
+        if version == "1":
+            # An application update can replace the previous executable.
+            run("3" * 64, "b" * 64, second, version="2", check=True)
+        exe.write_bytes(original)
+
+    preview(second)
+    third = run("3" * 64, "b" * 64, second, version="2")
+    preview(second, third, version="2")
+    run("2" * 64, "b" * 64, first, reuse=COMMIT, rollback=True)
+    preview(second)
