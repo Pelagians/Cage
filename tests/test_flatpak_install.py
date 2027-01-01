@@ -285,3 +285,114 @@ def test_pulled_replacement_still_needs_the_original_selector(monkeypatch):
         install._deploy(F, store, request, guard=guard, local_only=True)
     tx.set_no_pull.assert_called_with(True)
     tx.run.assert_not_called()
+
+@pytest.mark.parametrize("fault", ["key-rotation", "timeout", "wrong-tip", "disabled", "ok"])
+def test_preview_keeps_the_lock_and_rechecks_trust(tmp_path, monkeypatch, fault):
+    from contextlib import ExitStack
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store, item, previous, candidate = (Mock() for _ in range(4))
+    repo = tmp_path / "user/repo"
+    repo.mkdir(parents=True)
+    store.get_path.return_value.get_path.return_value = str(repo.parent)
+    store.get_remote_by_name.return_value.get_disabled.return_value = fault == "disabled"
+    keyring = repo / "apps.trustedkeys.gpg"
+    keyring.write_bytes(b"keys")
+    ref = f"app/{APP}/x86_64/stable"
+    item.format_ref.return_value = ref
+    item.get_name.return_value = APP
+    item.get_commit.return_value = "next"
+    previous.get_origin.return_value = "apps"
+    previous.get_latest_commit.return_value = "other" if fault == "wrong-tip" else "next"
+    root = tmp_path / ".var/app" / APP / "data" / APP
+    staged = []
+
+    def stage(F, directory, source, origin, keys, requested, commit):
+        assert (source, origin, keys, requested, commit) == (repo, "apps", b"keys", ref, "next")
+        assert directory.parent.parent == tmp_path
+        with desktop.lifecycle_lock(root):
+            staged.append(directory)
+        return candidate
+
+    def inspect(*args, preview, lock):
+        assert args[-1][ref] is candidate and Path(preview) == staged[0]
+        assert install.os.path.samefile(lock, root / "launch.lock")
+        with pytest.raises(desktop.DesktopError), desktop.lifecycle_lock(root):
+            pytest.fail("checker ran without the lock")
+        if fault == "key-rotation":
+            keyring.write_bytes(b"other")
+        if fault == "timeout":
+            raise install.subprocess.TimeoutExpired("flatpak", 300)
+
+    monkeypatch.setattr(install, "_import_preview", stage)
+    monkeypatch.setattr(install, "_inspect", inspect)
+    with ExitStack() as stack:
+        if fault != "ok":
+            expected = install.subprocess.TimeoutExpired if fault == "timeout" else install.InstallError
+            stack.enter_context(pytest.raises(expected))
+        install._preview(None, store, item, "runtime", "pin", [], {ref: previous}, stack)
+        with pytest.raises(desktop.DesktopError), desktop.lifecycle_lock(root):
+            pytest.fail("lock released before the switch")
+    assert len(staged) == int(fault not in ("wrong-tip", "disabled"))
+    assert not list(tmp_path.glob("cage-preview-*"))
+    with desktop.lifecycle_lock(root):
+        pass
+
+
+def test_signed_local_preview_import(tmp_path, monkeypatch):
+    """Use the stock importer with two real signed commits and a private keyring."""
+    import os
+    import subprocess
+    import tempfile
+
+    if os.environ.get("CAGE_NATIVE_COMPONENT_TESTS") != "1":
+        pytest.skip("opt-in native Flatpak test")
+    gi = pytest.importorskip("gi")
+    gi.require_version("Flatpak", "1.0")
+    from gi.repository import Flatpak, GLib
+
+    for var in ("HOME", "FLATPAK_USER_DIR", "FLATPAK_SYSTEM_DIR", "FLATPAK_CONFIG_DIR"):
+        path = tmp_path / var
+        path.mkdir(mode=0o700)
+        monkeypatch.setenv(var, str(path))
+
+    def run(*args):
+        return subprocess.check_output(args, timeout=60)
+
+    key = "preview@example.invalid"
+    other = "other@example.invalid"
+    gpg = ("gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "")
+    repo, build = tmp_path / "repo", tmp_path / "app"
+    arch = Flatpak.get_default_arch()
+    ref = f"app/{APP}/{arch}/stable"
+    (build / "files/bin").mkdir(parents=True)
+    (build / "metadata").write_text(
+        f"[Application]\nname={APP}\nruntime=org.example.Platform/{arch}/1\ncommand=example\n")
+    run("flatpak", "build-finish", build)
+    commits = []
+    with tempfile.TemporaryDirectory() as home:
+        monkeypatch.setenv("GNUPGHOME", home)
+        for name in (key, other):
+            run(*gpg, "--quick-gen-key", name, "rsa2048", "sign", "1d")
+        keys, wrong = (run(*gpg, "--export", name) for name in (key, other))
+        for content in ("first", "second"):
+            (build / "files/bin/example").write_text(content)
+            run("flatpak", "build-export", "--no-update-summary", "--gpg-sign=" + key, repo, build, "stable")
+            commits.append((repo / "refs/heads" / ref).read_text().strip())
+        run("gpgconf", "--kill", "gpg-agent")
+    assert commits[0] != commits[1]
+    chosen = install._import_preview(Flatpak, tmp_path / "preview", repo, "apps", keys, ref, commits[0])
+    assert chosen.get_commit() == commits[0]
+    assert (Path(chosen.get_deploy_dir()) / "files/bin/example").read_text() == "first"
+
+    with pytest.raises(GLib.Error):
+        install._import_preview(Flatpak, tmp_path / "denied", repo, "apps", wrong, ref, commits[0])
+
+
+def test_preview_requires_ostree_only_for_replacement(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "gi", None)
+    with pytest.raises(install.InstallError, match="OSTree"):
+        install._import_preview(None, None, None, "apps", b"keys", "app", "commit")

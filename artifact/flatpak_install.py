@@ -204,32 +204,53 @@ def _deploy(F, store, requested, *, guard=None, pull_only=False, local_only=Fals
     return _unchanged(store, {**(guard or {}), **requested})
 
 
+def _import_preview(F, directory, repo, origin, keys, ref, commit):
+    """Import the staged app into a new Flatpak installation. Never edit the user repo."""
+    try:
+        import gi
+        gi.require_version("OSTree", "1.0")
+        from gi.repository import Gio, GLib, OSTree
+    except (ImportError, ValueError) as exc:
+        raise InstallError("Verifying a replacement requires the OSTree Python GI bindings.") from exc
+
+    preview = F.Installation.new_for_path(Gio.File.new_for_path(str(directory)), True, None)
+    remote = F.Remote.new(origin)
+    remote.set_url(repo.as_uri())
+    remote.set_gpg_verify(True)
+    remote.set_gpg_key(GLib.Bytes.new(keys))
+    preview.add_remote(remote, False, None)
+    _signed(preview, origin)
+
+    target = OSTree.Repo.new(Gio.File.new_for_path(str(directory / "repo")))
+    target.open(None)
+    flags = OSTree.RepoPullFlags.UNTRUSTED | OSTree.RepoPullFlags.BAREUSERONLY_FILES
+    options = {
+        "refs": GLib.Variant("as", [ref]),
+        "override-commit-ids": GLib.Variant("as", [commit]),
+        "flags": GLib.Variant("i", int(flags)),
+        "gpg-verify": GLib.Variant("b", True),
+    }
+    target.pull_with_options(origin, GLib.Variant("a{sv}", options), None, None)
+    return _deploy(F, preview, {ref: (origin, commit)}, local_only=True)[ref]
+
+
 def _preview(F, store, item, parent, pin, dependencies, current, stack):
     """Mount only the proposed app privately. Use the real user runtime and state."""
-    from gi.repository import Gio, GLib
-
     ref = item.format_ref()
+    origin = current[ref].get_origin()
+    commit = item.get_commit()
+    if current[ref].get_latest_commit() != commit:
+        raise InstallError("Staged application changed before verification.")
+    _signed(store, origin)
     repo = Path(store.get_path().get_path()) / "repo"
-    with tempfile.TemporaryDirectory(prefix="cage-preview-") as work:
-        path = Path(work) / "app.flatpak"
-        subprocess.run(["flatpak", "build-bundle", str(repo), str(path), item.get_name(), item.get_branch()],
-                       check=True, stdout=subprocess.DEVNULL)
-        file = Gio.File.new_for_path(str(path))
-        bundle = F.BundleRef.new(file)
-        if bundle.format_ref() != ref or bundle.get_commit() != item.get_commit():
-            raise InstallError("Staged application changed before verification.")
-
-        directory = str(Path(work) / "installation")
-        preview = F.Installation.new_for_path(Gio.File.new_for_path(directory), True, None)
-        tx = _transaction(F, preview)
-        # Require the origin keyring again, including for a previously staged app.
-        keys = (repo / (current[ref].get_origin() + ".trustedkeys.gpg")).read_bytes()
-        if not keys:
-            raise InstallError("Missing application signing keys for verification.")
-        tx.add_install_bundle(file, GLib.Bytes.new(keys))
-        tx.run(None)
-        candidate = _installed(preview).get(ref)
-        _require(candidate, ref, commit=item.get_commit())
+    keyring = repo / (origin + ".trustedkeys.gpg")
+    keys = keyring.read_bytes()
+    if not keys:
+        raise InstallError("Missing application signing keys for verification.")
+    # Prefer the same filesystem so OSTree can link immutable file objects.
+    with tempfile.TemporaryDirectory(prefix="cage-preview-", dir=repo.parent.parent) as work:
+        directory = Path(work) / "installation"
+        candidate = _import_preview(F, directory, repo, origin, keys, ref, commit)
         # Finish staging first. Keep one open description across both checks
         # and local deployment, so neither checker has to drop and retake it.
         app = item.get_name()
@@ -237,7 +258,11 @@ def _preview(F, store, item, parent, pin, dependencies, current, stack):
         lock = stack.enter_context(desktop.lifecycle_lock(root))
         if not stat.S_ISREG(os.fstat(lock).st_mode):
             raise InstallError("Expected a regular application lock.")
-        _inspect(ref, parent, pin, dependencies, {**current, ref: candidate}, preview=directory, lock=lock)
+        _inspect(ref, parent, pin, dependencies, {**current, ref: candidate}, preview=str(directory), lock=lock)
+        store.drop_caches()
+        _signed(store, origin)
+        if keyring.read_bytes() != keys:
+            raise InstallError("Application signing keys changed during verification.")
         return lock
 
 

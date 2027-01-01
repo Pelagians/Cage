@@ -7,7 +7,7 @@ This publisher API is a release candidate. The CLI's eager local export and the 
 Only the private GE-Proton profile with Flatpak extra data, an embedded construction pin,
 runtime-owned Mesa and the signed application's `cage-check` entry supports these operations.
 Use trusted, preconfigured signed user remotes, the native architecture and the stable app branch.
-The host needs Flatpak and its Python GI bindings. The normal catalog has no GE provider.
+Use stock Flatpak and Python GI with the Flatpak 1.0 typelib. Replacement also needs the OSTree 1.0 typelib. The normal catalog has no GE provider.
 
 ```sh
 cage apps install APP_ID --remote applications --runtime-remote runtimes
@@ -17,7 +17,9 @@ cage apps repair APP_ID --runtime-remote runtimes
 
 Install selects a new app or previews a replacement against the actual user runtime.
 Close the app and pause independent updates first. Keep the old dependencies available.
-A replacement requires space for a temporary bundle and deployment and may read the installer again.
+The private preview verifies the exact signed commit from the local OSTree repository.
+Budget space for a temporary user deployment and a full copy if sharing is unavailable.
+Flatpak may read the installer again.
 Repair fills missing dependencies of the selected app. Neither command switches an installed shared
 runtime to match a different app. Resolve masks, partial refs and conflicting origins explicitly.
 
