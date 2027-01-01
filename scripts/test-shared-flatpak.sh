@@ -107,6 +107,7 @@ bwrap --unshare-user --unshare-net --unshare-pid --unshare-ipc --die-with-parent
     --symlink usr/lib /lib --proc /proc --dev /dev --dir /tmp --dir /run \
     --dir /sys/block --dir /sys/bus --dir /sys/class --dir /sys/dev --dir /sys/devices "${mask[@]}" \
     --dir /var/lib/flatpak --dir /var/tmp --bind "$tmp/work" /work --chdir /work \
+    --ro-bind scripts/compose-flatpak-catalog.sh /proof/compose-flatpak-catalog.sh \
     --ro-bind "$(realpath -e "$tmp/platform")" /platform --ro-bind "$tmp/inputs" /inputs \
     --ro-bind "$(realpath -e "$tmp/stable")" /stable --ro-bind "$tools" /tools --ro-bind "$tmp/wheel" /wheel --ro-bind scripts/test-shared-flatpak.py /proof/test.py \
     --ro-bind scripts/test-flatpak.py /proof/gui.py \

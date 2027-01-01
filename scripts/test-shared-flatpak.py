@@ -292,6 +292,7 @@ def editor_proof():
             launch = stage_application(path, recipe, ordinary, stable, histories=history, sign=sign,
                                        reviewer=reviewer, release_date=date.today(),
                                        updates=recipe["desktop"]["updates"], portable=archive)
+        run("bash", "/proof/compose-flatpak-catalog.sh", path / "files", app)
         for key in ("appRevision", "inputsSha256"):
             assert launch["application"][key] == proposal[key]
         return launch, path
@@ -364,6 +365,9 @@ def editor_proof():
     one, path = stage(recipe, first, [])
     base = export("applications", path, ref)
     fp("install", "-y", "applications", app)
+    fp("update", "--appstream", "applications")
+    assert app in fp("search", "--columns=application", "Notepad").split()
+    print("signed catalogue search", arch, app)
     observe(1, None, "uninitialized")
     initial = edit("first", 1, 1)
     assert edit("reopen", 1, 1) == initial

@@ -26,8 +26,9 @@ jobs:
       - name: Install build and GUI test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak podman uidmap slirp4netns fuse-overlayfs rpm2cpio ostree appstream gnupg xvfb openbox xdotool scrot xdg-utils cmake ninja-build gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 zstd
-          python -m pip install PyYAML setuptools wheel
+          sudo apt-get install -y flatpak podman uidmap slirp4netns fuse-overlayfs rpm2cpio ostree appstream appstream-compose desktop-file-utils librsvg2-common gnupg xvfb openbox xdotool scrot xdg-utils cmake ninja-build gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 zstd
+          python -m pip install PyYAML setuptools wheel pytest
+          bash .github/ci/flatpak-catalog.sh
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           # The GUI proof creates a private D-Bus session, not a systemd user bus.
           # Keep rootless Podman independent of systemd activation on this runner.

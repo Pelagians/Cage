@@ -18,7 +18,9 @@ The harness installs a wheel outside the checkout, signs temporary remotes
 and compiles a PE32 window that reads back a GDI pixel. Use the native
 Flatpak store from desktop CI, `.cage/flatpak` or `.cage/flatpak-arm64`.
 
-To include a real editor, also install Git, Openbox and xdotool. Prepare
+To include a real editor, also install Git, Openbox, xdotool and the
+catalogue tools below. This proof composes the editor before signing and
+checks that Flatpak can find it in the refreshed client index. Prepare
 both pinned ZIPs in a clean checkout and run the same harness under X11.
 The offline test compares eager and shared staging, uses a private Wine
 document and verifies the saved bytes and zoom after recovery and rollback.
@@ -43,8 +45,13 @@ scripts/compose-flatpak-catalog.sh "$stage/files" "$app_id"
 
 The staged component already carries the release version and date.
 Composition reads the desktop entry and scalable icon offline and adds
-categories and cached 64 and 128 pixel icons to the catalogue. Stop on
-error and restage before retrying. Export and sign the app as usual, then
+categories and cached 64 and 128 pixel icons to the catalogue. The helper
+checks all three generated files before replacing any staged file. The writes
+are separate, so restage after a write failure. Compare decompressed XML and
+PNG bytes when repeating a build with the same tools. AppStream versions and
+gzip headers can affect the exported bytes.
+
+Export and sign the app as usual, then
 regenerate the application repository's AppStream index and signed summary
 with `flatpak build-update-repo`. Keep the application remote enumerable.
 
