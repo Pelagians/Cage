@@ -327,6 +327,118 @@ def test_flatpak_metainfo_and_shared_catalog(tmp_path):
     assert catalog.read_bytes() == gzip.compress(b"<components>" + body + b"</components>", mtime=0)
 
 
+def test_incomplete_composition_preserves_catalog(tmp_path, monkeypatch):
+    recipe = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml")
+    app = recipe.desktop["id"]
+    share = tmp_path / "files/share"
+    stage_desktop_files(share.parent, {"desktop": recipe.desktop}, "cage-desktop-launch")
+    xml = f"xml/{app}.xml.gz"
+    small = f"icons/{app}/64x64/{app}.png"
+    large = f"icons/{app}/128x128/{app}.png"
+    outputs = tmp_path / "outputs"
+    staged = []
+    for name in (xml, small, large):
+        path = outputs / name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"new")
+        target = share / "app-info" / name.replace("xml/", "xmls/").replace(f"icons/{app}/", "icons/flatpak/")
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"old")
+        staged.append(target)
+
+    # Even a successful composer can omit a requested size.
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    (tmp_path / "desktop-file-validate").symlink_to("/bin/true")
+    composer = tmp_path / "appstreamcli"
+    composer.write_text("""#!/bin/sh
+set -e
+[ "$1" = compose ] || exit 0
+for arg do
+    case "$arg" in
+        --result-root=*) mkdir "${arg#*=}/share"; cp -R "$outputs" "${arg#*=}/share/swcatalog" ;;
+    esac
+done
+exit "$status"
+""")
+    composer.chmod(0o755)
+
+    def refused(status=0):
+        command = [ROOT / "scripts/compose-flatpak-catalog.sh", share.parent, app]
+        env = dict(os.environ, outputs=str(outputs), status=str(status))
+        assert subprocess.run(command, env=env).returncode != 0
+        assert all(path.read_bytes() == b"old" for path in staged)
+        assert not list(scratch.iterdir())
+
+    refused(status=1)
+    for name in (xml, small, large):
+        path = outputs / name
+        path.unlink()
+        refused()
+        path.touch()
+        refused()
+        path.unlink()
+        path.symlink_to(composer)
+        refused()
+        path.unlink()
+        path.write_bytes(b"new")
+
+
+def test_compose_shared_flatpak_catalog(tmp_path):
+    from datetime import date, datetime, timezone
+    import struct
+    import gzip
+    import shutil
+    from xml.etree import ElementTree
+
+    if not shutil.which("desktop-file-validate") or not shutil.which("appstreamcli"):
+        pytest.skip("needs desktop-file-utils and AppStream")
+    if subprocess.run(["appstreamcli", "compose", "--version"], capture_output=True).returncode:
+        pytest.skip("needs the AppStream Compose add-on")
+
+    recipe = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml")
+    app = recipe.desktop["id"]
+    files = tmp_path / "staged café"
+    stage_desktop_files(files, {"desktop": recipe.desktop}, "cage-desktop-launch",
+                        release=(recipe.version, date(2026, 12, 27)))
+    command = [ROOT / "scripts/compose-flatpak-catalog.sh", files, app]
+    subprocess.run(command, check=True)
+    info = files / "share/app-info"
+    catalog = info / "xmls" / (app + ".xml.gz")
+    original = catalog.read_bytes()
+    component = ElementTree.fromstring(gzip.decompress(original)).find("component")
+    assert component.findtext("id") == app
+    release = component.find("releases/release")
+    assert release.get("version") == recipe.version
+    assert datetime.fromtimestamp(int(release.attrib["timestamp"]), timezone.utc).date() == date(2026, 12, 27)
+    assert {node.text for node in component.findall("categories/category")} == set(recipe.desktop["categories"])
+    icons = component.findall("icon[@type='cached']")
+    assert {icon.get("width") for icon in icons} == {"64", "128"}
+    for icon in icons:
+        size = icon.get("width")
+        assert icon.text == app + ".png"
+        png = (info / "icons/flatpak" / f"{size}x{size}" / icon.text).read_bytes()
+        assert png.startswith(b"\x89PNG\r\n\x1a\n")
+        assert struct.unpack(">II", png[16:24]) == (int(size), int(size))
+
+    before = {path: path.read_bytes() for path in info.rglob("*.png")}
+    subprocess.run(command, check=True)
+    assert all(path.read_bytes() == body for path, body in before.items())
+    assert gzip.decompress(catalog.read_bytes()) == gzip.decompress(original)
+    repeated = catalog.read_bytes()
+    assert subprocess.run([*command[:-1], "../" + app]).returncode == 2
+    for path in (f"applications/{app}.desktop", f"metainfo/{app}.metainfo.xml",
+                 f"icons/hicolor/scalable/apps/{app}.svg"):
+        source = files / "share" / path
+        body = source.read_bytes()
+        source.unlink()
+        assert subprocess.run(command).returncode != 0
+        assert catalog.read_bytes() == repeated
+        source.write_bytes(body)
+
+
 @pytest.mark.parametrize("mono", [False, True])
 def test_flatpak_stages_its_own_seed_inventory(tmp_path, mono):
     bundle = bundle_at(tmp_path)

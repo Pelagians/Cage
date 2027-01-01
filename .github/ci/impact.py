@@ -53,7 +53,7 @@ DEPENDENCIES = (
       "tests/test_flatpak_workspace.py", "tests/test_flatpak_activation.py"), ("flatpak", "arm")),
     # Public tests check offline specialist admission without downloading a third-party runner.
     (("scripts/qualify_specialist.py", "tests/test_specialist.py"), ("fast",)),
-    ((".github/ci/flatpak-consumer.sh",), ("flatpak", "arm")),
+    ((".github/ci/flatpak-consumer.sh", ".github/ci/flatpak-catalog.sh", "scripts/compose-flatpak-catalog.sh"), ("flatpak", "arm")),
     (("runtime/arm64ec.py", "runtime/wine-arm64ec-11.20-fex-2610.json",
       "runtime/vendor/fex-2610-cage1/", "runtime/vendor/wine-11.20-exit1/", "runtime/patches/"),
      ("arm", "appimage", "updates", "migration", "arm-wayland")),
