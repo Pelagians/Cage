@@ -1,1 +1,2 @@
 runtime/vendor/fex-2610-cage1/libarm64ecfex.dll.xz export-ignore
+runtime/patches/ge/*.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab

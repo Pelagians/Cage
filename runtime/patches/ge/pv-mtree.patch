@@ -1,0 +1,149 @@
+From 0fea1df347dae2b6f9a3a2326b19ab0a4098680b Mon Sep 17 00:00:00 2001
+From: "OpenAI Codex (local draft)" <codex@local.invalid>
+Date: Mon, 28 Dec 2026 15:13:05 -0700
+Subject: [PATCH] pv-mtree: Warn once per tree when falling back to copying
+
+The callback receives flags by value. Clearing EXPECT_HARD_LINKS
+after logging left the next callback's input unchanged.
+
+Track the warning in ForeachApplyState alongside the other per-tree
+diagnostics. Check that all three messages occur once when copying
+three files across mounts.
+
+Fixes: f96d414c ("pv-mtree: Factor out parsing and applying the mtree manifest")
+---
+ pressure-vessel/mtree.c              |  6 ++--
+ tests/pressure-vessel/mtree-apply.c  | 10 +++++++
+ tests/pressure-vessel/mtree-apply.py | 42 ++++++++++++++++++++++++++++
+ 3 files changed, 56 insertions(+), 2 deletions(-)
+
+diff --git a/pressure-vessel/mtree.c b/pressure-vessel/mtree.c
+index 33592857081e3fc018b90ec9bd8a6588ca331261..e5eef11b0b18557d10f45cec841b02ee55422ffb 100644
+--- a/pressure-vessel/mtree.c
++++ b/pressure-vessel/mtree.c
+@@ -572,6 +572,7 @@ typedef struct
+   int sysroot_fd;
+   const char *source_files;
+   int source_files_fd;
++  gboolean warn_on_copy;
+   GLogLevelFlags chmod_plusx_warning_level;
+   GLogLevelFlags chmod_minusx_warning_level;
+   GLogLevelFlags set_mtime_warning_level;
+@@ -661,7 +662,7 @@ pv_mtree_foreach_apply_cb (PvMtreeEntry *entry,
+                                             entry->name, state->source_files,
+                                             source, state->sysroot);
+ 
+-                if ((flags & PV_MTREE_APPLY_FLAGS_EXPECT_HARD_LINKS) != 0)
++                if (state->warn_on_copy)
+                   {
+                     g_warning ("Unable to create hard link \"%s/%s\" to "
+                                "\"%s/%s\": %s",
+@@ -674,7 +675,7 @@ pv_mtree_foreach_apply_cb (PvMtreeEntry *entry,
+                                "fully-featured Linux filesystem.",
+                                state->source_files, state->sysroot);
+                     /* Only warn once per tree copied */
+-                    flags &= ~PV_MTREE_APPLY_FLAGS_EXPECT_HARD_LINKS;
++                    state->warn_on_copy = FALSE;
+                   }
+               }
+           }
+@@ -839,6 +840,7 @@ pv_mtree_apply (const char *mtree,
+     .sysroot_fd = sysroot_fd,
+     .source_files = source_files,
+     .source_files_fd = -1,
++    .warn_on_copy = (flags & PV_MTREE_APPLY_FLAGS_EXPECT_HARD_LINKS) != 0,
+     .chmod_plusx_warning_level = G_LOG_LEVEL_WARNING,
+     .chmod_minusx_warning_level = G_LOG_LEVEL_WARNING,
+     .set_mtime_warning_level = G_LOG_LEVEL_WARNING,
+diff --git a/tests/pressure-vessel/mtree-apply.c b/tests/pressure-vessel/mtree-apply.c
+index 488ed45174ef3d52baf25277aaad19d6d00e0679..899015e56580672336e1e7ce775713418e3457ce 100644
+--- a/tests/pressure-vessel/mtree-apply.c
++++ b/tests/pressure-vessel/mtree-apply.c
+@@ -35,8 +35,15 @@
+ #include "mtree.h"
+ #include "utils.h"
+ 
++static gboolean opt_expect_hard_links = FALSE;
++
+ static GOptionEntry options[] =
+ {
++  { "expect-hard-links", '\0',
++    G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, &opt_expect_hard_links,
++    "Show a warning if we can't use hard-links.",
++    NULL },
++
+   { NULL }
+ };
+ 
+@@ -74,6 +81,9 @@ main (int argc,
+ 
+   ret = EX_UNAVAILABLE;
+ 
++  if (opt_expect_hard_links)
++    flags |= PV_MTREE_APPLY_FLAGS_EXPECT_HARD_LINKS;
++
+   if (!glnx_opendirat (AT_FDCWD, argv[2], TRUE, &fd, error))
+     goto out;
+ 
+diff --git a/tests/pressure-vessel/mtree-apply.py b/tests/pressure-vessel/mtree-apply.py
+index ec4d81dfb25eaa92d45ad6a900576c5e10c186bb..d55ecffc8714e13ea26a028dd51ee2cb0b56a192 100755
+--- a/tests/pressure-vessel/mtree-apply.py
++++ b/tests/pressure-vessel/mtree-apply.py
+@@ -3,6 +3,7 @@
+ #
+ # SPDX-License-Identifier: MIT
+ 
++import errno
+ import os
+ import subprocess
+ import sys
+@@ -287,6 +288,47 @@ class TestMtreeApply(BaseTest):
+             self.assertEqual(info.st_mode & 0o7777, 0o644)
+             self.assertEqual(info.st_mtime, 1597415889)
+ 
++    def test_hard_link_fallback(self) -> None:
++        try:
++            source = tempfile.TemporaryDirectory(dir='/dev/shm')
++        except OSError as e:
++            self.skipTest(str(e))
++
++        with source as reference, tempfile.TemporaryDirectory() as dest:
++            mtree = Path(reference) / 'mtree'
++            mtree.write_bytes(b'./a type=file\n./b type=file\n./c type=file\n')
++
++            # Check that these really are on different mounts.
++            try:
++                os.link(str(mtree), os.path.join(dest, 'probe'))
++            except OSError as e:
++                if e.errno != errno.EXDEV:
++                    raise
++            else:
++                self.skipTest('Hard links are possible across these paths')
++
++            for name in ('a', 'b', 'c'):
++                (Path(reference) / name).write_text(name)
++
++            proc = subprocess.run(
++                [
++                    self.mtree_apply, '--expect-hard-links',
++                    str(mtree), dest, reference,
++                ],
++                check=True,
++                stdout=2,
++                stderr=subprocess.PIPE,
++            )
++            for message in (
++                b'Unable to create hard link',
++                b'Falling back to copying',
++                b'For best results,',
++            ):
++                self.assertEqual(proc.stderr.count(message), 1, message)
++
++            for name in ('a', 'b', 'c'):
++                self.assertEqual((Path(dest) / name).read_text(), name)
++
+     def tearDown(self) -> None:
+         super().tearDown()
+ 
+
+base-commit: 3d11181379157a01ea179791be1602264ab25a12

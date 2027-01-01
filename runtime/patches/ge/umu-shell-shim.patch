@@ -1,0 +1,146 @@
+From 68bc4cb29dc4509686976aa9288812b9bc997626 Mon Sep 17 00:00:00 2001
+From: "OpenAI Codex (local draft)" <codex@local.invalid>
+Date: Tue, 29 Dec 2026 02:02:35 -0700
+Subject: [PATCH] Local ABCplus comparison with atomic shell shim
+
+OpenAI Codex local integration only. Human review pending.
+---
+ umu/umu_run.py     |  3 +--
+ umu/umu_runtime.py | 26 ++++++++++++++++++--
+ umu/umu_test.py    | 60 ++++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 85 insertions(+), 4 deletions(-)
+
+diff --git a/umu/umu_run.py b/umu/umu_run.py
+index 9eb78798666a9bfacc246f5425faff650999291b..2c2e8efc144ba9b9f92b6c213d1559d175f5c662 100755
+--- a/umu/umu_run.py
++++ b/umu/umu_run.py
+@@ -956,8 +956,7 @@ def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
+ 
+         if external:
+             UMU_LOCAL.mkdir(parents=True, exist_ok=True)
+-        if not shim.is_file():
+-            create_shim(shim)
++        create_shim(shim)
+ 
+         if layer.is_proton:
+             compat_path = Path(env["WINEPREFIX"])
+diff --git a/umu/umu_runtime.py b/umu/umu_runtime.py
+index b0cb77a7412642359cc1cce3197568ff374f6e19..c7c411c1ac951d3fd1471a8d8688792b7df883da 100644
+--- a/umu/umu_runtime.py
++++ b/umu/umu_runtime.py
+@@ -8,6 +8,7 @@ from hashlib import sha256
+ from http import HTTPStatus
+ from pathlib import Path
+ from shutil import move
++from stat import S_ISREG, S_IXUSR
+ from subprocess import run  # nosec B404
+ from tempfile import TemporaryDirectory, mkdtemp
+ 
+@@ -61,8 +62,29 @@ def create_shim(file_path: Path):
+         "# Execute the passed command\n"
+         'exec "$@"\n'
+     )
+-    file_path.write_text(script_content, encoding="utf-8")
+-    file_path.chmod(0o700)
++    contents = script_content.encode()
++    try:
++        info = file_path.lstat()
++    except FileNotFoundError:
++        pass
++    else:
++        # Older launches could stop after writing the shim but before chmod.
++        if (
++            not S_ISREG(info.st_mode)
++            or info.st_uid != os.geteuid()
++            or info.st_size != len(contents)
++            or file_path.read_bytes() != contents
++        ):
++            msg = f"Refusing to replace unexpected shim: {file_path}"
++            raise FileExistsError(msg)
++        if info.st_mode & S_IXUSR:
++            return
++
++    with TemporaryDirectory(dir=file_path.parent) as tmp:
++        shim = Path(tmp) / file_path.name
++        shim.write_bytes(contents)
++        shim.chmod(0o700)
++        shim.replace(file_path)
+ 
+ 
+ def _install_umu(
+diff --git a/umu/umu_test.py b/umu/umu_test.py
+index 621a2bfd436d613f0269d597198bb69f10a74195..7a09e1e51020c89c60ba51e1e1747ff676d1f39e 100644
+--- a/umu/umu_test.py
++++ b/umu/umu_test.py
+@@ -1764,6 +1764,66 @@ class TestGameLauncher(unittest.TestCase):
+             # Ensure there's data
+             self.assertTrue(shim.stat().st_size > 0, f"Expected '{shim}' to have data")
+ 
++    def test_shim_publication(self):
++        """A failed write or chmod must not publish a partial script."""
++        shim = self.test_usr / "umu-shim"
++        for step in ("write_bytes", "chmod", "replace"):
++            with (
++                self.subTest(step=step),
++                patch.object(Path, step, side_effect=KeyboardInterrupt),
++                self.assertRaises(KeyboardInterrupt),
++            ):
++                umu_runtime.create_shim(shim)
++            self.assertFalse(shim.exists())
++
++        umu_runtime.create_shim(shim)
++        original = shim.stat()
++        umu_runtime.create_shim(shim)
++        self.assertTrue(os.path.samestat(original, shim.stat()))
++
++    def test_shim_unexpected_file(self):
++        """Do not make an unrelated file executable or follow a link."""
++        shim = self.test_usr / "umu-shim"
++        other = self.test_usr / "other"
++        other.write_bytes(b"unrelated")
++        shim.symlink_to(other.name)
++        for path in (other, shim):
++            with self.assertRaises(FileExistsError):
++                umu_runtime.create_shim(path)
++        self.assertTrue(shim.is_symlink())
++        self.assertEqual(other.read_bytes(), b"unrelated")
++        self.assertFalse(os.access(other, os.X_OK))
++
++    def test_umu_run_recover_shim(self):
++        """Launch through a shim left by an interruption before chmod."""
++        shim = self.test_local_share_parent / "umu-shim"
++        umu_runtime.create_shim(shim)
++        shim.chmod(0o644)
++        for path, count in (
++            (self.test_user_share / "umu", 2),
++            (self.test_proton_dir / "proton", 1),
++        ):
++            path.write_text(f'#!/bin/sh\nshift {count}\nexec "$@"\n', encoding="utf-8")
++            path.chmod(0o700)
++
++        marker = self.test_usr / "marker"
++        args = ["-c", 'printf %s "$1" > "$2"; exit 27', "sh", "two words", str(marker)]
++        with (
++            patch.dict(
++                os.environ,
++                PROTONPATH=str(self.test_proton_dir.resolve()),
++                WINEPREFIX=str(self.test_winepfx.resolve()),
++            ),
++            patch.object(umu_run, "UMU_LOCAL", self.test_local_share_parent),
++            patch.object(umu_run, "socket"),
++            patch.object(umu_run, "setup_umu"),
++            patch.object(
++                umu_runtime.RUNTIME_VERSIONS["1628350"], "path", self.test_user_share
++            ),
++        ):
++            self.assertEqual(umu_run.umu_run(("/bin/sh", args)), 27)
++        self.assertEqual(marker.read_bytes(), b"two words")
++
+     def test_run_command(self):
+         """Test run_command."""
+         mock_exe = "foo"
+
+base-commit: 4e0800b374eef689068c7850a594a2b06c5e4f81
+-- 
+2.98.0
+

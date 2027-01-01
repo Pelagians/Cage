@@ -1,0 +1,210 @@
+From fc520b7217061c96ebc59b626b09eb656dac59db Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Mon, 28 Dec 2026 01:04:10 -0700
+Subject: [PATCH] pv-runtime: Allow a pre-existing source lock on read-only
+ storage
+
+The shared lock on files/.ref only needs read access. Requesting
+CREATE currently also requests O_RDWR, which fails with EROFS even
+when populate-depot has supplied the lock and var is writable.
+
+Opt into O_RDONLY with O_CREAT for this lock only. This still creates
+a missing lock where possible, without a separate existence check.
+Keep the existing open modes for mutable copies, garbage collection,
+pv-adverb and steam-runtime-supervisor.
+
+Opening a FIFO read-only could block before we reach fcntl. Open
+non-blocking and check the opened file is regular before locking it.
+---
+ pressure-vessel/runtime.c                |  2 +-
+ steam-runtime-tools/file-lock-internal.h |  4 +++
+ steam-runtime-tools/file-lock.c          | 24 +++++++++++++++-
+ tests/file-lock.c                        | 35 +++++++++++++++++++++++-
+ tests/pressure-vessel/wrap-setup.c       | 27 ++++++++++++++++++
+ 5 files changed, 89 insertions(+), 3 deletions(-)
+
+diff --git a/pressure-vessel/runtime.c b/pressure-vessel/runtime.c
+index cdb51e0c8994012ac6a524cee8f293a6691e6c71..54d730a9db6a3e89695e92b79e9756b25f56d595 100644
+--- a/pressure-vessel/runtime.c
++++ b/pressure-vessel/runtime.c
+@@ -1567,7 +1567,7 @@ pv_runtime_initable_init (GInitable *initable,
+ 
+       files_ref = g_build_filename (self->source_files, ".ref", NULL);
+       self->runtime_lock = srt_file_lock_new (AT_FDCWD, files_ref,
+-                                              SRT_FILE_LOCK_FLAGS_CREATE,
++                                              SRT_FILE_LOCK_FLAGS_CREATE_READ_ONLY,
+                                               error);
+     }
+ 
+diff --git a/steam-runtime-tools/file-lock-internal.h b/steam-runtime-tools/file-lock-internal.h
+index 3b622ceff1f249d6c7c79adb773ffbe24541d5fc..f455ba0610bf81b37713ac2a53fe472249ad5643 100644
+--- a/steam-runtime-tools/file-lock-internal.h
++++ b/steam-runtime-tools/file-lock-internal.h
+@@ -43,6 +43,9 @@
+  * @SRT_FILE_LOCK_FLAGS_VERBOSE: If the lock cannot be acquired immediately,
+  *  log a message before waiting for it and another message when it is
+  *  acquired. Currently ignored if not also using %SRT_FILE_LOCK_FLAGS_WAIT.
++ * @SRT_FILE_LOCK_FLAGS_CREATE_READ_ONLY: Like %SRT_FILE_LOCK_FLAGS_CREATE,
++ *  but open the file read-only and require a regular file. Only for
++ *  shared locks on potentially read-only storage.
+  * @SRT_FILE_LOCK_FLAGS_NONE: None of the above
+  *
+  * Flags affecting how we take a lock on a runtime directory.
+@@ -55,6 +58,7 @@ typedef enum
+   SRT_FILE_LOCK_FLAGS_REQUIRE_OFD = (1 << 3),
+   SRT_FILE_LOCK_FLAGS_PROCESS_ORIENTED = (1 << 4),
+   SRT_FILE_LOCK_FLAGS_VERBOSE = (1 << 5),
++  SRT_FILE_LOCK_FLAGS_CREATE_READ_ONLY = (1 << 6),
+   SRT_FILE_LOCK_FLAGS_NONE = 0
+ } SrtFileLockFlags;
+ 
+diff --git a/steam-runtime-tools/file-lock.c b/steam-runtime-tools/file-lock.c
+index d5c53a5ee1c68e5993a45df705d1d3176d762715..b5a9b220b01115e078536793ffced5d92c9d7811 100644
+--- a/steam-runtime-tools/file-lock.c
++++ b/steam-runtime-tools/file-lock.c
+@@ -189,8 +189,15 @@ srt_file_lock_new (int at_fd,
+   g_return_val_if_fail ((flags & SRT_FILE_LOCK_FLAGS_PROCESS_ORIENTED) == 0 ||
+                         (flags & SRT_FILE_LOCK_FLAGS_REQUIRE_OFD) == 0,
+                         NULL);
++  g_return_val_if_fail ((flags & SRT_FILE_LOCK_FLAGS_CREATE_READ_ONLY) == 0 ||
++                        (flags & (SRT_FILE_LOCK_FLAGS_CREATE |
++                                  SRT_FILE_LOCK_FLAGS_EXCLUSIVE)) == 0,
++                        NULL);
+ 
+-  if (flags & SRT_FILE_LOCK_FLAGS_CREATE)
++  if (flags & SRT_FILE_LOCK_FLAGS_CREATE_READ_ONLY)
++    /* Avoid blocking on open() if the lock file is actually a FIFO. */
++    open_flags |= O_RDONLY | O_CREAT | O_NONBLOCK;
++  else if (flags & SRT_FILE_LOCK_FLAGS_CREATE)
+     open_flags |= O_RDWR | O_CREAT;
+   else if (flags & SRT_FILE_LOCK_FLAGS_EXCLUSIVE)
+     open_flags |= O_RDWR;
+@@ -211,6 +218,21 @@ srt_file_lock_new (int at_fd,
+       return NULL;
+     }
+ 
++  if (flags & SRT_FILE_LOCK_FLAGS_CREATE_READ_ONLY)
++    {
++      struct stat stat_buf;
++
++      if (!glnx_fstat (fd, &stat_buf, error))
++        return NULL;
++
++      if (!S_ISREG (stat_buf.st_mode))
++        {
++          g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_REGULAR_FILE,
++                       "\"%s\" is not a regular file", path);
++          return NULL;
++        }
++    }
++
+   if (_srt_all_bits_set (flags,
+                          SRT_FILE_LOCK_FLAGS_WAIT | SRT_FILE_LOCK_FLAGS_VERBOSE))
+     {
+diff --git a/tests/file-lock.c b/tests/file-lock.c
+index 0591cc12ced77b7dae694de36a2be4536ac59434..fd87bb1d20c25c0845d856ee88c7cf24a0c48451 100644
+--- a/tests/file-lock.c
++++ b/tests/file-lock.c
+@@ -82,7 +82,8 @@ test_locks (Fixture *f,
+   lock = g_build_filename (tmpdir.path, "lockfile", NULL);
+ 
+   /* Take a shared (read) lock */
+-  shared_lock1 = srt_file_lock_new (AT_FDCWD, lock, SRT_FILE_LOCK_FLAGS_CREATE,
++  shared_lock1 = srt_file_lock_new (AT_FDCWD, lock,
++                                    SRT_FILE_LOCK_FLAGS_CREATE_READ_ONLY,
+                                     &error);
+   g_assert_no_error (error);
+   g_assert_nonnull (shared_lock1);
+@@ -99,6 +100,7 @@ test_locks (Fixture *f,
+   is_ofd = srt_file_lock_is_ofd (shared_lock1);
+   fd = srt_file_lock_steal_fd (shared_lock1);
+   g_assert_cmpint (fd, >=, 0);
++  g_assert_cmpint (fcntl (fd, F_GETFL) & O_ACCMODE, ==, O_RDONLY);
+   exclusive_lock1 = srt_file_lock_new (AT_FDCWD, lock,
+                                        SRT_FILE_LOCK_FLAGS_EXCLUSIVE,
+                                        &error);
+@@ -162,6 +164,37 @@ test_locks (Fixture *f,
+   g_assert_error (error, G_IO_ERROR, G_IO_ERROR_BUSY);
+   g_assert_null (shared_lock1);
+   g_clear_error (&error);
++  g_clear_pointer (&exclusive_lock1, srt_file_lock_free);
++
++  /* A process-oriented read lock also works without write access. */
++  g_assert_no_errno (g_chmod (lock, 0444));
++  shared_lock1 = srt_file_lock_new (AT_FDCWD, lock,
++                                    (SRT_FILE_LOCK_FLAGS_CREATE_READ_ONLY |
++                                     SRT_FILE_LOCK_FLAGS_PROCESS_ORIENTED),
++                                    &error);
++  g_assert_no_error (error);
++  g_assert_nonnull (shared_lock1);
++  g_assert_false (srt_file_lock_is_ofd (shared_lock1));
++  g_clear_pointer (&shared_lock1, srt_file_lock_free);
++
++  g_assert_no_errno (g_chmod (lock, 0000));
++
++  if (g_access (lock, R_OK) != 0)
++    {
++      shared_lock1 = srt_file_lock_new (AT_FDCWD, lock,
++                                        SRT_FILE_LOCK_FLAGS_CREATE_READ_ONLY,
++                                        &error);
++      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
++      g_assert_null (shared_lock1);
++      g_clear_error (&error);
++    }
++
++  g_assert_no_errno (mkfifoat (tmpdir.fd, "fifo", 0600));
++  shared_lock1 = srt_file_lock_new (tmpdir.fd, "fifo",
++                                    SRT_FILE_LOCK_FLAGS_CREATE_READ_ONLY,
++                                    &error);
++  g_assert_error (error, G_IO_ERROR, G_IO_ERROR_NOT_REGULAR_FILE);
++  g_assert_null (shared_lock1);
+ }
+ 
+ int
+diff --git a/tests/pressure-vessel/wrap-setup.c b/tests/pressure-vessel/wrap-setup.c
+index 789067e4791eeffa76b816a9b8cde17fe9f5b9ba..ee9c6cedced410b4135b86c32b02b715211c65ca 100644
+--- a/tests/pressure-vessel/wrap-setup.c
++++ b/tests/pressure-vessel/wrap-setup.c
+@@ -935,6 +935,31 @@ dump_env_overlay (const SrtEnvOverlay *overlay)
+     g_test_message ("\tinherit everything else");
+ }
+ 
++static void
++test_read_only_runtime (Fixture *f,
++                        gconstpointer context)
++{
++  const char * const paths[] = { "files/.ref" };
++  SrtSysroot *copy;
++  struct stat before, after, copy_ref;
++
++  /* A pre-installed runtime can have a readable but unwritable lock. */
++  fixture_populate_dir (f, f->mock_runtime_fd, paths, G_N_ELEMENTS (paths));
++  g_assert_no_errno (fchmodat (f->mock_runtime_fd, "files/.ref", 0444, 0));
++  g_assert_no_errno (fstatat (f->mock_runtime_fd, "files/.ref", &before, 0));
++
++  fixture_create_runtime (f, PV_RUNTIME_FLAGS_COPY_RUNTIME);
++  copy = pv_runtime_get_mutable_sysroot (f->context->runtime);
++  g_assert_nonnull (copy);
++
++  /* The copy has its own lock, and the original is unchanged. */
++  g_assert_no_errno (fstatat (copy->fd, ".ref", &copy_ref, 0));
++  g_assert_cmpuint (copy_ref.st_ino, !=, before.st_ino);
++  g_assert_no_errno (fstatat (f->mock_runtime_fd, "files/.ref", &after, 0));
++  g_assert_cmpuint (after.st_ino, ==, before.st_ino);
++  g_assert_cmpuint (after.st_mode, ==, before.st_mode);
++}
++
+ static void
+ test_bind_into_container (Fixture *f,
+                           gconstpointer context)
+@@ -3588,6 +3613,8 @@ main (int argc,
+                   setup, test_payload_command, teardown);
+     }
+ 
++  g_test_add ("/read-only-runtime", Fixture, NULL,
++              setup, test_read_only_runtime, teardown);
+   g_test_add ("/remap-ld-preload", Fixture, &default_config,
+               setup_ld_preload, test_remap_ld_preload, teardown);
+   g_test_add ("/remap-ld-preload-flatpak", Fixture, &default_config,
+
+base-commit: 3d11181379157a01ea179791be1602264ab25a12

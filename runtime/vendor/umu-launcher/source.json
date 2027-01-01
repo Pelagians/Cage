@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "cage.runtime-source/v1",
+  "id": "umu-launcher",
+  "source": {
+    "url": "https://github.com/Open-Wine-Components/umu-launcher.git",
+    "version": "1.4.4",
+    "commit": "fce2b8215a8c61b899b6a6bf69138f222085bf6f",
+    "tree": "b345fb52e61d998eb37f63cf385c4b8ffb88aded",
+    "license": "GPL-3.0"
+  },
+  "sourceDateEpoch": 1796626177,
+  "patches": [
+    {
+      "path": "umu-preinstalled.patch",
+      "commit": "18e0c153aceeb887ac0ad9ecffa6d2979cf465f5",
+      "sha256": "977bdb499ab3b02ac0e8532e0a79a8afe12b0ffd0472045e9a4c099c3a914f9b"
+    },
+    {
+      "path": "umu-flatpak.patch",
+      "commit": "77604285c0a85b2eb8cd5ca8ac3facf1934a3051",
+      "sha256": "6bd185c50c66dd4aff36ff8c8374a90a1497bb8a351305443351f337fa283724"
+    },
+    {
+      "path": "umu-762-exit-status.patch",
+      "commit": "2c08191fa87fc7132e9f22f19e79f8d441a81891",
+      "sha256": "12c133704184dded6117071e7443c8c9d6654f86b2bb5aedeeda81128445aa5a"
+    },
+    {
+      "path": "umu-sigint.patch",
+      "commit": "a6518629d9471e40c5cfa898d794bfd10f888f64",
+      "sha256": "a46f52b1f8e97d0241183b91eee8fb43c42300f0c9d69ab112573fcf87168f89"
+    },
+    {
+      "path": "umu-shell-shim.patch",
+      "commit": "68bc4cb29dc4509686976aa9288812b9bc997626",
+      "sha256": "972e7042038d6b32b784a9bb724bc3238632e7be4a83060a3b26faefbce206f3"
+    }
+  ],
+  "tree": "a9287cb8ae83d2879754e154773791ff7bc49acd",
+  "build": {
+    "hatchling-1.27.0-py3-none-any.whl": "d3a2f3567c4f926ea39849cdf924c7e99e6686c9c8e288ae1037c8fa2a5d937b",
+    "packaging-25.0-py3-none-any.whl": "29572ef2b1f17581046b3a2227d5c611fb25ec70ca1ba8554b24b0e69331a484",
+    "pathspec-0.12.1-py3-none-any.whl": "a0d503e138a4c123b27490a4f7beda6a01c6f288df0e4a8b79c7eb0dc7b4cc08",
+    "pluggy-1.6.0-py3-none-any.whl": "e920276dd6813095e9377c0bc5566d94c932c33b27a3e3945d8389c374dd4746",
+    "trove_classifiers-2025.5.9.12-py3-none-any.whl": "e381c05537adac78881c8fa345fd0e9970159f4e4a04fcc42cfd3129cca640ce"
+  },
+  "runtime": {
+    "python_xlib-0.33-py2.py3-none-any.whl": "c3534038d42e0df2f1392a1b30a15a4ff5fdc2b86cfa94f072bf11b10a164398",
+    "six-1.17.0-py2.py3-none-any.whl": "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274",
+    "urllib3-2.7.0-py3-none-any.whl": "9fb4c81ebbb1ce9531cce37674bbc6f1360472bc18ca9a553ede278ef7276897",
+    "truststore-0.10.4-py3-none-any.whl": "adaeaecf1cbb5f4de3b1959b42d41f6fab57b2b1666adb59e89cb0b53361d981"
+  },
+  "sha256": "c4daa83199ad407802c633459fb176134e5a586d3e48df56516fd238707d8873",
+  "targets": {
+    "aarch64": {
+      "tools": {
+        "/usr/bin/python3": "6b532fe75fee355f38cb070857f1226ce700ba11d0d7af26e9cddc09262be88c",
+        "/usr/bin/git": "fa523f84bea6350b4fa86f941db4b09b78af8e4725a6138816b3a09b72126fa3"
+      }
+    },
+    "x86_64": {
+      "tools": {
+        "/usr/bin/python3": "df5a95e6119c051c43ab78993af48f8a53c54a25a475dacd1428c322251eb8b0",
+        "/usr/bin/git": "20739384fd97e904e8545b39753c3e42a0cd7a8016d382f6ec1aadc910f8c872"
+      }
+    }
+  }
+}
