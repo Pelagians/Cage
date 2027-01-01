@@ -174,8 +174,9 @@ def test_reserve_and_metadata_budgets_precede_allocation(tmp_path, monkeypatch):
         assert budget['metadataHeadroom'] == budget['requiredMetadataBytes'] == 16
 
 
-@pytest.mark.parametrize('damaged', [False, True])
-def test_shared_generation_receipt_is_not_a_build_export(evidence, damaged):
+@pytest.mark.parametrize('case', ['active', 'spent', 'damaged'])
+def test_shared_generation_receipt_is_not_a_build_export(evidence, case):
+    damaged = case == 'damaged'
     from runtime.desktop_launch import digest_json
     from runtime.shared_flatpak.retirement import record_runner_files
 
@@ -190,6 +191,11 @@ def test_shared_generation_receipt_is_not_a_build_export(evidence, damaged):
                 entry = dict(prefix=name, identity=identity)
                 proof.save_receipt(prefix / '.cage-state.json', identity)
                 record_runner_files(prefix, entry, [], recovered, [])
+                if case == 'spent' and digit == '1':
+                    marker = prefix / '.cage-storage.json'
+                    record = json.loads(marker.read_text())
+                    del record['files']
+                    marker.write_text(json.dumps(record))
                 if damaged:
                     entry['storageDigest'] = '0' * 64
                 recovered = entry
@@ -450,3 +456,14 @@ def test_stop_process_reaps_child_and_preserves_launcher_failure():
             proof.stop_process(child)
     assert child.poll() is not None
     proof.stop_process(child)
+
+
+@pytest.mark.parametrize('change', [dict(status='incomplete'), dict(schemaVersion='unknown'),
+                                    dict(context='/elsewhere'), dict(filesDigest='mixed'), dict(removed=[])])
+def test_ambiguous_or_incomplete_marker_blocks_retirement(evidence, change):
+    with pytest.raises(RuntimeError, match='retained'), proof.qualification(evidence) as work:
+        context, _, _ = register_export(work)
+        proof.prune_export(context)
+        marker = context / '.cage-storage.json'
+        marker.write_text(json.dumps(dict(json.loads(marker.read_text()), **change)))
+    retire(evidence, work)

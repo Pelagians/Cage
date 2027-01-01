@@ -28,8 +28,8 @@ if not sys.flags.isolated:
 from artifact.managed_launch import _managed_sigterm
 from artifact.oci import inspect_oci_image
 from artifact.releases import oci_image_id
-from artifact.storage import (MARKER, _verify_artifact, build_lock, directory_fd, home_path,
-                              lock_path, prune_context, read_json, read_text, real_path, usage)
+from artifact.storage import (DISPOSABLE, MARKER, SCHEMA, _verify_artifact, build_lock, directory_fd,
+                              home_path, lock_path, prune_context, read_json, read_text, real_path, usage)
 from runtime.desktop_launch import copy_file
 
 
@@ -109,6 +109,18 @@ def _runner_prefixes(state):
         state / name for name in recovered}
 
 
+def _cleaned_export(context, receipt):
+    kind = receipt.get('kind')
+    entries = receipt.get('entries')
+    return (receipt.get('schemaVersion') == SCHEMA and receipt.get('context') == str(context)
+            and receipt.get('status') == 'cleaned' and kind in DISPOSABLE
+            and isinstance(entries, dict) and isinstance(receipt.get('artifact'), dict)
+            and receipt['artifact'].get('kind') == ('oci' if kind == 'oci' else 'file')
+            and not {'prefix', 'inode', 'recovered', 'files'}.intersection(receipt)
+            and bool(receipt.get('removed')) and receipt['removed'] == sorted(DISPOSABLE[kind].intersection(entries))
+            and all(not os.path.lexists(context / name) for name in DISPOSABLE[kind]))
+
+
 def _remove(path, expected, *, reviewed=False):
     _mounted(path)
     _idle(path)
@@ -125,12 +137,17 @@ def _remove(path, expected, *, reviewed=False):
             # A fixture made with git init is disposable. Linked worktrees
             # require git worktree remove by their owner, even after a crash.
             here = path / folder
-            if not reviewed and MARKER in files and here not in prefixes:
+            if not reviewed and MARKER in files:
                 receipt = read_json(here / MARKER)
-                if ('filesDigest' in receipt and 'status' not in receipt and here.parent.name == 'generations'
-                        and here.parent.parent.is_relative_to(path)):
-                    prefixes.update(_runner_prefixes(here.parent.parent))
-                if here not in prefixes and receipt.get('status') != 'cleaned':
+                if 'filesDigest' in receipt:
+                    if ('schemaVersion' in receipt or 'status' in receipt or here.parent.name != 'generations'
+                            or not here.parent.parent.is_relative_to(path)):
+                        raise RuntimeError(f'ambiguous storage receipt retained: {here}')
+                    if here not in prefixes:
+                        prefixes.update(_runner_prefixes(here.parent.parent))
+                    if here not in prefixes:
+                        raise RuntimeError(f'unclaimed generation retained: {here}')
+                elif not _cleaned_export(here, receipt):
                     raise RuntimeError(f'unverified export retained: {here}')
             if 'qualification.log' in files:
                 raise RuntimeError(f'nested evidence retained: {here}')
