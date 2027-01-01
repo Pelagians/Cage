@@ -208,33 +208,41 @@ def test_unfinished_proton_setup_cannot_promote_a_seed(tmp_path, monkeypatch):
         first_launch.recover_construction(root, launch, None, app_commit=COMMIT)
 
 
-def test_proton_inventory_precedes_application_dispatch(tmp_path, monkeypatch):
+@pytest.mark.parametrize("registry", [False, True])
+def test_proton_inventory_precedes_application_dispatch(tmp_path, monkeypatch, registry):
     from pathlib import Path
     from types import SimpleNamespace
     from unittest.mock import patch
 
-    raw, _ = recipe()
-    _, manifest, plan, _ = first_launch.compile_plan(raw, REF, COMMIT)
-    plan["target"]["launcher"] = "umu"
+    raw, _ = proton_recipe(monkeypatch)
+    if registry:
+        raw["modules"].insert(1, dict(type="registry", changes=[
+            dict(key=r"HKCU\Software\Demo", action="set", name="Mode", value="Portable")]))
+    _, manifest, plan, script = first_launch.compile_plan(raw, REF, COMMIT, multiarch_for=APP)
+    assert bool(script) == registry
     media = tmp_path / "inputs/sources/local/media"
     media.mkdir(parents=True)
     (media / "app.exe").write_bytes(b"application")
     monkeypatch.setattr(first_launch, "stage", lambda *args: tmp_path / "inputs")
     monkeypatch.setattr(first_launch, "SCRATCH", tmp_path / "work")
     monkeypatch.setattr(first_launch, "admit_construction", lambda *a, **kw: None)
-    monkeypatch.setattr(proton, "lock", lambda provider: True)
     monkeypatch.setattr("compat.static_analysis.pe_file_machine", lambda path: 0x8664)
 
     def initialize(argv, *, env, **kwargs):
-        assert argv[-2:] == ["getcompatpath", "/"]
         seed = Path(env["WINEPREFIX"])
         assert not (seed / "pfx/drive_c/Program Files").exists()
         windows = seed / "pfx/drive_c/windows"
+        if argv[-2:] != ["getcompatpath", "/"]:
+            assert registry and argv[-3:] == [str(windows / "regedit.exe"), "/S", r"C:\cage-setup.reg"]
+            assert (windows.parent / "cage-setup.reg").read_text("utf-16") == script
+            assert '"Mode"="Portable"' in script
+            return nullcontext(SimpleNamespace(wait=lambda: import_status))
         windows.mkdir()
+        (windows / "regedit.exe").write_bytes(b"tool")
         (windows / "runner.dll").write_bytes(b"runtime")
         (windows / "link.dll").symlink_to("/run/parent/usr/cage/ge/link.dll")
-        for name in ("version", "pfx/system.reg", "tracked_files"):
-            (seed / name).write_bytes(b"setup")
+        for name in ("version", "pfx/system.reg", "pfx/user.reg", "pfx/userdef.reg", "tracked_files"):
+            (seed / name).write_bytes(b"WINE REGISTRY Version 2\n#arch=win64\n")
         return nullcontext(SimpleNamespace(wait=lambda: 0))
 
     root = tmp_path / "state"
@@ -245,7 +253,14 @@ def test_proton_inventory_precedes_application_dispatch(tmp_path, monkeypatch):
             pytest.fail("failed prefix accepted")
         assert not (root / "state.json").exists()
         start.side_effect = initialize
-        with first_launch.prepared_seed(None, manifest, plan, "", fd, owner=root, check=allow) as (seed, inventory):
+        if registry:
+            import_status = 1
+            with pytest.raises(desktop.DesktopError, match="regedit"), first_launch.prepared_seed(
+                    None, manifest, plan, script, fd, owner=root, check=allow):
+                pytest.fail("failed registry import accepted")
+        import_status = 0
+        with first_launch.prepared_seed(None, manifest, plan, script, fd, owner=root, check=allow) as (seed, inventory):
+            assert not (seed / "pfx/drive_c/cage-setup.reg").exists()
             assert (seed / "pfx/drive_c/Program Files/Portable/app.exe").read_bytes() == b"application"
             assert any(item["path"] == "pfx/drive_c/windows/runner.dll" for item in inventory)
             desktop.verify_inventory(seed, inventory, state_snapshot=True)

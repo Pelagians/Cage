@@ -159,9 +159,13 @@ def _portable(manifest, size, budget):
     target = validate_desktop_recipe(manifest, shared=True)
     if target["architecture"] == "aarch64" and (not manifest.runtime_target or target["graphics"] != "x11"):
         raise DesktopError("shared ARM construction requires a declared X11 target")
-    if (len(manifest.sources) != 1 or [m.type for m in manifest.modules] != ["files", "check"]
+    modules = [m.type for m in manifest.modules]
+    if (len(manifest.sources) != 1 or modules not in (["files", "check"], ["files", "registry", "check"])
             or len(manifest.modules[0].mappings) != 1):
         raise DesktopError("expected one portable source, mapping and executable check")
+    registry = manifest.modules[1] if len(modules) == 3 else None
+    if registry and (registry.file or not registry.changes or registry.view != "default" or registry.user != "application"):
+        raise DesktopError("expected inline registry changes for the application")
     source = manifest.sources[0]
     mapping = manifest.modules[0].mappings[0]
     archive = source.type == "archive"
@@ -191,8 +195,9 @@ def _portable(manifest, size, budget):
 
     drive, folder = split_path(mapping["target"])
     exe_drive, entrypoint = split_path(manifest.launch.entrypoint)
-    if drive != "C" or exe_drive != drive or len(folder) < 2 or folder[0] != "Program Files" or len(entrypoint) < 3:
-        raise DesktopError("portable files must stay in a dedicated Program Files directory")
+    if (drive != "C" or exe_drive != drive or len(folder) < 2 or len(entrypoint) < 3
+            or folder[0] not in {"Program Files", "Program Files (x86)", "Games"}):
+        raise DesktopError("portable files require a dedicated subdirectory of Program Files, Program Files (x86) or Games")
     if archive:
         directory = Path(mapping["source"]).parent
         if (mapping.get("mode") != "merge" or "sha256" in mapping
@@ -206,8 +211,9 @@ def _portable(manifest, size, budget):
         raise DesktopError("expected a direct copy of the pinned executable")
 
     if target.get("launcher") == "umu":
-        # Proton owns prefix initialization. Only the checked portable files form the seed.
-        return plan, ""
+        from core.modules.registry import compile_reg
+        # Bind the exact regedit input to the same build digest as Wine's script.
+        return plan, compile_reg(registry.changes) if registry else ""
     operations, script = compile_build_script(manifest, settle_prefix=True)
     plan["operationsDigest"] = digest_json(operations)
     plan["helpers"] = {Path(m.__file__).name: sha256_file(Path(m.__file__))
@@ -549,14 +555,29 @@ def _build_portable(payload, manifest, plan, script, lock_fd, check, owner):
         # recording the seed. No application or migrated data is present yet.
         env = os.environ.copy()
         command = proton.command(owner, seed, env)
-        with check(operation=lambda: subprocess.Popen(
-                [*command, "getcompatpath", "/"], env=env, cwd=SCRATCH,
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, pass_fds=(lock_fd,))) as child:
-            if child.wait():
-                raise DesktopError("Proton prefix setup failed")
-        proton.quiescent(owner)
-        proton.check_setup(seed)
-        check()
+
+        def setup(*args):
+            with check(operation=lambda: subprocess.Popen(
+                    [*command, *args], env=env, cwd=SCRATCH,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, pass_fds=(lock_fd,))) as child:
+                if child.wait():
+                    raise DesktopError("Proton prefix setup failed: " + Path(args[0]).name)
+            proton.quiescent(owner)
+            proton.check_setup(seed)
+            check()
+
+        setup("getcompatpath", "/")
+        if script:
+            # Only the clean tool prefix exists here. Never run a payload-supplied regedit.
+            drive = desktop._real_path(prefix, "drive_c")
+            editor = desktop._real_path(drive, "windows") / "regedit.exe"
+            if not editor.is_file():
+                raise DesktopError("Proton prefix is missing regedit")
+            changes = drive / "cage-setup.reg"
+            with changes.open("xb") as stream:
+                stream.write(script.encode("utf-16"))
+            setup(str(editor), "/S", r"C:\cage-setup.reg")
+            changes.unlink()
         mapping, = manifest.modules[0].mappings
         windows_paths.copy_into_drive(prefix / "drive_c", split_path(mapping["target"])[1],
                                       inputs / mapping["source"], merge=mapping.get("mode") == "merge",

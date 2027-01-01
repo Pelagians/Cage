@@ -104,7 +104,13 @@ no GPU devices. The x86-64 shared deployment still needs hardware testing.
 
 ### Portable acquisition
 
-Use one offline X11/XWayland recipe with one source, a single `files` mapping into a dedicated directory under `C:/Program Files`, and a final `check.file` for the launch path and exact executable SHA-256.
+Use one offline X11/XWayland recipe with one source, a single `files` mapping into a dedicated directory under `C:/Program Files`, `C:/Program Files (x86)` or `C:/Games`, and a final `check.file` for the launch path and exact executable SHA-256.
+
+A single structured `registry.changes` module can follow `files` before
+the executable check. Wine uses the regular build pipeline. UMU runs the
+clean prefix's regedit with the same registry compiler before copying
+application files. This supports the application user and default registry
+view. External registry files and arbitrary setup commands remain excluded.
 
 | Source | Publisher input | Construction |
 | --- | --- | --- |
@@ -126,7 +132,8 @@ before extraction. Cage checks the mounted input set and uses the existing sourc
 The executable must still match the selected guest machine. A 64-bit payload
 may include PE32 AnyCPU DLLs with IL-only CLR metadata and only the CLR DLL
 bootstrap import. Native x86 DLLs and mixed-mode assemblies remain ineligible.
- Automatic acquisition never falls back to the local chooser or Chocolatey. Retain the original input and signed decision for recovery. A fresh installation can still fail if upstream removes the file.
+
+Automatic acquisition never falls back to the local chooser or Chocolatey. Retain the original input and signed decision for recovery. A fresh installation can still fail if upstream removes the file.
 
 Private Mono, locked installers and native Wayland have separate qualification boundaries. The publisher cannot make a new Wine build compatible by editing a version string. A distinct upstream build requires review of that exact complete deployment and its native dependencies.
 

@@ -1595,3 +1595,22 @@ def test_portable_il_library_only(tmp_path, flags):
                       ("native.dll", pe(machine=0x14C, dll=True))]:
         with pytest.raises(DesktopError, match="architecture"):
             check(name, bad)
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_shared_registry_uses_existing_wine_pipeline(arch):
+    raw = _shared(recipe()[0])
+    files, check = raw["modules"]
+    path = "C:/Games/Portable"
+    files["mappings"][0]["target"] = path
+    raw["launch"]["entrypoint"] = check["file"]["path"] = path + "/app.exe"
+    raw["modules"].insert(1, dict(type="registry", changes=[
+        dict(action="set", key=r"HKLM\Software\Demo", name="Path", value=path)]))
+    ref = REF.replace("x86_64", arch)
+    envelope, manifest, plan, script = pilot.compile_plan(raw, ref, COMMIT)
+    assert "wine regedit /S" in script
+    assert plan["operationsDigest"] == pilot.digest_json(pipeline.build_plan(manifest))
+    assert pilot.verify_delivery(pilot.canonical(envelope), mounted().replace(REF, ref))[1] == plan
+    raw["modules"][1] = dict(type="registry", file="sources/other.reg", sha256=PIN)
+    with pytest.raises(DesktopError, match="inline"):
+        pilot.compile_plan(raw, ref, COMMIT)
