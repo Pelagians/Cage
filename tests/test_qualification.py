@@ -1,4 +1,5 @@
 """Real subprocess and filesystem boundaries for disposable qualification."""
+from contextlib import nullcontext
 import errno
 import fcntl
 import hashlib
@@ -171,6 +172,34 @@ def test_reserve_and_metadata_budgets_precede_allocation(tmp_path, monkeypatch):
         budget = claim(tmp_path / 'ok')
         assert budget['requiredBytes'] == 10 and budget['reservedBytes'] == 12
         assert budget['metadataHeadroom'] == budget['requiredMetadataBytes'] == 16
+
+
+@pytest.mark.parametrize('damaged', [False, True])
+def test_shared_generation_receipt_is_not_a_build_export(evidence, damaged):
+    from runtime.desktop_launch import digest_json
+    from runtime.shared_flatpak.retirement import record_runner_files
+
+    with pytest.raises(StorageError) if damaged else nullcontext():
+        with proof.qualification(evidence) as work:
+            identity = dict(seedDigest=digest_json([]), runtimeDigest='runtime')
+            recovered = None
+            for digit in '12':
+                name = 'generations/' + digit * 32
+                prefix = work / name
+                prefix.mkdir(parents=True)
+                entry = dict(prefix=name, identity=identity)
+                proof.save_receipt(prefix / '.cage-state.json', identity)
+                record_runner_files(prefix, entry, [], recovered, [])
+                if damaged:
+                    entry['storageDigest'] = '0' * 64
+                recovered = entry
+            initial = dict(prefix='prefix', identity=identity)
+            proof.save_receipt(work / 'state.json', dict(active=name, previous='prefix',
+                                                         generations=[initial, dict(entry, action='update')]))
+    if damaged:
+        assert prefix.is_dir()
+        retire(evidence, work)
+    assert not work.exists()
 
 
 def test_interruption_before_prune_keeps_unverified_export_for_review(evidence):

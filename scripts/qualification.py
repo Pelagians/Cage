@@ -97,6 +97,18 @@ def _idle(path):
                 raise RuntimeError(f'busy workspace retained: {link} references {target}')
 
 
+def _runner_prefixes(state):
+    """Shared Flatpak generations use the same marker name as build exports."""
+    from runtime.shared_flatpak.retirement import retirement_claims
+
+    record = read_json(state / 'state.json')
+    # This verifies every generation receipt, including the protected ones,
+    # and returns obsolete generations and recovered trials.
+    recovered = retirement_claims(state, record)
+    return {state / g['prefix'] for g in record['generations'] if 'storageDigest' in g} | {
+        state / name for name in recovered}
+
+
 def _remove(path, expected, *, reviewed=False):
     _mounted(path)
     _idle(path)
@@ -108,12 +120,18 @@ def _remove(path, expected, *, reviewed=False):
         # removal, including when the stage itself is a context or cache.
         if lock_path(path).exists():
             locks.enter_context(build_lock(path, create=False))
+        prefixes = set()
         for folder, dirs, files, fd in os.fwalk('.', dir_fd=root, onerror=fail):
             # A fixture made with git init is disposable. Linked worktrees
             # require git worktree remove by their owner, even after a crash.
             here = path / folder
-            if not reviewed and MARKER in files and read_json(here / MARKER)['status'] != 'cleaned':
-                raise RuntimeError(f'unverified export retained: {here}')
+            if not reviewed and MARKER in files and here not in prefixes:
+                receipt = read_json(here / MARKER)
+                if ('filesDigest' in receipt and 'status' not in receipt and here.parent.name == 'generations'
+                        and here.parent.parent.is_relative_to(path)):
+                    prefixes.update(_runner_prefixes(here.parent.parent))
+                if here not in prefixes and receipt.get('status') != 'cleaned':
+                    raise RuntimeError(f'unverified export retained: {here}')
             if 'qualification.log' in files:
                 raise RuntimeError(f'nested evidence retained: {here}')
             if ('.owner' in files and 'work' in dirs) or ('worktrees' in dirs and 'objects' in dirs and 'HEAD' in files):
