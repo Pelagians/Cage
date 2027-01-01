@@ -263,7 +263,10 @@ def prepare_oci_build_context(
                             (Path(container_state.__file__), 'adapterSha256'),
                             (Path(container_state.__file__).with_name('container_init.py'), 'initSha256')):
             staged = lifecycle / source.name
-            shutil.copyfile(source, staged)
+            if key == 'launcherSha256':
+                staged.write_bytes(desktop_launch.standalone_bytes())
+            else:
+                shutil.copyfile(source, staged)
             if hashlib.sha256(staged.read_bytes()).hexdigest() != plan['managedState']['state'][key]:
                 raise OCIExportError('lifecycle helper changed after planning')
         if plan['managedState']['state'].get('managerVersion') == 2:

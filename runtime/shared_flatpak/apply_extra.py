@@ -9,7 +9,7 @@ import tempfile
 
 if __name__ == "__main__":
     sys.path.insert(0, "/app/share/cage")
-from runtime import desktop_launch as desktop
+from runtime import desktop_inventory as desktop
 
 
 def normalized(rows):

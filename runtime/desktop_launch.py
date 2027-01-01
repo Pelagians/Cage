@@ -1,5 +1,4 @@
 """Small, stdlib-only desktop launch contract, also shipped inside exports."""
-from __future__ import annotations
 
 from contextlib import contextmanager
 import hashlib
@@ -12,6 +11,21 @@ import subprocess
 import sys
 import tempfile
 import re
+
+
+# Standalone exports include the complete inventory module first. Unbundled
+# container adapters load the same module beside this file under Python -I.
+if __package__:
+    from .desktop_inventory import DesktopError, _members, _real_path, digest_json, inventory_tree
+elif "inventory_tree" not in globals():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from desktop_inventory import DesktopError, _members, _real_path, digest_json, inventory_tree
+
+
+def standalone_bytes():
+    """Keep one sealed launcher, without a second lookup in exported applications."""
+    path = Path(__file__)
+    return path.with_name("desktop_inventory.py").read_bytes() + b"\n" + path.read_bytes()
 
 
 def desktop_entry(plan, command, *, icon=None, suffix=''):
@@ -186,10 +200,6 @@ def configure_display(plan, root, prefix, wine, server, environment, lock_fd, *,
         _write_state_record(marker, {'dpi': desired})
 
 
-class DesktopError(ValueError):
-    pass
-
-
 # Run outside the launcher's process. Loader faults, X errors and hangs must
 # never reach Wine or cause a second application launch.
 _GLX_PROBE = r"""
@@ -317,10 +327,6 @@ def desktop_renderer(plan, environment):
         configure_renderer(environment, mode, allowed)
 
 
-def digest_json(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 def plan_identity(plan):
     if plan.get('state', {}).get('managerVersion') == 2:
         target = json.loads(json.dumps(plan['target']))
@@ -349,47 +355,6 @@ def plan_identity(plan):
         identity.update(schemaVersion="cage.desktop-state/v1", contractDigest=digest_json(plan))
     return identity
 
-
-
-def _members(root):
-    def fail(error):
-        raise error
-
-    for directory, folders, files in os.walk(root, onerror=fail):
-        for name in folders + files:
-            yield Path(directory) / name
-
-
-def inventory_tree(root, *, state_snapshot=False):
-    """Hash all bytes and metadata, rejecting special files and escaping links."""
-    root = Path(root)
-    if root.is_symlink() or not root.is_dir():
-        raise DesktopError(f"payload root must be a real directory: {root}")
-    result = []
-    for path in sorted(_members(root)):
-        info = path.lstat()
-        item = {"path": path.relative_to(root).as_posix(), "mode": stat.S_IMODE(info.st_mode)}
-        if info.st_mode & 0o6000:
-            raise DesktopError(f"set-ID payload member: {path}")
-        if stat.S_ISLNK(info.st_mode):
-            target = os.readlink(path)
-            if not state_snapshot and (os.path.isabs(target) or not path.resolve().is_relative_to(root.resolve())):
-                raise DesktopError(f"escaping payload symlink: {path}")
-            if not state_snapshot and not path.exists():
-                raise DesktopError(f"dangling payload symlink: {path}")
-            item.update(type="symlink", target=target)
-        elif stat.S_ISDIR(info.st_mode):
-            item["type"] = "directory"
-        elif stat.S_ISREG(info.st_mode):
-            h = hashlib.sha256()
-            with path.open("rb") as handle:
-                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                    h.update(chunk)
-            item.update(type="file", bytes=info.st_size, sha256=h.hexdigest())
-        else:
-            raise DesktopError(f"special payload member: {path}")
-        result.append(item)
-    return result
 
 
 def verify_inventory(root, inventory, *, state_snapshot=False):
@@ -808,20 +773,6 @@ def copy_file(source, destination):
                     Path(destination).unlink()
                 raise
     return destination
-
-
-def _real_path(root, relative):
-    parts = Path(relative).parts
-    if not parts or Path(relative).is_absolute() or any(p in {".", ".."} for p in parts):
-        raise DesktopError("unsafe generation path")
-    path = Path(root)
-    if path.is_symlink():
-        raise DesktopError("linked state root")
-    for part in parts:
-        path /= part
-        if path.is_symlink():
-            raise DesktopError("linked generation or migration path; data retained")
-    return path
 
 
 def _migration_path(root, relative, external_documents, workspace=None):

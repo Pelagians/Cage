@@ -270,3 +270,15 @@ relative links. No stock bytes go into Tools. Overlay its files at the empty
 deployment modes. Bind the whole assembled prefix and the actual ordered
 extension commits with `policy.tools_approval` before signing the decision.
 Repeat for each permitted parent and Tools deployment.
+
+## Preparation identities
+
+Each immutable payload binds its archive metadata, expected extracted inventory and all
+installed preparation files. The installation hook uses only the standard-library
+inventory module. A change to that module or the common bootstrap requires two new
+branches. Launcher, display and Tools edits do not. A publisher moving from the earlier
+full launcher bootstrap must publish the new payloads once.
+
+Standalone desktop exporters seal the two complete source files as a single launcher.
+The launcher hash changes once for this split. Retain old sealed exports for recovery
+and qualify transitions for contracts that include the launcher hash.

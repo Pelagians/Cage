@@ -203,7 +203,7 @@ def _stage_preparation(files, platform, arch):
     share = files / "share/cage"
     (share / "runtime").mkdir(parents=True)
     shutil.copyfile(apply_extra.__file__, share / "apply_extra.py")
-    shutil.copyfile(Path(proton.__file__).parents[1] / "desktop_launch.py", share / "runtime/desktop_launch.py")
+    shutil.copyfile(apply_extra.desktop.__file__, share / "runtime/desktop_inventory.py")
     hook = files / "bin/apply_extra"
     hook.write_text(f"#!/app/lib/{loader} /app/bin/bash\n"
                     f"exec /app/lib/{loader} /app/bin/python3 -I -B -S /app/share/cage/apply_extra.py\n")

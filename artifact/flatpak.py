@@ -76,7 +76,7 @@ def prepare_flatpak_context(bundle, plan, context, *, store):
     }, indent=2, sort_keys=True) + "\n")
     helper = files / "libexec/cage-desktop-launch.py"
     helper.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(desktop_launch.__file__, helper)
+    helper.write_bytes(desktop_launch.standalone_bytes())
     if plan.get('state', {}).get('managerVersion') == 2:
         from runtime import capability_guard
         shutil.copyfile(capability_guard.__file__, helper.parent/'capability_guard.py')

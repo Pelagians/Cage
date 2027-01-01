@@ -110,6 +110,9 @@ def test_independent_payload_metadata(tmp_path, monkeypatch):
     downloads[0]["sha256"] = "3" * 64
     new_ge, same = versions(stage("e"))
     assert new_ge != changed and same == changed_depot
+    downloads[1]["sha256"] = "4" * 64
+    same, new_depot = versions(stage("f"))
+    assert same == new_ge and new_depot != changed_depot
 
 
 def fixture(files):
@@ -200,3 +203,53 @@ def test_incomplete_or_wrong_downloads_fail(tmp_path, fault):
         config["download"]["size"] = ge.stat().st_size
     with pytest.raises((ValueError, tarfile.TarError, EOFError)):
         prepare(part, config)
+
+
+@pytest.mark.skipif(not shutil.which("flatpak"), reason="needs flatpak build-finish")
+def test_preparation_closure(tmp_path, monkeypatch):
+    from artifact import shared_runtime
+
+    platform = tmp_path / "platform"
+    lib = platform / "lib/x86_64-linux-gnu"
+    for directory in (lib, platform / "lib/python3.13", platform / "bin"):
+        directory.mkdir(parents=True)
+    for file in ("ld-linux-x86-64.so.2", "libc.so.6", "libreadline.so.8", "libtinfo.so.6",
+                 "libtinfow.so.6", "libncursesw.so.6", "libm.so.6", "libz.so.1", "liblzma.so.5", "libpython3.13.so.1.0"):
+        (lib / file).write_bytes(b"bootstrap")
+    for name in ("bash", "python3"):
+        (platform / "bin" / name).write_bytes(b"program")
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    launcher = runtime / "desktop_launch.py"
+    shutil.copyfile(desktop.__file__, launcher)
+    monkeypatch.setattr(desktop, "__file__", str(launcher))
+    monkeypatch.setattr(proton, "__file__", str(runtime / "shared_flatpak/proton.py"))
+    downloads = [dict(name=name, url="https://example.invalid/" + name, size=123, sha256=digit * 64)
+                 for name, digit in (("tool.tar.gz", "1"), ("runtime.tar.xz", "2"))]
+
+    def stage(branch):
+        output = tmp_path / branch
+        output.mkdir()
+        shutil.copytree(platform, output / "files")
+        (output / "files/share/cage").mkdir(parents=True)
+        parent = ConfigParser()
+        ref = "org.example.Shared/x86_64/" + branch
+        parent.read_string("".join(shared_runtime._stage_payloads(output, ref, "x86_64", [], downloads)))
+        return tuple(parent["Extension " + name]["version"] for name in proton.PAYLOADS.values())
+
+    initial = stage("one")
+    assert stage("repeat") == initial
+    launcher.write_text(launcher.read_text().replace("Terminal=false", "Terminal=true"))
+    assert stage("metadata") == initial
+    launcher.write_text(launcher.read_text().replace("def host_dpi():", "def host_dpi():\n    return 120"))
+    for name in ("umu-run", "pressure-vessel-wrap"):
+        (platform / "bin" / name).write_bytes(b"changed")
+    assert stage("launch") == initial
+    (lib / "libz.so.1").write_bytes(b"changed")
+    assert all(a != b for a, b in zip(stage("bootstrap"), initial))
+    inventory = runtime / "desktop_inventory.py"
+    inventory.write_bytes(Path(apply_extra.desktop.__file__).read_bytes())
+    monkeypatch.setattr(apply_extra.desktop, "__file__", str(inventory))
+    previous = stage("stable")
+    inventory.write_bytes(inventory.read_bytes() + b"\n")
+    assert all(a != b for a, b in zip(stage("updated"), previous))

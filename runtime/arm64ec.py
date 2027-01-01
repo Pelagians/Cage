@@ -351,7 +351,7 @@ def seal_native_bundle(bundle, manifest, image):
     (bundle / "metadata/seed-inventory.json").write_text(json.dumps(inventory, sort_keys=True) + "\n")
     import shutil
     from runtime import desktop_launch
-    shutil.copyfile(desktop_launch.__file__, bundle / "metadata/cage-desktop-launch.py")
+    (bundle / "metadata/cage-desktop-launch.py").write_bytes(desktop_launch.standalone_bytes())
     plan["state"] = {"managerVersion": 1}
     plan["launcherSha256"] = hashlib.sha256((bundle / "metadata/cage-desktop-launch.py").read_bytes()).hexdigest()
     (bundle / "metadata/native-launch.json").write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n")

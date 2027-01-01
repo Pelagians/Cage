@@ -322,7 +322,7 @@ def create_desktop_export_plan(bundle, *, format=None):
         if machine != 0x8664 and not (machine == 0x14C and target["architecture"] == "x86_64"):
             raise DesktopError("desktop entrypoint architecture is unsupported by the pinned Wine target")
     from runtime import desktop_launch
-    launcher_hash = hashlib.sha256(Path(desktop_launch.__file__).read_bytes()).hexdigest()
+    launcher_hash = hashlib.sha256(desktop_launch.standalone_bytes()).hexdigest()
     environment = {**compatibility_environment(manifest.compatibility), **manifest.launch.env}
     if foundation and "sourceXdt" in foundation["construction"].get("componentLocks", {}):
         overrides = _source_xdt_dll_overrides(manifest)
