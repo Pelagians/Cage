@@ -68,6 +68,8 @@ def test_update_install_failure_uses_disposable_store_and_preserves_donor(tmp_pa
     package.with_suffix('.flatpak.json').write_text('{"plan":{"application":{"version":"1"}}}')
     flatpak = tmp_path / 'flatpak'
     flatpak.write_text('#!/bin/sh\n'
+                       'if [ "$1" = config ] && [ "$FLATPAK_USER_DIR" = "$HOME/system" ]; then exit 0; fi\n'
+                       '[ "$1" = install ] || exit 2\n'
                        'printf "%s\\n" "$HOME" "$FLATPAK_USER_DIR" "$FLATPAK_SYSTEM_DIR" >&2\n'
                        'echo partial > "$FLATPAK_USER_DIR/partial"\nexit 23\n')
     flatpak.chmod(0o700)
