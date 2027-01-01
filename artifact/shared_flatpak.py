@@ -90,33 +90,32 @@ def stage_policy(output, parent_ref, decision, sign, *, reviewer):
     return _extension(output, parent_ref, policy.EXTENSION)
 
 
-def stage_tools(output, parent_ref, source, *, inventory_digest):
-    """Only the independently built bin directory, including the UMU zipapp."""
-    import shutil
+def stage_tools(output, parent_ref, source, *, inventory_digest, stock_bin, stock_digest):
+    """Stage the three pinned builds and only relative links to reviewed depot companions."""
     from artifact.shared_runtime import _check_elf
-    from runtime.desktop_launch import copy_file, digest_json, inventory_tree
+    from runtime.desktop_launch import copy_file, digest_json, inventory_tree, verify_inventory
 
     match = policy.REF.fullmatch(parent_ref)
-    rows = inventory_tree(source, state_snapshot=True)
+    rows = inventory_tree(source)
     if not match or digest_json(rows) != inventory_digest:
         raise DesktopError("unexpected tools parent or inventory")
-    # Only the three independent builds may contribute bytes. All other
-    # commands come from the verified sibling directory in the local prefix.
-    for item in rows:
-        name = item["path"]
-        if name in policy.TOOL_PROGRAMS:
-            if item["type"] != "file" or item["mode"] != 0o755 or not item["bytes"]:
-                raise DesktopError("invalid Proton tool")
-        elif "/" in name or item.get("target") != "../stock-bin/" + name:
-            raise DesktopError("invalid Proton companion link")
-    if not policy.TOOL_PROGRAMS <= {row["path"] for row in rows}:
-        raise DesktopError("missing Proton tool")
+    if ({row["path"] for row in rows} != policy.TOOL_PROGRAMS
+            or any(r["type"] != "file" or r["mode"] != 0o755 or not r["bytes"] for r in rows)):
+        raise DesktopError("expected exactly three executable Proton tools")
+    stock = inventory_tree(stock_bin, state_snapshot=True)
+    names = {r["path"] for r in stock}
+    if (digest_json(stock) != stock_digest or "pv-verify" not in names or names & (policy.TOOL_PROGRAMS | {".ref"})
+            or any("/" in name for name in names)):
+        raise DesktopError("unexpected Proton companion inventory")
     files = Path(output) / "files"
     Path(output).mkdir()
-    shutil.copytree(source, files, symlinks=True, copy_function=copy_file)
-    if inventory_tree(files, state_snapshot=True) != rows:
-        raise DesktopError("staged tools changed")
+    files.mkdir()
+    for name in policy.TOOL_PROGRAMS:
+        copy_file(Path(source) / name, files / name)
+    verify_inventory(files, rows)
     _check_elf(files / "pressure-vessel-wrap", match["architecture"])
+    for name in names:
+        (files / name).symlink_to("../stock-bin/" + name)
     return _extension(output, parent_ref, policy.TOOLS)
 
 

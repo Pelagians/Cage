@@ -34,27 +34,47 @@ def prefix(tmp_path, monkeypatch):
 
 
 def test_data_only_policy_and_native_tools_have_distinct_contexts(prefix, tmp_path):
+    source = prefix / "bin"
+    (source / "client").unlink()
+    stock = prefix / "stock-bin"
+    (stock / "pv-verify").write_bytes(b"verified")
+    digest = desktop.digest_json(desktop.inventory_tree(source))
+    stock_digest = desktop.digest_json(desktop.inventory_tree(stock))
+
     def stage(name, ref=REF):
-        source = prefix / "bin"
-        digest = desktop.digest_json(desktop.inventory_tree(source, state_snapshot=True))
-        return stage_tools(tmp_path / name, ref, source, inventory_digest=digest)
+        return stage_tools(tmp_path / name, ref, source, inventory_digest=digest,
+                           stock_bin=stock, stock_digest=stock_digest)
 
     output = stage("good")
     assert (output / "files/client").readlink() == Path("../stock-bin/client")
+    assert (output / "files/pv-verify").readlink() == Path("../stock-bin/pv-verify")
     assert (output / "metadata").read_text() == (
         f"[Runtime]\nname={policy.TOOLS}\nruntime={REF}\n[ExtensionOf]\nref=runtime/{REF}\n")
     with pytest.raises(desktop.DesktopError, match="ELF"):
         stage("wrong", REF.replace("x86_64", "aarch64"))
+    (stock / "client").write_bytes(b"changed")
+    with pytest.raises(desktop.DesktopError, match="companion"):
+        stage("stock")
+    (source / "umu-run").write_bytes(b"changed")
     with pytest.raises(desktop.DesktopError, match="inventory"):
-        stage_tools(tmp_path / "changed", REF, prefix / "bin", inventory_digest="0" * 64)
-    (prefix / "bin/client").unlink()
-    (prefix / "bin/client").write_bytes(b"copied")
-    with pytest.raises(desktop.DesktopError, match="link"):
-        stage("copy")
-    (prefix / "bin/client").unlink()
-    (prefix / "bin/client").symlink_to("/usr/bin/false")
-    with pytest.raises(desktop.DesktopError, match="link"):
-        stage("escape")
+        stage("changed")
+
+
+@pytest.mark.parametrize("damage", ["missing", "additional", "renamed", "wrong", "copy"])
+def test_publisher_refuses_an_incomplete_assembly(prefix, damage):
+    link = prefix / "bin/client"
+    if damage == "additional":
+        (prefix / "bin/other").symlink_to("../stock-bin/client")
+    elif damage == "renamed":
+        link.rename(prefix / "bin/other")
+    else:
+        link.unlink()
+        if damage == "wrong":
+            link.symlink_to("umu-run")
+        elif damage == "copy":
+            link.write_bytes(b"client")
+    with pytest.raises(policy.Refusal):
+        policy.tools_approval(TARGET["provider"], REF, COMMIT, TOOL, prefix, native=NATIVE, app=APP_EXTENSIONS)
 
 
 @pytest.mark.parametrize("fault", ["missing", "duplicate", "local", "unknown", "wine", "soda", "provider",

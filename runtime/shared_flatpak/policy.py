@@ -86,6 +86,10 @@ def tools_approval(provider, parent_ref, parent_commit, tools_commit, files, *, 
     companions = {path.name for path in (files / "stock-bin").iterdir()}
     if {p.name for p in (files / "bin").iterdir()} - {".ref"} != companions | TOOL_PROGRAMS:
         raise Refusal("Incomplete compatibility tools. Open Software Updates to continue.")
+    for name in companions:
+        link = files / "bin" / name
+        if not link.is_symlink() or os.readlink(link) != "../stock-bin/" + name:
+            raise Refusal("Incorrect compatibility tool link. Open Software Updates to continue.")
     # Flatpak supplies this empty deployment lock outside the exported tree.
     rows = [r for r in rows if not (r["path"] == "bin/.ref" and r.get("bytes") == 0)]
     # Flatpak can stack branches of one ID. Their order affects the visible files.

@@ -242,3 +242,31 @@ The last committed generation supplies settings and determines which signed succ
 Every new trial uses a fresh candidate and must link its predecessor's recovery evidence before taking over the editor receipt. A successful trial promotes by replacing the committed pointer. The next quiescent launch can retire unchanged, uniquely owned runner files from recovered trials. Unknown files, local originals, changed files and rollback sources remain. Cage cannot reconstruct unsaved edits that the editor never wrote to disk.
 
 Use a Flatpak extension only for a reusable component with a demonstrated independent update benefit, reliable distribution, bounded trust requirements and safe absence. Keep mandatory compatibility components in their qualified complete runtime. Authentication callbacks, mixed servicing, downstream dialog patches and third-party binary distribution remain outside this support claim.
+
+## Building the private Tools extension
+
+Keep the independently built directory limited to the native pressure-vessel wrapper,
+its unruntime script and the UMU zipapp. Verify those builds against the reviewed
+source locks. Run the original Valve verifier on the authenticated depot. In disposable
+staging, use the same `runtime.shared_flatpak.apply_extra.prepare_prefix(extra)` as
+installation, with the original depot at `extra/depot`. Keep the depot and staging
+on one filesystem. Review the names, links and content of `extra/pv/stock-bin`.
+
+Pass the two independently approved inventory digests to the publisher. Compute pins
+during review using `digest_json(inventory_tree(helpers))` and
+`digest_json(inventory_tree(stock_bin, state_snapshot=True))` from
+`runtime.desktop_launch`. Never learn pins from the installation being authorized.
+
+```python
+from artifact.shared_flatpak import stage_tools
+
+stage_tools(output, parent_ref, helpers, inventory_digest=approved_helpers,
+            stock_bin=extra / "pv/stock-bin", stock_digest=approved_stock)
+```
+
+Export only the returned context. It contains the three executable files and
+relative links. No stock bytes go into Tools. Overlay its files at the empty
+`extra/pv/bin` in the review copy, preserving symlinks and matching Flatpak
+deployment modes. Bind the whole assembled prefix and the actual ordered
+extension commits with `policy.tools_approval` before signing the decision.
+Repeat for each permitted parent and Tools deployment.
