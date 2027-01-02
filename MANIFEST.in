@@ -1,4 +1,5 @@
 include scripts/rebuild-fex-shutdown.py
+include scripts/rebuild-wine-opengl.py tests/probes/wine_opengl_flush.c docs/arm64-opengl.md
 include CONTRIBUTING.md
 include docs/licensing/cage-gpl-migration.md
 include docs/licensing/bottles-eagle-rights.md

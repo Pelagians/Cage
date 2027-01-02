@@ -40,6 +40,34 @@ def cpio(entries):
 
 
 class ARMRuntimeTests(unittest.TestCase):
+    def test_opengl_rebuild_pins_and_runner_boundary(self):
+        import runpy
+        import sys
+        with patch.object(sys, "path", sys.path.copy()):
+            tool = runpy.run_path(str(ROOT / "scripts/rebuild-wine-opengl.py"))
+        lock = json.loads(tool["LOCK"].read_text())
+        tool["verify"](tool["PATCH"], lock["patchSha256"])
+        self.assertEqual(set(lock["runners"]), {"wine", "soda", "ge"})
+        for pin in lock["runners"].values():
+            self.assertEqual(set(pin["inputs"]), {
+                "aarch64-unix/opengl32.so", "aarch64-unix/ntdll.so", "aarch64-unix/win32u.so",
+                "aarch64-windows/opengl32.dll", "i386-windows/opengl32.dll",
+            })
+            self.assertNotEqual(pin["outputSha256"], pin["inputs"]["aarch64-unix/opengl32.so"])
+        with tempfile.TemporaryDirectory() as td:
+            dll = Path(td) / "i386-windows/opengl32.dll"
+            dll.parent.mkdir()
+            dll.write_bytes(b"fixture")
+            pin = {"inputs": {"i386-windows/opengl32.dll": hashlib.sha256(b"fixture").hexdigest()}}
+            tool["verify_runner"](td, pin)
+            dll.write_bytes(b"different")
+            with self.assertRaises(ValueError):
+                tool["verify_runner"](td, pin)
+            dll.unlink()
+            dll.symlink_to(tool["PATCH"])
+            with self.assertRaises(DesktopError):
+                tool["verify_runner"](td, pin)
+
     def test_native_wayland_target_is_exact_and_separate_from_retained_x11(self):
         from core.manifest import Manifest
         from runtime.desktop_launch import verify_wayland_driver

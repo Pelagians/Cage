@@ -1,0 +1,43 @@
+--- a/dlls/opengl32/unix_wgl.c
++++ b/dlls/opengl32/unix_wgl.c
+@@ -62,6 +62,7 @@
+     void *host_ptr;
+     void *map_ptr;
+     size_t copy_length;
++    size_t flush_length;
+     void *vm_ptr;
+     SIZE_T vm_size;
+     BOOL pinned;
+@@ -1339,6 +1340,8 @@
+     };
+     VkResult vr;
+
++    if (buffer->flush_length && offset <= buffer->flush_length && length <= buffer->flush_length - offset)
++        memcpy( (char *)buffer->host_ptr + offset, (char *)buffer->map_ptr + offset, length );
+     if (!buffer->vk_memory) return;
+
+     vr = buffer->vk_device->p_vkFlushMappedMemoryRanges( buffer->vk_device->vk_device, 1, &memory_range );
+@@ -1556,7 +1559,14 @@
+
+     if (!buffer_vm_alloc( teb, buffer, length + (offset & 0xf) )) goto unmap;
+     buffer->map_ptr = (char *)buffer->vm_ptr + (offset & 0xf);
+-    buffer->copy_length = (access & GL_MAP_WRITE_BIT) ? length : 0;
++    /* Only explicitly flushed ranges are committed. A write-only mapping
++     * needs no initial copy if untouched bytes never get written back. */
++    if (access & GL_MAP_FLUSH_EXPLICIT_BIT)
++    {
++        buffer->flush_length = length;
++        if (!(access & GL_MAP_READ_BIT)) return buffer->map_ptr;
++    }
++    else if (access & GL_MAP_WRITE_BIT) buffer->copy_length = length;
+     if (!(access & (GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT)))
+     {
+         static int once;
+@@ -1731,6 +1741,7 @@
+         buffer->copy_length = 0;
+     }
+
++    buffer->flush_length = 0;
+     buffer->host_ptr = buffer->map_ptr = NULL;
+     return TRUE;
+ }
