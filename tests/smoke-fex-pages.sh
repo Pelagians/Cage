@@ -22,10 +22,12 @@ wineserver -w
 failed=0
 for bits in 32 64; do
     log=$home/pages$bits.log
-    (ulimit -f 32768; WINEDEBUG=-all,+virtual,+loaddll wine "/tests/pages$bits.exe") </dev/null >"$log" 2>&1 || {
+    # FEX records the guest name and thread even when Wine's loader output interleaves.
+    (ulimit -f 32768; FEX_SILENTLOG=0 WINEDEBUG=-all,+virtual,+loaddll,err+all wine "/tests/pages$bits.exe") </dev/null >"$log" 2>&1 || {
         status=$?; tail -15 "$log"; exit "$status"
     }
     wineserver -w
+    grep -Ei 'FEX pages |(Loaded |Load module ).*(pages(32|64)\.exe|fex\.dll)' "$log" || :
     python3 /tests/fex_pages.py "$bits" "$log" || failed=1
 done
 exit "$failed"

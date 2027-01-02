@@ -225,7 +225,7 @@ or FEX stack layout changes.
 For an independently provisioned runner such as GE-Proton through UMU,
 compile the same two probes and run them from the isolated prefix.
 Use the approved offline launch environment with
-`WINEDEBUG=-all,+virtual,+loaddll`. For Proton also set `PROTON_LOG=1`
+`FEX_SILENTLOG=0` and `WINEDEBUG=-all,+virtual,+loaddll,err+all`. For Proton also set `PROTON_LOG=1`
 and give each invocation a fresh private `PROTON_LOG_DIR`. Require exit
 status zero for each guest. Save its combined output and Wine trace as
 one log per launch, then run on the same host
