@@ -16,7 +16,7 @@ import tempfile
 
 from artifact.desktop import create_desktop_export_plan, stage_desktop_fonts, stage_desktop_seed, stage_notices
 from artifact.executable_icon import ICON
-from artifact.icons import installed_icon
+from artifact.icons import staged_artwork
 from builder.flatpak import ensure_target, initialize_flatpak, run_flatpak
 from core.sources import open_publisher_download
 from runtime import desktop_launch
@@ -333,10 +333,7 @@ def stage_native_locale(appdir, platform_root):
 def stage_appimage_desktop(appdir, plan, *, source=None):
     """Keep the AppDir thumbnail and desktop entry on the same primary icon."""
     app_id = plan['desktop']['id']
-    seed = appdir / 'usr/share/cage' / app_id / 'seed'
-    inventory = seed.parent / 'seed-inventory.json'
-    artwork = installed_icon(seed, plan, source=source,
-                             inventory=json.loads(inventory.read_text()) if inventory.exists() else None).artwork
+    artwork = staged_artwork(appdir / 'usr/share/cage' / app_id, plan, source)
     if artwork and not artwork.svg:
         icon = appdir / (app_id + '.png')
         icon.write_bytes(artwork.pngs[256])

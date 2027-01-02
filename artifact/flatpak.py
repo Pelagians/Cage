@@ -12,7 +12,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from artifact.desktop import create_desktop_export_plan, stage_desktop_fonts, stage_desktop_seed
 from artifact.executable_icon import ICON
-from artifact.icons import installed_icon
+from artifact.icons import staged_artwork
 from builder.flatpak import ensure_target, initialize_flatpak, run_flatpak
 from runtime import desktop_launch
 from runtime.desktop_launch import DesktopError
@@ -86,10 +86,8 @@ def prepare_flatpak_context(bundle, plan, context, *, store):
     wrapper.write_text('#!/bin/sh\nexec /usr/bin/python3 -I /app/libexec/cage-desktop-launch.py /app/share/cage/'
                        + plan["desktop"]["id"] + '/desktop.json "$@"\n')
     wrapper.chmod(0o755)
-    inventory = json.loads((destination / "seed-inventory.json").read_text())
-    selection = installed_icon(destination / "seed", plan, inventory=inventory,
-                               source=Path(bundle) / "metadata/icon-source")
-    stage_desktop_files(files, plan, 'cage-desktop-launch -- %F', artwork=selection.artwork)
+    artwork = staged_artwork(destination, plan, Path(bundle) / "metadata/icon-source")
+    stage_desktop_files(files, plan, 'cage-desktop-launch -- %F', artwork=artwork)
     (context / "export-plan.json").write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n")
     return build_dir
 

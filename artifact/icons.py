@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
 from itertools import groupby
+import json
 from pathlib import Path
 import posixpath
 import stat
@@ -115,11 +116,10 @@ def _select(desktop, entrypoint, files, read, artwork=None, *, inspect=False):
                     data = get(candidate.path)
                 budget -= len(data)
                 options_for_image = spec if explicit else ({"index": candidate.index} if candidate.index else {})
-                if explicit:
-                    check_digest(spec, data)
+                digest = check_digest(spec if explicit else {}, data)
                 decoded = _decode(data, options_for_image)
                 info = dict(method=candidate.method, source=candidate.path, index=candidate.index,
-                            priority=candidate.priority, sha256=sha256(data).hexdigest(), format=decoded.format,
+                            priority=candidate.priority, sha256=digest, format=decoded.format,
                             dimensions=[list(pair) for pair in decoded.dimensions], sizes=sorted(decoded.pngs))
                 seen[key] = (info, decoded)
                 choices.append(seen[key])
@@ -168,6 +168,13 @@ def installed_icon(seed, plan, *, inventory=None, source=None, inspect=False):
     if "icon" in plan and plan["icon"] != result.selected:
         raise DesktopError("desktop icon changed after planning")
     return result
+
+
+def staged_artwork(destination, plan, source):
+    """Resolve the same verified seed in an AppDir or a Flatpak build tree."""
+    inventory = destination / "seed-inventory.json"
+    rows = json.loads(inventory.read_text()) if inventory.exists() else None
+    return installed_icon(destination / "seed", plan, inventory=rows, source=source).artwork
 
 
 def portable_icon(manifest, portable, source):

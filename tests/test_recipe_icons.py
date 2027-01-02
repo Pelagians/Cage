@@ -125,6 +125,8 @@ def test_same_icon_both_exports_and_preview(tmp_path, monkeypatch, capsys, icon,
     with Image.open(sheet) as im:
         assert im.width >= 448
     assert main(["inspect", "icons", str(bundle), "--preview", str(sheet)]) != 0
+    with capsys.disabled():
+        print("Desktop artwork SHA-256", fmt, hashlib.sha256(icon_file.read_bytes()).hexdigest())
     if local:
         (bundle / "metadata/icon-source").write_bytes(b"tampered")
         assert not verify_bundle(bundle)["valid"]

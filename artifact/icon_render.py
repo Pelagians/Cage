@@ -104,16 +104,14 @@ def render(data, spec):
     from PIL import Image, ImageOps
 
     svg = None
-    if data[:2] == b"MZ":
+    if data.startswith(b"MZ"):
         frames = pe_frames(data, spec.get("index", 0))
         fmt = "PE"
-        dimensions = [(s, s) for s in sorted(frames)]
     elif "index" in spec:
         raise ValueError("icon index requires a Windows EXE or DLL")
     elif data.startswith(b"\0\0\1\0"):
         frames = ico_frames(data)
         fmt = "ICO"
-        dimensions = [(s, s) for s in sorted(frames)]
     elif data[:256].lstrip(b"\xef\xbb\xbf \r\n\t").startswith(b"<"):
         from cairosvg import svg2png
         from cairocffi import CairoError
@@ -134,6 +132,8 @@ def render(data, spec):
                 raise ValueError("artwork exceeds the pixel limit")
             dimensions = [image.size]
             frames = {max(image.size): ImageOps.exif_transpose(image).convert("RGBA")}
+    if fmt in ("PE", "ICO"):
+        dimensions = [(s, s) for s in sorted(frames)]
     if not frames or not frames[max(frames)].getbbox():
         raise ValueError("no visible icon frames")
     pngs = {}
