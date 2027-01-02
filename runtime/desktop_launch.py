@@ -196,24 +196,73 @@ def monitor_size():
     raise DesktopError('cannot determine the active monitor resolution')
 
 
+RESOLUTION_FIELDS = {
+    "resolutionRegistry": {"key", "width", "height"},
+    "resolutionIni": {"path", "section", "width", "height"},
+    "resolutionArgs": {"args"},
+}
+DISPLAY_DEFAULTS = {"dpi", *RESOLUTION_FIELDS}
+
+
 def validate_display_defaults(result):
     if "dpi" in result and (type(result["dpi"]) is not int or not 96 <= result["dpi"] <= 384):
         raise DesktopError("desktop.dpi must be an integer from 96 to 384")
-    if "resolutionRegistry" in result:
-        reg = result["resolutionRegistry"]
-        if (not isinstance(reg, dict) or set(reg) != {"key", "width", "height"}
-                or not all(isinstance(v, str) and v.strip() and v.isprintable() for v in reg.values())
-                or not re.fullmatch(r"HK(?:CU|LM)\\Software(?:\\[^\\\[\]]+)+", reg["key"])
-                or any(part in (".", "..") for part in reg["key"].split("\\"))
-                or any(reg[k].startswith(("/", "-")) for k in ("width", "height"))
-                or reg["width"].casefold() == reg["height"].casefold()):
-            raise DesktopError("desktop.resolutionRegistry needs a Software key and distinct width and height names")
+    targets = RESOLUTION_FIELDS.keys() & result.keys()
+    if not targets:
+        return
+    if len(targets) != 1:
+        raise DesktopError("choose only one desktop resolution target")
+    (name,) = targets
+    target = result[name]
+    fields = RESOLUTION_FIELDS[name]
+    if not isinstance(target, dict) or set(target) - {"modes"} != fields:
+        raise DesktopError(f"invalid desktop.{name} fields")
+    if "modes" in target:
+        modes = target["modes"]
+        if (not isinstance(modes, list) or not modes
+                or any(not isinstance(pair, list) or len(pair) != 2
+                       or any(type(n) is not int or not 1 <= n <= 65535 for n in pair) for pair in modes)):
+            raise DesktopError(f"desktop.{name}.modes needs a nonempty list of [width, height] pairs")
+    if name == "resolutionArgs":
+        args = target["args"]
+        if not isinstance(args, list) or not all(isinstance(a, str) and a and a.isprintable() for a in args):
+            raise DesktopError("desktop.resolutionArgs.args must be a list of nonempty strings")
+        text = " ".join(args)
+        remaining = text.replace("{width}", "").replace("{height}", "")
+        if "{width}" not in text or "{height}" not in text or "{" in remaining or "}" in remaining:
+            raise DesktopError("desktop.resolutionArgs requires {width} and {height} and no other placeholders")
+    elif (not all(isinstance(target[k], str) and target[k].strip() and target[k].isprintable() for k in fields)
+          or target["width"].casefold() == target["height"].casefold()):
+        raise DesktopError(f"desktop.{name} needs nonempty fields and distinct width and height names")
+    elif name == "resolutionRegistry":
+        if (not re.fullmatch(r"HK(?:CU|LM)\\Software(?:\\[^\\\[\]]+)+", target["key"])
+                or any(part in (".", "..") for part in target["key"].split("\\"))
+                or any(target[k].startswith(("/", "-")) for k in ("width", "height"))):
+            raise DesktopError("desktop.resolutionRegistry needs a Software key and valid value names")
+    elif (not target["path"].lower().startswith(("c:/", "c:\\"))
+          or not target["path"].lower().endswith(".ini")
+          or any(not re.fullmatch(r"[\w./ -]+", target[k], re.ASCII) or target[k] != target[k].strip()
+                 for k in ("section", "width", "height"))):
+        raise DesktopError("desktop.resolutionIni needs a C: INI path and simple section and key names")
+    return target
+
+
+def select_resolution(monitor, modes):
+    """Prefer the closest aspect ratio, then the largest fitting mode."""
+    from fractions import Fraction
+
+    width, height = monitor
+    fits = [(w, h) for w, h in modes if w <= width and h <= height]
+    if not fits:
+        raise DesktopError("no configured resolution fits the active monitor")
+    aspect = Fraction(width, height)
+    return min(fits, key=lambda m: (abs(Fraction(*m) - aspect), -m[0] * m[1]))
 
 
 def resolve_display(plan, root, prefix, *, previous_prefix=None):
     """Resolve without writes so diagnostics and launch use identical precedence."""
     desktop = plan.get('desktop', {})
-    validate_display_defaults(desktop)
+    target = validate_display_defaults(desktop)
     preference = display_preferences(root)
     explicit = (root / 'display.json').exists()
     selected = preference['dpi']
@@ -240,25 +289,75 @@ def resolve_display(plan, root, prefix, *, previous_prefix=None):
         mode, desired = 'recipe', desktop['dpi']
     else:
         mode, desired = 'host', host
-    return dict(preference=preference, preferenceExplicit=explicit, recipeDpi=desktop.get('dpi'),
+    info = dict(preference=preference, preferenceExplicit=explicit, recipeDpi=desktop.get('dpi'),
                 hostDpi=host, currentDpi=current, effectiveDpi=desired, dpiSource=mode)
+    if target:
+        monitor = monitor_size()
+        info['monitorSize'] = monitor
+        info['resolution'] = select_resolution(monitor, target['modes']) if 'modes' in target else monitor
+    return info
+
+
+def _set_ini_resolution(prefix, target, resolution):
+    """Replace only two existing decimal values, preserving the rest byte for byte."""
+    path = windows_path(prefix, target["path"])
+    path = _real_path(prefix, path.relative_to(prefix))
+    if not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > 1024 * 1024:
+        raise DesktopError("resolutionIni needs an existing private INI file up to 1 MiB")
+    original = path.read_bytes()
+    if b"\0" in original:
+        raise DesktopError("resolutionIni needs ASCII-compatible text")
+    section = target["section"].lower().encode()
+    values = {target[k].lower().encode(): str(n).encode() for k, n in zip(("width", "height"), resolution)}
+    active = seen = False
+    found = set()
+    lines = original.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        text = line.removeprefix(b"\xef\xbb\xbf") if i == 0 else line
+        if text.lstrip().startswith(b"["):
+            header = re.fullmatch(rb"\[([^\]]+)\]\s*([;#].*)?", text.strip())
+            active = bool(header and header[1].strip().lower() == section)
+            if active and seen:
+                raise DesktopError("duplicate resolutionIni section")
+            seen |= active
+        elif active:
+            label, sep, value = line.partition(b"=")
+            key = label.strip().lower()
+            if sep and key in values:
+                match = re.fullmatch(rb"[ \t]*([0-9]+)[ \t]*(?:[;#][^\r\n]*)?[\r\n]*", value)
+                if key in found or not match:
+                    raise DesktopError("duplicate or nonnumeric resolutionIni value")
+                found.add(key)
+                lines[i] = label + sep + value[:match.start(1)] + values[key] + value[match.end(1):]
+    if found != values.keys():
+        raise DesktopError("missing resolutionIni section or dimension")
+    updated = b"".join(lines)
+    if updated != original:
+        _atomic_write(path, updated)
 
 
 def configure_display(plan, root, prefix, wine, server, environment, lock_fd, *, previous_prefix=None):
     if not plan.get('display'):
-        return
+        return []
     info = resolve_display(plan, root, prefix, previous_prefix=previous_prefix)
     desired = info['effectiveDpi']
     marker = _real_path(prefix, '.cage-display.json')
-    registry = plan.get('desktop', {}).get('resolutionRegistry')
+    desktop = plan.get('desktop', {})
+    args = []
+    registry = desktop.get('resolutionRegistry')
     if registry:
-        for dimension, value in zip(('width', 'height'), monitor_size()):
+        for dimension, value in zip(('width', 'height'), info['resolution']):
             command = [wine, 'reg.exe', 'add', registry['key'], '/v', registry[dimension],
                        '/t', 'REG_DWORD', '/d', str(value), '/f']
             if _run_application(command, server, environment, prefix, root, locked=True, lock_fd=lock_fd):
                 raise DesktopError('could not set application display ' + dimension)
+    elif 'resolutionIni' in desktop:
+        _set_ini_resolution(prefix, desktop['resolutionIni'], info['resolution'])
+    elif 'resolutionArgs' in desktop:
+        width, height = map(str, info['resolution'])
+        args = [a.replace('{width}', width).replace('{height}', height) for a in desktop['resolutionArgs']['args']]
     if desired is None:
-        return
+        return args
     if info['currentDpi'] != desired:
         result = _run_application([wine, 'reg.exe', 'add', r'HKCU\Control Panel\Desktop',
                                   '/v', 'LogPixels', '/t', 'REG_DWORD', '/d', str(desired), '/f'],
@@ -269,6 +368,7 @@ def configure_display(plan, root, prefix, wine, server, environment, lock_fd, *,
         _write_state_record(root / 'display.json', {'dpi': desired if 96 <= desired <= 384 else 'preserve'})
     if info['dpiSource'] != 'preserve' and 96 <= desired <= 384:
         _write_state_record(marker, {'dpi': desired})
+    return args
 
 
 # Run outside the launcher's process. Loader faults, X errors and hangs must
@@ -564,11 +664,15 @@ def _sync_directory(path, *, follow_symlinks=False):
 
 
 def _write_state_record(path, identity):
+    _atomic_write(path, (json.dumps(identity, sort_keys=True) + "\n").encode())
+
+
+def _atomic_write(path, data):
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=".state-", delete=False) as handle:
+        with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, prefix=".state-", delete=False) as handle:
             temporary = Path(handle.name)
-            handle.write(json.dumps(identity, sort_keys=True) + "\n")
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         temporary.replace(path)
@@ -1337,6 +1441,7 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
 
     prefix, pending = authorize(prepare) if authorize else prepare()
     generation = prefix
+    display_args = []
     if umu:
         command = proton.command(state_root, generation, environment)
         prefix = _real_path(generation, "pfx")
@@ -1347,7 +1452,8 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
                            and _generation(pending, pending['active']).get('runtimeMigration') else None)
         if pending is not None and (repair := _generation(pending, pending['active']).get('rollbackRepair')):
             previous_prefix = _real_path(state_root, repair['source'])
-        configure_display(plan, state_root, prefix, wine, server, environment, lock_fd, previous_prefix=previous_prefix)
+        display_args = configure_display(plan, state_root, prefix, wine, server, environment, lock_fd,
+                                         previous_prefix=previous_prefix)
         configure_fonts(plan, prefix, wine, server, environment, state_root, lock_fd)
     # This maps the Flatpak namespace, not an unrestricted host filesystem.
     zdrive = prefix / "dosdevices/z:"
@@ -1369,7 +1475,8 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
         before_trial(generation, pending)
     if workspace:
         workspace(prefix)
-    command.extend([str(executable) if umu else contract["entrypoint"], *contract.get("args", []), *arguments])
+    command.extend([str(executable) if umu else contract["entrypoint"],
+                    *contract.get("args", []), *display_args, *arguments])
     if umu:
         result = session(command, env=environment, cwd=cwd, pass_fds=(lock_fd,), prefix=prefix)
         proton.quiescent(state_root)
