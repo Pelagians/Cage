@@ -213,3 +213,30 @@ def test_appimage_thumbnail_and_installation(tmp_path, monkeypatch, embedded):
     icon.write_bytes(thumbnail.read_bytes())
     integrate(root, plan, remove=True)
     assert not desktop.exists() and not icon.exists()
+
+
+def ico(*frames):
+    header = struct.pack("<HHH", 0, 1, len(frames))
+    payload = b""
+    for size, color in frames:
+        data = BytesIO()
+        Image.new("RGBA", (size, size), color).save(data, "PNG")
+        header += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(data.getvalue()),
+                              6 + 16 * len(frames) + len(payload))
+        payload += data.getvalue()
+    return header + payload
+
+
+def test_only_visible_ico_frames_participate_in_selection():
+    clear, small, large = (255, 0, 0, 0), (0, 255, 0, 128), (0, 0, 255, 255)
+    for frames, expected in (
+        ([(64, clear), (256, large)], [large] * 3),
+        ([(64, small), (256, clear)], [small] * 3),
+        ([(64, clear), (64, small), (256, large)], [small, large, large]),
+    ):
+        artwork = render(ico(*frames), {})
+        for size, color in zip((64, 128, 256), expected):
+            with Image.open(BytesIO(artwork.pngs[size])) as frame:
+                assert frame.getpixel((0, 0)) == color
+    with pytest.raises(ValueError, match="visible"):
+        render(ico((32, clear), (256, clear)), {})

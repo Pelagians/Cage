@@ -7,7 +7,7 @@ import math
 import re
 from xml.etree import ElementTree as ET
 
-from artifact.executable_icon import pe_frames
+from artifact.executable_icon import ico_frames, pe_frames
 
 SIZES = {16, 22, 24, 32, 36, 48, 64, 72, 96, 128, 192, 256, 512}
 SVG = "http://www.w3.org/2000/svg"
@@ -110,6 +110,10 @@ def render(data, spec):
         dimensions = [(s, s) for s in sorted(frames)]
     elif "index" in spec:
         raise ValueError("icon index requires a Windows EXE or DLL")
+    elif data.startswith(b"\0\0\1\0"):
+        frames = ico_frames(data)
+        fmt = "ICO"
+        dimensions = [(s, s) for s in sorted(frames)]
     elif data[:256].lstrip(b"\xef\xbb\xbf \r\n\t").startswith(b"<"):
         from cairosvg import svg2png
         from cairocffi import CairoError
@@ -124,16 +128,12 @@ def render(data, spec):
                 frames[size] = frame.convert("RGBA")
         spec = {}  # Geometry was applied to the vector itself.
     else:
-        with Image.open(BytesIO(data), formats=["ICO", "PNG", "JPEG", "WEBP", "BMP", "ICNS"]) as image:
+        with Image.open(BytesIO(data), formats=["PNG", "JPEG", "WEBP", "BMP", "ICNS"]) as image:
             fmt = image.format
             if max(image.size) > 8192 or image.width * image.height > 16_777_216:
                 raise ValueError("artwork exceeds the pixel limit")
-            if fmt == "ICO":
-                dimensions = sorted(image.info["sizes"])
-                frames = {w: image.ico.getimage((w, h)).convert("RGBA") for w, h in dimensions if w == h}
-            else:
-                dimensions = [image.size]
-                frames = {max(image.size): ImageOps.exif_transpose(image).convert("RGBA")}
+            dimensions = [image.size]
+            frames = {max(image.size): ImageOps.exif_transpose(image).convert("RGBA")}
     if not frames or not frames[max(frames)].getbbox():
         raise ValueError("no visible icon frames")
     pngs = {}

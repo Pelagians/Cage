@@ -41,27 +41,35 @@ def pe_frames(data, index=0):
     types = dict(entries(0))
     groups = list(entries(types[14]))
     group = resource(dict(groups)[-index] if index < 0 else groups[index][1])
-    reserved, kind, count = struct.unpack_from("<HHH", group)
+    icons = dict(entries(types[3]))
+    return _frames(group, "<BBBBHHIH", lambda ident, length: resource(icons[ident]))
+
+
+def ico_frames(data):
+    return _frames(data, "<BBBBHHII", lambda offset, length: data[offset:offset + length])
+
+
+def _frames(directory, layout, read):
+    # PE groups end each ICO entry with a resource ID instead of a file offset.
+    reserved, kind, count = struct.unpack_from("<HHH", directory)
     if reserved or kind != 1 or not 1 <= count <= 64:
         raise ValueError("invalid icon group")
-    icons = dict(entries(types[3]))
-    if len(group) < 6 + count * 14:
+    end = 6 + count * struct.calcsize(layout)
+    if len(directory) < end:
         raise ValueError("truncated icon group")
+    records = struct.iter_unpack(layout, directory[6:end])
     frames = {}
-    # GRPICONDIRENTRY contains the same first 12 bytes as an ICO directory
-    # entry, followed by a resource ID instead of an image file offset.
-    records = struct.iter_unpack("<BBBBHHIH", group[6:6 + count * 14])
     # Prefer the highest bit depth when a size occurs more than once.
     for record in sorted(records, key=lambda row: row[5], reverse=True):
         width, height, _, _, _, _, length, ident = record
         size = width or 256
-        if width != height or size in frames or ident not in icons:
+        if width != height or size in frames:
             continue
         try:
-            payload = resource(icons[ident])
+            payload = read(ident, length)
             if len(payload) == length:
                 frames[size] = _decode(size, record, payload)
-        except (ValueError, OSError, SyntaxError, struct.error, IndexError, zlib.error):
+        except (ValueError, OSError, SyntaxError, struct.error, IndexError, KeyError, zlib.error):
             continue
     return frames
 
