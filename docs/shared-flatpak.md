@@ -305,3 +305,22 @@ full launcher bootstrap must publish the new payloads once.
 Standalone desktop exporters seal the two complete source files as a single launcher.
 The launcher hash changes once for this split. Retain old sealed exports for recovery
 and qualify transitions for contracts that include the launcher hash.
+
+### ARM64 Wine selection and recovery
+
+For shared Wine, use `runtime.arm64ec.shared_target()` for the original
+exit1 payload and `shared_target(audio=True)` only for a signed combined
+playback and capture request. Pass that target to `materialize_payload`.
+The staging inventory and mounted component receipt must match the selected
+digest. Removing an optional socket at run time does not change the approved
+runtime. Changing payloads or adding microphone access is outside a
+runtime-only update. Existing eager bundles retain their own sealed targets.
+
+The committed generation in `state.json` selects the predecessor. A pending
+transaction blocks compatible prefix reuse even before `editor-trial.json`
+exists. An approved direct successor starts a fresh generation. A published
+trial can supply recoverable documents, never executable state. Before a
+retry replaces its transaction, an unlaunched copy is retained under
+`generations/.unlaunched-<id>`. It counts toward the 4 GiB admission guard
+and cannot authorize automatic cleanup. If promotion already reached disk,
+a matching trial transaction describes the committed generation.

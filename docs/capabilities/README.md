@@ -356,3 +356,20 @@ bundles with the matching Wine drivers before enabling audio.
 Shared Wine builds run setup in the restricted installer sandbox. UMU needs
 the spawn portal during setup, so it omits optional audio and rejects required
 audio. No host sound device grant is needed.
+
+Managed v2 releases granting this socket require a passed `cases.audio`
+with evidence for both playback and capture. The parity checker reads
+`audio.playback` and `audio.capture` from Linux and Windows observations
+and from independent host controls. Use an isolated test sink and source.
+Missing observations block qualification. A denied or unsupported request
+supplies no grant. Legacy approvals for inert requests remain inert.
+
+## XWayland display defaults
+
+An eager desktop recipe can supply `desktop.dpi` (96–384) or
+`desktop.resolutionRegistry` (a Software key and distinct width and height
+value names). Resolution follows the primary active monitor at launch.
+Use `--cage-display-info` to compare the recipe, host, active prefix and
+effective DPI. An explicit `--cage-dpi auto` selects host scaling on
+restart, even with a recipe default. `preserve` leaves the prefix setting
+in place. An existing custom Wine value takes precedence over defaults.
