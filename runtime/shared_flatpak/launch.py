@@ -263,6 +263,8 @@ def inside(files, *, rollback=False, check_only=False, lock_fd=None):
                 if action != "update" or bound["desktop"]["updates"].get("runtimeMigrations"):
                     construction.check_executable(root, source["prefix"], manifest)
                 proton.check_setup(cage._real_path(root, source["prefix"]))
+            if action in ("initialize", "update"):
+                construction.admit_construction(root, umu=umu)
             authorize()
             print(json.dumps(dict(application=manifest.desktop["id"], action=action, policy=decision["sequence"],
                                   construction=plan["target"]["commit"], locked=locked,

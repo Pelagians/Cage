@@ -37,6 +37,14 @@ the current deployment, not first-launch completion. Exit 15 means verification 
 failed. Some deployments may already have changed. Inspect the selected refs and check again before
 retrying. Independent updates and already resolved launches can race maintenance.
 
+For initial setup and updates, the sandbox runs the same admission check as seed
+construction. It counts retained candidates against the 4 GiB limit and checks the space
+available for state and scratch on their respective filesystems. Launch and compatible
+prefix reuse do not need a new seed. The check reserves no space. Deployment, concurrent
+writes and later migration can still exhaust it. Launch checks admission again before
+construction. A replacement refused in preview leaves the old app selected. It can
+still run if its deployment and authorization remain valid.
+
 An interrupted update can pass verification as an `update` only when the mounted release
 has a signed transition from the last committed generation. This includes an approved retry.
 Checking the parent alone reports the interruption. A successful check leaves the trial and

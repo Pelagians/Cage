@@ -337,6 +337,10 @@ def installed(tmp_path, monkeypatch, request):
         native, extensions = (NATIVE[:-1] + APP_EXTENSIONS[:2], []) if managed else (NATIVE, APP_EXTENSIONS)
         raw, payload = proton_recipe(monkeypatch)
         if managed:
+            # The fixture can live on a small tmpfs. Give construction a
+            # deterministic allowance unless a test overrides it.
+            from types import SimpleNamespace
+            monkeypatch.setattr(first_launch.shutil, "disk_usage", lambda path: SimpleNamespace(free=8 * 1024**3))
             raw["sources"][0].update(policy="redistributable", url="https://fixture.invalid/payload.zip")
             monkeypatch.setattr(first_launch, "EXTRA", tmp_path / "extra")
             first_launch.EXTRA.mkdir()
@@ -1469,3 +1473,64 @@ def test_recovery_preview_rechecks_withdrawal(failed_trial):
         run(*args, check=True, policy_value=denied)
     assert desktop._read_generations(root) == state
     assert storage.read_json(root / "editor-trial.json") == trial
+
+
+@pytest.mark.parametrize("installed", ["managed"], indirect=True)
+def test_check_retained_generation_limit(failed_trial, monkeypatch):
+    root, run, first, _ = failed_trial
+    candidate = root / storage.read_json(root / "transaction.json")["candidate"]
+    usage = storage.usage
+
+    def charged(path, **options):
+        if path == candidate:
+            return dict(allocatedBytes=4 * 1024**3)
+        return usage(path, **options)
+
+    monkeypatch.setattr(storage, "usage", charged)
+    before = desktop.inventory_tree(root, state_snapshot=True)
+    with pytest.raises(desktop.DesktopError, match="Interrupted updates need review"):
+        run("4" * 64, "d" * 64, first, check=True)
+    assert desktop.inventory_tree(root, state_snapshot=True) == before
+
+
+@pytest.mark.parametrize("installed", ["managed"], indirect=True)
+@pytest.mark.parametrize("separate", [True, False])
+def test_check_construction_space(installed, monkeypatch, capsys, separate):
+    from types import SimpleNamespace
+
+    root, run = installed
+    scratch = root.parent / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(first_launch, "SCRATCH", scratch / "work")
+    if separate:
+        stat = Path.stat
+        monkeypatch.setattr(Path, "stat", lambda p, **kw:
+                            SimpleNamespace(st_dev=-1) if p == scratch else stat(p, **kw))
+    mib = 1024**2
+    free = {root: 1408 * mib, scratch: 2688 * mib} if separate else {root: 3968 * mib}
+    monkeypatch.setattr(first_launch.shutil, "disk_usage", lambda p: SimpleNamespace(free=free[p]))
+
+    def check_space(action, *args):
+        with patch.object(first_launch, "prepared_seed") as prepare, patch.object(desktop, "_launch_locked") as start:
+            run(*args, check=True)
+            assert json.loads(capsys.readouterr().out)["action"] == action
+            before = desktop.inventory_tree(root, state_snapshot=True)
+            for directory in free:
+                free[directory] -= 1
+                with pytest.raises(desktop.DesktopError, match="Insufficient space"):
+                    run(*args, check=True)
+                free[directory] += 1
+            assert desktop.inventory_tree(root, state_snapshot=True) == before
+            prepare.assert_not_called()
+            start.assert_not_called()
+
+    check_space("initialize", "1" * 64, COMMIT)
+    first = run("1" * 64, COMMIT)
+    args = ("2" * 64, "b" * 64, first)
+    check_space("update", *args)
+    free[root] = 0
+    run("1" * 64, COMMIT, check=True)
+    assert json.loads(capsys.readouterr().out)["action"] == "launch"
+    run(*args, reuse=COMMIT, check=True)
+    assert json.loads(capsys.readouterr().out)["action"] == "reuse"
+    run("1" * 64, COMMIT)
