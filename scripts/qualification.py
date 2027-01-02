@@ -339,8 +339,18 @@ def retire_stage(path):
     """Release a completed, independently verified stage within the current work tree."""
     path = real_path(path)
     work, claim = owned_work(path)
-    if not _keep(work, claim):
-        _remove(path, _identity(path))
+    if _keep(work, claim):
+        return
+    # _remove checks the stage itself and everything below it. Never cut
+    # through a different owner's tree, even after its producer exits.
+    for parent in path.parents:
+        if (os.path.lexists(lock_path(parent)) or (parent / '.git').is_file()
+                or any(os.path.lexists(parent / name) for name in (
+                    MARKER, '.owner', 'qualification.log', 'launch.lock', '.ref'))):
+            raise StorageError(f'protected ancestor retained: {parent}')
+        if parent == work:
+            break
+    _remove(path, _identity(path))
 
 
 def _wait_command(log, claim, *, wait):

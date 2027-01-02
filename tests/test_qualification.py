@@ -688,3 +688,37 @@ def test_generation_record_survives_loss_of_entire_prefix_tree(evidence):
             dict(prefix=name, identity={'runtimeDigest': 'same'}, action='update', storageDigest='a' * 64)])
         proof.save_receipt(work / 'state.json', state)
     retire(evidence, work)
+
+
+@pytest.mark.parametrize('active', [True, False])
+@pytest.mark.parametrize('missing', [True, False])
+def test_stage_cannot_slice_an_export(evidence, active, missing):
+    with proof.qualification(evidence) as work:
+        context, _, _ = register_export(work)
+        marker = context / proof.MARKER
+        original = marker.read_bytes()
+        if missing:
+            marker.unlink()
+        with build_lock(context) if active else nullcontext():
+            result = subprocess.run([sys.executable, SCRIPT.with_name('test-storage.py'),
+                                     '--retire-stage', context / 'AppDir'], capture_output=True, timeout=10)
+            assert result.returncode and b'protected ancestor' in result.stderr
+            with pytest.raises(StorageError, match='protected ancestor'):
+                proof.retire_stage(context / 'AppDir/usr/share')
+        assert (context / 'AppDir/usr/share/program').read_bytes() == b'old-build-content'
+        if missing:
+            marker.write_bytes(original)
+        proof.prune_export(context)
+        proof.retire_stage(context)
+        assert not context.exists()
+
+
+def test_receipt_alone_protects_staging_after_interruption(evidence):
+    with pytest.raises(KeyboardInterrupt), proof.qualification(evidence) as work:
+        context, _, _ = register_export(work)
+        proof.lock_path(context).unlink()
+        with pytest.raises(StorageError, match='protected ancestor'):
+            proof.retire_stage(context / 'AppDir')
+        raise KeyboardInterrupt()
+    assert (context / 'AppDir/usr/share/program').is_file()
+    retire(evidence, work)
