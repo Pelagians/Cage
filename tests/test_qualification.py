@@ -10,7 +10,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
-from select import select
+from select import POLLHUP, poll, select
 from unittest.mock import Mock, patch
 
 import pytest
@@ -515,7 +515,11 @@ sys.exit(int(sys.argv[2]))
                 assert work.is_dir()
             finally:
                 owner.stdin.close()
-                assert select([child], [], [], 5)[0]
+                # POLLIN also fires for a zombie. The group can still be
+                # present until the orphan's reaper collects it.
+                reaped = poll()
+                reaped.register(child, POLLHUP)
+                assert reaped.poll(5000)
         assert (evidence / 'read').read_text() == 'original'
         if status is None:
             retire(evidence, work)
@@ -721,4 +725,78 @@ def test_receipt_alone_protects_staging_after_interruption(evidence):
             proof.retire_stage(context / 'AppDir')
         raise KeyboardInterrupt()
     assert (context / 'AppDir/usr/share/program').is_file()
+    retire(evidence, work)
+
+
+BORROW = """
+from scripts.qualification import qualification
+from pathlib import Path
+import sys
+try:
+    with qualification(Path(sys.argv[1])):
+        artifact = Path(sys.argv[2])
+        print(artifact.read_text(), flush=True)
+        sys.stdin.readline()
+        assert artifact.read_text() == 'rollback'
+except BlockingIOError:
+    print('busy')
+"""
+
+
+@pytest.mark.parametrize('final', [False, True])
+def test_retirement_wins_before_consumer_registration(evidence, tmp_path, monkeypatch, final):
+    remove = proof._remove
+    calls = []
+
+    def during_removal(*args, **kwargs):
+        # Past the pin decision, but still able to read the artifact.
+        assert artifact.is_file()
+        child = subprocess.run([sys.executable, '-c', BORROW, tmp_path / 'child', artifact],
+                               env=environment, input='', text=True, capture_output=True, timeout=10, check=True)
+        calls.append(child.stdout.strip())
+        remove(*args, **kwargs)
+
+    with proof.qualification(evidence) as work:
+        environment = os.environ.copy()
+        stage = work / 'stage'
+        stage.mkdir()
+        artifact = stage / 'input'
+        artifact.write_text('rollback')
+        monkeypatch.setattr(proof, '_remove', during_removal)
+        if not final:
+            proof.retire_stage(stage)
+            monkeypatch.setattr(proof, '_remove', remove)
+    assert calls == ['busy']
+    assert not work.exists()
+
+
+def test_registered_reader_pins_stage_and_whole_producer(tmp_path, evidence):
+    with proof.qualification(evidence) as work:
+        stage = work / 'stage'
+        stage.mkdir()
+        artifact = stage / 'input'
+        artifact.write_text('rollback')
+        reader = subprocess.Popen([sys.executable, '-c', BORROW, tmp_path / 'reader', artifact],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert select([reader.stdout], [], [], 10)[0] and reader.stdout.readline() == 'rollback\n'
+        proof.retire_stage(stage)
+    with reader:
+        with pytest.raises(RuntimeError, match='pending consumer'):
+            proof.recover(evidence)
+        reader.communicate('done\n', timeout=10)
+        assert reader.returncode == 0
+    retire(evidence, work)
+
+
+def test_interrupted_nested_retirement_requires_leaf_first_review(tmp_path, evidence):
+    child, leaf = tmp_path / 'child', tmp_path / 'leaf'
+    with proof.qualification(evidence) as work, proof.qualification(child) as middle:
+        with pytest.raises(KeyboardInterrupt), patch.object(proof, '_remove', side_effect=KeyboardInterrupt):
+            with proof.qualification(leaf) as inner:
+                (inner / 'input').symlink_to(middle)
+    for parent in (evidence, child):
+        with pytest.raises(RuntimeError, match='pending consumer'):
+            proof.recover(parent)
+    retire(leaf, inner)
+    retire(child, middle)
     retire(evidence, work)

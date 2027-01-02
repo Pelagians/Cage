@@ -246,11 +246,30 @@ def _claim(root, locked=None):
     return claim
 
 
-def owned_work(path=None):
+def _work_path(path=None):
     work = real_path(os.environ['CAGE_TEST_WORK'])
     if work.name != 'work' or (path is not None and work not in path.parents):
         raise ValueError('expected a stage of this qualification')
+    return work
+
+
+def owned_work(path=None):
+    work = _work_path(path)
     return work, _claim(work.parent)
+
+
+@contextmanager
+def _locked_owner(work, log=None, *, registering=False):
+    # The log already has a lifetime lease. Serialize changes on the stable
+    # root instead. A consumer racing deletion must fail before borrowing.
+    with directory_fd(work.parent) as fd:
+        mode = fcntl.LOCK_SH if registering else fcntl.LOCK_EX
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        claim = _claim(work.parent, log)
+        info = os.fstat(fd)
+        if claim['identity'] != [info.st_dev, info.st_ino]:
+            raise RuntimeError('qualification root changed')
+        yield claim
 
 
 def retain_work(failure=None):
@@ -338,19 +357,21 @@ def _keep(work, claim, error=None):
 def retire_stage(path):
     """Release a completed, independently verified stage within the current work tree."""
     path = real_path(path)
-    work, claim = owned_work(path)
-    if _keep(work, claim):
-        return
-    # _remove checks the stage itself and everything below it. Never cut
-    # through a different owner's tree, even after its producer exits.
-    for parent in path.parents:
-        if (os.path.lexists(lock_path(parent)) or (parent / '.git').is_file()
-                or any(os.path.lexists(parent / name) for name in (
-                    MARKER, '.owner', 'qualification.log', 'launch.lock', '.ref'))):
-            raise StorageError(f'protected ancestor retained: {parent}')
-        if parent == work:
-            break
-    _remove(path, _identity(path))
+    work = _work_path(path)
+    with _locked_owner(work) as claim:
+        if _keep(work, claim):
+            return
+        # _remove checks the stage itself and everything below it. Never cut
+        # through a different owner's tree, even after its producer exits.
+        for parent in path.parents:
+            if (os.path.lexists(lock_path(parent)) or (parent / '.git').is_file()
+                    or any(os.path.lexists(parent / name) for name in (MARKER, '.owner', 'qualification.log'))
+                    or any((parent / name).is_file() and not (parent / name).is_symlink()
+                           for name in ('launch.lock', '.ref'))):
+                raise StorageError(f'protected ancestor retained: {parent}')
+            if parent == work:
+                break
+        _remove(path, _identity(path))
 
 
 def _wait_command(log, claim, *, wait):
@@ -383,33 +404,38 @@ def _wait_command(log, claim, *, wait):
                     time.sleep(0.1)
 
 
-def _retire(log, claim, *, reviewed=False):
+def _retire(log, claim, *, reviewed=False, failure=None):
     root = real_path(claim['root'])
     if reviewed and not root.exists():
         return
-    if _claim(root, log) != claim:
-        raise RuntimeError('ownership changed')
     work = root / 'work'
-    if reviewed:
-        _wait_command(log, claim, wait=False)
-    if set(root.iterdir()) - {root / '.owner', work}:
-        raise RuntimeError('unexpected sibling of work, inspect before retirement')
-    if work.exists():
-        for pending in work.glob('.consumer-*'):
-            # A killed consumer cannot clear its pin. Review its workspace
-            # first, then the producer can discard the dangling link.
-            child = pending.readlink()
-            if reviewed:
+    with _locked_owner(work, log) as owner:
+        if owner != claim:
+            raise RuntimeError('ownership changed')
+        if reviewed:
+            _wait_command(log, claim, wait=False)
+            # Killed consumers leave pins behind. Only reviewed recovery
+            # may ignore one, and only after that child root is gone.
+            for pending in work.glob('.consumer-*'):
+                child = pending.readlink()
                 try:
                     child.lstat()
                 except FileNotFoundError:
                     continue
-            raise RuntimeError(f'pending consumer retained: {child}')
-        _record(log, dict(retiring=usage(work)))
-        _remove(work, claim['work'], reviewed=reviewed)
-    (root / '.owner').unlink()
-    root.rmdir()
-    _record(log, dict(retired=True, residualBytes=0, freeAfter=shutil.disk_usage(root.parent).free))
+                raise RuntimeError(f'pending consumer retained: {child}')
+        elif _keep(work, claim, failure):
+            _record(log, dict(retained=str(work)))
+            print(f'Retained qualification workspace {work}, see {log.name}', file=sys.stderr)
+            return False
+        if set(root.iterdir()) - {root / '.owner', work}:
+            raise RuntimeError('unexpected sibling of work, inspect before retirement')
+        if work.exists():
+            _record(log, dict(retiring=usage(work)))
+            _remove(work, claim['work'], reviewed=reviewed)
+        (root / '.owner').unlink()
+        root.rmdir()
+        _record(log, dict(retired=True, residualBytes=0, freeAfter=shutil.disk_usage(root.parent).free))
+        return True
 
 
 def recover(evidence):
@@ -557,9 +583,11 @@ def qualification(evidence, *required, workspace=None, minimum_bytes=0):
         pending = None
         try:
             if outer:
-                producer, _ = owned_work()
-                pending = producer / ('.consumer-' + claim['token'])
-                pending.symlink_to(root)  # Pin inputs before any consumer code can run.
+                producer = _work_path()
+                with _locked_owner(producer, registering=True):
+                    pin = producer / ('.consumer-' + claim['token'])
+                    pin.symlink_to(root)
+                    pending = pin
             with _managed_sigterm(), patch.object(tempfile, 'tempdir', str(work)), patch.dict(
                     os.environ, CAGE_TEST_WORK=str(work), CAGE_TEST_EVIDENCE=str(evidence),
                     CAGE_TEST_SCRATCH=str(parent), CAGE_REVISION_DIR=str(work / 'revisions'), TMPDIR=str(work)):
@@ -584,13 +612,8 @@ def qualification(evidence, *required, workspace=None, minimum_bytes=0):
                 current = shutil.disk_usage(root).free
                 _record(log, dict(elapsedSeconds=round(time.monotonic() - started, 3), freeBeforeCleanup=current,
                                   peakFreeDrop=free - min(low, current), evidenceBytes=usage(evidence)))
-                if _keep(work, claim, failure):
-                    _record(log, dict(retained=str(work)))
-                    print(f'Retained qualification workspace {work}, see {log.name}', file=sys.stderr)
-                else:
-                    _retire(log, claim)
-                    if pending is not None:
-                        pending.unlink()
+                if _retire(log, claim, failure=failure) and pending is not None:
+                    pending.unlink()
 
 
 @contextmanager
