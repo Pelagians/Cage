@@ -179,7 +179,14 @@ def build_flatpak_bundle(manifest, output, *, workspace, store, timeout=900, mon
 
 def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_inputs, mono_feed,
                           format, foundation_cache, target, private=None, dependency_lock=None, module_cache_dir=None):
+    from artifact.icons import publisher_source
+    from dataclasses import replace
+
     mono = mono_inputs is not None
+    artwork = publisher_source(manifest, workspace)
+    if artwork is not None:
+        spec = dict(manifest.desktop["icon"], sha256=hashlib.sha256(artwork).hexdigest())
+        manifest = replace(manifest, desktop=dict(manifest.desktop, icon=spec))
     integrity, policy = preflight_sources(manifest, workspace, mono=mono)
     commits = ensure_target(target, store, offline=mono or bool(dependency_lock))
     bundle, runtime = begin_bundle(manifest, Path(output), dry_run=False)
@@ -290,6 +297,9 @@ def _build_flatpak_bundle(manifest, output, *, workspace, store, timeout, mono_i
                 "format": format, "lockSha256": dependency_lock["lockSha256"],
                 "constructionSha256": hashlib.sha256(dependency_receipt.read_bytes()).hexdigest(),
             }
+        if artwork is not None:
+            with (bundle / "metadata/icon-source").open("xb") as output_icon:
+                output_icon.write(artwork)
         seal_desktop_bundle(bundle, target, {**evidence, "wineVersion": version})
         update_bundle_execution_metadata(bundle, state="runnable", runnable=True, materialized_prefix=True,
                                          has_default_launch=True, exit_code=0, log_excerpt=log[-4000:])

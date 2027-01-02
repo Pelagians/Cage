@@ -104,6 +104,25 @@ def cmd_storage(args):
 
 
 def cmd_inspect(args):
+    if getattr(args, "bundle", None) or getattr(args, "preview", None):
+        if args.manifest != "icons" or not args.bundle:
+            raise ManifestError("expected cage inspect icons BUNDLE [--preview [FILE]]")
+        from artifact.desktop import create_desktop_export_plan
+        from artifact.icons import installed_icon, preview
+        bundle = Path(args.bundle).resolve()
+        plan = create_desktop_export_plan(bundle)
+        receipt = json.loads((bundle / "metadata/desktop-build.json").read_text())
+        selection = installed_icon(bundle / "prefix", plan, inventory=receipt["inventory"],
+                                   source=bundle / "metadata/icon-source", inspect=True)
+        result = selection.report()
+        if args.preview:
+            try:
+                preview(selection, args.preview)
+            except (OSError, ValueError, ImportError) as exc:
+                raise DesktopError(f"cannot render icon preview: {exc}") from exc
+            result["preview"] = str(Path(args.preview).absolute())
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
     manifest = load_manifest(Path(args.manifest)).for_target()
     from foundations.service import select
 
@@ -186,6 +205,10 @@ def cmd_sources_verify(args):
     manifest = load_manifest(Path(args.manifest))
     workspace = Path(args.workspace) if args.workspace else Path.cwd()
     result = verify_manifest_sources(manifest, workspace=workspace)
+    if (manifest.desktop or {}).get("icon"):
+        from artifact.icons import publisher_source
+        if publisher_source(manifest, workspace) is not None:
+            result["iconSha256"] = manifest.desktop["icon"]["sha256"]
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result.get("valid") else 8
 
@@ -200,8 +223,18 @@ def cmd_sources_audit(args):
 
 def cmd_sources_prepare(args):
     from core.sources import prepare_portable_source
-    result = prepare_portable_source(load_manifest(Path(args.manifest)), workspace=args.workspace,
-                                     source_id=args.source_id, stage_name=args.stage_name)
+    from artifact.icons import publisher_source
+    manifest = load_manifest(Path(args.manifest))
+    artwork = publisher_source(manifest, Path(args.workspace or Path.cwd()), prepare=True)
+    if args.icon_only or (artwork is not None and not manifest.sources):
+        if artwork is None or args.source_id or args.stage_name:
+            raise ManifestError("--icon-only requires a local or URL icon and no archive options")
+        result = {"prepared": True}
+    else:
+        result = prepare_portable_source(manifest, workspace=args.workspace, source_id=args.source_id,
+                                         stage_name=args.stage_name)
+    if artwork is not None:
+        result["iconSha256"] = manifest.desktop["icon"]["sha256"]
     print(json.dumps(result, indent=2))
     return 0
 
@@ -1080,8 +1113,10 @@ def build_parser():
         command.set_defaults(func=cmd_storage)
 
     # inspect
-    p = sub.add_parser("inspect", help="Validate and print normalized manifest")
-    p.add_argument("manifest")
+    p = sub.add_parser("inspect", help="Print a normalized manifest or inspect icons in a desktop bundle")
+    p.add_argument("manifest", help="Recipe path or the keyword icons")
+    p.add_argument("bundle", nargs="?", help="Built desktop bundle for inspect icons")
+    p.add_argument("--preview", nargs="?", const="cage-icons.png", help="Write an icon contact sheet as PNG")
     p.set_defaults(func=cmd_inspect)
 
     # plan
@@ -1382,11 +1417,12 @@ def build_parser():
     p = sub.add_parser("sources", help="Verify recipe source files and hashes")
     ssub = p.add_subparsers(dest="sources_command", required=True)
 
-    sp = ssub.add_parser('prepare', help='Acquire and safely stage a declared hash-pinned portable archive')
+    sp = ssub.add_parser('prepare', help='Prepare a pinned portable archive and recipe artwork')
     sp.add_argument('manifest')
     sp.add_argument('--workspace')
     sp.add_argument('--source-id', help='Choose a source when the recipe declares more than one')
     sp.add_argument('--stage-name', help='Staging name; defaults to application name-version')
+    sp.add_argument('--icon-only', action='store_true', help='Prepare just the recipe artwork')
     sp.set_defaults(func=cmd_sources_prepare)
 
     sp = ssub.add_parser("verify", help="Verify local recipe sources and sha256 values")

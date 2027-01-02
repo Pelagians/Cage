@@ -109,11 +109,10 @@ chmod +x notepadplusplus-8.8.8-aarch64.AppImage
 ./notepadplusplus-8.8.8-aarch64.AppImage --cage-install
 ```
 
-At export time, Cage uses Pillow to read the default Windows executable's
-embedded icon. The AppDir desktop entry and `.DirIcon` use the same 256×256
-PNG. If no usable icon is available, both use Cage's document SVG. Managed
-launchers reference the artwork in the imported release, including after
-rollback.
+The AppDir desktop entry and `.DirIcon` use the same SVG or 256×256 PNG.
+Managed launchers reference the artwork in the imported release, including
+after rollback. See [desktop icons](desktop-icons.md) for automatic discovery,
+local artwork, online thumbnails and previews.
 
 Installation is optional. It copies the image to a stable per-user path under
 `$XDG_DATA_HOME/cage/appimages/<app-id>/application.AppImage`, installs an icon

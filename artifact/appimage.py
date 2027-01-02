@@ -15,7 +15,8 @@ import tarfile
 import tempfile
 
 from artifact.desktop import create_desktop_export_plan, stage_desktop_fonts, stage_desktop_seed, stage_notices
-from artifact.executable_icon import ICON, executable_icons
+from artifact.executable_icon import ICON
+from artifact.icons import installed_icon
 from builder.flatpak import ensure_target, initialize_flatpak, run_flatpak
 from core.sources import open_publisher_download
 from runtime import desktop_launch
@@ -329,17 +330,19 @@ def stage_native_locale(appdir, platform_root):
     shutil.copytree(source, destination, copy_function=copy_file)
 
 
-def stage_appimage_desktop(appdir, plan):
+def stage_appimage_desktop(appdir, plan, *, source=None):
     """Keep the AppDir thumbnail and desktop entry on the same primary icon."""
     app_id = plan['desktop']['id']
     seed = appdir / 'usr/share/cage' / app_id / 'seed'
-    icons = executable_icons(desktop_launch.windows_path(seed, plan['launch']['entrypoint']))
-    if icons:
+    inventory = seed.parent / 'seed-inventory.json'
+    artwork = installed_icon(seed, plan, source=source,
+                             inventory=json.loads(inventory.read_text()) if inventory.exists() else None).artwork
+    if artwork and not artwork.svg:
         icon = appdir / (app_id + '.png')
-        icon.write_bytes(icons[256])
+        icon.write_bytes(artwork.pngs[256])
     else:
         icon = appdir / (app_id + '.svg')
-        icon.write_text(ICON)
+        icon.write_bytes(artwork.svg if artwork else ICON.encode())
     (appdir / '.DirIcon').symlink_to(icon.name)
     (appdir / (app_id + '.desktop')).write_text(desktop_launch.desktop_entry(plan, 'AppRun -- %F'))
 
@@ -402,7 +405,7 @@ def prepare_appdir(bundle, plan, context, *, store, cache):
         (destination/'desktop.json').write_text(json.dumps(plan, indent=2, sort_keys=True)+'\n')
     (appdir / 'AppRun').write_text(apprun_script(plan))
     (appdir / 'AppRun').chmod(0o755)
-    stage_appimage_desktop(appdir, plan)
+    stage_appimage_desktop(appdir, plan, source=bundle / "metadata/icon-source")
     (destination / 'native-dependencies.json').write_text(json.dumps(closure, indent=2, sort_keys=True) + '\n')
     (destination / 'component-sources.json').write_text(json.dumps({
         'applicationSources': manifest.get('sources', []), 'applicationLicense': plan['desktop']['license'],

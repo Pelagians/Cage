@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 from artifact.flatpak import stage_desktop_files
-from artifact.executable_icon import executable_icons
+from artifact.icons import portable_icon, publisher_source
 from artifact.revisions import planned_counter
 from runtime.desktop_launch import DesktopError
 from runtime.shared_flatpak import authorization, first_launch, policy
@@ -91,7 +91,8 @@ def stage_policy(output, parent_ref, decision, sign, *, reviewer):
 
 
 def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, release_date, histories=(),
-                      wine_version=None, mandatory=False, reuse_commit=None, mono=None, multiarch_for=None, portable=None):
+                      wine_version=None, mandatory=False, reuse_commit=None, mono=None, multiarch_for=None, portable=None,
+                      recipe_dir=None, workspace=None):
     """Sign one recipe and reviewed paths. Return the seed-free contract for successor review.
 
     portable supplies the publisher copy of a recipe-pinned ZIP or executable.
@@ -110,12 +111,21 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
         if portable.is_symlink() or not portable.is_file():
             raise DesktopError("expected a regular publisher input")
         size = portable.stat().st_size
+    source = None
+    if (recipe.get("desktop") or {}).get("icon") is not None:
+        from core.manifest import Manifest
+        parsed = Manifest.from_dict(recipe)
+        source = publisher_source(parsed, workspace or Path.cwd(), recipe_dir=recipe_dir)
+        if source is not None:
+            spec = dict(parsed.desktop["icon"], sha256=hashlib.sha256(source).hexdigest())
+            recipe = dict(recipe, desktop=dict(recipe["desktop"], icon=spec))
     envelope, manifest, plan, _ = first_launch.compile_plan(
         recipe, ref, commit, wine_version=wine_version, mono=mono, multiarch_for=multiarch_for, portable_size=size)
     if counter := planned_counter(manifest):
         first_launch.bind_revision(envelope, plan, counter)
     if portable is not None:
         verify_file(portable, manifest.sources[0].sha256)
+    selection = portable_icon(manifest, portable, source)
     downloads = plan.get("mono", plan).get("downloads", [])
     extra = ["--extra-data={name}:{sha256}:{size}:{size}:{url}".format(**row) for row in downloads]
     if plan.get("gpu"):
@@ -144,10 +154,10 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     app = manifest.desktop["id"]
     (output / "metadata").write_text(f"[Application]\nname={app}\nruntime={ref}\nsdk={ref}\n")
     mime = sorted({m for item in manifest.file_associations for m in item["mime"]})
-    icons = executable_icons(portable, manifest=manifest) if portable is not None else None
+    (data / "icon.json").write_bytes(first_launch.canonical(selection.selected))
     xml = stage_desktop_files(files, dict(desktop=manifest.desktop, mimeTypes=mime),
                               "cage-desktop-launch" + (" %F" if mime else ""),
-                              release=(manifest.version, release_date), icons=icons)
+                              release=(manifest.version, release_date), artwork=selection.artwork)
     catalog = files / "share/app-info/xmls" / (app + ".xml.gz")
     catalog.parent.mkdir(parents=True)
     catalog.write_bytes(gzip.compress(("<components>" + xml + "</components>").encode(), mtime=0))

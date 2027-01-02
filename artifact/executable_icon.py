@@ -1,22 +1,18 @@
 """Read the default Windows icon without launching the application."""
 from __future__ import annotations
 
-import hashlib
 from io import BytesIO
-import mmap
 import struct
-import zipfile
 import zlib
 
-from compat.static_analysis import MAX_FILE, pe_resource_directory
-from core.windows_paths import split_path
+from compat.static_analysis import pe_resource_directory
 
 
 ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect x="8" y="8" width="112" height="112" rx="20" fill="#245b78"/><path d="M38 30h40l16 16v52H38z" fill="#fff"/><path d="M48 58h34M48 70h34M48 82h24" stroke="#245b78" stroke-width="5"/></svg>\n'
 
 
-def _frames(data):
-    """Resolve RT_GROUP_ICON index zero and its RT_ICON references only."""
+def pe_frames(data, index=0):
+    """Resolve an RT_GROUP_ICON by ordinal, or by resource ID for negative shortcut indices."""
     base, start, extent = pe_resource_directory(data)
 
     def read(offset, length):
@@ -43,8 +39,8 @@ def _frames(data):
         return read(rva - base, length)
 
     types = dict(entries(0))
-    _, first = next(entries(types[14]))
-    group = resource(first)
+    groups = list(entries(types[14]))
+    group = resource(dict(groups)[-index] if index < 0 else groups[index][1])
     reserved, kind, count = struct.unpack_from("<HHH", group)
     if reserved or kind != 1 or not 1 <= count <= 64:
         raise ValueError("invalid icon group")
@@ -86,42 +82,3 @@ def _decode(size, record, payload):
             raise ValueError("empty icon")
         rgba.info.clear()
         return rgba
-
-
-def _pngs(data):
-    from PIL import Image
-
-    frames = _frames(data)
-    if not frames:
-        return {}
-    largest = frames[max(frames)]
-    for size in (64, 128, 256):
-        if size not in frames:
-            frames[size] = largest.resize((size, size), Image.Resampling.LANCZOS)
-    result = {}
-    for size in frames.keys() & {16, 22, 24, 32, 36, 48, 64, 72, 96, 128, 192, 256}:
-        stream = BytesIO()
-        frames[size].save(stream, "PNG")
-        result[size] = stream.getvalue()
-    return result
-
-
-def executable_icons(path, *, manifest=None):
-    """Best-effort publisher artwork from a verified seed or pinned portable input."""
-    try:
-        if manifest is not None and manifest.sources[0].type == "archive":
-            _, folder = split_path(manifest.modules[0].mappings[0]["target"])
-            _, entry = split_path(manifest.launch.entrypoint)
-            member = "/".join(entry[len(folder):])
-            with zipfile.ZipFile(path) as archive:
-                info = archive.getinfo(member)
-                if info.file_size > MAX_FILE:
-                    return {}
-                data = archive.read(info)
-            if hashlib.sha256(data).hexdigest() != manifest.modules[-1].file["sha256"]:
-                return {}
-            return _pngs(data)
-        with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            return _pngs(data)
-    except (ImportError, OSError, ValueError, KeyError, struct.error, zipfile.BadZipFile, RuntimeError, zlib.error, EOFError):
-        return {}

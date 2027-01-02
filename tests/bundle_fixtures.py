@@ -72,6 +72,11 @@ def materialize_runnable_prefix(
             encoding="utf-8",
         )
 
+    record_materialization(bundle)
+
+
+def record_materialization(bundle):
+    prefix = bundle / "prefix"
     files = [path for path in prefix.rglob("*") if path.is_file()]
     metadata = {
         "schemaVersion": "cage.prefix-materialization/v0",

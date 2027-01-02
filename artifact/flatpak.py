@@ -11,7 +11,8 @@ import shutil
 from xml.sax.saxutils import escape, quoteattr
 
 from artifact.desktop import create_desktop_export_plan, stage_desktop_fonts, stage_desktop_seed
-from artifact.executable_icon import ICON, executable_icons
+from artifact.executable_icon import ICON
+from artifact.icons import installed_icon
 from builder.flatpak import ensure_target, initialize_flatpak, run_flatpak
 from runtime import desktop_launch
 from runtime.desktop_launch import DesktopError
@@ -85,13 +86,15 @@ def prepare_flatpak_context(bundle, plan, context, *, store):
     wrapper.write_text('#!/bin/sh\nexec /usr/bin/python3 -I /app/libexec/cage-desktop-launch.py /app/share/cage/'
                        + plan["desktop"]["id"] + '/desktop.json "$@"\n')
     wrapper.chmod(0o755)
-    executable = desktop_launch.windows_path(destination / "seed", plan["launch"]["entrypoint"])
-    stage_desktop_files(files, plan, 'cage-desktop-launch -- %F', icons=executable_icons(executable))
+    inventory = json.loads((destination / "seed-inventory.json").read_text())
+    selection = installed_icon(destination / "seed", plan, inventory=inventory,
+                               source=Path(bundle) / "metadata/icon-source")
+    stage_desktop_files(files, plan, 'cage-desktop-launch -- %F', artwork=selection.artwork)
     (context / "export-plan.json").write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n")
     return build_dir
 
 
-def stage_desktop_files(files, plan, command, *, release=None, icons=None):
+def stage_desktop_files(files, plan, command, *, release=None, artwork=None):
     """Write desktop assets and return the AppStream component for catalog embedding."""
     desktop = plan["desktop"]
     entries = files / "share/applications"
@@ -99,15 +102,15 @@ def stage_desktop_files(files, plan, command, *, release=None, icons=None):
     (entries / (desktop["id"] + ".desktop")).write_text(
         desktop_launch.desktop_entry(plan, command))
     theme = files / "share/icons/hicolor"
-    if icons:
-        for size, png in icons.items():
+    if artwork:
+        for size, png in artwork.pngs.items():
             icon = theme / f"{size}x{size}/apps" / (desktop["id"] + ".png")
             icon.parent.mkdir(parents=True, exist_ok=True)
             icon.write_bytes(png)
-    else:
+    if not artwork or artwork.svg:
         icon = theme / "scalable/apps" / (desktop["id"] + ".svg")
         icon.parent.mkdir(parents=True, exist_ok=True)
-        icon.write_text(ICON)
+        icon.write_bytes(artwork.svg if artwork else ICON.encode())
     metadata = files / "share/metainfo" / (desktop["id"] + ".metainfo.xml")
     metadata.parent.mkdir(parents=True, exist_ok=True)
     component = ('\n<component type="desktop-application">'

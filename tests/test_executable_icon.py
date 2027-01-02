@@ -10,7 +10,8 @@ import pytest
 from PIL import Image
 
 from artifact import flatpak, shared_flatpak
-from artifact.executable_icon import executable_icons
+from artifact.icons import installed_icon, portable_icon
+from artifact.icon_render import render
 from tests.test_desktop_export import bundle_at
 from tests.test_first_launch import APP, COMMIT, REF, _download
 from tests.test_static_analysis import pe
@@ -109,9 +110,10 @@ def test_shared_pinned_executable(tmp_path, direct):
 def test_malformed_resource_falls_back(tmp_path, offset):
     data = icon_pe()
     struct.pack_into("<I", data, offset, 0xffffffff)
-    exe = tmp_path / "app.exe"
-    exe.write_bytes(data)
-    assert executable_icons(exe) == {}
+    (tmp_path / "drive_c").mkdir()
+    (tmp_path / "drive_c/app.exe").write_bytes(data)
+    plan = {"desktop": {"name": "Test"}, "launch": {"entrypoint": "C:/app.exe"}}
+    assert installed_icon(tmp_path, plan).selected["method"] == "fallback"
 
 
 def test_executable_catalog(tmp_path):
@@ -129,7 +131,7 @@ def test_executable_catalog(tmp_path):
     app = recipe.desktop["id"]
     files = tmp_path / "files"
     flatpak.stage_desktop_files(files, {"desktop": recipe.desktop}, "cage-desktop-launch",
-                                release=(recipe.version, date.today()), icons=executable_icons(exe))
+                                release=(recipe.version, date.today()), artwork=render(exe.read_bytes(), {}))
     command = [ROOT / "scripts/compose-flatpak-catalog.sh", files, app]
     subprocess.run(command, check=True)
     for size in (64, 128):
@@ -149,13 +151,13 @@ def test_unpinned_zip_member_does_not_supply_artwork(tmp_path):
     with zipfile.ZipFile(local, "w") as archive:
         archive.writestr("app.exe", icon_pe())
     raw["sources"][0]["sha256"] = hashlib.sha256(local.read_bytes()).hexdigest()
-    assert executable_icons(local, manifest=Manifest.from_dict(raw)) == {}
+    assert portable_icon(Manifest.from_dict(raw), local, None).artwork is None
 
 
 def test_multiple_sizes_keep_their_own_pixels(tmp_path):
     exe = tmp_path / "app.exe"
     exe.write_bytes(icon_pe(png=True, multiple=True))
-    icons = executable_icons(exe)
+    icons = render(exe.read_bytes(), {}).pngs
     for size, pixel in ((16, (10, 20, 30, 128)), (64, (255, 0, 0, 255)), (256, (255, 0, 0, 255))):
         with Image.open(BytesIO(icons[size])) as image:
             assert image.getpixel((0, 0)) == pixel

@@ -185,6 +185,10 @@ def normalize_seed(prefix):
 def seal_desktop_bundle(bundle, target, runtime_evidence):
     bundle = Path(bundle)
     inventory = normalize_seed(bundle / "prefix")
+    recipe = json.loads((bundle / "manifest.cage.json").read_text())
+    if (recipe.get("desktop") or {}).get("icon"):
+        from artifact.icons import installed_icon
+        installed_icon(bundle / "prefix", recipe, inventory=inventory, source=bundle / "metadata/icon-source")
     graph_path = bundle / "metadata/graph.json"
     graph = json.loads(graph_path.read_text())
     graph["recipeRuntime"] = {"builder": graph["builderRuntime"], "runner": graph["runnerRuntime"]}
@@ -201,7 +205,7 @@ def seal_desktop_bundle(bundle, target, runtime_evidence):
     (bundle / "runtime/runtime.json").write_text(json.dumps(native, indent=2, sort_keys=True) + "\n")
     receipt = {"schemaVersion": "cage.desktop-build/v0", "target": target,
                "seedDigest": digest_json(inventory), "inventory": inventory,
-               "manifestDigest": digest_json(json.loads((bundle / "manifest.cage.json").read_text())),
+               "manifestDigest": digest_json(recipe),
                "buildScriptSha256": hashlib.sha256((bundle / "build/run.sh").read_bytes()).hexdigest()
                     if (bundle / "build/run.sh").is_file() else None,
                "runtimeEvidence": runtime_evidence,
@@ -333,6 +337,9 @@ def create_desktop_export_plan(bundle, *, format=None):
             "sourceManifestDigest": receipt["manifestDigest"],
             "state": {"schemaVersion": "cage.desktop-state/v0", "managerVersion": 1, "launcherSha256": launcher_hash, "upgradePolicy": "explicit-qualified-generations" if manifest.desktop.get("updates") else "refuse-mismatch-retain-data"},
             "qualification": receipt["qualification"]}
+    from artifact.icons import installed_icon
+    plan["icon"] = installed_icon(bundle / "prefix", plan, inventory=inventory,
+                                  source=bundle / "metadata/icon-source").selected
     if foundation:
         plan["foundation"] = foundation
     if format in ("flatpak", "appimage"):

@@ -64,7 +64,18 @@ def load_manifest(path: Path) -> Manifest:
             raise ManifestError(f"invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}") from exc
     if not isinstance(data, dict):
         raise ManifestError("manifest root must be an object")
-    return Manifest.from_dict(data)
+    manifest = Manifest.from_dict(data)
+    spec = manifest.desktop.get("icon")
+    if spec and "path" in spec and not spec["path"].startswith("C:/"):
+        # Bind local bytes to revision planning without serializing a host path.
+        from core.icon_sources import check_digest, external_artwork
+        try:
+            artwork = external_artwork(spec, path.parent, None)
+        except (OSError, ValueError) as exc:
+            raise ManifestError(f"desktop.icon: {exc}") from exc
+        icon = dict(spec, sha256=check_digest(spec, artwork))
+        manifest = replace(manifest, desktop=dict(manifest.desktop, icon=icon), icon_source=artwork)
+    return manifest
 
 
 @dataclass(frozen=True)
@@ -364,6 +375,7 @@ class Manifest:
     permissions: dict[str, Any] = field(default_factory=dict)
 
     # Build-time binding only. Serializing always yields the complete declaration.
+    icon_source: bytes | None = field(default=None, repr=False, compare=False)
     declared_runtime: RuntimeSpec | None = None
     runtime_target: dict[str, str] | None = None
 

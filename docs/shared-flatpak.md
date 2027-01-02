@@ -43,12 +43,12 @@ Use the staged application's desktop ID. The publisher needs
 scripts/compose-flatpak-catalog.sh "$stage/files" "$app_id"
 ```
 
-When the publisher supplies a pinned portable EXE or ZIP, Cage uses the
-launch executable's icon for both the launcher and the catalogue. For a ZIP,
-it reads only the mapped executable (up to 64 MiB) and checks its recipe
-digest. The publisher needs Pillow for icon decoding. Review distribution
-rights for the artwork, which ships in the Flatpak even when the executable
-uses extra-data. Apps with no publisher copy or usable icon keep the document SVG.
+The launcher and catalogue use the same [desktop artwork](desktop-icons.md).
+For a pinned portable EXE or ZIP, Cage can read the launch executable and
+nearby artwork at publication. A ZIP launch executable must also match its
+recipe digest. For apps installed only on first launch, supply a local file
+or prepared HTTPS image to override the document SVG. Review distribution
+rights for icons even when the executable uses extra-data.
 
 The staged component already carries the release version and date.
 Composition reads the desktop entry and PNG or SVG artwork offline and adds
