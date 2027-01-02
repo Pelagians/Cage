@@ -118,7 +118,7 @@ def bootstrap():
         sys._base_executable = sys.executable
         from appimage_launch import main
         try:
-            raise SystemExit(main(runtime, sys.argv[2:]))
+            raise SystemExit(main(root, sys.argv[2:], runtime=runtime))
         except (OSError, ValueError, KeyError) as exc:
             print('Cage AppImage: ' + str(exc), file=sys.stderr)
             raise SystemExit(1)

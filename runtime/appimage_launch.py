@@ -439,9 +439,11 @@ def migrate(root, metadata, plan, previous, files):
     return 0
 
 
-def main(root, arguments):
+def main(root, arguments, *, runtime=None):
     root = Path(root).resolve()
-    plans = list((root / 'usr/share/cage').glob('*/desktop.json'))
+    # Launch from the private ELF tree. Integration copies ordinary files
+    # from the original AppDir, which the private tree mirrors as symlinks.
+    plans = list(((runtime or root) / 'usr/share/cage').glob('*/desktop.json'))
     if len(plans) != 1:
         raise DesktopError('missing or ambiguous application metadata')
     metadata = plans[0]
