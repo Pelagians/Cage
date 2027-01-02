@@ -51,19 +51,47 @@ def _component_record(plan):
                               'components': plan['components'], 'appRevision': plan['appRevision']}}
 
 
-def integrate(root, plan, *, remove=False):
-    """Explicit per-user integration; offer MIME handlers, retain user defaults/state."""
-    data = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share'))).resolve()
+def _icon_paths(data, app_id):
+    theme = data / 'icons/hicolor'
+    return {'svg': theme / 'scalable/apps' / (app_id + '.CageAppImage.svg'),
+            'png': theme / '256x256/apps' / (app_id + '.CageAppImage.png')}
+
+
+def _integration_paths(plan):
     app_id = plan['desktop']['id']
-    directory = data / 'cage/appimages' / app_id
+    directory = installed_directory(plan)
+    data = directory.parents[2]
+    directory = _real_path(data, directory.relative_to(data))
+    desktop = _real_path(data, 'applications/' + app_id + '.CageAppImage.desktop')
+    icons = _icon_paths(data, app_id)
+
+    def icon_path(fmt):
+        if fmt not in ('png', 'svg'):
+            raise DesktopError('invalid installation icon format; files retained')
+        return _real_path(data, icons[fmt].relative_to(data))
+
+    return directory, desktop, icon_path
+
+
+def _menu(root, plan, package):
+    app_id = plan['desktop']['id']
+    fmt = 'png' if (root / (app_id + '.png')).is_file() else 'svg'
+    # GIO checks argv[0] before expanding %% in a desktop Exec value.
+    text = desktop_entry(plan, '/usr/bin/env ' + desktop_quote(package) + ' -- %F',
+                         icon=app_id + '.CageAppImage', suffix=' (AppImage)')
+    return fmt, root / (app_id + '.' + fmt), text.encode()
+
+
+def integrate(root, plan, *, remove=False, source=None):
+    """Explicit per-user integration; offer MIME handlers, retain user defaults/state."""
+    directory, desktop, icon_path = _integration_paths(plan)
     package = directory / 'application.AppImage'
     receipt = directory / 'installation.json'
-    desktop = data / 'applications' / (app_id + '.CageAppImage.desktop')
-    icon = data / 'icons/hicolor/scalable/apps' / (app_id + '.CageAppImage.svg')
     if remove:
         if receipt.is_symlink() or not receipt.is_file():
             raise DesktopError('no Cage AppImage installation receipt; files retained')
         recorded = json.loads(receipt.read_text())
+        icon = icon_path(recorded.get('iconFormat', 'svg'))
         expected = {'package': package, 'desktop': desktop, 'icon': icon}
         for name, path in expected.items():
             if path.is_symlink() or not path.is_file() or file_hash(path) != recorded.get(name):
@@ -91,12 +119,14 @@ def integrate(root, plan, *, remove=False):
         directory.rmdir()
         refresh_desktop_cache(desktop.parent)
         return {'removed': True, 'userStateRetained': True}
-    source = Path(os.environ.get('APPIMAGE', ''))
+    source = source or Path(os.environ.get('APPIMAGE', ''))
     if not source.is_file():
         raise DesktopError('desktop installation requires the original .AppImage, not an extracted AppDir')
     with source.open('rb') as handle:
         if handle.read(4) != b'\x7fELF':
             raise DesktopError('desktop installation requires the original .AppImage')
+    icon_format, artwork, entry = _menu(root, plan, package)
+    icon = icon_path(icon_format)
     if any(path.exists() or path.is_symlink() for path in (directory, desktop, icon)):
         raise DesktopError('AppImage desktop installation already exists; upgrades are not implemented')
     directory.mkdir(parents=True, mode=0o700)
@@ -105,15 +135,11 @@ def integrate(root, plan, *, remove=False):
         package.chmod(0o755)
         desktop.parent.mkdir(parents=True, exist_ok=True)
         icon.parent.mkdir(parents=True, exist_ok=True)
-        icon.write_bytes((root / (app_id + '.svg')).read_bytes())
-        desktop.write_text(desktop_entry(plan,
-            # GIO checks argv[0] before expanding %% in a desktop Exec value.
-            # env keeps literal percent characters in an ordinary argument.
-            '/usr/bin/env ' + desktop_quote(package) + ' -- %F',
-            icon=app_id + '.CageAppImage', suffix=' (AppImage)'))
+        copy_file(artwork, icon)
+        desktop.write_bytes(entry)
         recorded = {name: file_hash(path) for name, path in
                     {'package': package, 'desktop': desktop, 'icon': icon}.items()}
-        recorded.update(schemaVersion='cage.appimage-installation/v1', versions=[])
+        recorded.update(schemaVersion='cage.appimage-installation/v1', versions=[], iconFormat=icon_format)
         if 'appRevision' in plan:
             recorded['baseline'] = dict(identity=package_identity(plan), **_component_record(plan))
         _write_state_record(receipt, recorded)
@@ -229,6 +255,14 @@ def migration_state(plan):
     return data / 'cage/appimage' / plan['desktop']['id']
 
 
+def _check_migration_directory(directory):
+    """Migration snapshots move the whole directory, including any unexpected files."""
+    allowed = {'application.AppImage', 'installation.json', 'launch.lock'}
+    if directory.is_symlink() or not directory.is_dir() or any(
+            p.name not in allowed or p.is_symlink() or not p.is_file() for p in directory.iterdir()):
+        raise DesktopError('linked or untracked installation files; all files retained')
+
+
 def recover_migration(root, plan):
     """Recover integration from committed state; never restore over a prefix."""
     state = migration_state(plan)
@@ -248,47 +282,77 @@ def recover_migration(root, plan):
         if (active not in (journal['identity'], journal['targetIdentity'])
                 or not (initial_state or adopted_state)):
             raise DesktopError('state belongs to a later generation; migration recovery refused')
-        if active == journal['identity'] and journal['hadIntegration']:
-            saved = _real_path(backup, 'integration')
-            installed = json.loads(_real_path(saved, 'installation.json').read_text())
+        directory, desktop, icon_path = _integration_paths(plan)
+        legacy = active == journal['identity']
+        saved = _real_path(backup, 'integration')
+        previous = None
+        if journal['hadIntegration']:
+            _check_migration_directory(saved)
+            previous = json.loads(_real_path(saved, 'installation.json').read_text())
             for name, path in {'package': _real_path(saved, 'application.AppImage'),
                                'desktop': _real_path(backup, 'desktop'), 'icon': _real_path(backup, 'icon')}.items():
-                if file_hash(path) != installed[name]:
+                if file_hash(path) != previous[name]:
                     raise DesktopError('retained legacy integration changed; recovery refused without moving files')
-            if installed['package'] != journal['previousSha256']:
+            if previous['package'] != journal['previousSha256']:
                 raise DesktopError('retained legacy package differs from migration receipt')
-        directory = installed_directory(plan)
-        data = directory.parents[2]
-        desktop = data / 'applications' / (plan['desktop']['id'] + '.CageAppImage.desktop')
-        icon = data / 'icons/hicolor/scalable/apps' / (plan['desktop']['id'] + '.CageAppImage.svg')
-        # Preserve partial or changed integration in full before restoring the
-        # selected one. This namespace never contains application prefixes.
-        import uuid
-        retained = backup / ('integration-recovery-' + uuid.uuid4().hex)
-        retained.mkdir(mode=0o700)
-        for name, path in {'installation': directory, 'desktop': desktop, 'icon': icon}.items():
-            if path.is_symlink():
-                raise DesktopError('linked integration path; all files retained')
-            if path.exists():
-                path.rename(retained / name)
-        if active == journal['identity']:
-            if journal['hadIntegration']:
-                saved = _real_path(backup, 'integration')
+
+        # The receipt is written last during installation. A crash before that
+        # point can leave just the baseline package, icon or launcher.
+        current = _real_path(directory, 'application.AppImage')
+        receipt = _real_path(directory, 'installation.json')
+        fmt, artwork, entry = _menu(root, plan, current)
+        baseline = dict(package=journal['baselineSha256'], iconFormat=fmt,
+                        icon=file_hash(artwork), desktop=hashlib.sha256(entry).hexdigest())
+        target = previous if legacy else baseline
+        owner = baseline
+        installed = None
+        if receipt.exists():
+            installed = json.loads(receipt.read_text())
+            if not isinstance(installed, dict):
+                raise DesktopError('invalid integration receipt; files retained')
+            if installed == previous:
+                owner = previous
+            else:
+                installed.setdefault('iconFormat', 'svg')
+                if any(installed.get(key) != value for key, value in baseline.items()):
+                    raise DesktopError('ambiguous AppImage integration receipt; files retained')
+        elif previous and current.is_file() and file_hash(current) == previous['package']:
+            owner = previous
+
+        icon = icon_path(owner.get('iconFormat', 'svg'))
+        destination = icon_path(target.get('iconFormat', 'svg')) if target else None
+        if destination and destination != icon and (destination.exists() or destination.is_symlink()):
+            raise DesktopError('untracked destination icon; all files retained')
+        owned = {'desktop': desktop, 'icon': icon, 'package': current}
+        complete = installed is not None
+        for name, path in owned.items():
+            if path.exists() and (not path.is_file() or file_hash(path) != owner[name]):
+                raise DesktopError('integration changed; recovery refused without moving files')
+            complete = complete and path.exists()
+        if not directory.exists() and (desktop.exists() or icon.exists()):
+            raise DesktopError('integration assets without installation; ownership ambiguous')
+        if directory.exists() and not directory.is_dir():
+            raise DesktopError('invalid installation directory; files retained')
+        if not complete or owner != target:
+            if installed and installed.get('versions'):
+                raise DesktopError('retained AppImage versions require manual recovery')
+            if directory.exists():
+                _check_migration_directory(directory)
+            # Move the receipt last so a retry still knows who owns each file.
+            import uuid
+            retained = backup / ('integration-recovery-' + uuid.uuid4().hex)
+            retained.mkdir(mode=0o700)
+            for name, path in (('desktop', desktop), ('icon', icon), ('installation', directory)):
+                if path.exists():
+                    path.rename(retained / name)
+            if legacy and previous:
                 directory.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(saved, directory, copy_function=copy_file)
-                for name, path in {'desktop': desktop, 'icon': icon}.items():
+                for name, path in {'desktop': desktop, 'icon': destination}.items():
                     path.parent.mkdir(parents=True, exist_ok=True)
                     copy_file(backup / name, path)
-        else:
-            original = os.environ.get('APPIMAGE')
-            try:
-                os.environ['APPIMAGE'] = str(package)
-                integrate(root, plan)
-            finally:
-                if original is None:
-                    os.environ.pop('APPIMAGE', None)
-                else:
-                    os.environ['APPIMAGE'] = original
+            elif not legacy:
+                integrate(root, plan, source=package)
         refresh_desktop_cache(desktop.parent)
         journal.update(status='recovered', selected='legacy' if active == journal['identity'] else 'managed')
         _write_state_record(state / 'appimage-migration.json', journal)
@@ -322,26 +386,25 @@ def migrate(root, metadata, plan, previous, files):
             environment['LD_LIBRARY_PATH'] = str(usr / 'lib/cage-native')
         assert_quiescent(state, str(usr / 'wine' / plan['target']['wineserver']), environment)
         backup = snapshot_legacy(state, plan_identity(plan), reuse=False)
-        directory = installed_directory(plan)
-        data = directory.parents[2]
-        desktop = data / 'applications' / (plan['desktop']['id'] + '.CageAppImage.desktop')
-        icon = data / 'icons/hicolor/scalable/apps' / (plan['desktop']['id'] + '.CageAppImage.svg')
+        directory, desktop, icon_path = _integration_paths(plan)
+        fmt, _, _ = _menu(root, plan, directory / 'application.AppImage')
+        destination = icon_path(fmt)
         had = directory.exists()
         if had:
-            if directory.is_symlink() or any(p.is_symlink() or not p.is_file() for p in directory.iterdir()):
-                raise DesktopError('linked or untracked legacy installation files; all files retained')
-            if {p.name for p in directory.iterdir()} - {'application.AppImage', 'installation.json', 'launch.lock'}:
-                raise DesktopError('untracked legacy installation files; all files retained')
+            _check_migration_directory(directory)
             installed = json.loads((directory / 'installation.json').read_text())
             if installed.get('schemaVersion') == 'cage.appimage-installation/v1' or installed['package'] != exported['sha256']:
                 raise DesktopError('integration does not match the legacy AppImage')
+            icon = icon_path(installed.get('iconFormat', 'svg'))
+            if destination != icon and (destination.exists() or destination.is_symlink()):
+                raise DesktopError('untracked destination icon; all files retained')
             for name, path in {'package': directory / 'application.AppImage', 'desktop': desktop, 'icon': icon}.items():
                 if path.is_symlink() or file_hash(path) != installed[name]:
                     raise DesktopError('legacy integration changed; all files retained')
             shutil.copytree(directory, backup / 'integration', copy_function=copy_file)
             copy_file(desktop, backup / 'desktop')
             copy_file(icon, backup / 'icon')
-        elif any(p.exists() or p.is_symlink() for p in (desktop, icon)):
+        elif any(p.exists() or p.is_symlink() for p in (desktop, destination)):
             raise DesktopError('untracked desktop integration retained; migration refused')
         copy_file(previous, backup / 'previous.AppImage')
         copy_file(receipt, backup / 'previous.AppImage.json')
@@ -376,9 +439,11 @@ def migrate(root, metadata, plan, previous, files):
     return 0
 
 
-def main(root, arguments):
+def main(root, arguments, *, runtime=None):
     root = Path(root).resolve()
-    plans = list((root / 'usr/share/cage').glob('*/desktop.json'))
+    # Launch from the private ELF tree. Integration copies ordinary files
+    # from the original AppDir, which the private tree mirrors as symlinks.
+    plans = list(((runtime or root) / 'usr/share/cage').glob('*/desktop.json'))
     if len(plans) != 1:
         raise DesktopError('missing or ambiguous application metadata')
     metadata = plans[0]

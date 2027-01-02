@@ -109,12 +109,25 @@ chmod +x notepadplusplus-8.8.8-aarch64.AppImage
 ./notepadplusplus-8.8.8-aarch64.AppImage --cage-install
 ```
 
+The AppDir desktop entry and `.DirIcon` use the same SVG or 256×256 PNG.
+Managed launchers reference the artwork in the imported release, including
+after rollback. See [desktop icons](desktop-icons.md) for automatic discovery,
+local artwork, online thumbnails and previews.
+
 Installation is optional. It copies the image to a stable per-user path under
 `$XDG_DATA_HOME/cage/appimages/<app-id>/application.AppImage`, installs an icon
 and menu entry with an AppImage-specific desktop ID, and safely quotes spaces,
 Unicode and desktop field-code characters. It sets no default file associations
 and coexists with the Flatpak's menu entry. Desktop installation refuses an
-existing installation rather than pretending to support upgrades.
+existing installation. The standalone menu icon belongs to the installed
+baseline and stays in place when switching between retained versions.
+Migration recovery uses the installation receipt and saved baseline to verify
+the launcher, package and selected icon before moving files. Older receipts
+without an icon format own the SVG. Recovery leaves an unrelated alternate
+format in place. Untracked entries in the installation or its saved copy
+block recovery. If the restore destination is occupied or the receipt and
+files disagree, preserve both copies and resolve ownership before retrying
+`--cage-recover-migration` with the same baseline.
 
 Run the installed image with `--cage-uninstall` to remove its verified package,
 icon and menu entry. If installed files were edited or replaced, removal refuses

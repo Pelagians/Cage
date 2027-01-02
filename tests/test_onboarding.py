@@ -145,6 +145,104 @@ class AppImageMigrationTests(unittest.TestCase):
         with patch.dict(os.environ, {'APPIMAGE': str(self.modern)}):
             return integration.migrate(self.appdir, self.metadata, self.plan, self.legacy, [])
 
+    def interrupt_migration(self):
+        with patch.object(integration, 'launch', side_effect=OSError('interrupted')), \
+                patch.object(integration, 'recover_migration'):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                self.migrate()
+        return integration._icon_paths(self.data, self.plan['desktop']['id'])
+
+    def test_recovery_leaves_unowned_icon_alone(self):
+        receipt = self.installation / 'installation.json'
+        record = json.loads(receipt.read_bytes())
+        record.pop('iconFormat')
+        receipt.write_text(json.dumps(record))
+        icons = self.interrupt_migration()
+        other = icons['png']
+        other.parent.mkdir(parents=True)
+        other.write_text('private')
+        integration.recover_migration(self.appdir, self.plan)
+        self.assertEqual(other.read_text(), 'private')
+        other.unlink()
+        other.symlink_to(self.legacy)
+        self.interrupt_migration()
+        integration.recover_migration(self.appdir, self.plan)
+        self.assertTrue(other.is_symlink())
+        self.assertTrue(icons['svg'].is_file())
+        self.assertEqual(json.loads(receipt.read_bytes()), record)
+
+    def test_recovery_preflights_all_paths_and_resumes(self):
+        icons = self.interrupt_migration()
+        desktop = next((self.data / 'applications').glob('*.desktop'))
+        package = self.installation / 'application.AppImage'
+        icon = icons['svg']
+        icon.unlink()
+        icon.symlink_to(self.legacy)
+        with self.assertRaisesRegex(DesktopError, 'linked'):
+            integration.recover_migration(self.appdir, self.plan)
+        self.assertEqual(package.read_bytes(), self.modern.read_bytes())
+        self.assertTrue(desktop.is_file())
+        icon.unlink()
+        icon.write_text('unrelated')
+        with self.assertRaisesRegex(DesktopError, 'changed'):
+            integration.recover_migration(self.appdir, self.plan)
+        self.assertTrue(desktop.is_file())
+        icon.write_text('<svg/>')
+        rename = Path.rename
+        def stop(path, target):
+            if path == self.installation:
+                raise OSError('power loss')
+            return rename(path, target)
+        with patch.object(Path, 'rename', stop), self.assertRaisesRegex(OSError, 'power loss'):
+            integration.recover_migration(self.appdir, self.plan)
+        self.assertFalse(desktop.exists())
+        integration.recover_migration(self.appdir, self.plan)
+        self.assertEqual(package.read_bytes(), self.legacy.read_bytes())
+        self.assertEqual(icon.read_text(), '<svg/>')
+        self.assertTrue(desktop.is_file())
+        self.assertEqual(self.read(self.active(), 'Documents/story.txt'), 'document v1')
+
+    def test_recovery_refuses_unowned_installation_files_before_moving_assets(self):
+        icons = self.interrupt_migration()
+        desktop = next((self.data / 'applications').glob('*.desktop'))
+        package = self.installation / 'application.AppImage'
+        other = self.installation / 'unrelated.txt'
+        other.write_text('private')
+        with self.assertRaisesRegex(DesktopError, 'untracked'):
+            integration.recover_migration(self.appdir, self.plan)
+        self.assertEqual(other.read_text(), 'private')
+        self.assertEqual(package.read_bytes(), self.modern.read_bytes())
+        self.assertTrue(icons['svg'].is_file() and desktop.is_file())
+        journal = json.loads((self.state / 'appimage-migration.json').read_text())
+        saved = other.rename(self.state / journal['snapshot'] / 'integration' / other.name)
+        with self.assertRaisesRegex(DesktopError, 'untracked'):
+            integration.recover_migration(self.appdir, self.plan)
+        self.assertEqual(package.read_bytes(), self.modern.read_bytes())
+        self.assertTrue(icons['svg'].is_file() and desktop.is_file())
+        saved.unlink()
+        integration.recover_migration(self.appdir, self.plan)
+        self.assertEqual(package.read_bytes(), self.legacy.read_bytes())
+
+    def test_png_legacy_receipt_and_occupied_restore_destination(self):
+        icons = integration._icon_paths(self.data, self.plan['desktop']['id'])
+        icons['png'].parent.mkdir(parents=True)
+        icons['svg'].rename(icons['png'])
+        receipt = self.installation / 'installation.json'
+        receipt.write_text(json.dumps(dict(json.loads(receipt.read_bytes()), iconFormat='png')))
+        self.interrupt_migration()
+        icons['png'].write_text('different owner')
+        with self.assertRaisesRegex(DesktopError, 'untracked'):
+            integration.recover_migration(self.appdir, self.plan)
+        self.assertEqual(icons['png'].read_text(), 'different owner')
+        self.assertTrue(icons['svg'].exists() and receipt.exists())
+        icons['png'].unlink()
+        integration.recover_migration(self.appdir, self.plan)
+        self.assertEqual(icons['png'].read_text(), '<svg/>')
+        self.assertFalse(icons['svg'].exists())
+        (self.appdir / 'org.example.UpdateProof.png').write_bytes(b'new')
+        self.assertEqual(self.migrate(), 0)
+        self.assertEqual(icons['png'].read_bytes(), b'new')
+
     def test_integration_adoption_retains_exact_old_package_and_original_state(self):
         self.assertEqual(self.migrate(), 0)
         self.assertEqual((self.installation / 'application.AppImage').read_bytes(), self.modern.read_bytes())
@@ -157,8 +255,13 @@ class AppImageMigrationTests(unittest.TestCase):
         self.assertEqual(self.read(self.active(), 'Documents/story.txt'), 'document v1')
 
     def test_failed_trial_restores_legacy_integration_and_retains_work(self):
+        (self.appdir / 'org.example.UpdateProof.svg').unlink()
+        (self.appdir / 'org.example.UpdateProof.png').write_bytes(b'new icon')
         self.plan['environment']['PROOF_EXIT'] = '7'
         self.assertEqual(self.migrate(), 7)
+        icons = integration._icon_paths(self.data, 'org.example.UpdateProof')
+        self.assertEqual(icons['svg'].read_text(), '<svg/>')
+        self.assertFalse(icons['png'].exists())
         self.assertEqual((self.installation / 'installation.json').read_bytes(), self.original_receipt)
         self.assertEqual((self.installation / 'application.AppImage').read_bytes(), self.legacy.read_bytes())
         self.assertEqual(self.active(), self.previous)
@@ -188,12 +291,14 @@ class AppImageMigrationTests(unittest.TestCase):
             if options.get('remove'):return real(root, plan, **options)
             directory = integration.installed_directory(plan)
             directory.mkdir(parents=True)
-            (directory / 'partial-work').write_text('retain me')
+            # Installation writes the baseline package before the menu files and receipt.
+            shutil.copyfile(self.modern, directory / 'application.AppImage')
             raise OSError('interrupted installation')
         with patch.object(integration, 'integrate', side_effect=interrupt):
             with self.assertRaisesRegex(OSError, 'interrupted installation'):self.migrate()
         self.assertEqual((self.installation / 'installation.json').read_bytes(), self.original_receipt)
-        self.assertEqual(len(list((self.state / 'legacy-snapshots').glob('*/integration-recovery-*/installation/partial-work'))), 1)
+        retained, = (self.state / 'legacy-snapshots').glob('*/integration-recovery-*/installation/application.AppImage')
+        self.assertEqual(retained.read_bytes(), self.modern.read_bytes())
         self.assertEqual(self.active(), self.previous)
 
     def test_corrupt_recovery_backup_does_not_move_current_installation(self):

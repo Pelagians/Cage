@@ -74,6 +74,13 @@ jobs:
           set -o pipefail
           python -m pytest tests/ -q 2>&1 | tee /tmp/cage-pytest.log
 
+      - name: Run the suite with installed packages ahead of the checkout
+        if: matrix.python == '3.13'
+        env:
+          # The producer-only guard is deliberately excluded from the wheel.
+          CAGE_FEX_TERMINATION_GUARD: ${{ github.workspace }}/runtime/vendor/fex-2610-cage1/libarm64ecfex.dll.xz
+        run: python -I -m pytest --import-mode=append tests/ -q
+
       - name: Upload test log
         if: always()
         uses: actions/upload-artifact@v4

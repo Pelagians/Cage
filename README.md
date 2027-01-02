@@ -54,6 +54,9 @@ report `"success": true` and `"taskExitCode": 0`. Use `cage plan` to preview
 a recipe without building it. For a graphical example, see the
 [Notepad++ Chocolatey recipe](docs/notepadplusplus-chocolatey.md).
 
+Flatpak and AppImage use the Windows application's artwork automatically.
+[Choose a custom desktop icon or preview the available icons](docs/desktop-icons.md).
+
 For builds on fresh GitHub runners, use the [official Cage Action](docs/export-updates.md#github-actions)
 to share app revision numbers across OCI, Flatpak and AppImage builds.
 [Shared Flatpak publishers](docs/shared-flatpak.md#rebuilding-the-same-version)

@@ -59,7 +59,7 @@ def pe_file_machine(path):
         return _coff_header(stream.read(24))[0]
 
 
-def pe_observations(data):
+def _pe_layout(data):
     optional, machine, count, size, flags = pe_identity(data)
     directory_start = optional + size
     if not 1 <= count <= 96 or size < 96 or directory_start + count * 40 > len(data):
@@ -99,6 +99,21 @@ def pe_observations(data):
     def directory(index):
         return struct.unpack_from('<II', data, directories + index * 8) if index < number else (0, 0)
 
+    return machine, flags, magic, imagebase, names, directory, mapped
+
+
+def pe_resource_directory(data):
+    """Return the resource tree's RVA, file offset and verified extent."""
+    *_, directory, mapped = _pe_layout(data)
+    rva, size = directory(2)
+    if size < 16:
+        raise AnalysisError('missing or short PE resource directory')
+    offset, _ = mapped(rva, size)
+    return rva, offset, size
+
+
+def pe_observations(data):
+    machine, flags, magic, imagebase, names, directory, mapped = _pe_layout(data)
     symbols = {}
     symbol_slots = 0
 

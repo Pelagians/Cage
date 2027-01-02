@@ -15,7 +15,15 @@ require_file() {
 }
 require_file "$files/share/applications/$id.desktop"
 require_file "$files/share/metainfo/$id.metainfo.xml"
-require_file "$files/share/icons/hicolor/scalable/apps/$id.svg"
+theme=$files/share/icons/hicolor
+sizes=(64x64 128x128)
+if [[ -e $theme/scalable/apps/$id.svg || -L $theme/scalable/apps/$id.svg ]]; then
+    require_file "$theme/scalable/apps/$id.svg"
+else
+    for size in "${sizes[@]}"; do
+        require_file "$theme/$size/apps/$id.png"
+    done
+fi
 desktop-file-validate "$files/share/applications/$id.desktop"
 appstreamcli validate --no-net "$files/share/metainfo/$id.metainfo.xml"
 tmp=$(mktemp -d)
@@ -25,7 +33,6 @@ appstreamcli compose --no-net --prefix=/ --origin="$id" --result-root="$tmp" \
 src=$tmp/share/swcatalog
 # Check the complete set before replacing any staged file.
 require_file "$src/xml/$id.xml.gz"
-sizes=(64x64 128x128)
 for size in "${sizes[@]}"; do
     require_file "$src/icons/$id/$size/$id.png"
 done

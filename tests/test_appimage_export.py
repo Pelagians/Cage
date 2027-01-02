@@ -178,6 +178,45 @@ class AppImageTests(unittest.TestCase):
                 unpack_python(archive, Path(td) / 'output')
             self.assertFalse((Path(td) / 'escape').exists())
 
+    def test_install_uses_packaged_artwork_through_private_bootstrap(self):
+        from runtime import appimage_runtime
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'AppDir'
+            loader = root / 'usr/lib/cage-native/loader'
+            loader.parent.mkdir(parents=True)
+            loader.write_bytes(b'fixture')
+            relative = loader.relative_to(root).as_posix()
+            manifest = {'schemaVersion': 'cage.appimage-private-runtime/v1', 'loader': relative,
+                        'files': [{'path': relative, 'interpreter': False,
+                                   'sha256': hashlib.sha256(loader.read_bytes()).hexdigest()}]}
+            (root / 'usr/libexec').mkdir()
+            (root / 'usr/libexec/private-runtime.json').write_text(json.dumps(manifest))
+            plan = {'desktop': {'id': 'org.example.App', 'name': 'Fixture', 'summary': 'Fixture',
+                                'categories': ['Utility']}, 'target': {'architecture': os.uname().machine}}
+            metadata = root / 'usr/share/cage/org.example.App/desktop.json'
+            metadata.parent.mkdir(parents=True)
+            metadata.write_text(json.dumps(plan))
+            source = Path(td) / 'fixture.AppImage'
+            source.write_bytes(b'\x7fELFfixture')
+            data = Path(td) / 'data'
+            with patch.dict(os.environ, APPIMAGE=str(source), XDG_DATA_HOME=str(data)), \
+                    patch.dict(sys.modules, appimage_launch=integration), \
+                    patch.object(sys, 'executable', sys.executable), patch.object(sys, '_base_executable', sys._base_executable):
+                for fmt, folder in [('svg', 'scalable'), ('png', '256x256')]:
+                    artwork = root / ('org.example.App.' + fmt)
+                    artwork.write_bytes(fmt.encode())
+                    icon = data / 'icons/hicolor' / folder / 'apps' / ('org.example.App.CageAppImage.' + fmt)
+                    for action in ['--cage-install', '--cage-uninstall']:
+                        with patch.object(sys, 'argv', ['entry.py', str(root), action]), self.assertRaises(SystemExit) as exit:
+                            appimage_runtime.bootstrap()
+                        self.assertEqual(exit.exception.code, 0)
+                        if action == '--cage-install':
+                            self.assertFalse(icon.is_symlink())
+                            self.assertEqual(icon.read_bytes(), artwork.read_bytes())
+                    self.assertFalse(icon.exists())
+                    artwork.unlink()
+
     def test_integration_handles_special_paths_and_retains_state(self):
         with tempfile.TemporaryDirectory(prefix='Cage café % ') as td:
             root = Path(td)

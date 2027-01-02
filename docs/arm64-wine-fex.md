@@ -39,7 +39,8 @@ Each artifact records its selected row and exact construction inputs separately.
 
 ## Flatpak
 
-Build on Linux ARM64 with Flatpak and Python/PyYAML. Preparing a new runtime
+Build on Linux ARM64 with Flatpak, Python and Cage's Linux dependencies.
+See [desktop icons](desktop-icons.md) for SVG requirements. Preparing a new runtime
 base also requires `rpm2cpio` (Fedora package `rpm`, Ubuntu package `rpm2cpio`).
 Reusing a verified base skips RPM acquisition and extraction. Installed
 applications do not need these build tools.

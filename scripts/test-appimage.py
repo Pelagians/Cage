@@ -53,6 +53,8 @@ def main():
     installed = Path(installation['installed'])
     assert sha(installed) == original_hash
     desktop = Path(installation['desktop'])
+    icon = data / 'icons/hicolor/256x256/apps' / (APP + '.CageAppImage.png')
+    assert icon.read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
     logs = []
     def launch():
         log = (EVIDENCE / ('launch-' + str(len(logs) + 1) + '.log')).open('w')
@@ -119,7 +121,7 @@ def main():
         assert ET.parse(config).getroot().find(".//GUIConfig[@name='ScintillaPrimaryView']").attrib['zoom'] == zoom
         assert sha(package) == original_hash and sha(installed) == original_hash
         subprocess.run([str(installed), '--cage-uninstall'], env=environment, check=True, timeout=180)
-        assert not desktop.exists() and not installed.exists()
+        assert not desktop.exists() and not installed.exists() and not icon.exists()
         assert config.exists() and document.read_text() == expected + 'Relaunch verified\n'
         result = {'schemaVersion': 'cage.appimage-functional-test/v0', 'status': 'passed',
             'packageSha256': original_hash, 'architecture': plan['target']['architecture'],

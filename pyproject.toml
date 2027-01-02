@@ -33,6 +33,9 @@ classifiers = [
 ]
 dependencies = [
   "PyYAML>=6.0",
+  "CairoSVG>=2.8.2; sys_platform == 'linux'",
+  "defusedxml>=0.7.1; sys_platform == 'linux'",
+  "Pillow>=10.3; sys_platform == 'linux'",
 ]
 
 [project.optional-dependencies]
@@ -68,6 +71,7 @@ container = [
   "docker-compose.yml",
   "common/*.sh",
   "runtimes/*/Dockerfile",
+  "runtimes/candidate/policy.json",
   "runtimes/*/*.py",
   "runtimes/wine/mono/Dockerfile",
   "runtimes/wine/mono/*.json",

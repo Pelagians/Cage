@@ -939,6 +939,13 @@ def verify_bundle_with_native_plan(bundle_path: Path | str) -> tuple[dict[str, A
                 and not runtime_pair["image"] and not builder_pair["image"] and not runner_pair["image"]
             )
             verify_inventory(bundle / "prefix", receipt.get("inventory", []))
+            from core.icon_sources import external, normalize_icon, read_artwork, check_digest, MAX_BINARY
+            desktop = manifest.get("desktop") or {}
+            spec = normalize_icon(desktop["icon"]) if "icon" in desktop else None
+            if external(spec):
+                if "sha256" not in spec:
+                    raise ValueError("missing icon pin")
+                check_digest(spec, read_artwork(bundle / "metadata/icon-source", MAX_BINARY))
             if native_mono:
                 desktop_ok = desktop_ok and native_mono["construction"]["target"] == target
         except (OSError, ValueError, KeyError, TypeError):

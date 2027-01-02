@@ -34,7 +34,11 @@ handlers, file forwarding and display scaling are covered by the
 
 ## Build and export
 
-Use an x86_64 Linux machine with Flatpak, Python 3.11 or later, PyYAML, and an X11 desktop or XWayland session. No host Wine, container engine or flatpak-builder installation is required for this target. On a test server, run the commands inside `dbus-run-session` and `xvfb-run` with a window manager.
+Use an x86_64 Linux machine with Flatpak, Python 3.11 or later, PyYAML, Pillow, and an X11 desktop or XWayland session. No host Wine, container engine or flatpak-builder installation is required for this target. On a test server, run the commands inside `dbus-run-session` and `xvfb-run` with a window manager.
+
+Cage looks for an application shortcut, embedded executable artwork and
+nearby icons in the verified Windows prefix. See [desktop icons](desktop-icons.md)
+for recipe overrides, HTTPS preparation, SVG support and preview commands.
 
 ```bash
 python3 -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable

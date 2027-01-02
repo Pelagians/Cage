@@ -292,6 +292,7 @@ def editor_proof():
             launch = stage_application(path, recipe, ordinary, stable, histories=history, sign=sign,
                                        reviewer=reviewer, release_date=date.today(),
                                        updates=recipe["desktop"]["updates"], portable=archive)
+        assert (path / f"files/share/icons/hicolor/256x256/apps/{app}.png").is_file()
         run("bash", "/proof/compose-flatpak-catalog.sh", path / "files", app)
         for key in ("appRevision", "inputsSha256"):
             assert launch["application"][key] == proposal[key]

@@ -46,6 +46,8 @@ DEPENDENCIES = (
     (("artifact/appimage.py", "runtime/appimage.py", "runtime/appimage_tools.py",
       "runtime/appimage-tools.json", "scripts/appimage_consumer.py"), ("appimage", *STATE)),
     (("builder/flatpak.py", "builder/desktop_construction.py", "artifact/flatpak.py",
+      "artifact/executable_icon.py", "artifact/icons.py", "artifact/icon_render.py",
+      "artifact/icon_discovery.py", "core/icon_sources.py", "tests/test_executable_icon.py", "tests/test_recipe_icons.py",
       "scripts/test-flatpak.py"), ("flatpak", "appimage", "arm", *STATE)),
     (("runtime/shared_flatpak/", "tests/probes/dependency_order.c", "artifact/shared_flatpak.py", "artifact/shared_runtime.py",
       "compat/static_analysis.py", "scripts/test-shared-flatpak.py", "scripts/test-shared-flatpak.sh", "tests/test_shared_policy.py",

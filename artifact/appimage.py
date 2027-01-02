@@ -15,7 +15,8 @@ import tarfile
 import tempfile
 
 from artifact.desktop import create_desktop_export_plan, stage_desktop_fonts, stage_desktop_seed, stage_notices
-from artifact.flatpak import ICON
+from artifact.executable_icon import ICON
+from artifact.icons import staged_artwork
 from builder.flatpak import ensure_target, initialize_flatpak, run_flatpak
 from core.sources import open_publisher_download
 from runtime import desktop_launch
@@ -329,6 +330,20 @@ def stage_native_locale(appdir, platform_root):
     shutil.copytree(source, destination, copy_function=copy_file)
 
 
+def stage_appimage_desktop(appdir, plan, *, source=None):
+    """Keep the AppDir thumbnail and desktop entry on the same primary icon."""
+    app_id = plan['desktop']['id']
+    artwork = staged_artwork(appdir / 'usr/share/cage' / app_id, plan, source)
+    if artwork and not artwork.svg:
+        icon = appdir / (app_id + '.png')
+        icon.write_bytes(artwork.pngs[256])
+    else:
+        icon = appdir / (app_id + '.svg')
+        icon.write_bytes(artwork.svg if artwork else ICON.encode())
+    (appdir / '.DirIcon').symlink_to(icon.name)
+    (appdir / (app_id + '.desktop')).write_text(desktop_launch.desktop_entry(plan, 'AppRun -- %F'))
+
+
 def prepare_appdir(bundle, plan, context, *, store, cache):
     context, bundle = Path(context).resolve(), Path(bundle).resolve()
     if context.is_relative_to(bundle) or context.exists():
@@ -387,9 +402,7 @@ def prepare_appdir(bundle, plan, context, *, store, cache):
         (destination/'desktop.json').write_text(json.dumps(plan, indent=2, sort_keys=True)+'\n')
     (appdir / 'AppRun').write_text(apprun_script(plan))
     (appdir / 'AppRun').chmod(0o755)
-    (appdir / (app_id + '.svg')).write_text(ICON)
-    (appdir / '.DirIcon').symlink_to(app_id + '.svg')
-    (appdir / (app_id + '.desktop')).write_text(desktop_launch.desktop_entry(plan, 'AppRun -- %F'))
+    stage_appimage_desktop(appdir, plan, source=bundle / "metadata/icon-source")
     (destination / 'native-dependencies.json').write_text(json.dumps(closure, indent=2, sort_keys=True) + '\n')
     (destination / 'component-sources.json').write_text(json.dumps({
         'applicationSources': manifest.get('sources', []), 'applicationLicense': plan['desktop']['license'],
