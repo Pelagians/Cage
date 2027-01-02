@@ -159,9 +159,52 @@ def configure_fonts(plan, prefix, wine, server, environment, root, lock_fd):
         path.unlink(missing_ok=True)
 
 
+def monitor_size():
+    """RandR orders the primary monitor first. Never use a multi-monitor root size."""
+    import ctypes as c
+
+    class Monitor(c.Structure):
+        _fields_ = [('name', c.c_ulong), *((name, c.c_int) for name in
+                    'primary automatic count x y width height mm_width mm_height'.split()),
+                    ('outputs', c.POINTER(c.c_ulong))]
+
+    x = c.CDLL('libX11.so.6')
+    try:
+        rr = c.CDLL('libXrandr.so.2')
+    except OSError as exc:
+        raise DesktopError('monitor selection requires XRandR') from exc
+    x.XOpenDisplay.restype = c.c_void_p
+    x.XDefaultRootWindow.restype = c.c_ulong
+    rr.XRRGetMonitors.restype = c.POINTER(Monitor)
+    display = c.c_void_p(x.XOpenDisplay(None))
+    if not display:
+        raise DesktopError('cannot open X11 display to select a resolution')
+    try:
+        count = c.c_int()
+        root = c.c_ulong(x.XDefaultRootWindow(display))
+        monitors = rr.XRRGetMonitors(display, root, 1, c.byref(count))
+        if monitors:
+            try:
+                if count.value and monitors[0].width > 0 and monitors[0].height > 0:
+                    return monitors[0].width, monitors[0].height
+            finally:
+                rr.XRRFreeMonitors(monitors)
+    finally:
+        x.XCloseDisplay(display)
+    raise DesktopError('cannot determine the active monitor resolution')
+
+
 def configure_display(plan, root, prefix, wine, server, environment, lock_fd, *, previous_prefix=None):
     if not plan.get('display'):
         return  # Container and older package launch contracts remain unchanged.
+    desktop = plan.get('desktop', {})
+    registry = desktop.get('resolutionRegistry')
+    if registry:
+        for dimension, value in zip(('width', 'height'), monitor_size()):
+            command = [wine, 'reg.exe', 'add', registry['key'], '/v', registry[dimension],
+                       '/t', 'REG_DWORD', '/d', str(value), '/f']
+            if _run_application(command, server, environment, prefix, root, locked=True, lock_fd=lock_fd):
+                raise DesktopError('could not set application display ' + dimension)
     preference = display_preferences(root)
     selected = preference['dpi']
     if selected == 'preserve' and previous_prefix is None:
@@ -189,6 +232,8 @@ def configure_display(plan, root, prefix, wine, server, environment, lock_fd, *,
             raise DesktopError('custom Wine DPI outside the qualified migration range; old state retained')
         desired = source_dpi
     else:
+        if selected == 'auto' and 'dpi' in desktop and not (root / 'display.json').exists():
+            selected = desktop['dpi']
         desired = host_dpi() if selected == 'auto' else selected
     if current != desired:
         result = _run_application([wine, 'reg.exe', 'add', r'HKCU\Control Panel\Desktop',

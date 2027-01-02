@@ -103,6 +103,8 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
         manifest = Manifest.from_dict(recipe).for_target(match["architecture"], wine_version=wine_version)
     except ValueError as exc:
         raise DesktopError(str(exc)) from exc
+    if "resolutionRegistry" in manifest.desktop or "dpi" in manifest.desktop:
+        raise DesktopError("desktop display defaults require eager construction")
     if (manifest.compatibility or not manifest.launch
             or manifest.runtime.network != "none"
             or not manifest.modules or manifest.modules[-1].type != "check"):

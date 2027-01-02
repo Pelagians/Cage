@@ -86,6 +86,8 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
         target = {**target, 'id':target['id']+'-wayland', 'graphics':'wayland'}
     if (manifest.runtime.wine_graphics != "xwayland" and not wayland) or (manifest.schema_version != "cage.app/v1" and manifest.runtime.network != "none") or manifest.build.network != "none":
         raise DesktopError("desktop builds require an admitted display backend and offline build/run")
+    if wayland and ("resolutionRegistry" in manifest.desktop or "dpi" in manifest.desktop):
+        raise DesktopError("desktop display defaults require XWayland")
     if manifest.exports:
         raise DesktopError("additional outputs need later desktop qualification")
     # Reuse the suite schema, but qualify only the default application here.
