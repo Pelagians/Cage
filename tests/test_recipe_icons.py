@@ -418,3 +418,21 @@ def test_svg_padded_crop_preserves_gradient_clip_and_alpha():
                 assert frame.getpixel((x, size // 2)) == (0, 255, 0, 128)
             r, g, b, a = frame.getpixel((size // 4, size // 2))
             assert r > b > g == 0 and a == 255
+
+
+def test_icon_revision_is_independent_of_runtime_selection(tmp_path):
+    from artifact.revisions import next_counter
+    path = tmp_path / "editor.yaml"
+    original = Path(__file__).resolve().parents[1] / "recipes/notepadplusplus-portable.cage.yaml"
+    path.write_text(original.read_text().replace("desktop:\n", "desktop:\n  icon: art.png\n"))
+    art = tmp_path / "art.png"
+    art.write_bytes(image())
+    recipe = load_manifest(path)
+    key, digest = identity(recipe)
+    first = next_counter(None, digest)
+    for arch in ("x86_64", "aarch64"):
+        assert identity(recipe.for_target(arch)) == (key, digest)
+    art.write_bytes(image(color="green"))
+    new_key, changed = identity(load_manifest(path))
+    assert new_key == key
+    assert next_counter(first, changed)["appRevision"] == 2
