@@ -284,3 +284,44 @@ def test_single_release_owned_by_runtime(tmp_path, prefix, arch):
     for bad in (native[::-1], native[1:], native + APP_EXTENSIONS, [*native, native[0]]):
         with pytest.raises(policy.Refusal):
             select(bad)
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_graphics_update_is_an_exact_metadata_change(tmp_path, arch):
+    from artifact.shared_runtime import _graphics, _runtime_header, verify_graphics_update
+
+    ref = REF.replace("x86_64", arch)
+    target = dict(architecture=arch, runtimeExtensions=NATIVE[-1:])
+    gl = ("2" * 64, "6" * 64)
+    gl32 = None
+    if arch == "x86_64":
+        target["extensions"] = APP_EXTENSIONS[:2]
+        (tmp_path / "lib").mkdir()
+        (tmp_path / "lib/i386-linux-gnu").symlink_to("/app/lib/i386-linux-gnu")
+        gl32 = ("3" * 64, "7" * 64)
+    before = (_runtime_header(ref) + _graphics(tmp_path, target, True)
+              + "[Extension io.github.Pelagians.Cage.Proton]\nversion=" + "a" * 64 + "\n").encode()
+    after = before.replace(gl[0].encode(), gl[1].encode())
+    if gl32:
+        after = after.replace(gl32[0].encode(), gl32[1].encode())
+
+    def check(new, *, old=before, tree=b"d tree", abi=gl32, runtime=ref):
+        with patch("artifact.shared_runtime.subprocess.check_output", side_effect=[b"d tree", old, tree, new]):
+            verify_graphics_update("repo", runtime, COMMIT, TOOL, gl=gl, gl32=abi)
+
+    check(after)
+    for bad in (before, after + b"\n", after.replace(b"directory=", b"Directory="),
+                after.replace(b"version=", b"versions=other\nversion=", 1),
+                after.replace(b"version=", b"version=other\nversion=", 1),
+                after.replace(b"a" * 64, b"b" * 64), after.replace(b"6" * 64, b"8" * 64)):
+        with pytest.raises(desktop.DesktopError):
+            check(bad)
+    for args in (dict(tree=b"d changed"), dict(runtime=ref + "-other"), dict(abi=None if gl32 else gl)):
+        with pytest.raises(desktop.DesktopError):
+            check(after, **args)
+    for extra in (b"versions=other\n", b"version=duplicate\n", b"[Runtime]\n"):
+        with pytest.raises(desktop.DesktopError):
+            check(after + extra, old=before + extra)
+    if gl32:
+        with pytest.raises(desktop.DesktopError):
+            check(after.replace(b"5" * 64, b"8" * 64))

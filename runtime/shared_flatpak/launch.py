@@ -128,8 +128,8 @@ def _select(launch, routes, record, origin, tip, rollback, runtime_policy, compa
     raise policy.Refusal("An approved recovery release is required. Your files have been retained.")
 
 
-def _delivery(info):
-    manifest, plan, script, compatible = construction.authenticate(info)
+def _delivery(info, *, approved=None):
+    manifest, plan, script, compatible = construction.authenticate(info, approved=approved)
     raw = construction._signed_bytes(construction.DELIVERY.with_name("migration.json"))
     signed = json.loads(raw)
     updates = cage.validate_update_policy(signed["updates"])
@@ -145,7 +145,7 @@ def inside(files, *, rollback=False):
     mounted = policy.flatpak_instance(info)
     root = state_root(mounted["Application"]["name"])
     instance, decision, check = policy.authorize(root, mounted)
-    manifest, plan, script, compatible, launch, routes = _delivery(info)
+    manifest, plan, script, compatible, launch, routes = _delivery(info, approved=decision["approved"])
     umu = plan["target"].get("launcher") == "umu"
     tools = policy.require_tools(decision, instance, plan["target"])
     tip = instance["app-commit"]

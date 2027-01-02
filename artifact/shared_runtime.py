@@ -1,5 +1,5 @@
 """Stage a complete native Flatpak runtime from independently reviewed inputs."""
-from configparser import ConfigParser
+from configparser import ConfigParser, Error as ConfigError
 import json
 import os
 from pathlib import Path
@@ -14,7 +14,7 @@ from compat.static_analysis import AnalysisError, pe_file_machine
 from runtime.arm64ec import WINE_DLL_DIRECTORY, shared_target
 from runtime.desktop_launch import DesktopError, copy_file, digest_json, inventory_tree, verify_inventory
 from runtime.shared_flatpak import REF, WINE_VERSION, apply_extra, proton
-from runtime.shared_flatpak.policy import EXTENSION, TOOLS
+from runtime.shared_flatpak.policy import COMMIT, EXTENSION, TOOLS
 
 
 GL_MERGE_DIRS = ("vulkan/icd.d;glvnd/egl_vendor.d;egl/egl_external_platform.d;OpenCL/vendors;"
@@ -233,6 +233,10 @@ def _stage_payloads(output, ref, arch, rows, downloads):
                f"version={version}\nno-autodownload=false\nautodelete=false\n")
 
 
+def _runtime_header(ref):
+    return f"[Runtime]\nname={ref.split('/')[0]}\nruntime={ref}\nsdk={ref}\n\n"
+
+
 def _graphics(files, target, proton):
     arch = target["architecture"]
 
@@ -250,9 +254,10 @@ def _graphics(files, target, proton):
     # A private branch named for the reviewed upstream commit selects one
     # deployment. The signed Tools grant binds the actual republished commit.
     def version(name, pin):
-        if not re.fullmatch(re.escape("org.freedesktop.Platform." + name + "=") + "[0-9a-f]{64}", pin):
+        ident, _, commit = pin.partition("=")
+        if ident != "org.freedesktop.Platform." + name or not COMMIT.fullmatch(commit):
             raise DesktopError("invalid graphics release")
-        return "version=" + pin.split("=")[1]
+        return "version=" + commit
 
     native, = target["runtimeExtensions"]
     result = gl("GL", arch, version("GL.default", native))
@@ -268,6 +273,54 @@ def _graphics(files, target, proton):
                    f"{version('Compat.i386', compat)}\ndirectory=lib/i386-linux-gnu\nadd-ld-path=.\n\n")
         result += gl("GL32", "i386", version("GL32.default", driver))
     return result
+
+
+def verify_graphics_update(repo, ref, original, replacement, *, gl, gl32=None):
+    """Check authenticated parent commits before issuing an app-specific grant.
+
+    Supply (old, new) upstream branch selectors for each ABI. The separate
+    Tools approval binds the actual republished extension commits.
+    """
+    match = REF.fullmatch(ref)
+    if not match or not gl or (match["architecture"] == "x86_64") != (gl32 is not None):
+        raise DesktopError("unexpected graphics architecture")
+
+    def parent(commit):
+        if not COMMIT.fullmatch(commit):
+            raise DesktopError("expected a pinned runtime commit")
+        cmd = ["ostree", f"--repo={repo}"]
+        # Directory tree and directory metadata checksums cover all of /files.
+        tree = subprocess.check_output([*cmd, "ls", "-dC", commit, "/files"])
+        return tree, subprocess.check_output([*cmd, "cat", commit, "/metadata"])
+
+    tree, before = parent(original)
+    other, after = parent(replacement)
+    if not tree.startswith(b"d") or tree != other:
+        raise DesktopError("runtime files changed")
+    # Use strict parsing only to reject ambiguous input. Compare the actual
+    # bytes to preserve spelling, whitespace and every unrelated field.
+    metadata = ConfigParser(interpolation=None)
+    try:
+        metadata.read_string(before.decode())
+    except (ConfigError, UnicodeError) as exc:
+        raise DesktopError("invalid runtime metadata") from exc
+    header = _runtime_header(ref).encode()
+    if not before.startswith(header) or any("versions" in section for section in metadata.values()):
+        raise DesktopError("unexpected runtime metadata")
+    expected = before
+    for name, pair in (("GL", gl), ("GL32", gl32)):
+        if pair is None:
+            continue
+        old, new = pair
+        section = f"Extension org.freedesktop.Platform.{name}"
+        prefix = f"\n[{section}]\nversion="
+        field = f"{prefix}{old}\n".encode()
+        if (not COMMIT.fullmatch(old) or not COMMIT.fullmatch(new) or before.count(field) != 1
+                or metadata.get(section, "version", fallback=None) != old):
+            raise DesktopError("unexpected graphics selector")
+        expected = expected.replace(field, f"{prefix}{new}\n".encode())
+    if expected == before or expected != after:
+        raise DesktopError("expected only the reviewed graphics changes")
 
 
 def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_digest,
@@ -364,8 +417,7 @@ def stage_runtime(output, platform, wine, ref, *, platform_commit, platform_dige
     (share / "component-sources.json").write_text(json.dumps(sources, indent=2) + "\n")
     # Finish runtime metadata only after verifying both inputs.
     (output / "metadata").write_text(
-        f"[Runtime]\nname={ref.split('/')[0]}\nruntime={ref}\nsdk={ref}\n\n"
-        f"{_graphics(files, target, ge is not None)}"
+        f"{_runtime_header(ref)}{_graphics(files, target, ge is not None)}"
         f"[Extension {EXTENSION}]\ndirectory=share/cage/policy\nversion=1\n"
         "no-autodownload=false\nautodelete=false\n")
     if ge:

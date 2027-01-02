@@ -321,7 +321,12 @@ def compile_overlap(primary, plan, alternate_commit):
     return decision, alternate
 
 
-def verify_delivery(payload, info, approval=None):
+def graphics_approval(app_commit, original, replacement):
+    """Authorize exactly one metadata-only refresh for a signed application."""
+    return digest_json(["cage.proton-graphics/v1", app_commit, original, replacement])
+
+
+def verify_delivery(payload, info, approval=None, *, approved=None):
     """Only called after checking detached signatures on the exact delivered bytes."""
     value = json.loads(payload)
     envelope, manifest, plan, script = compile_plan(
@@ -360,9 +365,16 @@ def verify_delivery(payload, info, approval=None):
         expected, compatible = compile_overlap(envelope, plan, json.loads(approval)["alternateCommit"])
         if canonical(expected) != approval:
             raise DesktopError("runtime approval does not match the reviewed plan")
-    if (app["name"] != manifest.desktop["id"] or app["runtime"] != "runtime/" + envelope["runtime"]
-            or commit != plan["target"]["commit"]):
+    if app["name"] != manifest.desktop["id"] or app["runtime"] != "runtime/" + envelope["runtime"]:
         raise DesktopError("mounted application or runtime mismatch")
+    original = plan["target"]["commit"]
+    if commit != original:
+        # Keep the signed construction identity. Both parents, this exact app
+        # transition and the actual mounted v4 combination need approval.
+        key = graphics_approval(instance["app-commit"], original, commit)
+        if (plan["target"].get("launcher") != "umu" or not approved
+                or any(approved.get(c) != envelope["runtime"] for c in (original, commit, key))):
+            raise DesktopError("mounted application or runtime mismatch")
     return manifest, plan, script, compatible
 
 
@@ -375,11 +387,11 @@ def _signed_bytes(path):
     return payload
 
 
-def authenticate(info):
+def authenticate(info, *, approved=None):
     payload = _signed_bytes(DELIVERY)
     path = DELIVERY.with_name("overlap.json")
     approval = _signed_bytes(path) if path.exists() or path.with_suffix(".json.sig").exists() else None
-    result = verify_delivery(payload, info, approval)
+    result = verify_delivery(payload, info, approval, approved=approved)
     plan = result[1]
     target = plan["target"]
     if "payloadDigest" in target:
