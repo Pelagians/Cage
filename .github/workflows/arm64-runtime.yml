@@ -44,10 +44,12 @@ jobs:
           python -m cage sources prepare tests/fixtures/notepadplusplus-update.cage.yaml --stage-name notepadplusplus-update
           python -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable
           python - <<'PY'
+          import subprocess
           from container.manager import build_container
           result = build_container('wine-arm64ec', '11.20', build_cmd='podman')
           print(result.log)
           assert result.success
+          subprocess.run(["bash", "tests/smoke-fex-pages.sh", result.image_ref], check=True)
           PY
       - name: Build and prove container and installed Flatpak
         run: |

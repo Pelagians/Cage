@@ -168,3 +168,36 @@ profile. Existing signed and local artifacts retain their original runtime pins.
 Wine and FEX remain open source. Preserve packaged notices and corresponding
 source obligations, including the recorded patch set, before public distribution.
 CI uses disposable repositories for the signed proofs and publishes no runtime packages.
+
+## Qualifying host page sizes
+
+Run `bash tests/smoke-fex-pages.sh IMAGE` on a native ARM64 host for
+each local Wine/FEX image. The ARM Wine job and the paired ARM Soda
+candidate run this check offline. The test requires Podman and the
+i686 and x86_64 MinGW compilers already used for Direct3D qualification.
+
+A Windows program can exit successfully even when smaller guest guards
+share a writable host page. The probe reports its own width and thread IDs.
+The checker matches those threads to Wine's memory trace, verifies the
+loaded FEX module and checks both ends of each 4 MiB call/return stack.
+Each inaccessible span must cover at least one complete host page. Missing
+trace evidence fails the check. Review the probe when the Wine trace format
+or FEX stack layout changes.
+
+For an independently provisioned runner such as GE-Proton through UMU,
+compile the same two probes and run them from the isolated prefix.
+Use the approved offline launch environment with
+`WINEDEBUG=-all,+virtual,+loaddll`. For Proton also set `PROTON_LOG=1`
+and give each invocation a fresh private `PROTON_LOG_DIR`. Require exit
+status zero for each guest. Save its combined output and Wine trace as
+one log per launch, then run on the same host
+
+```sh
+python3 tests/probes/fex_pages.py 32 pages32.log
+python3 tests/probes/fex_pages.py 64 pages64.log
+```
+
+Keep the host page size with the runtime identity. A 4 KiB pass applies
+only to that page size. Repeat on 16 KiB hardware before claiming support
+there. This checks Wine's requested layout. It does not independently
+inspect kernel mappings or establish graphics or application compatibility.
