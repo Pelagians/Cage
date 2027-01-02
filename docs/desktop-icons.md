@@ -18,6 +18,15 @@ and symlinks are rejected. Changing the local bytes changes the recipe's
 revision inputs. Cage records the digest and saves the bytes in the build
 bundle, so a later export can work without the original file.
 
+For a dependency lock, keep the recipe under the workspace. Run
+`cage dependency lock` on the original recipe. The lock includes the file
+digest in the normalized manifest and, for nested recipes, a portable
+`recipeDirectory` relative to the workspace. You can move the whole workspace
+and store the lock separately. Keep the same layout beneath the new root.
+Replay verifies and snapshots the file before construction. If an older lock
+only names a local file, review its bytes and regenerate the lock and its
+SHA-256. Locks without a local file need no conversion.
+
 For artwork installed by the Windows application, use an absolute path on
 its C drive. Cage resolves the spelling against the verified installation.
 
@@ -57,6 +66,8 @@ cage sources prepare recipes/game.cage.yaml --icon-only --workspace .
 cage sources verify recipes/game.cage.yaml --workspace .
 ```
 
+With unresolved dependency markers, use `--icon-only` on the original recipe.
+This validates the desktop input without expanding the dependency catalog.
 Normal portable archive preparation also prepares the icon. Use `--icon-only`
 for a recipe whose application inputs you stage separately. Only explicit
 preparation downloads artwork. Cage checks HTTPS redirects and the digest,
@@ -113,12 +124,17 @@ path can select files elsewhere on the installed C drive.
 Install Cage with its Linux dependencies on the publisher. SVG rendering also
 needs the system Cairo library. Decoding uses Pillow for PNG, JPEG, WebP, BMP,
 ICNS and ICO. Cage reads Windows resources directly. It preserves native square
-frames at standard sizes and fills missing sizes from the largest usable frame.
+frames at standard sizes and fills missing sizes from the largest visible frame.
+PE icon groups and ICO files admit up to 64 entries. An invisible entry does
+not hide a usable duplicate. Automatic discovery skips an empty group.
 Images are limited to 16 MiB, 8,192 pixels per side and 16 megapixels.
 Local EXE and DLL inputs can be up to 256 MiB.
 
 SVG support covers static paths, basic shapes, groups, gradients, clipping and
 simple inline presentation styles. Use a viewBox or explicit dimensions.
+Cage fits a proportional viewport into the padded square. Percentages still
+refer to the source viewport. The output crop applies to the artwork alone.
+Native renderers can differ in antialiasing at fractional pixel edges.
 Convert text to paths and export plain SVG. Scripts, embedded images,
 stylesheets, external references and unsupported elements are rejected.
 The SVG limit is 1 MiB and 4,096 elements.
@@ -126,7 +142,9 @@ The SVG limit is 1 MiB and 4,096 elements.
 Flatpak installs the themed PNGs, including 64, 128 and 256 pixels, and a
 scalable SVG for vector artwork. AppImage uses the same SVG or the 256-pixel
 PNG for the desktop entry and `.DirIcon`. Existing installations receive the
-change with a new export and update or reinstall.
+change with a new export and update or reinstall. Standalone AppImage menu
+entries keep the installed baseline icon through generation changes. Managed
+release launchers follow the imported release. Launch needs no image decoder.
 
 [Shared Flatpak publishers](shared-flatpak.md) can set `recipe_dir` and
 `workspace` on `stage_application` for local files and prepared downloads.
