@@ -140,7 +140,7 @@ class CapabilityDeliveryTests(unittest.TestCase):
         before=self.snapshot(str(old)+':rw;');after=self.snapshot(str(new)+':rw;')
         record={'format':'flatpak'}
         with patch.object(permissions,'installed',return_value=(record,rel,self.root/'cache')),patch.object(permissions,'native_snapshot',return_value=before),patch('artifact.managed_launch.state_root',return_value=self.root/'state'):
-            with patch.object(permissions, 'compile_capabilities', wraps=compile_capabilities) as compile_plan:
+            with patch.object(permissions, 'replay_capabilities', wraps=permissions.replay_capabilities) as compile_plan:
                 result=permissions.bind(self.app,'flatpak',request['id'],newloc)
             self.assertEqual([call.kwargs['bindings'] for call in compile_plan.call_args_list],
                              [{}, {request['id']: newloc}])
