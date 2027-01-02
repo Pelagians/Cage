@@ -205,11 +205,12 @@ def inside(files, *, rollback=False, check_only=False, lock_fd=None):
         origin = storage.read_json(receipt) if record else None
         if record:
             auth.validate_origin(origin, record)
-        if not record and not initial and (receipt.exists() or (root / "prefix").exists() or (root / "generations").exists()):
-            raise cage.DesktopError("incomplete application state retained")
+        elif not initial:
+            cage.require_empty_history(root)
+            if any(os.path.lexists(root / name) for name in ("state.json", "prefix")):
+                raise cage.DesktopError("incomplete application state retained")
         if compatible:
             compatible = construction.launch_plan(manifest.to_dict(), compatible, launch["desktop"]["updates"])
-        same_initial_payload = False
         if record and set(cage._generation(record, record["active"])) == {"prefix", "identity"}:
             # Authenticate the original contract, including for a successor's check.
             # Only a real launch may persist the completed generation.
@@ -226,7 +227,6 @@ def inside(files, *, rollback=False, check_only=False, lock_fd=None):
                 if check_only:
                     # Mirror prepare_generation without rewriting the state file.
                     original.update(profile=first["desktop"]["updates"]["profile"], application=first["application"])
-                    same_initial_payload = first["payloadSha256"] == launch["payloadSha256"]
                 else:
                     check(existing=True, operation=lambda: cage.prepare_generation(
                         None, None, root, original["identity"], first, "launch"))
@@ -240,12 +240,13 @@ def inside(files, *, rollback=False, check_only=False, lock_fd=None):
                 prior = retirement.interrupted_trial(root, record)
             except (storage.StorageError, KeyError, TypeError, ValueError, OSError) as exc:
                 raise policy.Refusal("Restore the interrupted update records or contact support. Files retained.") from exc
-            if prior and check_only:
-                raise policy.Refusal("An update was interrupted. Open the application to recover it.")
             if prior and rollback:
                 raise policy.Refusal("Recover the interrupted update with an approved replacement first. Files retained.")
         bound, source, action = _select(launch, routes, record, origin, tip, rollback, decision,
                                          compatible, recover=prior is not None)
+
+        if prior and check_only and action != "update":
+            raise policy.Refusal("An update was interrupted. Install an approved replacement to recover it.")
 
         def authorize(operation=None):
             return check(existing=action == "launch", operation=operation)
@@ -258,10 +259,9 @@ def inside(files, *, rollback=False, check_only=False, lock_fd=None):
                 construction.verify_file(construction.EXTRA / item["name"], item["sha256"])
             # bind_chain attaches the approved incoming rule only to a
             # runtime transition, which must preserve application bytes.
-            if (action in ("launch", "reuse") or same_initial_payload
-                    or action == "update" and bound["desktop"]["updates"].get("runtimeMigrations")):
-                construction.check_executable(root, source["prefix"], manifest)
             if source:
+                if action != "update" or bound["desktop"]["updates"].get("runtimeMigrations"):
+                    construction.check_executable(root, source["prefix"], manifest)
                 proton.check_setup(cage._real_path(root, source["prefix"]))
             authorize()
             print(json.dumps(dict(application=manifest.desktop["id"], action=action, policy=decision["sequence"],

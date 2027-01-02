@@ -1,9 +1,11 @@
 """Ordinary Flatpak launch boundaries, without requiring a desktop."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import zipfile
 from unittest.mock import patch
 
 import pytest
@@ -389,10 +391,20 @@ def installed(tmp_path, monkeypatch, request):
     updates = dict(profile="portable/v1", settings=[], documents=[] if proton else getattr(request, "param", []))
 
     def run(tip, runtime, *history, reuse=None, version="1", policy_value=None, rollback=False, status=0,
-            revision=None, summary="Local proof", check=False, lock_fd=None):
+            revision=None, summary="Local proof", check=False, lock_fd=None, replacement=None):
         source = dict(raw, version=version, desktop=dict(raw["desktop"], summary=summary))
+        size = len(payload) if managed else None
+        if replacement is not None:
+            archive = first_launch.EXTRA / "payload.zip"
+            with zipfile.ZipFile(archive, "w") as output:
+                output.writestr(zipfile.ZipInfo("app.exe"), replacement)
+            size = archive.stat().st_size
+            source["sources"] = [dict(raw["sources"][0], sha256=first_launch.sha256_file(archive))]
+            files, verify = raw["modules"]
+            source["modules"] = [files, dict(verify, file=dict(verify["file"], sha256=hashlib.sha256(replacement).hexdigest()))]
+            (seed / "pfx/drive_c/Program Files/Portable/app.exe").write_bytes(replacement)
         envelope, manifest, plan, _ = first_launch.compile_plan(
-            source, REF, runtime, multiarch_for=APP if proton else None, portable_size=len(payload) if managed else None)
+            source, REF, runtime, multiarch_for=APP if proton else None, portable_size=size)
         if revision is not None:
             from artifact.revisions import identity
             first_launch.bind_revision(envelope, plan, dict(appRevision=revision, inputsSha256=identity(manifest)[1]))
@@ -967,8 +979,9 @@ def test_replacement_never_overwrites_ambiguous_recovery_evidence(failed_trial, 
         (old / storage.MARKER).write_text("{}")
     before = desktop.inventory_tree(root, state_snapshot=True)
     assert _state(root, True, None)["status"] == "inconsistent"
-    with pytest.raises(policy.Refusal, match="Restore the interrupted"):
-        run("4"*64, "d"*64, first)
+    for check in (True, False):
+        with pytest.raises(policy.Refusal, match="Restore the interrupted"):
+            run("4"*64, "d"*64, first, check=check)
     assert desktop.inventory_tree(root, state_snapshot=True) == before
 
 
@@ -1258,10 +1271,18 @@ def test_incomplete_initial_generation_is_not_accepted(installed, damage):
     else:
         (root / damage).write_text("{}")
     before = desktop.inventory_tree(root, state_snapshot=True)
-    for args in [(first, COMMIT), ("2" * 64, COMMIT, old)]:
+    with pytest.raises((desktop.DesktopError, FileNotFoundError)):
+        run(first, COMMIT, check=True)
+    # Runtime migration also needs the committed bytes. A signed application
+    # rebuild may replace them, but still requires intact setup and history.
+    with pytest.raises((desktop.DesktopError, FileNotFoundError)):
+        run("2" * 64, "b" * 64, old, check=True)
+    if damage in ("missing", "modified"):
+        run("2" * 64, COMMIT, old, version="2", check=True)
+    else:
         with pytest.raises((desktop.DesktopError, FileNotFoundError)):
-            run(*args, check=True, version="1" if len(args) == 2 else "2")
-        assert desktop.inventory_tree(root, state_snapshot=True) == before
+            run("2" * 64, COMMIT, old, version="2", check=True)
+    assert desktop.inventory_tree(root, state_snapshot=True) == before
 
 
 @pytest.mark.parametrize("installed", ["managed"], indirect=True)
@@ -1336,3 +1357,115 @@ def test_preview_after_reuse_update_and_rollback(installed):
     preview(second, third, version="2")
     run("2" * 64, "b" * 64, first, reuse=COMMIT, rollback=True)
     preview(second)
+
+
+@pytest.mark.parametrize("installed", ["managed"], indirect=True)
+@pytest.mark.parametrize("destination", ["retry", "replace", "withdrawn"])
+def test_managed_trial_recovery(failed_trial, destination, capsys):
+    root, run, first, _ = failed_trial
+    trial = root / storage.read_json(root / "editor-trial.json")["candidate"]
+    (trial / "save").write_bytes(b"keep")
+    (trial / "pfx/drive_c/Program Files/Portable/app.exe").write_bytes(b"never trust")
+    args = ("2" * 64, "b" * 64, first) if destination == "retry" else ("4" * 64, "d" * 64, first)
+    value = decision(2, revoked=["b" * 64], approved={COMMIT: REF, "d" * 64: REF}) if destination == "withdrawn" else None
+    with desktop.lifecycle_lock(root) as fd, patch.object(desktop, "_launch_locked") as start, \
+            patch.object(first_launch, "prepared_seed") as prepare:
+        for _ in range(2):  # staged and deployed checks share the installer's lock
+            before = {name: (root / name).read_bytes() for name in ("state.json", "transaction.json", "editor-trial.json")}
+            run(*args, policy_value=value, check=True, lock_fd=fd)
+            assert json.loads(capsys.readouterr().out)["action"] == "update"
+            assert all((root / name).read_bytes() == content for name, content in before.items())
+        prepare.assert_not_called()
+        start.assert_not_called()
+    run(*args, policy_value=value)
+    record = desktop._read_generations(root)
+    assert record["previous"] == "prefix" and root / record["active"] != trial
+    assert (trial / "save").read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("installed", ["managed"], indirect=True)
+@pytest.mark.parametrize("launches", [1, 2])
+@pytest.mark.parametrize("replacement", [None, b"new executable"])
+def test_application_rebuild_uses_clean_seed(installed, launches, replacement):
+    root, run = installed
+    for _ in range(launches):
+        first = run("1" * 64, COMMIT)
+    exe = "pfx/drive_c/Program Files/Portable/app.exe"
+    (root / "prefix" / exe).write_bytes(b"changed")
+    with pytest.raises(desktop.DesktopError, match="changed executable"):
+        run("1" * 64, COMMIT, check=True)
+    with pytest.raises(desktop.DesktopError, match="changed executable"):
+        run("2" * 64, "b" * 64, first, reuse=COMMIT, check=True)
+    for check in (True, False):
+        run("2" * 64, COMMIT, first, version="2", check=check, replacement=replacement)
+    record = desktop._read_generations(root)
+    assert (root / record["active"] / exe).read_bytes() == (replacement or b"application")
+    assert (root / "prefix" / exe).read_bytes() == b"changed"
+
+
+@pytest.mark.parametrize("installed", ["managed"], indirect=True)
+@pytest.mark.parametrize("name", ["transaction.json", "editor-trial.json"])
+@pytest.mark.parametrize("check", [True, False])
+@pytest.mark.parametrize("contents", ["", "{", "{}", None])
+def test_orphaned_history_prevents_initialization(installed, name, check, contents):
+    root, run = installed
+    root.mkdir()
+    path = root / name
+    if contents is None:
+        path.symlink_to("missing")
+    else:
+        path.write_text(contents)
+    with pytest.raises(desktop.DesktopError, match="missing state ledger"):
+        run("1" * 64, COMMIT, check=check)
+    assert not any((root / p).exists() for p in ("prefix", "origin.pending", "state.json"))
+    assert path.is_symlink() if contents is None else path.read_text() == contents
+
+
+@pytest.mark.parametrize("installed", ["managed"], indirect=True)
+def test_recovery_preview_requires_direct_approval(failed_trial):
+    root, run, first, failed = failed_trial
+    before = desktop.inventory_tree(root, state_snapshot=True)
+    for history, reason in [((failed,), "approved recovery"), ((first, failed), "intermediate")]:
+        with pytest.raises(policy.Refusal, match=reason):
+            run("4" * 64, "d" * 64, *history, check=True)
+    with pytest.raises(policy.Refusal, match="interrupted"):
+        run("1" * 64, COMMIT, check=True)
+    assert desktop.inventory_tree(root, state_snapshot=True) == before
+
+
+@pytest.mark.parametrize("installed", ["managed"], indirect=True)
+def test_repeated_recovery_rebuilds_from_committed_parent(failed_trial):
+    root, run, first, _ = failed_trial
+    state = (root / "state.json").read_bytes()
+    saves = []
+    for status in (1, 1, 0):
+        trial = root / storage.read_json(root / "editor-trial.json")["candidate"]
+        saves.append(trial / "save")
+        saves[-1].write_bytes(b"retained")
+        for check in (True, False):
+            assert (root / "state.json").read_bytes() == state
+            run("4" * 64, COMMIT, first, version="2", replacement=b"replacement",
+                check=check, status=0 if check else status)
+    record = desktop._read_generations(root)
+    assert record["previous"] == "prefix" and len(record["generations"]) == 2
+    assert len(set(saves)) == 3 and all(p.read_bytes() == b"retained" for p in saves)
+
+
+@pytest.mark.parametrize("installed", ["managed"], indirect=True)
+def test_recovery_preview_rechecks_withdrawal(failed_trial):
+    root, run, first, _ = failed_trial
+    args = ("4" * 64, "d" * 64, first)
+    denied = decision(2, revoked=["d" * 64])
+    state = desktop._read_generations(root)
+    trial = storage.read_json(root / "editor-trial.json")
+
+    def withdraw(prefix):
+        with pytest.raises(policy.Refusal, match="withdrawn"):
+            run(*args, check=True, policy_value=denied)
+
+    with patch.object(launch.proton, "check_setup", withdraw), pytest.raises(desktop.DesktopError, match="stale"):
+        run(*args, check=True)
+    with pytest.raises(policy.Refusal, match="withdrawn"):
+        run(*args, check=True, policy_value=denied)
+    assert desktop._read_generations(root) == state
+    assert storage.read_json(root / "editor-trial.json") == trial

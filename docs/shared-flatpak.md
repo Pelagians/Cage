@@ -29,13 +29,23 @@ configuration. Repair can run offline when nothing is missing. Restore missing o
 remotes first. Changing a key or enabling verification cannot authenticate earlier installs.
 Use a trusted initial installation and re-establish it after a trust change. Replacement
 verifies the proposed commit with the current application keys and checks for rotation
-during preview. Pause key changes and other maintenance until verification finishes.
+before and after deployment. Pause key changes and other maintenance until verification finishes.
 
 Check executes the installed checker offline. It can remember a signed withdrawal and take
 the lifecycle lock, but never runs Windows or completes interrupted migrations. Success verifies
 the current deployment, not first-launch completion. Exit 15 means verification or installation
 failed. Some deployments may already have changed. Inspect the selected refs and check again before
 retrying. Independent updates and already resolved launches can race maintenance.
+
+An interrupted update can pass verification as an `update` only when the mounted release
+has a signed transition from the last committed generation. This includes an approved retry.
+Checking the parent alone reports the interruption. A successful check leaves the trial and
+its files in place until ordinary launch performs recovery. Missing or conflicting records
+block recovery. Transaction or editor records without a ledger cannot start a fresh installation.
+
+Launch, reuse and runtime migration require the committed executable to match the signed
+application. An application-only update rebuilds from a verified seed, even when the
+installer digest is unchanged. This applies from the first successful launch onward.
 
 Use `cage apps list` and `cage apps inspect APP_ID` for passive discovery. Ordinary Wine,
 earlier experimental layouts and eager exports keep their existing installation procedures.
