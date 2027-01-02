@@ -174,13 +174,13 @@ def test_reserve_and_metadata_budgets_precede_allocation(tmp_path, monkeypatch):
         assert budget['metadataHeadroom'] == budget['requiredMetadataBytes'] == 16
 
 
-@pytest.mark.parametrize('case', ['active', 'spent', 'damaged'])
+@pytest.mark.parametrize('case', ['active', 'spent', 'damaged', 'missing', 'both-missing', 'retired-active', 'malformed'])
 def test_shared_generation_receipt_is_not_a_build_export(evidence, case):
-    damaged = case == 'damaged'
+    damaged = case not in ('active', 'spent')
     from runtime.desktop_launch import digest_json
     from runtime.shared_flatpak.retirement import record_runner_files
 
-    with pytest.raises(StorageError) if damaged else nullcontext():
+    with pytest.raises((StorageError, FileNotFoundError, ValueError)) if damaged else nullcontext():
         with proof.qualification(evidence) as work:
             identity = dict(seedDigest=digest_json([]), runtimeDigest='runtime')
             recovered = None
@@ -191,12 +191,16 @@ def test_shared_generation_receipt_is_not_a_build_export(evidence, case):
                 entry = dict(prefix=name, identity=identity)
                 proof.save_receipt(prefix / '.cage-state.json', identity)
                 record_runner_files(prefix, entry, [], recovered, [])
-                if case == 'spent' and digit == '1':
-                    marker = prefix / '.cage-storage.json'
+                marker = prefix / '.cage-storage.json'
+                if case == 'both-missing' or (case == 'missing' and digit == '2'):
+                    marker.unlink()
+                if case == 'malformed':
+                    marker.write_text('{')
+                if (case, digit) in (('spent', '1'), ('retired-active', '2')):
                     record = json.loads(marker.read_text())
                     del record['files']
                     marker.write_text(json.dumps(record))
-                if damaged:
+                if case == 'damaged':
                     entry['storageDigest'] = '0' * 64
                 recovered = entry
             initial = dict(prefix='prefix', identity=identity)
@@ -567,3 +571,30 @@ subprocess.Popen([sys.executable, '-c', sys.argv[2]], **options)
     log = (evidence / 'qualification.log').read_text()
     assert '"status": "complete"' not in log and 'freeBeforeCleanup' not in log
     retire(evidence, work)
+
+
+@pytest.mark.parametrize('stage', ['complete', 'partial', 'cleaned', 'malformed'])
+def test_missing_export_authority_retains_locked_context(evidence, stage):
+    with pytest.raises((RuntimeError, ValueError)), proof.qualification(evidence) as work:
+        context, package, _ = register_export(work)
+        if stage == 'partial':
+            (context / 'AppDir/usr/share/program').unlink()
+        if stage == 'cleaned':
+            proof.prune_export(context)
+        marker = context / proof.MARKER
+        if stage == 'malformed':
+            marker.write_text('{')
+        else:
+            marker.unlink()
+    assert context.is_dir() and package.is_file()
+    retire(evidence, work)
+
+
+def test_cache_and_ordinary_input_names_are_not_export_claims(evidence):
+    with proof.qualification(evidence) as work:
+        with build_lock(work / 'cache'):
+            (work / 'cache').mkdir()
+        (work / 'app').mkdir()
+        (work / 'Containerfile').touch()
+        (work / 'state.json').write_text('{}')
+    assert not work.exists()

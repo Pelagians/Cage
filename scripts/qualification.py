@@ -29,7 +29,7 @@ from artifact.managed_launch import _managed_sigterm
 from artifact.oci import inspect_oci_image
 from artifact.releases import oci_image_id
 from artifact.storage import (DISPOSABLE, MARKER, SCHEMA, _verify_artifact, build_lock, directory_fd,
-                              home_path, lock_path, prune_context, read_json, read_text, real_path, usage)
+                              home_path, lock_path, prune_context, read_json, read_text, real_path, snapshot, usage)
 from runtime.desktop_launch import copy_file
 
 
@@ -99,9 +99,13 @@ def _idle(path):
 
 def _runner_prefixes(state):
     """Shared Flatpak generations use the same marker name as build exports."""
-    from runtime.shared_flatpak.retirement import retirement_claims
+    from runtime.shared_flatpak.retirement import interrupted_trial, retirement_claims
 
     record = read_json(state / 'state.json')
+    if os.path.lexists(state / 'editor-trial.json') and interrupted_trial(state, record) is not None:
+        raise RuntimeError(f'interrupted trial retained: {state}')
+    if not any('storageDigest' in entry for entry in record.get('generations', ())):
+        return set()
     # This verifies every generation receipt, including the protected ones,
     # and returns obsolete generations and recovered trials.
     recovered = retirement_claims(state, record)
@@ -112,13 +116,16 @@ def _runner_prefixes(state):
 def _cleaned_export(context, receipt):
     kind = receipt.get('kind')
     entries = receipt.get('entries')
+    provenance = 'Containerfile' if kind == 'oci' else 'export-plan.json'
     return (receipt.get('schemaVersion') == SCHEMA and receipt.get('context') == str(context)
             and receipt.get('status') == 'cleaned' and kind in DISPOSABLE
-            and isinstance(entries, dict) and isinstance(receipt.get('artifact'), dict)
+            and isinstance(entries, dict) and provenance in entries and (context / provenance).is_file()
+            and isinstance(receipt.get('artifact'), dict)
             and receipt['artifact'].get('kind') == ('oci' if kind == 'oci' else 'file')
-            and not {'prefix', 'inode', 'recovered', 'files'}.intersection(receipt)
+            and not {'prefix', 'inode', 'recovered', 'files', 'filesDigest'}.intersection(receipt)
             and bool(receipt.get('removed')) and receipt['removed'] == sorted(DISPOSABLE[kind].intersection(entries))
-            and all(not os.path.lexists(context / name) for name in DISPOSABLE[kind]))
+            and snapshot(context) == {name: value for name, value in entries.items()
+                                      if Path(name).parts[0] not in DISPOSABLE[kind]})
 
 
 def _remove(path, expected, *, reviewed=False):
@@ -130,25 +137,34 @@ def _remove(path, expected, *, reviewed=False):
 
         # The producer's lock is adjacent to its context. Hold it through
         # removal, including when the stage itself is a context or cache.
+        locked = set()
         if lock_path(path).exists():
+            locked.add(path)
             locks.enter_context(build_lock(path, create=False))
+        # Build locks also guard caches and indexes. Only a locked context
+        # with export staging or provenance needs an export receipt.
+        export_entries = {'export-plan.json', 'Containerfile', '.cage-oci-image-id'}.union(*DISPOSABLE.values())
         prefixes = set()
         for folder, dirs, files, fd in os.fwalk('.', dir_fd=root, onerror=fail):
             # A fixture made with git init is disposable. Linked worktrees
             # require git worktree remove by their owner, even after a crash.
             here = path / folder
-            if not reviewed and MARKER in files:
-                receipt = read_json(here / MARKER)
-                if 'filesDigest' in receipt:
-                    if ('schemaVersion' in receipt or 'status' in receipt or here.parent.name != 'generations'
-                            or not here.parent.parent.is_relative_to(path)):
-                        raise RuntimeError(f'ambiguous storage receipt retained: {here}')
+            for name in files:
+                if name.endswith('.cage-build.lock'):
+                    context = here / name.removesuffix('.cage-build.lock')
+                    locks.enter_context(build_lock(context, create=False))
+                    locked.add(context)
+            if not reviewed:
+                # Walk top down. A committed claim requires its receipt even
+                # when no marker survives anywhere in the generation tree.
+                if 'state.json' in files or 'editor-trial.json' in files:
+                    prefixes.update(_runner_prefixes(here))
+                if MARKER in files or MARKER in dirs:
                     if here not in prefixes:
-                        prefixes.update(_runner_prefixes(here.parent.parent))
-                    if here not in prefixes:
-                        raise RuntimeError(f'unclaimed generation retained: {here}')
-                elif not _cleaned_export(here, receipt):
-                    raise RuntimeError(f'unverified export retained: {here}')
+                        if here not in locked or not _cleaned_export(here, read_json(here / MARKER)):
+                            raise RuntimeError(f'unverified export or generation retained: {here}')
+                elif here in locked and (set(files + dirs) & export_entries):
+                    raise RuntimeError(f'missing export receipt retained: {here}')
             if 'qualification.log' in files:
                 raise RuntimeError(f'nested evidence retained: {here}')
             if ('.owner' in files and 'work' in dirs) or ('worktrees' in dirs and 'objects' in dirs and 'HEAD' in files):
@@ -158,9 +174,6 @@ def _remove(path, expected, *, reviewed=False):
                 target = real_path(here / link)
                 if not target.is_relative_to(path) or '.git/modules/' not in str(target):
                     raise RuntimeError(f'Git worktree retained: {here}')
-            for name in files:
-                if name.endswith('.cage-build.lock'):
-                    locks.enter_context(build_lock(here / name.removesuffix('.cage-build.lock'), create=False))
             for name in ('launch.lock', '.ref'):
                 if name in files and not (here / name).is_symlink():
                     mode = os.O_RDWR if name == '.ref' else os.O_RDONLY
