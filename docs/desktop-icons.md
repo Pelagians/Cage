@@ -137,12 +137,20 @@ Local EXE and DLL inputs can be up to 256 MiB.
 
 SVG support covers static paths, basic shapes, groups, gradients, clipping and
 simple inline presentation styles. Use a viewBox or explicit dimensions.
-Cage fits a proportional viewport into the padded square. Percentages still
-refer to the source viewport. The output crop applies to the artwork alone.
+Cage fits the source viewport into the padded square. Explicit pixel dimensions
+set its aspect ratio. With relative or missing dimensions the viewBox supplies
+the ratio. The SVG's own `preserveAspectRatio` controls alignment and scaling
+inside that viewport. Cage applies `contain` or `cover` to the whole viewport.
 Native renderers can differ in antialiasing at fractional pixel edges.
 Convert text to paths and export plain SVG. Scripts, embedded images,
 stylesheets, external references and unsupported elements are rejected.
 The SVG limit is 1 MiB and 4,096 elements.
+
+Every generated size must retain visible artwork after fitting and padding,
+before the background is added. If a crop removes the subject or fine details
+disappear at a small size, explicit selection fails with the affected size.
+Try `contain`, less padding or a simpler image. Automatic discovery skips the
+unusable candidate and continues to the next choice or the document icon.
 
 Flatpak installs the themed PNGs, including 64, 128 and 256 pixels, and a
 scalable SVG for vector artwork. AppImage uses the same SVG or the 256-pixel

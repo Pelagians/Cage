@@ -476,3 +476,44 @@ def test_icon_revision_is_independent_of_runtime_selection(tmp_path):
     new_key, changed = identity(load_manifest(path))
     assert new_key == key
     assert next_counter(first, changed)["appRevision"] == 2
+
+
+@pytest.mark.parametrize("fmt", ["png", "svg"])
+@pytest.mark.parametrize("background", ["transparent", "#123456"])
+def test_empty_cover_rejected_before_build(tmp_path, monkeypatch, capsys, fmt, background):
+    path = recipe(tmp_path, dict(path=f"edge.{fmt}", fit="cover", background=background))
+    file = path.parent / f"edge.{fmt}"
+    if fmt == "svg":
+        file.write_bytes(b'<svg viewBox="0 0 256 64"><rect width="32" height="64"/></svg>')
+    else:
+        source = Image.new("RGBA", (256, 64))
+        source.paste("red", (0, 0, 32, 64))
+        source.save(file)
+    assert main(["sources", "verify", str(path), "--workspace", str(tmp_path)]) != 0
+    assert "no visible artwork at 64x64" in capsys.readouterr().err
+    with pytest.raises(DesktopError, match="no visible artwork"):
+        build(tmp_path, monkeypatch, load_manifest(path))
+    assert not (tmp_path / "output").exists()
+    art = render(file.read_bytes(), {"fit": "contain"})
+    for size, png in art.pngs.items():
+        with Image.open(BytesIO(png)) as frame:
+            assert frame.size == (size, size) and frame.getbbox()
+
+
+def test_detail_must_survive_every_output_size(tmp_path):
+    folder = tmp_path / "drive_c/Games/Example"
+    folder.mkdir(parents=True)
+    file = folder / "Game.png"
+    plan = {"desktop": {"name": "Example"}, "launch": {"entrypoint": "C:/Games/Example/Game.exe"}}
+    tiny = Image.new("RGBA", (256, 256))
+    tiny.putpixel((128, 128), (255, 0, 0, 1))
+    tiny.save(file)
+    assert tiny.getbbox()
+    with pytest.raises(ValueError, match="64x64"):
+        render(file.read_bytes(), {})
+    assert installed_icon(tmp_path, plan).selected["method"] == "fallback"
+    (folder / "icon.png").write_bytes(image())
+    assert installed_icon(tmp_path, plan).selected["source"].endswith("/icon.png")
+    tiny.putpixel((128, 128), (255, 0, 0, 255))
+    tiny.save(file)
+    assert installed_icon(tmp_path, plan).selected["source"].endswith("/Game.png")

@@ -240,3 +240,14 @@ def test_only_visible_ico_frames_participate_in_selection():
                 assert frame.getpixel((0, 0)) == color
     with pytest.raises(ValueError, match="visible"):
         render(ico((32, clear), (256, clear)), {})
+
+
+@pytest.mark.parametrize("data", [pytest.param(icon_pe(png=True, multiple=True), id="PE"),
+                                  pytest.param(ico((16, "blue"), (256, "red")), id="ICO")])
+def test_padded_native_frames_remain_visible(data):
+    artwork = render(data, {"padding": "49%", "fit": "cover"})
+    assert set(artwork.pngs) == {16, 64, 128, 256}
+    for size, png in artwork.pngs.items():
+        with Image.open(BytesIO(png)) as frame:
+            assert frame.size == (size, size)
+            assert frame.getbbox() and frame.getpixel((0, 0))[3] == 0

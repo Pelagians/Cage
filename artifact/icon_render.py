@@ -71,10 +71,6 @@ def _vector(data, spec):
         content.extend(root)
         root[:] = [content]
     outer = ET.Element("svg", xmlns=SVG, width="512", height="512", viewBox="0 0 512 512")
-    background = spec.get("background", "transparent")
-    if background != "transparent":
-        ET.SubElement(outer, "rect", width="512", height="512", fill=background[:7],
-                      **{"fill-opacity": str(int(background[7:] or "ff", 16) / 255)})
     # Fit the source viewport, leaving its own viewBox and alignment intact.
     edge = 512 * _padding(spec)
     side = str(512 - 2 * edge)
@@ -85,7 +81,7 @@ def _vector(data, spec):
     root.attrib.setdefault("preserveAspectRatio", "xMidYMid meet")
     root.attrib.update(x="0", y="0", width=str(width), height=str(height))
     crop.append(root)
-    return ET.tostring(outer, encoding="utf-8"), (width, height)
+    return outer, (width, height)
 
 
 def _padding(spec):
@@ -96,15 +92,20 @@ def _canvas(image, size, spec):
     from PIL import Image, ImageOps
     padding = min((size - 1) // 2, round(_padding(spec) * size))
     side = size - 2 * padding
-    if image.size == (side, side) and not padding and spec.get("background", "transparent") == "transparent":
-        return image
-    if spec.get("fit") == "cover":
+    if image.size == (side, side):
+        resized = image
+    elif spec.get("fit") == "cover":
         resized = ImageOps.fit(image, (side, side), method=Image.Resampling.LANCZOS)
     else:
         scale = side / max(image.size)
         shape = tuple(max(1, round(dim * scale)) for dim in image.size)
         resized = image.resize(shape, Image.Resampling.LANCZOS)
+    # Test the actual output at every size, before a background can hide an empty crop.
+    if resized.getbbox() is None:
+        raise ValueError(f"no visible artwork at {size}x{size} after fitting")
     bg = spec.get("background", "transparent")
+    if resized.size == (size, size) and bg == "transparent":
+        return resized
     canvas = Image.new("RGBA", (size, size), None if bg == "transparent" else bg)
     canvas.alpha_composite(resized, ((size - resized.width) // 2, (size - resized.height) // 2))
     return canvas
@@ -126,7 +127,8 @@ def render(data, spec):
     elif data[:256].lstrip(b"\xef\xbb\xbf \r\n\t").startswith(b"<"):
         from cairosvg import svg2png
         from cairocffi import CairoError
-        svg, dims = _vector(data, spec)
+        outer, dims = _vector(data, spec)
+        svg = ET.tostring(outer, encoding="utf-8")
         fmt, dimensions, frames = "SVG", [dims], {}
         for size in (64, 128, 256, 512):
             try:
@@ -135,7 +137,13 @@ def render(data, spec):
                 raise ValueError("invalid SVG geometry") from exc
             with Image.open(BytesIO(png), formats=["PNG"]) as frame:
                 frames[size] = frame.convert("RGBA")
-        spec = {}  # Geometry was applied to the vector itself.
+        # Geometry is already applied. Composite the same background behind both outputs.
+        background = spec.get("background", "transparent")
+        spec = {"background": background}
+        if background != "transparent":
+            outer.insert(0, ET.Element("rect", width="512", height="512", fill=background[:7],
+                                       **{"fill-opacity": str(int(background[7:] or "ff", 16) / 255)}))
+            svg = ET.tostring(outer, encoding="utf-8")
     else:
         with Image.open(BytesIO(data), formats=["PNG", "JPEG", "WEBP", "BMP", "ICNS"]) as image:
             fmt = image.format
@@ -145,7 +153,7 @@ def render(data, spec):
             frames = {max(image.size): ImageOps.exif_transpose(image).convert("RGBA")}
     if fmt in ("PE", "ICO"):
         dimensions = [(s, s) for s in sorted(frames)]
-    if not frames or not frames[max(frames)].getbbox():
+    if not frames:
         raise ValueError("no visible icon frames")
     pngs = {}
     sizes = {64, 128, 256} | (frames.keys() & SIZES)
