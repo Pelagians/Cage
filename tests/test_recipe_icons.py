@@ -387,12 +387,14 @@ def test_dependency_icon_replay(tmp_path, capsys, target, remote):
 
 @pytest.mark.parametrize("width,height", [(40, 20), (20, 40), (40, 40)])
 @pytest.mark.parametrize("fit", ["contain", "cover"])
-@pytest.mark.parametrize("viewport", ["percent", "numeric", "offset", "pixels"])
+@pytest.mark.parametrize("viewport", ["percent", "numeric", "offset", "pixels", "relative"])
 def test_svg_source_viewport(width, height, fit, viewport):
     x, y = (7, -5) if viewport == "offset" else (0, 0)
     bounds = f'viewBox="{x} {y} {width} {height}"'
     if viewport == "pixels":
         bounds = f'width="{width}px" height="{height}px"'
+    if viewport == "relative":
+        bounds += ' width="100%" height="100%"'
     shape = f'width="{width}" height="{height}"' if viewport == "numeric" else 'width="100%" height="100%"'
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" {bounds}>'
            f'<rect x="{x}" y="{y}" {shape} fill="red" opacity="0.5"/></svg>')
@@ -403,6 +405,44 @@ def test_svg_source_viewport(width, height, fit, viewport):
         with Image.open(BytesIO(png)) as frame:
             assert frame.getbbox() == (dx, dy, size - dx, size - dy)
             assert frame.getpixel((size // 2, size // 2)) == (255, 0, 0, 128)
+
+
+@pytest.mark.parametrize("alignment,bounds", [
+    ("none", (0, 0, 4, 4)),
+    ("", (0, 1, 4, 3)),
+    ("xMidYMin meet", (0, 0, 4, 2)),
+    ("xMaxYMid slice", (0, 0, 4, 4)),
+])
+@pytest.mark.parametrize("shape", ['width="100" height="50"', 'width="100%" height="100%"'])
+@pytest.mark.parametrize("fit", ["contain", "cover"])
+def test_svg_internal_alignment(alignment, bounds, shape, fit):
+    from xml.etree import ElementTree as ET
+    aspect = f'preserveAspectRatio="{alignment}"' if alignment else ""
+    source = f"""<svg width="100px" height="100" viewBox="7 -5 100 50" {aspect}>
+        <rect x="7" y="-5" {shape} fill="red"/>
+        <rect x="7" y="-5" width="50" height="50" fill="blue"/></svg>"""
+    art = render(source.encode(), {"fit": fit})
+    assert art.dimensions == [(100, 100)]
+    original = next(e for e in ET.fromstring(art.svg).iter() if e.get("viewBox") == "7 -5 100 50")
+    assert original.get("preserveAspectRatio") == (alignment or "xMidYMid meet")
+    for size, png in art.pngs.items():
+        with Image.open(BytesIO(png)) as im:
+            assert im.getbbox() == tuple(value * size // 4 for value in bounds)
+            assert im.getpixel((size // 4, size // 3)) == (
+                (255, 0, 0, 255) if "slice" in alignment else (0, 0, 255, 255))
+
+
+@pytest.mark.parametrize("width,height", [(80, 40), (40, 80)])
+@pytest.mark.parametrize("fit", ["contain", "cover"])
+def test_fit_uses_svg_viewport(width, height, fit):
+    source = f"""<svg width="{width}" height="{height}" viewBox="0 0 20 20" preserveAspectRatio="none">
+        <rect width="100%" height="100%" fill="red"/></svg>"""
+    art = render(source.encode(), dict(fit=fit, padding="10%", background="#0000ff"))
+    for size, png in art.pngs.items():
+        with Image.open(BytesIO(png)) as im:
+            assert im.getpixel((0, 0)) == (0, 0, 255, 255)
+            point = (size // 2, size // 5) if width > height else (size // 5, size // 2)
+            assert im.getpixel(point) == ((255, 0, 0, 255) if fit == "cover" else (0, 0, 255, 255))
 
 
 def test_svg_padded_crop_preserves_gradient_clip_and_alpha():

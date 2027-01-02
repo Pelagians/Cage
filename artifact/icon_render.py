@@ -53,26 +53,37 @@ def _vector(data, spec):
                 raise ValueError(f"unsupported SVG attribute or external reference: {key}")
     box = root.get("viewBox")
     if box:
-        x, y, width, height = map(float, box.replace(",", " ").split())
-    else:
-        width, height = (float(root.get(k, "").removesuffix("px")) for k in ("width", "height"))
-        x = y = 0
-    if not all(math.isfinite(v) for v in (x, y, width, height)) or min(width, height) <= 0:
+        x, y, bw, bh = map(float, box.replace(",", " ").split())
+        if not all(math.isfinite(v) for v in (x, y, bw, bh)) or min(bw, bh) <= 0:
+            raise ValueError("invalid SVG viewBox")
+    lengths = [root.get(k, "100%").strip() for k in ("width", "height")]
+    width, height = (float(v[:-1] if v.endswith("%") else v.removesuffix("px")) for v in lengths)
+    if not all(math.isfinite(v) and v > 0 for v in (width, height)):
         raise ValueError("invalid SVG viewport")
+    # Relative dimensions alone have no intrinsic size. Use the viewBox ratio.
+    if any(v.endswith("%") for v in lengths):
+        if not box:
+            raise ValueError("relative SVG viewport requires a viewBox")
+        width, height = bw, bh
+    if box and width * bh != height * bw:
+        # CairoSVG otherwise resolves child percentages against the letterbox.
+        content = ET.Element("svg", width=str(bw), height=str(bh), overflow="visible")
+        content.extend(root)
+        root[:] = [content]
     outer = ET.Element("svg", xmlns=SVG, width="512", height="512", viewBox="0 0 512 512")
     background = spec.get("background", "transparent")
     if background != "transparent":
         ET.SubElement(outer, "rect", width="512", height="512", fill=background[:7],
                       **{"fill-opacity": str(int(background[7:] or "ff", 16) / 255)})
-    # Crop in a square viewport, but keep the source viewport proportional.
-    # Otherwise CairoSVG resolves percentages against the fitted square.
+    # Fit the source viewport, leaving its own viewBox and alignment intact.
     edge = 512 * _padding(spec)
-    side = 512 - 2 * edge
-    crop = ET.SubElement(outer, "svg", x=str(edge), y=str(edge), width=str(side), height=str(side))
-    scale = side / (min(width, height) if spec.get("fit") == "cover" else max(width, height))
-    w, h = width * scale, height * scale
-    root.attrib.update(x=str((side - w) / 2), y=str((side - h) / 2), width=str(w), height=str(h),
-                       viewBox=f"{x} {y} {width} {height}", preserveAspectRatio="none")
+    side = str(512 - 2 * edge)
+    fit = "slice" if spec.get("fit") == "cover" else "meet"
+    crop = ET.SubElement(outer, "svg", x=str(edge), y=str(edge), width=side, height=side,
+                         viewBox=f"0 0 {width} {height}", preserveAspectRatio=f"xMidYMid {fit}")
+    # CairoSVG would otherwise inherit the outer slice for an implicit meet.
+    root.attrib.setdefault("preserveAspectRatio", "xMidYMid meet")
+    root.attrib.update(x="0", y="0", width=str(width), height=str(height))
     crop.append(root)
     return ET.tostring(outer, encoding="utf-8"), (width, height)
 
