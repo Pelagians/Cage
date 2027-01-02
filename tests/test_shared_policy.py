@@ -735,6 +735,25 @@ def test_interrupted_trial_replaced_from_committed_parent(failed_trial, destinat
     assert saved.read_bytes() == b"saved\0work"
 
 
+@pytest.mark.parametrize("installed", [["drive_c/users/*/Documents/proof.txt"]], indirect=True)
+def test_interrupted_editor_retry_copies_committed_document(installed):
+    root, run = installed
+    first = run("1"*64, COMMIT)
+    run("1"*64, COMMIT)
+    relative = "drive_c/users/Public/Documents/proof.txt"
+    committed = root / "prefix" / relative
+    committed.parent.mkdir(parents=True, exist_ok=True)
+    committed.write_bytes(b"firstreopen")
+    run("2"*64, "b"*64, first, status=1)
+    trial = root / storage.read_json(root / "transaction.json")["candidate"] / relative
+    assert trial.read_bytes() == b"firstreopen"
+    trial.write_bytes(b"update")
+    run("2"*64, "b"*64, first)
+    active = root / desktop._read_generations(root)["active"] / relative
+    assert active != trial and active.read_bytes() == committed.read_bytes() == b"firstreopen"
+    assert trial.read_bytes() == b"update"
+
+
 def test_failed_rollback_preserves_both_generations_and_allows_retry(installed):
     root, run = installed
     first = run("1"*64, COMMIT)
