@@ -318,19 +318,42 @@ def editor_proof():
                 return handle
 
         handle = gui.wait_for(opened, label, seconds=180)
-        gui.focus_editor(handle)
-        if count > 1 or interrupt:
+        # Check migration before sending any editor input. An interrupted
+        # trial has its own private document, never the retry's source.
+        relative = "drive_c/users/Public/Documents/proof.txt"
+        prefix = state / "prefix"
+        if count > 1:
             assert ledger.read_bytes() == before
+            prefix = state / json.loads(before)["active"]
+            transaction = json.loads((state / "transaction.json").read_text())
+            if transaction["status"] == "trial":
+                assert (prefix / relative).read_bytes() == saved.encode(), "committed document changed"
+                prefix = state / transaction["candidate"]
+        document = prefix / relative
+        if saved:
+            assert document.read_bytes() == saved.encode(), (label, "before edit", document.read_bytes())
+            print("editor before input", label, prefix, saved, flush=True)
+
+        gui.focus_editor(handle)
+        # Deliberately overwrite the disposable trial. On retry, collapse
+        # any selection and append at the end of this single-line proof.
+        gui.command("xdotool", "key", "--clearmodifiers", "ctrl+a" if interrupt else "End")
+        gui.command("xdotool", "type", "--clearmodifiers", "--delay", "15", "update" if interrupt else label)
+
+        def dirty():
+            return gui.command("xdotool", "getwindowname", handle).startswith("*")
+
+        gui.wait_for(dirty, "editor received input")
+        gui.command("xdotool", "key", "--clearmodifiers", "ctrl+s")
+        gui.wait_for(lambda: not dirty(), "save")
+        expected = "update" if interrupt else saved + label
+        assert document.read_bytes() == expected.encode(), (label, "after edit", document.read_bytes())
         if interrupt:
             run("flatpak", "kill", app)
             assert process.wait(timeout=60) != 0 and ledger.read_bytes() == before
             observe(2, 1, "recovery")
             return
-        gui.command("xdotool", "key", "--clearmodifiers", "ctrl+End")
-        gui.command("xdotool", "type", "--clearmodifiers", "--delay", "15", label)
-        gui.command("xdotool", "key", "--clearmodifiers", "ctrl+s")
-        saved += label
-        gui.wait_for(lambda: not gui.command("xdotool", "getwindowname", handle).startswith("*"), "save")
+        saved = expected
         if zoom is None:
             gui.command("xdotool", "key", "--clearmodifiers", "alt+v")
             gui.command("xdotool", "key", "--delay", "80", "Home", *(["Down"] * 6), "Right", "Home", "Return")
@@ -338,8 +361,7 @@ def editor_proof():
         assert process.wait(timeout=60) == 0
         record = json.loads(ledger.read_text())
         assert len(record["generations"]) == count
-        prefix = state / record["active"]
-        document = prefix / "drive_c/users/Public/Documents/proof.txt"
+        assert prefix == state / record["active"]
         assert document.read_bytes() == saved.encode(), document.read_bytes()
         config, = prefix.glob("drive_c/users/*/AppData/Roaming/Notepad++/config.xml")
         actual = ET.parse(config).find(".//GUIConfig[@name='ScintillaPrimaryView']").attrib["zoom"]

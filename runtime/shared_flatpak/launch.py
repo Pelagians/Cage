@@ -139,7 +139,7 @@ def _delivery(info, *, approved=None):
     return manifest, plan, script, compatible, launch, signed["routes"]
 
 
-def inside(files, *, rollback=False):
+def inside(files, *, rollback=False, check_only=False, lock_fd=None):
     info = Path("/.flatpak-info").read_text()
     mounted = policy.flatpak_instance(info)
     root = state_root(mounted["Application"]["name"])
@@ -159,9 +159,17 @@ def inside(files, *, rollback=False):
         raise cage.DesktopError("no approved file handler")
     with ExitStack() as stack:
         try:
-            fd = stack.enter_context(cage.lifecycle_lock(root))
+            locked = check_only and lock_fd is not None
+            if locked:
+                # The installer holds this same open file description through
+                # replacement. Verify the sandbox path and never unlock it here.
+                if not os.path.samefile(lock_fd, cage._real_path(root, "launch.lock")):
+                    raise cage.DesktopError("application lock does not match the sandbox")
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                fd = stack.enter_context(cage.lifecycle_lock(root))
         except cage.DesktopError as exc:
-            if rollback or not isinstance(exc.__cause__, BlockingIOError):
+            if check_only or rollback or not isinstance(exc.__cause__, BlockingIOError):
                 raise
             check(existing=True)
             return activation.forward(root / "activation.sock", release, args, check=check)
@@ -186,19 +194,26 @@ def inside(files, *, rollback=False):
                 deployment = stack.enter_context(marker.open("rb"))
                 fcntl.lockf(deployment, fcntl.LOCK_SH | fcntl.LOCK_NB)
             proton.quiescent(root)
-        initial = construction.recover_construction(root, launch, confirm_retry, app_commit=tip, routes=routes)
+        if check_only:
+            if any(os.path.lexists(root / name) for name in ("origin.pending", "work.json", "prefix.partial", "partial.json")):
+                raise policy.Refusal("Setup was interrupted. Open the application to recover it.")
+            initial = None
+        else:
+            initial = construction.recover_construction(root, launch, confirm_retry, app_commit=tip, routes=routes)
         record = cage._read_generations(root, proton=umu)
         receipt = cage._real_path(root, "origin.json")
         origin = storage.read_json(receipt) if record else None
         if record:
             auth.validate_origin(origin, record)
-        if not record and not initial and (receipt.exists() or (root / "prefix").exists() or (root / "generations").exists()):
-            raise cage.DesktopError("incomplete application state retained")
+        elif not initial:
+            cage.require_empty_history(root)
+            if any(os.path.lexists(root / name) for name in ("state.json", "prefix")):
+                raise cage.DesktopError("incomplete application state retained")
         if compatible:
             compatible = construction.launch_plan(manifest.to_dict(), compatible, launch["desktop"]["updates"])
         if record and set(cage._generation(record, record["active"])) == {"prefix", "identity"}:
-            # A power cut can precede the first launch. Authenticate the
-            # original contract before adding the missing profile metadata.
+            # Authenticate the original contract, including for a successor's check.
+            # Only a real launch may persist the completed generation.
             for route in routes:
                 first = (route["ancestors"] or [launch])[0]
                 try:
@@ -209,9 +224,13 @@ def inside(files, *, rollback=False):
                     _, original = auth.bind_chain(first, [], receipt_data, record, "launch")
                 except cage.DesktopError:
                     continue
-                check(existing=True, operation=lambda: cage.prepare_generation(
-                    None, None, root, original["identity"], first, "launch"))
-                record = cage._read_generations(root, proton=umu)
+                if check_only:
+                    # Mirror prepare_generation without rewriting the state file.
+                    original.update(profile=first["desktop"]["updates"]["profile"], application=first["application"])
+                else:
+                    check(existing=True, operation=lambda: cage.prepare_generation(
+                        None, None, root, original["identity"], first, "launch"))
+                    record = cage._read_generations(root, proton=umu)
                 break
             else:
                 raise cage.DesktopError("unknown construction origin")
@@ -226,9 +245,32 @@ def inside(files, *, rollback=False):
         bound, source, action = _select(launch, routes, record, origin, tip, rollback, decision,
                                          compatible, recover=prior is not None)
 
+        if prior and check_only and action != "update":
+            raise policy.Refusal("An update was interrupted. Install an approved replacement to recover it.")
+
         def authorize(operation=None):
             return check(existing=action == "launch", operation=operation)
 
+        if check_only:
+            if not umu or not plan.get("downloads"):
+                raise policy.Refusal("This deployment requires manual setup.")
+            construction.check_mount(construction.EXTRA, plan["downloads"])
+            for item in plan["downloads"]:
+                construction.verify_file(construction.EXTRA / item["name"], item["sha256"])
+            # bind_chain attaches the approved incoming rule only to a
+            # runtime transition, which must preserve application bytes.
+            if source:
+                if action != "update" or bound["desktop"]["updates"].get("runtimeMigrations"):
+                    construction.check_executable(root, source["prefix"], manifest)
+                proton.check_setup(cage._real_path(root, source["prefix"]))
+            if action in ("initialize", "update"):
+                construction.admit_construction(root, umu=umu)
+            authorize()
+            print(json.dumps(dict(application=manifest.desktop["id"], action=action, policy=decision["sequence"],
+                                  construction=plan["target"]["commit"], locked=locked,
+                                  commits={k: instance.get(k, "") for k in
+                                           ("app-commit", "runtime-commit", "app-extensions", "runtime-extensions")})))
+            return 0
         if not umu:
             version = authorize(lambda: subprocess.check_output(
                 ["/usr/cage/bin/wine", "--version"], env={"PATH": "/usr/bin"}, text=True, timeout=15)).strip()
@@ -362,16 +404,21 @@ def inside(files, *, rollback=False):
         return result
 
 
-def main():
+def main(*, check_only=False):
     try:
+        if check_only:
+            return inside([], check_only=True, lock_fd=0 if sys.argv[1:] == ["--locked"] else None)
         args = sys.argv[1:]
         rollback = args == ["--cage-rollback"]
         return inside([] if rollback else args, rollback=rollback)
     except (policy.Refusal, cage.GraphicsError, activation.ActivationError) as exc:
         message = str(exc)
     except (ValueError, OSError, KeyError, TypeError, AttributeError, IndexError,
-            RuntimeError, subprocess.SubprocessError, storage.StorageError, configparser.Error):
+            RuntimeError, subprocess.SubprocessError, storage.StorageError, configparser.Error) as exc:
         message = "Unable to verify or open this application. Check Software Updates and access to your files."
+        if check_only and isinstance(exc, cage.DesktopError):
+            message = str(exc)
     activation.diagnostic(message)
-    activation.dialog(message)
+    if not check_only:
+        activation.dialog(message)
     return 1

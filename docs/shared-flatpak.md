@@ -2,6 +2,62 @@
 
 This publisher API is a release candidate. The CLI's eager local export and the managed release commands keep their own existing delivery contracts. Their existing packages do not acquire the new policy automatically. Keep original artifacts, hosts and sealed runtime inputs available for recovery. A changed v1 launcher hash changes the contract and requires a qualified transition. The v2 compatibility identity excludes the adapter hash while release verification still covers the adapter.
 
+## Managed GE-Proton pilot
+
+Only the private GE-Proton profile with Flatpak extra data, an embedded construction pin,
+runtime-owned Mesa and the signed application's `cage-check` entry supports these operations.
+Use trusted, preconfigured signed user remotes, the native architecture and the stable app branch.
+Use stock Flatpak and Python GI with the Flatpak 1.0 typelib. Replacement also needs the OSTree 1.0 typelib. The normal catalog has no GE provider.
+
+```sh
+cage apps install APP_ID --remote applications --runtime-remote runtimes
+cage apps check APP_ID
+cage apps repair APP_ID --runtime-remote runtimes
+```
+
+Install selects a new app or previews a replacement against the actual user runtime.
+Close the app and pause independent updates first. Keep the old dependencies available.
+The private preview verifies the exact signed commit from the local OSTree repository.
+Budget space for a temporary user deployment and a full copy if sharing is unavailable.
+Flatpak may read the installer again.
+Repair fills missing dependencies of the selected app. Neither command switches an installed shared
+runtime to match a different app. Resolve masks, partial refs and conflicting origins explicitly.
+
+All three operations require enabled, signature-verifying user remotes, even for existing
+deployments. Extensions must share the parent runtime's origin. Check reads the local
+configuration. Repair can run offline when nothing is missing. Restore missing or disabled
+remotes first. Changing a key or enabling verification cannot authenticate earlier installs.
+Use a trusted initial installation and re-establish it after a trust change. Replacement
+verifies the proposed commit with the current application keys and checks for rotation
+before and after deployment. Pause key changes and other maintenance until verification finishes.
+
+Check executes the installed checker offline. It can remember a signed withdrawal and take
+the lifecycle lock, but never runs Windows or completes interrupted migrations. Success verifies
+the current deployment, not first-launch completion. Exit 15 means verification or installation
+failed. Some deployments may already have changed. Inspect the selected refs and check again before
+retrying. Independent updates and already resolved launches can race maintenance.
+
+For initial setup and updates, the sandbox runs the same admission check as seed
+construction. It counts retained candidates against the 4 GiB limit and checks the space
+available for state and scratch on their respective filesystems. Launch and compatible
+prefix reuse do not need a new seed. The check reserves no space. Deployment, concurrent
+writes and later migration can still exhaust it. Launch checks admission again before
+construction. A replacement refused in preview leaves the old app selected. It can
+still run if its deployment and authorization remain valid.
+
+An interrupted update can pass verification as an `update` only when the mounted release
+has a signed transition from the last committed generation. This includes an approved retry.
+Checking the parent alone reports the interruption. A successful check leaves the trial and
+its files in place until ordinary launch performs recovery. Missing or conflicting records
+block recovery. Transaction or editor records without a ledger cannot start a fresh installation.
+
+Launch, reuse and runtime migration require the committed executable to match the signed
+application. An application-only update rebuilds from a verified seed, even when the
+installer digest is unchanged. This applies from the first successful launch onward.
+
+Use `cage apps list` and `cage apps inspect APP_ID` for passive discovery. Ordinary Wine,
+earlier experimental layouts and eager exports keep their existing installation procedures.
+
 ## Building a private test installation
 
 Start from an installed, non-editable Cage wheel. The producer needs Flatpak and GnuPG. Never publish a test key or grant distribution rights based only on a checksum. Verify upstream signatures and preserve matching sources, patches, licenses and notices before any binary distribution.

@@ -74,7 +74,7 @@ def tools_approval(provider, parent_ref, parent_commit, tools_commit, files, *, 
         raise Refusal("Unexpected application extensions.")
     for name in proton.PAYLOADS.values():
         if sum(e.startswith(name + "=") for e in native) != 1:
-            raise Refusal("Missing or duplicate compatibility payload.")
+            raise Refusal("Missing or duplicate compatibility payload. Check Software Updates or repair the installation.")
     if not any(e.startswith("org.freedesktop.Platform.GL.") for e in native):
         raise Refusal("Missing graphics extensions. Open Software Updates to continue.")
     ref = f"{TOOLS}/{match['architecture']}/1"
