@@ -216,8 +216,10 @@ A Windows program can exit successfully even when smaller guest guards
 share a writable host page. The probe reports its own width and thread IDs.
 The checker matches those threads to Wine's memory trace, verifies the
 loaded FEX module and checks both ends of each 4 MiB call/return stack.
-Each inaccessible span must cover at least one complete host page. Missing
-trace evidence fails the check. Review the probe when the Wine trace format
+Each inaccessible span must cover at least one complete host page. Before
+guest completion, repeated dumps of the same layout are allowed. Conflicting
+layouts, overlapping reservations and missing evidence fail the check.
+Review the probe when the Wine trace format
 or FEX stack layout changes.
 
 For an independently provisioned runner such as GE-Proton through UMU,

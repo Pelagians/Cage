@@ -7,11 +7,11 @@ import pytest
 from tests.probes.fex_pages import check
 
 
-def trace(bits=64, page=16384, *, worker_page=None, offset=0):
+def trace(bits=64, page=16384, *, worker_page=None, offset=0, worker_start=0x2000000):
     module = "libarm64ecfex" if bits == 64 else "libwow64fex"
     lines = [rf'0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\{module}.dll" at 1234: builtin']
     lines.append(rf'0024:trace:loaddll:build_module Loaded L"C:\\pages{bits}.exe" at 1234: native')
-    for tid, start, guard in (("0024", 0x1000000, page), ("00d8", 0x2000000, worker_page or page)):
+    for tid, start, guard in (("0024", 0x1000000, page), ("00d8", worker_start, worker_page or page)):
         base = start + guard + offset
         end = base + 0x400000
         for lo, hi, flags in ((start + offset, base, "-----"), (base, end, "c-rw-"), (end, end + guard, "-----")):
@@ -36,6 +36,26 @@ def test_host_sized_guards(bits, page):
 def test_reject_wrong_or_incomplete_stack_evidence(log):
     with pytest.raises(ValueError):
         check(log, 64, 16384)
+
+
+@pytest.mark.parametrize("start", [0x1000000, 0x1200000, 0x1404000])
+def test_reject_shared_or_overlapping_stacks_including_guards(start):
+    with pytest.raises(ValueError, match="overlapping"):
+        check(trace(worker_start=start), 64, 16384)
+
+
+def test_only_consistent_stack_observations_before_completion_count():
+    lines = trace().splitlines()
+    worker = lines[-4:-1]
+    unrelated = [line.replace("240", "220") for line in worker]  # a smaller allocation
+    check("\n".join([*lines[:-1], *unrelated, *worker, lines[-1]]), 64, 16384)
+    for other in (trace(worker_page=4096), trace(worker_start=0x3000000)):
+        conflict = other.splitlines()[-4:-1]
+        for records in (worker + conflict, conflict + worker):
+            with pytest.raises(ValueError, match="distinct"):
+                check("\n".join([*lines[:-4], *records, lines[-1]]), 64, 16384)
+    with pytest.raises(ValueError):
+        check("\n".join([*lines[:-4], lines[-1], *worker]), 64, 16384)
 
 
 def test_interleaved_wine_message_requires_matching_fex_thread():
