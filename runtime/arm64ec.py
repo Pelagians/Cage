@@ -23,6 +23,13 @@ def runtime_target():
     return json.loads(LOCK.read_text())
 
 
+def shared_target(*, audio=False):
+    """Keep the original shared Wine ABI unless the signed plan grants audio."""
+    if audio:
+        return runtime_target()
+    return json.loads((LOCK.parent / "legacy/wine-arm64ec-11.20-fex-2610-preaudio.json").read_text())
+
+
 def existing_runtime_target(target):
     """Read/launch old sealed bundles without changing their runtime identity.
 
@@ -265,11 +272,9 @@ def materialize_payload(cache, *, target=None):
 def _materialize_payload(cache, target):
     from runtime.desktop_launch import digest_json
     cache = Path(cache).resolve()
-    pin = runtime_target()
+    pin = runtime_target() if target is None else existing_runtime_target(target)
     suffix = "fex-cage1-wine-exit1-audio1"
-    if target is not None and target["payloadDigest"] != pin["payloadDigest"]:
-        # Re-export only the previous exit1 generation with the same two repairs.
-        pin = existing_runtime_target(target)
+    if target is not None and pin["payloadDigest"] != runtime_target()["payloadDigest"]:
         if "nativeExit" not in pin:
             raise DesktopError("unsupported legacy ARM payload")
         suffix = "fex-cage1-wine-exit1"

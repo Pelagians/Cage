@@ -25,6 +25,7 @@ from artifact.shared_flatpak import stage_application, stage_policy
 from artifact.shared_runtime import stage_runtime
 from core.manifest import Manifest
 from compat.static_analysis import pe_file_machine
+from runtime.arm64ec import shared_target
 from runtime.catalog import host_architecture
 from core.sources import sha256_file as sha
 from runtime import desktop_launch as cage
@@ -33,7 +34,7 @@ from runtime.shared_flatpak.policy import EXTENSION, runtime_policy
 root = Path.cwd()
 home = Path.home()
 arch = host_architecture(os.uname().machine)
-lock = desktop_target("wine-arm64ec" if arch == "aarch64" else "wine")
+lock = shared_target() if arch == "aarch64" else desktop_target()
 ordinary = f"io.github.Pelagians.Cage.Wine/{arch}/11"
 print("native", arch, "page size", os.sysconf("SC_PAGE_SIZE"), lock["id"], os.environ["STABLE_DIGEST"])
 special = "io.github.Pelagians.Cage.Specialist/x86_64/11"

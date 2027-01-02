@@ -147,12 +147,13 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
         target.update({k: plan["target"][k] for k in TARGET_FIELDS - target.keys()})
     if manifest.runtime_target:
         target["windowsArchitecture"] = manifest.runtime_target["windowsArchitecture"]
+    plan.update(_authorize(manifest, target, multiarch_for))
     if umu:
         target.update(wineDllDirectory="ge/files/lib/wine")
     elif match["architecture"] == "aarch64":
-        from runtime.arm64ec import WINE_DLL_DIRECTORY
-        target.update(wineDllDirectory=WINE_DLL_DIRECTORY, payloadDigest=plan["target"]["payloadDigest"])
-    plan.update(_authorize(manifest, target, multiarch_for))
+        from runtime.arm64ec import WINE_DLL_DIRECTORY, shared_target
+        pin = shared_target(audio="audio" in plan)
+        target.update(wineDllDirectory=WINE_DLL_DIRECTORY, payloadDigest=pin["payloadDigest"])
     approval = {"multiarchFor": multiarch_for} if multiarch_for is not None else {}
     plan.update(approval)
     plan.update(schemaVersion=SCHEMA, manifestDigest=hashlib.sha256(normalized).hexdigest(),
@@ -381,6 +382,10 @@ def authenticate(info):
     result = verify_delivery(payload, info, approval)
     plan = result[1]
     target = plan["target"]
+    if "payloadDigest" in target:
+        components = read_json(RUNTIME.parent / "share/cage/component-sources.json")
+        if components["wine"]["inventorySha256"] != target["payloadDigest"]:
+            raise DesktopError("mounted ARM Wine payload differs from the signed plan")
     if target.get("windowsArchitecture") == "i386":
         from compat.static_analysis import pe_file_machine
         modules = target.get("wineDllDirectory", "lib/wine")

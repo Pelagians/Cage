@@ -11,7 +11,7 @@ import subprocess
 from artifact.desktop import desktop_target
 from artifact.storage import real_path
 from compat.static_analysis import AnalysisError, pe_file_machine
-from runtime.arm64ec import WINE_DLL_DIRECTORY
+from runtime.arm64ec import WINE_DLL_DIRECTORY, shared_target
 from runtime.desktop_launch import DesktopError, copy_file, digest_json, inventory_tree, verify_inventory
 from runtime.shared_flatpak import REF, WINE_VERSION, apply_extra, proton
 from runtime.shared_flatpak.policy import EXTENSION, TOOLS
@@ -57,7 +57,7 @@ def _wine_files(wine, expected, *, mono=False, arm=False):
     if arm:
         # The repaired RPM inventory covers the exact ELF, both FEX DLLs,
         # aliases, WoW64 trees and notices. Never repair arbitrary input here.
-        if mono or expected != desktop_target("wine-arm64ec")["payloadDigest"]:
+        if mono or expected not in (shared_target()["payloadDigest"], desktop_target("wine-arm64ec")["payloadDigest"]):
             raise DesktopError("expected the locked ARM Wine/FEX payload")
         return rows
     # Admit only the loader, server, two aliases and upstream module/data
