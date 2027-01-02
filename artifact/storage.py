@@ -446,6 +446,10 @@ def inspect_state(path, *, measure=True, receipts=None):
             if record and real_path(path / 'origin.json').exists():
                 from runtime.shared_flatpak import retirement
                 retirement.validate_trial(path, record, transaction)
+                # Still count unlaunched copies in usage and admission. They
+                # supply neither editor data nor authority to remove files.
+                unresolved = {name for name in unresolved
+                              if not retirement.unlaunched(name)}
                 if unresolved:
                     reconciled = unresolved.intersection(retirement.retirement_claims(path, record))
                     if reconciled:

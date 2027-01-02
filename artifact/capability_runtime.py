@@ -8,7 +8,7 @@ import re
 import stat
 
 from artifact import authority, releases as r
-from core.capabilities import compile_capabilities, digest, grants_all_devices, require_supported
+from core.capabilities import replay_capabilities, digest, grants_all_devices, require_supported
 from artifact.permissions import local_bindings, applicable_inputs, resolve_location, native_snapshot, path_access, native_filesystems, _native_path, overlapping_native_grants
 
 
@@ -151,6 +151,14 @@ def native_policy(release, capabilities, paths, root=None):
         raise r.ReleaseError('effective native network permission differs; change it through Flatseal/native CLI')
     backend = display_backend(capabilities)
     allowed = {'wayland'} if backend == 'wayland' else {'x11','fallback-x11'} if backend else set()
+    audio = grants(capabilities, 'audio')
+    if 'pulseaudio' in sockets:
+        if not audio or '!pulseaudio' in sockets:
+            raise r.ReleaseError('unexpected native PulseAudio socket')
+        sockets.remove('pulseaudio')
+    elif audio and audio[0]['required']:
+        raise r.ReleaseError('required native PulseAudio socket is absent')
+    sockets.discard('!pulseaudio')
     if not sockets <= allowed:
         raise r.ReleaseError('native socket grant exceeds the supported v1 combination')
     if allow_all and 'all' not in devices:
@@ -206,7 +214,7 @@ def prepare(release, root, *, accepted=None, create=False):
     if os.getuid()==0:raise r.ReleaseError('managed v1 runs as a regular desktop user')
     local = local_bindings(app,kind)
     if local.get('conflicted'):raise r.ReleaseError('conflicted native binding receipt; rerun bind after reconciliation')
-    capabilities = compile_capabilities(plan['recipe'], kind, execution_target=plan['target'],
+    capabilities = replay_capabilities(plan, kind,
                                         **applicable_inputs(plan['recipe'], local))
     require_supported(capabilities)
     if accepted != capabilities['contractDigest'] and local.get('acceptedContractDigest') != capabilities['contractDigest']:

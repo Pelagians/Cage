@@ -104,17 +104,40 @@ no GPU devices. The x86-64 shared deployment still needs hardware testing.
 
 ### Portable acquisition
 
-Use one offline X11/XWayland recipe with one source, a single `files` mapping into a dedicated directory under `C:/Program Files`, and a final `check.file` for the launch path and exact executable SHA-256.
+Use one offline X11/XWayland recipe with one source, a single `files` mapping into a dedicated directory under `C:/Program Files`, `C:/Program Files (x86)` or `C:/Games`, and a final `check.file` for the launch path and exact executable SHA-256.
+
+Signed portable recipes may explicitly set `TZ=UTC` and `FEX_MONOHACKS=0`
+in `launch.env`. The publisher and launcher use the same canonical key order.
+Setup starts with its original private environment.
+
+A single structured `registry.changes` module can follow `files` before
+the executable check. Wine uses the regular build pipeline. UMU runs the
+clean prefix's regedit with the same registry compiler before copying
+application files. This supports the application user and default registry
+view. External registry files and arbitrary setup commands remain excluded.
 
 | Source | Publisher input | Construction |
 | --- | --- | --- |
-| Local ZIP | `bring-your-own-files`, `sources/payload.zip`, no URL or publisher file | Merge `sources/local/media` from the private file or chooser. |
+| Local ZIP | `bring-your-own-files`, `sources/payload.zip`, no URL, optional local review copy via `portable=path_to_zip` | Merge `sources/local/media` from the private file or chooser. |
 | Upstream ZIP | `redistributable` archive, `sources/<name>.zip`, HTTPS URL, `portable=path_to_zip` | Merge `sources/<stage>/media`. Existing top-level exclusions apply. |
 | Upstream executable | `redistributable` files source, `sources/<name>.exe`, HTTPS URL, `portable=path_to_exe` | Copy that exact file to the launch path. The check and source pins must agree. |
 
-Supply the original verified publisher file to `stage_application`. Cage checks the recipe SHA-256 and signs the byte count with the source and construction decision. Flatpak fetches the file as extra-data at install or update. Only acquisition metadata ships in the app ref. URLs must omit credentials, queries and fragments. Review source rights independently. Portable construction runs offline without an installer. Multiarch is off by default and requires both a recipe request and explicit publisher approval.
+For upstream downloads, supply the original verified publisher file to `stage_application`. Cage checks the recipe SHA-256 and signs the byte count with the source and construction decision. Flatpak fetches the file as extra-data at install or update. Only acquisition metadata ships in the app ref. URLs must omit credentials, queries and fragments. Review source rights independently. Portable construction runs offline without an installer. Multiarch is off by default and requires both a recipe request and explicit publisher approval.
 
-Before constructing offline, Cage checks the mounted input set, bounds the private copy to 64 MiB, verifies its digest and uses the existing source preflight, safe ZIP extraction and PE checks. Missing or changed inputs stop construction. Automatic acquisition never falls back to the local chooser or Chocolatey. Retain the original input and signed decision for recovery. A fresh installation can still fail if upstream removes the file.
+Pass `portable=` for large local ZIPs too. Cage verifies the source pin and signs
+the input size, expanded bytes and entry count. A local review copy stays
+private and never becomes a download. Deliveries without an inventory keep
+the existing 64 MiB input, 256 MiB expansion and 4,096 entry ceilings.
+
+Before setup, Cage budgets for the private copy, extracted files, seed and new
+generation on each affected filesystem, including 16 KiB per entry per copy.
+It bounds snapshot writes, verifies the digest and rechecks the exact inventory
+before extraction. Cage checks the mounted input set and uses the existing source preflight, safe ZIP extraction and PE checks. Missing or changed inputs stop construction.
+The executable must still match the selected guest machine. A 64-bit payload
+may include PE32 AnyCPU DLLs with IL-only CLR metadata and only the CLR DLL
+bootstrap import. Native x86 DLLs and mixed-mode assemblies remain ineligible.
+
+Automatic acquisition never falls back to the local chooser or Chocolatey. Retain the original input and signed decision for recovery. A fresh installation can still fail if upstream removes the file.
 
 Private Mono, locked installers and native Wayland have separate qualification boundaries. The publisher cannot make a new Wine build compatible by editing a version string. A distinct upstream build requires review of that exact complete deployment and its native dependencies.
 
@@ -242,3 +265,62 @@ The last committed generation supplies settings and determines which signed succ
 Every new trial uses a fresh candidate and must link its predecessor's recovery evidence before taking over the editor receipt. A successful trial promotes by replacing the committed pointer. The next quiescent launch can retire unchanged, uniquely owned runner files from recovered trials. Unknown files, local originals, changed files and rollback sources remain. Cage cannot reconstruct unsaved edits that the editor never wrote to disk.
 
 Use a Flatpak extension only for a reusable component with a demonstrated independent update benefit, reliable distribution, bounded trust requirements and safe absence. Keep mandatory compatibility components in their qualified complete runtime. Authentication callbacks, mixed servicing, downstream dialog patches and third-party binary distribution remain outside this support claim.
+
+## Building the private Tools extension
+
+Keep the independently built directory limited to the native pressure-vessel wrapper,
+its unruntime script and the UMU zipapp. Verify those builds against the reviewed
+source locks. Run the original Valve verifier on the authenticated depot. In disposable
+staging, use the same `runtime.shared_flatpak.apply_extra.prepare_prefix(extra)` as
+installation, with the original depot at `extra/depot`. Keep the depot and staging
+on one filesystem. Review the names, links and content of `extra/pv/stock-bin`.
+
+Pass the two independently approved inventory digests to the publisher. Compute pins
+during review using `digest_json(inventory_tree(helpers))` and
+`digest_json(inventory_tree(stock_bin, state_snapshot=True))` from
+`runtime.desktop_launch`. Never learn pins from the installation being authorized.
+
+```python
+from artifact.shared_flatpak import stage_tools
+
+stage_tools(output, parent_ref, helpers, inventory_digest=approved_helpers,
+            stock_bin=extra / "pv/stock-bin", stock_digest=approved_stock)
+```
+
+Export only the returned context. It contains the three executable files and
+relative links. No stock bytes go into Tools. Overlay its files at the empty
+`extra/pv/bin` in the review copy, preserving symlinks and matching Flatpak
+deployment modes. Bind the whole assembled prefix and the actual ordered
+extension commits with `policy.tools_approval` before signing the decision.
+Repeat for each permitted parent and Tools deployment.
+
+## Preparation identities
+
+Each immutable payload binds its archive metadata, expected extracted inventory and all
+installed preparation files. The installation hook uses only the standard-library
+inventory module. A change to that module or the common bootstrap requires two new
+branches. Launcher, display and Tools edits do not. A publisher moving from the earlier
+full launcher bootstrap must publish the new payloads once.
+
+Standalone desktop exporters seal the two complete source files as a single launcher.
+The launcher hash changes once for this split. Retain old sealed exports for recovery
+and qualify transitions for contracts that include the launcher hash.
+
+### ARM64 Wine selection and recovery
+
+For shared Wine, use `runtime.arm64ec.shared_target()` for the original
+exit1 payload and `shared_target(audio=True)` only for a signed combined
+playback and capture request. Pass that target to `materialize_payload`.
+The staging inventory and mounted component receipt must match the selected
+digest. Removing an optional socket at run time does not change the approved
+runtime. Changing payloads or adding microphone access is outside a
+runtime-only update. Existing eager bundles retain their own sealed targets.
+
+The committed generation in `state.json` selects the predecessor. A pending
+transaction blocks compatible prefix reuse even before `editor-trial.json`
+exists. An approved direct successor starts a fresh generation. A published
+trial can supply recoverable documents, never executable state. Before a
+retry replaces its transaction, an unlaunched copy is retained under
+`generations/.unlaunched-<id>`. It counts toward the 4 GiB admission guard
+and cannot authorize automatic cleanup. If promotion already reached disk,
+a matching trial transaction describes the committed generation.

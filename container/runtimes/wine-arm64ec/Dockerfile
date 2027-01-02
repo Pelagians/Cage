@@ -6,7 +6,7 @@ RUN test "$(uname -m)" = aarch64 && test "$WINE_VERSION" = 11.20 && \
     dnf -y --setopt=install_weak_deps=False install python3 xorg-x11-server-Xvfb shadow-utils findutils procps-ng dejavu-sans-fonts \
         vulkan-loader mesa-vulkan-drivers && \
     dnf clean all
-COPY runtime/__init__.py runtime/arm64ec.py runtime/desktop_launch.py runtime/wine-arm64ec-11.20-fex-2610.json /usr/lib/cage-runtime/runtime/
+COPY runtime/__init__.py runtime/arm64ec.py runtime/desktop_launch.py runtime/desktop_inventory.py runtime/wine-arm64ec-11.20-fex-2610.json /usr/lib/cage-runtime/runtime/
 COPY runtime/vendor/fex-2610-cage1 /usr/lib/cage-runtime/runtime/vendor/fex-2610-cage1
 COPY runtime/vendor/wine-11.20-exit1 /usr/lib/cage-runtime/runtime/vendor/wine-11.20-exit1
 COPY runtime/patches/fex-2610-process-termination.patch /usr/lib/cage-runtime/runtime/patches/fex-2610-process-termination.patch

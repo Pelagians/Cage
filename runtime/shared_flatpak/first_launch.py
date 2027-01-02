@@ -19,7 +19,7 @@ from artifact.revisions import identity, revision_fields
 from artifact.storage import directory_fd, read_json
 from core.capabilities import TARGET_FIELDS
 from runtime.catalog import guest_machine
-from runtime.shared_flatpak import REF, WINE_VERSION, flatpak_instance, workspace
+from runtime.shared_flatpak import REF, WINE_VERSION, flatpak_instance, proton, workspace
 from runtime.shared_flatpak.extra_data import EXTRA, check_mount, https, verify_file
 from builder.desktop_construction import preflight_sources, verify_staging
 from builder.pipeline import compile_build_script
@@ -36,7 +36,10 @@ DELIVERY = Path("/app/share/cage/plan.json")
 # Flatpak's /tmp can be a small per-user tmpfs. Compile the private disk
 # path into the reviewed script. Never reuse an existing scratch tree.
 SCRATCH = Path("/var/tmp/cage-first-launch")
+# Preserve the bounds of existing signed deliveries with no reviewed inventory.
 ZIP_LIMIT = 64 * 1024**2
+EXPANDED_LIMIT = 256 * 1024**2
+ENTRY_LIMIT = 4096
 SCHEMA = "cage.flatpak-first-launch/v1"
 SHA256 = re.compile("[0-9a-f]{64}")
 
@@ -49,8 +52,13 @@ def _authorize(manifest, target, multiarch_for):
     execution = manifest.execution
     requests = manifest.permissions.get("requests", [])
     gpu = next((r for r in requests if r.get("class") == "gpu"), None)
+    audio = next((r for r in requests if r["kind"] == "audio"), None)
     if manifest.schema_version == "cage.app/v1":
-        required = [r for r in requests if r is not gpu]
+        required = [r for r in requests if r is not gpu and r is not audio]
+        if audio and audio["access"] != "playback-and-capture":
+            if audio["required"]:
+                raise DesktopError("PulseAudio requires combined playback and capture access")
+            audio = None
         if (execution["targets"] != ["flatpak"] or execution["environment"] != "local-desktop"
                 or execution["fallbacks"] or manifest.runtime.wine_graphics != "xwayland"
                 or (gpu and ("renderer" not in execution or gpu["hotplug"] != "startup-only"))
@@ -63,10 +71,30 @@ def _authorize(manifest, target, multiarch_for):
                  or "flatpakMultiarchFor" in (manifest.runtime_target or {}))
     if multiarch_for != (manifest.desktop["id"] if requested else None):
         raise DesktopError("multiarch needs both a recipe request and matching publisher approval")
-    return gpu
+    if target.get("launcher") == "umu":
+        if (not manifest.runtime_target or manifest.schema_version != "cage.app/v1"
+                or requested != (target["architecture"] == "x86_64")):
+            raise DesktopError("Proton requires an explicit target and AMD64 multiarch approval")
+        # UMU needs the Flatpak spawn portal for its own nested runtime.
+        # The restricted installer has no bus, so it cannot prepare Proton.
+        if audio and audio["required"]:
+            raise DesktopError("Proton setup cannot isolate required audio")
+        audio = None
+    grants = {"gpu": gpu} if gpu else {}
+    if audio:
+        grants["audio"] = audio
+    return grants
 
 
-def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch_for=None, portable_size=None):
+def device_flags(plan):
+    flags = ["--device=dri"] if plan.get("gpu") else []
+    if "audio" in plan:
+        flags.append("--socket=pulseaudio")
+    return flags
+
+
+def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch_for=None,
+                 portable_size=None, portable_budget=None):
     """Compile on both sides. The shared runner replaces the eager SDK/base target."""
     match = REF.fullmatch(ref)
     if not match or not SHA256.fullmatch(commit):
@@ -75,10 +103,19 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
         manifest = Manifest.from_dict(recipe).for_target(match["architecture"], wine_version=wine_version)
     except ValueError as exc:
         raise DesktopError(str(exc)) from exc
+    if "resolutionRegistry" in manifest.desktop or "dpi" in manifest.desktop:
+        raise DesktopError("desktop display defaults require eager construction")
     if (manifest.compatibility or not manifest.launch
-            or manifest.launch.env or manifest.runtime.network != "none"
+            or manifest.runtime.network != "none"
             or not manifest.modules or manifest.modules[-1].type != "check"):
         raise DesktopError("construction requires an offline recipe and a pinned executable")
+    if manifest.launch.env:
+        from dataclasses import replace
+        env = manifest.launch.env
+        if mono is not None or not env.items() <= {("TZ", "UTC"), ("FEX_MONOHACKS", "0")}:
+            raise DesktopError("unsupported portable launch environment")
+        # The pipeline emits exports in insertion order. Match canonical signed JSON.
+        manifest = replace(manifest, launch=replace(manifest.launch, env=dict(sorted(env.items()))))
     check = manifest.modules[-1].file
     if (not check or check.get("path") != manifest.launch.entrypoint or not check.get("exists", True)
             or not SHA256.fullmatch(check.get("sha256") or "")):
@@ -90,13 +127,16 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
         raise DesktopError("ARM shared construction requires the exact portable Wine/FEX target")
     if mono is not None:
         from runtime.shared_flatpak.chocolatey import compile_mono
-        if wine_version is not None or portable_size is not None:
+        if wine_version is not None or portable_size is not None or portable_budget is not None:
             raise DesktopError("unexpected Wine or portable source substitution for Mono")
         plan, script = compile_mono(manifest, mono)
     else:
-        plan, script = _portable(manifest, portable_size)
-    target = {key: plan["target"][key] for key in
-              ("provider", "version", "graphics", "wineVersionOutput", "wine", "wineserver")}
+        plan, script = _portable(manifest, portable_size, portable_budget)
+    umu = plan["target"].get("launcher") == "umu"
+    if umu and wine_version is not None:
+        raise DesktopError("cannot substitute Wine for Proton")
+    fields = ("launcher",) if umu else ("wineVersionOutput", "wine", "wineserver")
+    target = {key: plan["target"][key] for key in ("provider", "version", "graphics", *fields)}
     if wine_version is not None:
         if not WINE_VERSION.fullmatch(wine_version):
             raise DesktopError("unqualified Wine version")
@@ -107,13 +147,14 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
         target.update({k: plan["target"][k] for k in TARGET_FIELDS - target.keys()})
     if manifest.runtime_target:
         target["windowsArchitecture"] = manifest.runtime_target["windowsArchitecture"]
-    if match["architecture"] == "aarch64":
-        from runtime.arm64ec import WINE_DLL_DIRECTORY
-        target.update(wineDllDirectory=WINE_DLL_DIRECTORY, payloadDigest=plan["target"]["payloadDigest"])
-    gpu = _authorize(manifest, target, multiarch_for)
+    plan.update(_authorize(manifest, target, multiarch_for))
+    if umu:
+        target.update(wineDllDirectory="ge/files/lib/wine")
+    elif match["architecture"] == "aarch64":
+        from runtime.arm64ec import WINE_DLL_DIRECTORY, shared_target
+        pin = shared_target(audio="audio" in plan)
+        target.update(wineDllDirectory=WINE_DLL_DIRECTORY, payloadDigest=pin["payloadDigest"])
     approval = {"multiarchFor": multiarch_for} if multiarch_for is not None else {}
-    if gpu:
-        plan["gpu"] = gpu
     plan.update(approval)
     plan.update(schemaVersion=SCHEMA, manifestDigest=hashlib.sha256(normalized).hexdigest(),
                 target=dict(target, runtime=ref, commit=commit),
@@ -122,6 +163,8 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
                     constructionDigest=digest_json(plan), **approval)
     if wine_version is not None:
         envelope["wineVersion"] = wine_version
+    if portable_budget is not None:
+        envelope["portableBudget"] = portable_budget
     if portable_size is not None:
         envelope["portableSize"] = portable_size
     if mono is not None:
@@ -129,13 +172,28 @@ def compile_plan(recipe, ref, commit, *, wine_version=None, mono=None, multiarch
     return envelope, manifest, plan, script
 
 
-def _portable(manifest, size):
-    target = validate_desktop_recipe(manifest)
+def portable_inventory(path, archive):
+    size = path.stat().st_size
+    if not archive:
+        return dict(size=size, expanded=size, entries=1)
+    if not zipfile.is_zipfile(path):
+        raise DesktopError("expected a ZIP archive")
+    with zipfile.ZipFile(path) as z:
+        items = z.infolist()
+        return dict(size=size, expanded=sum(i.file_size for i in items), entries=len(items))
+
+
+def _portable(manifest, size, budget):
+    target = validate_desktop_recipe(manifest, shared=True)
     if target["architecture"] == "aarch64" and (not manifest.runtime_target or target["graphics"] != "x11"):
         raise DesktopError("shared ARM construction requires a declared X11 target")
-    if (len(manifest.sources) != 1 or [m.type for m in manifest.modules] != ["files", "check"]
+    modules = [m.type for m in manifest.modules]
+    if (len(manifest.sources) != 1 or modules not in (["files", "check"], ["files", "registry", "check"])
             or len(manifest.modules[0].mappings) != 1):
         raise DesktopError("expected one portable source, mapping and executable check")
+    registry = manifest.modules[1] if len(modules) == 3 else None
+    if registry and (registry.file or not registry.changes or registry.view != "default" or registry.user != "application"):
+        raise DesktopError("expected inline registry changes for the application")
     source = manifest.sources[0]
     mapping = manifest.modules[0].mappings[0]
     archive = source.type == "archive"
@@ -143,6 +201,13 @@ def _portable(manifest, size):
             or mapping.get("sha256") not in (None, source.sha256)):
         raise DesktopError("expected a single checksum-pinned portable input")
     plan = dict(target=target, inputs={mapping["source"]: source.id})
+    if budget is not None:
+        if (not isinstance(budget, dict) or set(budget) != {"size", "expanded", "entries"}
+                or any(type(n) is not int or not 0 < n < 2**63 for n in budget.values())
+                or (size is not None and budget["size"] != size)
+                or (not archive and (budget["expanded"] != size or budget["entries"] != 1))):
+            raise DesktopError("invalid portable construction budget")
+        plan["portableBudget"] = budget
     if size is None:
         if (source.policy != "bring-your-own-files" or source.url or not archive
                 or source.path != "sources/payload.zip" or mapping["source"] != "sources/local/media"
@@ -151,15 +216,16 @@ def _portable(manifest, size):
     else:
         https(source.url)
         extension = "zip" if archive else "exe"
-        if (source.policy != "redistributable" or type(size) is not int or not 0 < size <= ZIP_LIMIT
+        if (source.policy != "redistributable" or type(size) is not int or not 0 < size <= (budget["size"] if budget else ZIP_LIMIT)
                 or not re.fullmatch(r"sources/[A-Za-z0-9][A-Za-z0-9._-]{0,126}\." + extension, source.path)):
             raise DesktopError("expected one bounded, redistributable ZIP or executable")
         plan["downloads"] = [dict(name=Path(source.path).name, size=size, url=source.url, sha256=source.sha256)]
 
     drive, folder = split_path(mapping["target"])
     exe_drive, entrypoint = split_path(manifest.launch.entrypoint)
-    if drive != "C" or exe_drive != drive or len(folder) < 2 or folder[0] != "Program Files" or len(entrypoint) < 3:
-        raise DesktopError("portable files must stay in a dedicated Program Files directory")
+    if (drive != "C" or exe_drive != drive or len(folder) < 2 or len(entrypoint) < 3
+            or folder[0] not in {"Program Files", "Program Files (x86)", "Games"}):
+        raise DesktopError("portable files require a dedicated subdirectory of Program Files, Program Files (x86) or Games")
     if archive:
         directory = Path(mapping["source"]).parent
         if (mapping.get("mode") != "merge" or "sha256" in mapping
@@ -172,6 +238,10 @@ def _portable(manifest, size):
           or not mapping["target"].lower().endswith(".exe") or manifest.modules[-1].file["sha256"] != source.sha256):
         raise DesktopError("expected a direct copy of the pinned executable")
 
+    if target.get("launcher") == "umu":
+        from core.modules.registry import compile_reg
+        # Bind the exact regedit input to the same build digest as Wine's script.
+        return plan, compile_reg(registry.changes) if registry else ""
     operations, script = compile_build_script(manifest, settle_prefix=True)
     plan["operationsDigest"] = digest_json(operations)
     plan["helpers"] = {Path(m.__file__).name: sha256_file(Path(m.__file__))
@@ -201,10 +271,12 @@ def launch_plan(recipe, plan, updates):
         target.update({k: lock[k] for k in TARGET_FIELDS - target.keys()})
     target["flatpakRef"] = target.pop("runtime")
     environment = {"WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=b;mshtml="} if "mono" in plan else {}
+    environment.update(recipe["launch"].get("env", {}))
     options = {}
     if "renderer" in recipe.get("execution", {}):
-        options = dict(permissions=["--device=dri"] if plan.get("gpu") else [],
-                        renderer=recipe["execution"]["renderer"])
+        options["renderer"] = recipe["execution"]["renderer"]
+    if "renderer" in options or "audio" in plan:
+        options["permissions"] = device_flags(plan)
     counter = revision_fields(plan)
     if counter:
         # A same-version rebuild cannot silently change handlers or grants.
@@ -219,6 +291,8 @@ def launch_plan(recipe, plan, updates):
 
 def check_executable(root, relative, manifest):
     prefix = desktop._real_path(root, relative)
+    if manifest and proton.lock(manifest.runtime.provider):
+        prefix = desktop._real_path(prefix, "pfx")
     if (desktop._real_path(prefix, "dosdevices") / "c:").readlink() != Path("../drive_c"):
         raise desktop.DesktopError("changed application drive")
     exe = desktop.windows_path(prefix, manifest.launch.entrypoint)
@@ -252,7 +326,8 @@ def verify_delivery(payload, info, approval=None):
     value = json.loads(payload)
     envelope, manifest, plan, script = compile_plan(
         value["recipe"], value["runtime"], value["commit"], wine_version=value.get("wineVersion"),
-        mono=value.get("mono"), portable_size=value.get("portableSize"), multiarch_for=value.get("multiarchFor"))
+        mono=value.get("mono"), portable_size=value.get("portableSize"),
+        portable_budget=value.get("portableBudget"), multiarch_for=value.get("multiarchFor"))
     if counter := verified_revision(value, manifest):
         bind_revision(envelope, plan, counter)
     if canonical(envelope) != payload:
@@ -263,12 +338,22 @@ def verify_delivery(payload, info, approval=None):
     expected = {"multiarch"} if "multiarchFor" in plan else set()
     if granted != expected or "network" in mounted.get("Context", "shared", fallback="").split(";"):
         raise DesktopError("mounted multiarch or network permissions differ from signed plan")
+    installer = mounted.getboolean("Instance", "sandbox", fallback=False)
+    sockets = mounted.get("Context", "sockets", fallback="").split(";")
+    if "pulseaudio" in sockets:
+        if installer or "audio" not in plan or "!pulseaudio" in sockets:
+            raise DesktopError("unexpected PulseAudio socket")
+    elif not installer and plan.get("audio", {}).get("required"):
+        raise DesktopError("required PulseAudio socket is missing")
     devices = {d for d in mounted.get("Context", "devices", fallback="").split(";") if d and not d.startswith("!")}
-    gpu = None if mounted.getboolean("Instance", "sandbox", fallback=False) else plan.get("gpu")
+    gpu = None if installer else plan.get("gpu")
     if devices - ({"dri"} if gpu else set()) or (gpu and gpu["required"] and not devices):
         raise DesktopError("mounted device permissions differ from signed plan")
     app = mounted["Application"]
     instance = mounted["Instance"]
+    # Proton graphics mounts are authorized with the exact Tools deployment.
+    if plan["target"].get("launcher") != "umu" and instance.get("app-extensions", "").strip(";"):
+        raise DesktopError("unexpected mounted application extensions")
     commit = instance["runtime-commit"]
     compatible = None
     if approval is not None:
@@ -297,10 +382,17 @@ def authenticate(info):
     result = verify_delivery(payload, info, approval)
     plan = result[1]
     target = plan["target"]
+    if "payloadDigest" in target:
+        components = read_json(RUNTIME.parent / "share/cage/component-sources.json")
+        if components["wine"]["inventorySha256"] != target["payloadDigest"]:
+            raise DesktopError("mounted ARM Wine payload differs from the signed plan")
     if target.get("windowsArchitecture") == "i386":
         from compat.static_analysis import pe_file_machine
         modules = target.get("wineDllDirectory", "lib/wine")
-        dll = desktop._real_path(RUNTIME, modules + "/i386-windows/ntdll.dll")
+        # Check the real extraction root. The signed /usr/cage/ge alias is
+        # validated separately and must never bypass _real_path's link guard.
+        root = RUNTIME.parent / "share/cage/ge/extra" if target.get("launcher") == "umu" else RUNTIME
+        dll = desktop._real_path(root, modules + "/i386-windows/ntdll.dll")
         if not dll.is_file() or pe_file_machine(dll) != 0x14C:
             raise DesktopError("the mounted Wine runtime lacks i386 Windows modules")
     if "mono" in plan:
@@ -322,22 +414,29 @@ def stage(payload, manifest, plan, scratch):
     if payload.is_symlink() or not payload.is_file():
         raise DesktopError("expected a regular portable input")
     with os.fdopen(os.open(payload, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
-        if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+        info = os.fstat(src.fileno())
+        if not stat.S_ISREG(info.st_mode):
             raise DesktopError("expected a regular file")
+        budget = plan.get("portableBudget")
+        limit = budget["size"] if budget else ZIP_LIMIT
+        if info.st_size > limit or (budget and info.st_size != limit):
+            raise DesktopError("portable input differs from reviewed size limit")
         with snapshot.open("xb") as dst:
             while chunk := src.read(1024 * 1024):
-                if dst.tell() + len(chunk) > ZIP_LIMIT:
-                    raise DesktopError("portable source exceeds 64 MiB construction limit")
+                if dst.tell() + len(chunk) > limit:
+                    raise DesktopError("portable source exceeds reviewed size limit")
                 dst.write(chunk)
     verify_file(snapshot, source.sha256)
     name, = plan["inputs"]
     staged = snapshot
-    if source.type == "archive":
-        if not zipfile.is_zipfile(snapshot):
-            raise DesktopError("expected a ZIP archive")
-        with zipfile.ZipFile(snapshot) as z:
-            if len(z.infolist()) > 4096 or sum(i.file_size for i in z.infolist()) > 256 * 1024**2:
-                raise DesktopError("ZIP exceeds construction extraction limits")
+    archive = source.type == "archive"
+    actual = portable_inventory(snapshot, archive)
+    if budget:
+        if actual != budget:
+            raise DesktopError("portable input differs from reviewed inventory")
+    elif actual["entries"] > ENTRY_LIMIT or actual["expanded"] > EXPANDED_LIMIT:
+        raise DesktopError("ZIP exceeds construction extraction limits")
+    if archive:
         staged = Path(stage_media(snapshot, name=Path(name).parent.name, workspace=workspace)["stagedPath"])
     preflight_sources(manifest, workspace, plan=plan)
     inputs = scratch / "inputs"
@@ -347,9 +446,12 @@ def stage(payload, manifest, plan, scratch):
     return inputs
 
 
-def admit_construction(root):
+def admit_construction(root, plan=None, *, umu=False, budget=None):
     """Budget an ordinary copy, even on reflink filesystems."""
     from artifact.storage import usage
+    if plan is not None:
+        umu = plan["target"].get("launcher") == "umu"
+        budget = plan.get("portableBudget")
     mib = 1024 ** 2
     info = desktop.state_info(root, {})
     candidates = info["retainedCandidates"]
@@ -369,24 +471,29 @@ def admit_construction(root):
         else:
             # A cut after marking a prepared generation can precede the first
             # interactive trial. No application ever received this prefix.
+            from runtime.shared_flatpak.retirement import unlaunched
             marked = [name for name in candidates
-                      if desktop._real_path(root, name + "/.cage-state.json").exists()]
+                      if not unlaunched(name)
+                      and desktop._real_path(root, name + "/.cage-state.json").exists()]
             if marked:
                 transaction = json.loads(desktop._real_path(root, "transaction.json").read_bytes())
                 if (transaction.get("status") != "preparing" or marked != [transaction.get("candidate")]
                         or transaction.get("previous") != record["active"]):
                     raise DesktopError("Missing trial receipt. Review saved work before updating.")
         for name in sources:
-            users = desktop._real_path(root, name + "/drive_c/users")
+            users = desktop._real_path(root, name + ("/pfx" if umu else "") + "/drive_c/users")
             if users.is_dir():
                 size = usage(users, count_copies=True)
                 extra += size["logicalBytes"] + 16384 * size["files"]
     scratch = SCRATCH.parent
-    budgets = {root: 1280 * mib + extra}
+    # The snapshot, extracted input and seed coexist with the next generation.
+    payload = budget["expanded"] + 16384 * budget["entries"] if budget else 0
+    work = 2560 * mib + (budget["size"] + 2 * payload if budget else 0)
+    budgets = {root: 1280 * mib + extra + payload}
     if root.stat().st_dev == scratch.stat().st_dev:
-        budgets[root] += 2560 * mib
+        budgets[root] += work
     else:
-        budgets[scratch] = 2560 * mib
+        budgets[scratch] = work
     for directory, needed in budgets.items():
         if shutil.disk_usage(directory).free < needed + 128 * mib:
             raise DesktopError("Insufficient space before construction. Existing files retained.")
@@ -436,7 +543,8 @@ def share_wine_files(seed, runtime, target=None):
 @contextmanager
 def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check):
     """Keep the verified scratch seed alive only for the state transaction."""
-    admit_construction(owner)
+    umu = plan and plan["target"].get("launcher") == "umu"
+    admit_construction(owner, plan)
     # Publish the private work directory only after its matching receipt.
     if SCRATCH.is_symlink() or SCRATCH.exists():
         raise DesktopError("existing construction directory retained")
@@ -451,53 +559,116 @@ def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check):
             from runtime.shared_flatpak.chocolatey import build
             seed, inventory = build(manifest, plan, SCRATCH, lock_fd, check)
         else:
-            seed = _build_portable(payload, manifest, plan, script, lock_fd, check)
-            inventory = normalize_seed(seed)
-        share_wine_files(seed, RUNTIME, plan["target"])
+            seed = _build_portable(payload, manifest, plan, script, lock_fd, check, owner)
+            # Proton links to the immutable tool inside the child namespace.
+            inventory = desktop.inventory_tree(seed, state_snapshot=True) if umu else normalize_seed(seed)
+        if not umu:
+            share_wine_files(seed, RUNTIME, plan["target"])
         yield seed, inventory
     finally:
+        if umu:
+            proton.quiescent(owner)
         _discard_work(owner / "work.json")
 
 
-def _build_portable(payload, manifest, plan, script, lock_fd, check):
-    inputs = stage(payload, manifest, plan, SCRATCH)
-    from compat.static_analysis import pe_file_machine
-    inventory = desktop.inventory_tree(inputs)
+def check_portable_architecture(inputs, inventory, expected, *, allow_il=False):
+    from compat.static_analysis import anycpu_library, pe_file_machine
+
     for item in inventory:
         path = inputs / item["path"]
-        if path.is_file():
-            with path.open("rb") as stream:
-                binary = stream.read(2) == b"MZ"
-            if (binary or path.suffix.lower() in {".exe", ".dll"}) and pe_file_machine(path) != guest_machine(manifest.runtime_target):
-                raise DesktopError("unsupported portable application architecture")
+        if not path.is_file():
+            continue
+        with path.open("rb") as stream:
+            if stream.read(2) != b"MZ" and path.suffix.lower() not in {".exe", ".dll"}:
+                continue
+        machine = pe_file_machine(path)
+        if machine != expected and not (allow_il and expected == 0x8664 and machine == 0x14C and anycpu_library(path)):
+            raise DesktopError("unsupported portable application architecture")
+
+
+def _build_portable(payload, manifest, plan, script, lock_fd, check, owner):
+    inputs = stage(payload, manifest, plan, SCRATCH)
+    inventory = desktop.inventory_tree(inputs)
+    check_portable_architecture(inputs, inventory, guest_machine(manifest.runtime_target),
+                                allow_il=manifest.launch.entrypoint.lower().endswith(".exe"))
+    if plan["target"].get("launcher") == "umu":
+        seed = SCRATCH / "compat"
+        prefix = seed / "pfx"
+        (prefix / "drive_c").mkdir(parents=True)
+        (prefix / "dosdevices").mkdir()
+        (prefix / "dosdevices/c:").symlink_to("../drive_c")
+        # Ask the approved tool to initialize its own clean prefix before
+        # recording the seed. No application or migrated data is present yet.
+        env = os.environ.copy()
+        command = proton.command(owner, seed, env)
+
+        def setup(*args):
+            with check(operation=lambda: subprocess.Popen(
+                    [*command, *args], env=env, cwd=SCRATCH,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, pass_fds=(lock_fd,))) as child:
+                if child.wait():
+                    raise DesktopError("Proton prefix setup failed: " + Path(args[0]).name)
+            proton.quiescent(owner)
+            proton.check_setup(seed)
+            check()
+
+        setup("getcompatpath", "/")
+        if script:
+            # Only the clean tool prefix exists here. Never run a payload-supplied regedit.
+            drive = desktop._real_path(prefix, "drive_c")
+            editor = desktop._real_path(drive, "windows") / "regedit.exe"
+            if not editor.is_file():
+                raise DesktopError("Proton prefix is missing regedit")
+            changes = drive / "cage-setup.reg"
+            with changes.open("xb") as stream:
+                stream.write(script.encode("utf-16"))
+            setup(str(editor), "/S", r"C:\cage-setup.reg")
+            changes.unlink()
+        mapping, = manifest.modules[0].mappings
+        windows_paths.copy_into_drive(prefix / "drive_c", split_path(mapping["target"])[1],
+                                      inputs / mapping["source"], merge=mapping.get("mode") == "merge",
+                                      exclusions=tuple(mapping.get("exclude", ())), sha256=mapping.get("sha256"))
+        check_executable(SCRATCH, seed.name, manifest)
+        return seed
     bundle = SCRATCH / "bundle"
     create_bundle(manifest, SCRATCH / "output", dry_run=False).rename(bundle)
     run = bundle / "build/run.sh"
     run.write_text(script)
     verify_staging(bundle, plan, inputs, inventory)
-    home = SCRATCH / "home"
-    home.mkdir()
-    env = {key: os.environ[key] for key in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR") if key in os.environ}
-    env.update(HOME=str(home), PATH=f"{RUNTIME}/bin:/usr/bin", LANG="C.UTF-8",
-               CAGE_BUILD_PREFIX=str(SCRATCH / "wine"), PYTHONSAFEPATH="1", WINEDEBUG="-all")
-    if "wineDllDirectory" in plan["target"]:
-        env["WINEDLLPATH"] = str(RUNTIME / plan["target"]["wineDllDirectory"])
-    def start():
-        # Reserve stdin and stdout for the application, including its first invocation.
-        return subprocess.Popen(["/usr/bin/bash", run], cwd=SCRATCH, env=env,
-                                stdin=subprocess.DEVNULL, stdout=2, pass_fds=(lock_fd,))
+    if "audio" in plan:
+        # Device and socket flags cover the entire outer sandbox, including wineboot.
+        from runtime.shared_flatpak.chocolatey import isolated_build
+        isolated_build(SCRATCH, lock_fd, check)
+    else:
+        env = portable_environment(SCRATCH, plan)
+        env.update({k: os.environ[k] for k in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR") if k in os.environ})
 
-    with check(operation=start) as child:
-        if child.wait():
-            raise DesktopError("construction failed")
+        def start():
+            # Reserve stdin and stdout for the application, including its first invocation.
+            return subprocess.Popen(["/usr/bin/bash", run], cwd=SCRATCH, env=env,
+                                    stdin=subprocess.DEVNULL, stdout=2, pass_fds=(lock_fd,))
+
+        with check(operation=start) as child:
+            if child.wait():
+                raise DesktopError("construction failed")
     verify_staging(bundle, plan, inputs, inventory)
     return bundle / "prefix"
+
+
+def portable_environment(scratch, plan):
+    home = scratch / "home"
+    home.mkdir()
+    env = dict(HOME=str(home), PATH=f"{RUNTIME}/bin:/usr/bin", LANG="C.UTF-8",
+               CAGE_BUILD_PREFIX=str(scratch / "wine"), PYTHONSAFEPATH="1", WINEDEBUG="-all")
+    if "wineDllDirectory" in plan["target"]:
+        env["WINEDLLPATH"] = str(RUNTIME / plan["target"]["wineDllDirectory"])
+    return env
 
 
 def _discard_work(work, *, confirm=None):
     """Resume only our exact work tree. Keep both receipts through recursive deletion."""
     if not work.is_file():
-        if SCRATCH.is_symlink() or SCRATCH.exists():
+        if work.exists() or SCRATCH.is_symlink() or SCRATCH.exists():
             raise DesktopError("unrecognized construction directory retained")
         return
     token = json.loads(work.read_bytes())
@@ -594,13 +765,17 @@ def recover_construction(root, launch, confirm, *, app_commit, routes=()):
             raise DesktopError("Unknown partial construction retained")
         return
     intent = read_json(pending)
+    original = intent.get("identity")
+    if (not isinstance(original, dict) or not isinstance(original.get("seedDigest"), str)
+            or not SHA256.fullmatch(original["seedDigest"])):
+        raise DesktopError("invalid interrupted construction receipt")
     # A replacement must explicitly accept this exact origin. A longer path
     # cannot authorize skipping its mandatory intermediate.
     origins = [(launch, app_commit)]
     origins.extend((r["ancestors"][0], r["appCommits"][0]) for r in routes
                    if len(r["ancestors"]) == 1 and app_commit not in r["appCommits"])
     for contract, commit in origins:
-        identity = desktop.plan_identity(dict(contract, seedDigest=intent["identity"]["seedDigest"]))
+        identity = desktop.plan_identity(dict(contract, seedDigest=original["seedDigest"]))
         if intent == dict(constructionDigest=contract["constructionDigest"], identity=identity, appCommit=commit):
             break
     else:
@@ -610,6 +785,22 @@ def recover_construction(root, launch, confirm, *, app_commit, routes=()):
         raise DesktopError("Ambiguous partial construction retained")
     proof = _partial_proof(root, prefix if prefix.exists() else partial, identity)
     if prefix.exists():
+        if contract["target"].get("launcher") == "umu":
+            state = desktop._real_path(root, "state.json")
+            if (not desktop._has_drive(prefix, proton=True)
+                    or read_json(prefix / ".cage-state.json") != identity
+                    or receipt.exists() and read_json(receipt) != intent):
+                raise DesktopError("changed initial Proton trial")
+            # Only the original release can retry an unfinished trial. An
+            # approved successor can finish cleanup after both records commit.
+            if not state.exists():
+                if commit != app_commit or not proof:
+                    raise DesktopError("missing or changed initial trial receipt")
+                return intent
+            if not receipt.exists() or read_json(state) != identity:
+                raise DesktopError("inconsistent initial trial")
+            _finish_construction(root, intent, proof)
+            return
         # The prefix may have been promoted before either external record was durable.
         marker = desktop._real_path(prefix, ".cage-state.json")
         inventory = [i for i in desktop.inventory_tree(prefix) if i["path"] != marker.name]
@@ -654,7 +845,10 @@ def construct(payload, manifest, plan, script, root, launch, lock_fd, *, check, 
         identity = desktop.plan_identity(dict(launch, seedDigest=digest_json(inventory)))
         intent = dict(constructionDigest=launch["constructionDigest"], identity=identity, appCommit=app_commit)
         check(operation=lambda: desktop._write_state_record(root / "origin.pending", intent))
-        desktop.initialize_state(seed, inventory, root, identity, durable=True, authorize=check)
+        umu = launch["target"].get("launcher") == "umu"
+        desktop.initialize_state(seed, inventory, root, identity, durable=True, authorize=check, proton=umu)
+        if umu:
+            return intent
         proof = _partial_proof(root, root / "prefix", identity)
         desktop._write_state_record(root / "origin.json", intent)
         _finish_construction(root, intent, proof)

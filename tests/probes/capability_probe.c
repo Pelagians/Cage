@@ -1,6 +1,6 @@
 /* Windows filesystem + TCP + HID enumeration observations. Disposable paths only.
- * Build: x86_64-w64-mingw32-gcc -municode capability_probe.c -o probe.exe -lws2_32 -lsetupapi -lhid
- * Usage: probe.exe READ_CANARY WRITABLE_DIRECTORY DENIED_CANARY PROTECTED_CANARY [TCP_PORT]
+ * Build: x86_64-w64-mingw32-gcc -municode capability_probe.c -o probe.exe -lws2_32 -lsetupapi -lhid -lwinmm
+ * Usage: probe.exe READ_CANARY WRITABLE_DIRECTORY DENIED_CANARY PROTECTED_CANARY [TCP_PORT] [--audio]
  * Output is evidence for a host-side assertion, never a hardware compatibility pass.
  */
 #ifndef UNICODE
@@ -12,6 +12,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <setupapi.h>
+#include <mmsystem.h>
 #include <hidsdi.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -53,13 +54,53 @@ static int tcp(int port) {
     if(ok)ok=send(s,"cage-parity-ping\n",17,0)==17 && recv(s,buffer,64,0)==17 && memcmp(buffer,"cage-parity-pong\n",17)==0;
     closesocket(s);WSACleanup();return ok;
 }
+/* Disposable audio fixture only. Transfer 20 ms, never persist samples. */
+static int transfer_audio(int capture) {
+    WAVEFORMATEX format={WAVE_FORMAT_PCM,2,48000,192000,4,16,0};
+    char samples[3840]={0};
+    WAVEHDR buffer={0};
+    buffer.lpData=samples;
+    buffer.dwBufferLength=sizeof(samples);
+    HWAVEIN in=NULL;
+    HWAVEOUT out=NULL;
+    int ok=0;
+    if(capture) {
+        if(waveInOpen(&in,WAVE_MAPPER,&format,0,0,CALLBACK_NULL))return 0;
+        if(!waveInPrepareHeader(in,&buffer,sizeof(buffer)) &&
+           !waveInAddBuffer(in,&buffer,sizeof(buffer)) && !waveInStart(in))ok=1;
+    } else {
+        if(waveOutOpen(&out,WAVE_MAPPER,&format,0,0,CALLBACK_NULL))return 0;
+        if(!waveOutPrepareHeader(out,&buffer,sizeof(buffer)) &&
+           !waveOutWrite(out,&buffer,sizeof(buffer)))ok=1;
+    }
+    for(int i=0;ok && i<300 && !(buffer.dwFlags&WHDR_DONE);i++)Sleep(10);
+    ok=ok && (buffer.dwFlags&WHDR_DONE) && (!capture || buffer.dwBytesRecorded==sizeof(samples));
+    if(capture) {
+        waveInReset(in);
+        waveInUnprepareHeader(in,&buffer,sizeof(buffer));
+        waveInClose(in);
+    } else {
+        waveOutReset(out);
+        waveOutUnprepareHeader(out,&buffer,sizeof(buffer));
+        waveOutClose(out);
+    }
+    return ok;
+}
 #include "runtime_parity.h"
 
 int wmain(int argc,wchar_t **argv) {
     if((argc==3 || argc==4) && !wcscmp(argv[1],L"--runtime-config"))return runtime_parity(argv[2],argc==4?argv[3]:NULL);
+    int audio=argc>=6 && !wcscmp(argv[argc-1],L"--audio");
+    if(audio)argc--;
     if(argc<5 || argc>6)return 2;
-    printf("{\"schemaVersion\":\"cage.windows-capability-probe/v1\",\"status\":\"observed\",\"filesystem\":{\"read\":%s,\"write\":%s,\"siblingRead\":%s,\"protectedRead\":%s},\"network\":{\"tcp\":%s},\"hidInterfaces\":%u}\n",
+    printf("{\"schemaVersion\":\"cage.windows-capability-probe/v1\",\"status\":\"observed\",\"filesystem\":{\"read\":%s,\"write\":%s,\"siblingRead\":%s,\"protectedRead\":%s},\"network\":{\"tcp\":%s},\"hidInterfaces\":%u",
       read_canary(argv[1])?"true":"false",writable(argv[2])?"true":"false",read_canary(argv[3])?"true":"false",read_canary(argv[4])?"true":"false",
       argc==6?(tcp(_wtoi(argv[5]))?"true":"false"):"null",hid_count());
+    if(audio) {
+        int playback=transfer_audio(0);
+        int capture=transfer_audio(1);
+        printf(",\"audio\":{\"playback\":%s,\"capture\":%s}",playback?"true":"false",capture?"true":"false");
+    }
+    puts("}");
     return 0;
 }

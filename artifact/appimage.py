@@ -363,7 +363,10 @@ def prepare_appdir(bundle, plan, context, *, store, cache):
     helpers = appdir / 'usr/libexec'
     helpers.mkdir(parents=True)
     for name in ['desktop_launch.py', 'appimage_launch.py', 'appimage_runtime.py']:
-        shutil.copyfile(ROOT / 'runtime' / name, helpers / name)
+        if name == 'desktop_launch.py':
+            (helpers / name).write_bytes(desktop_launch.standalone_bytes())
+        else:
+            shutil.copyfile(ROOT / 'runtime' / name, helpers / name)
         expected = plan['state'][{'desktop_launch.py': 'launcherSha256',
                                   'appimage_launch.py': 'integrationSha256',
                                   'appimage_runtime.py': 'privateRuntimeSha256'}[name]]

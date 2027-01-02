@@ -10,7 +10,7 @@ APP_ID = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){2,}")
 def normalize_desktop(value):
     if value is None:
         return {}
-    allowed = {"id", "name", "summary", "license", "homepage", "categories", "documentsDirectory", "updates"}
+    allowed = {"id", "name", "summary", "license", "homepage", "categories", "documentsDirectory", "updates", "dpi", "resolutionRegistry"}
     if not isinstance(value, dict) or set(value) - allowed:
         raise ManifestError("desktop must be an object containing only " + ", ".join(sorted(allowed)))
     result = dict(value)
@@ -29,11 +29,12 @@ def normalize_desktop(value):
         isinstance(c, str) and re.fullmatch(r"[A-Za-z]+", c) for c in categories
     ):
         raise ManifestError("desktop.categories must be a list of desktop category names")
-    if "updates" in result:
-        from runtime.desktop_launch import validate_update_policy, DesktopError
-        try:
+    from runtime.desktop_launch import validate_display_defaults, validate_update_policy, DesktopError
+    try:
+        validate_display_defaults(result)
+        if "updates" in result:
             result["updates"] = validate_update_policy(result["updates"])
-        except DesktopError as exc:
-            raise ManifestError(str(exc)) from exc
+    except DesktopError as exc:
+        raise ManifestError(str(exc)) from exc
     result["categories"] = categories
     return result

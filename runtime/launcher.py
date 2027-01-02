@@ -224,8 +224,9 @@ def build_run_plan(
         if session_contract == "cage.native-wine/v1":
             if native_plan is not None:
                 check_graphics_environment(native_plan["environment"])
-            helper = Path(__file__).with_name("desktop_launch.py").resolve()
-            lifecycle_mounts.append(f"{helper}:/opt/cage-lifecycle/desktop_launch.py:ro")
+            for name in ("desktop_launch.py", "desktop_inventory.py"):
+                helper = Path(__file__).with_name(name).resolve()
+                lifecycle_mounts.append(f"{helper}:/opt/cage-lifecycle/{name}:ro")
         preflight = ("import os,sys; sys.path.insert(0,'/opt/cage-lifecycle'); "
                      "from desktop_launch import configure_renderer; "
                      f"configure_renderer(os.environ,{renderer!r},{bool(nodes)!r}); "

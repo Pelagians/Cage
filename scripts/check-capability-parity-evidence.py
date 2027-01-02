@@ -35,6 +35,12 @@ def evaluate(plan,linux,windows,host):
                          (winfs.get('protectedRead'),False),(control.get('siblingRead'),True),(control.get('read'),True),(control.get('write'),True)]),
       'network':case([(linux.get('network',{}).get('tcp'),grant),(linux.get('network',{}).get('abstract'),grant),
                       (windows.get('network',{}).get('tcp'),grant),(control.get('tcp'),True),(control.get('abstract'),True)])}
+    if any(x['grant'] and x['grant']['kind'] == 'audio' for x in plan['requests']):
+        # The Flatpak socket grants both directions. A playback-only observation
+        # cannot qualify capture, and a missing independent control blocks signing.
+        cases['audio'] = case([(report.get('audio', {}).get(direction), True)
+                               for report in (linux, windows, control)
+                               for direction in ('playback', 'capture')])
     if devices:
         cases['devices']=case([(linux.get('devices',{}).get('initialAccessible'),True),(control.get('deviceAccessible'),True),
                                 (windows.get('devices',{}).get('controlledDeviceDetected'),True)])

@@ -1,5 +1,4 @@
 """Small, stdlib-only desktop launch contract, also shipped inside exports."""
-from __future__ import annotations
 
 from contextlib import contextmanager
 import hashlib
@@ -12,6 +11,21 @@ import subprocess
 import sys
 import tempfile
 import re
+
+
+# Standalone exports include the complete inventory module first. Unbundled
+# container adapters load the same module beside this file under Python -I.
+if __package__:
+    from .desktop_inventory import DesktopError, _members, _real_path, digest_json, inventory_tree
+elif "inventory_tree" not in globals():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from desktop_inventory import DesktopError, _members, _real_path, digest_json, inventory_tree
+
+
+def standalone_bytes():
+    """Keep one sealed launcher, without a second lookup in exported applications."""
+    path = Path(__file__)
+    return path.with_name("desktop_inventory.py").read_bytes() + b"\n" + path.read_bytes()
 
 
 def desktop_entry(plan, command, *, icon=None, suffix=''):
@@ -145,49 +159,116 @@ def configure_fonts(plan, prefix, wine, server, environment, root, lock_fd):
         path.unlink(missing_ok=True)
 
 
+def monitor_size():
+    """Prefer an active primary monitor over a multi-monitor root size."""
+    import ctypes as c
+
+    class Monitor(c.Structure):
+        _fields_ = [('name', c.c_ulong), *((name, c.c_int) for name in
+                    'primary automatic count x y width height mm_width mm_height'.split()),
+                    ('outputs', c.POINTER(c.c_ulong))]
+
+    try:
+        x = c.CDLL('libX11.so.6')
+        rr = c.CDLL('libXrandr.so.2')
+    except OSError as exc:
+        raise DesktopError('monitor selection requires XRandR') from exc
+    x.XOpenDisplay.restype = c.c_void_p
+    x.XDefaultRootWindow.restype = c.c_ulong
+    rr.XRRGetMonitors.restype = c.POINTER(Monitor)
+    display = c.c_void_p(x.XOpenDisplay(None))
+    if not display:
+        raise DesktopError('cannot open X11 display to select a resolution')
+    try:
+        count = c.c_int()
+        root = c.c_ulong(x.XDefaultRootWindow(display))
+        monitors = rr.XRRGetMonitors(display, root, 1, c.byref(count))
+        if monitors:
+            try:
+                active = [m for m in monitors[:count.value] if m.width > 0 and m.height > 0]
+                if active:
+                    primary = next((m for m in active if m.primary), active[0])
+                    return primary.width, primary.height
+            finally:
+                rr.XRRFreeMonitors(monitors)
+    finally:
+        x.XCloseDisplay(display)
+    raise DesktopError('cannot determine the active monitor resolution')
+
+
+def validate_display_defaults(result):
+    if "dpi" in result and (type(result["dpi"]) is not int or not 96 <= result["dpi"] <= 384):
+        raise DesktopError("desktop.dpi must be an integer from 96 to 384")
+    if "resolutionRegistry" in result:
+        reg = result["resolutionRegistry"]
+        if (not isinstance(reg, dict) or set(reg) != {"key", "width", "height"}
+                or not all(isinstance(v, str) and v.strip() and v.isprintable() for v in reg.values())
+                or not re.fullmatch(r"HK(?:CU|LM)\\Software(?:\\[^\\\[\]]+)+", reg["key"])
+                or any(part in (".", "..") for part in reg["key"].split("\\"))
+                or any(reg[k].startswith(("/", "-")) for k in ("width", "height"))
+                or reg["width"].casefold() == reg["height"].casefold()):
+            raise DesktopError("desktop.resolutionRegistry needs a Software key and distinct width and height names")
+
+
+def resolve_display(plan, root, prefix, *, previous_prefix=None):
+    """Resolve without writes so diagnostics and launch use identical precedence."""
+    desktop = plan.get('desktop', {})
+    validate_display_defaults(desktop)
+    preference = display_preferences(root)
+    explicit = (root / 'display.json').exists()
+    selected = preference['dpi']
+    source = previous_prefix or prefix
+    current = prefix_dpi(prefix)
+    original = prefix_dpi(source) if previous_prefix else current
+    marker = _real_path(source, '.cage-display.json')
+    last = None
+    if marker.exists():
+        value = json.loads(marker.read_text())
+        if (not isinstance(value, dict) or set(value) != {'dpi'}
+                or value['dpi'] is not None and type(value['dpi']) is not int):
+            raise DesktopError('invalid Wine DPI marker')
+        last = value['dpi']
+    custom = selected == 'auto' and original is not None and original != (96 if last is None else last)
+    host = host_dpi()
+    if selected == 'preserve' or custom:
+        if previous_prefix and original is not None and not 96 <= original <= 384:
+            raise DesktopError('custom Wine DPI outside the qualified migration range; old state retained')
+        mode, desired = ('custom' if custom else 'preserve'), original
+    elif selected != 'auto':
+        mode, desired = 'user', selected
+    elif not explicit and 'dpi' in desktop:
+        mode, desired = 'recipe', desktop['dpi']
+    else:
+        mode, desired = 'host', host
+    return dict(preference=preference, preferenceExplicit=explicit, recipeDpi=desktop.get('dpi'),
+                hostDpi=host, currentDpi=current, effectiveDpi=desired, dpiSource=mode)
+
+
 def configure_display(plan, root, prefix, wine, server, environment, lock_fd, *, previous_prefix=None):
     if not plan.get('display'):
-        return  # Container and older package launch contracts remain unchanged.
-    preference = display_preferences(root)
-    selected = preference['dpi']
-    if selected == 'preserve' and previous_prefix is None:
         return
-    current = prefix_dpi(prefix)
+    info = resolve_display(plan, root, prefix, previous_prefix=previous_prefix)
+    desired = info['effectiveDpi']
     marker = _real_path(prefix, '.cage-display.json')
-    source = previous_prefix if previous_prefix is not None else prefix
-    source_dpi = prefix_dpi(source) if previous_prefix is not None else current
-    source_marker = _real_path(source, '.cage-display.json')
-    previous = json.loads(source_marker.read_text()).get('dpi') if source_marker.exists() else None
-    if selected == 'auto' and source_dpi is not None and (
-            previous is None and source_dpi != 96 or previous is not None and source_dpi != previous):
-        # Preserve pre-existing custom Wine DPI, including through future updates.
-        if not 96 <= source_dpi <= 384:
-            if previous_prefix is not None:
-                raise DesktopError('custom Wine DPI outside the qualified migration range; old state retained')
-            _write_state_record(root / 'display.json', {'dpi': 'preserve'})
-            return
-        _write_state_record(root / 'display.json', {'dpi': source_dpi})
-        selected = source_dpi
-    if selected == 'preserve':
-        if source_dpi is None:
-            return
-        if not 96 <= source_dpi <= 384:
-            raise DesktopError('custom Wine DPI outside the qualified migration range; old state retained')
-        desired = source_dpi
-    else:
-        desired = host_dpi() if selected == 'auto' else selected
-    if current != desired:
+    registry = plan.get('desktop', {}).get('resolutionRegistry')
+    if registry:
+        for dimension, value in zip(('width', 'height'), monitor_size()):
+            command = [wine, 'reg.exe', 'add', registry['key'], '/v', registry[dimension],
+                       '/t', 'REG_DWORD', '/d', str(value), '/f']
+            if _run_application(command, server, environment, prefix, root, locked=True, lock_fd=lock_fd):
+                raise DesktopError('could not set application display ' + dimension)
+    if desired is None:
+        return
+    if info['currentDpi'] != desired:
         result = _run_application([wine, 'reg.exe', 'add', r'HKCU\Control Panel\Desktop',
                                   '/v', 'LogPixels', '/t', 'REG_DWORD', '/d', str(desired), '/f'],
                                  server, environment, prefix, root, locked=True, lock_fd=lock_fd)
         if result:
             raise DesktopError('could not configure Wine display DPI; application state retained')
-    if selected != 'preserve':
+    if info['dpiSource'] == 'custom':
+        _write_state_record(root / 'display.json', {'dpi': desired if 96 <= desired <= 384 else 'preserve'})
+    if info['dpiSource'] != 'preserve' and 96 <= desired <= 384:
         _write_state_record(marker, {'dpi': desired})
-
-
-class DesktopError(ValueError):
-    pass
 
 
 # Run outside the launcher's process. Loader faults, X errors and hangs must
@@ -317,10 +398,6 @@ def desktop_renderer(plan, environment):
         configure_renderer(environment, mode, allowed)
 
 
-def digest_json(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 def plan_identity(plan):
     if plan.get('state', {}).get('managerVersion') == 2:
         target = json.loads(json.dumps(plan['target']))
@@ -351,49 +428,8 @@ def plan_identity(plan):
 
 
 
-def _members(root):
-    def fail(error):
-        raise error
-
-    for directory, folders, files in os.walk(root, onerror=fail):
-        for name in folders + files:
-            yield Path(directory) / name
-
-
-def inventory_tree(root, *, state_snapshot=False):
-    """Hash all bytes and metadata, rejecting special files and escaping links."""
-    root = Path(root)
-    if root.is_symlink() or not root.is_dir():
-        raise DesktopError(f"payload root must be a real directory: {root}")
-    result = []
-    for path in sorted(_members(root)):
-        info = path.lstat()
-        item = {"path": path.relative_to(root).as_posix(), "mode": stat.S_IMODE(info.st_mode)}
-        if info.st_mode & 0o6000:
-            raise DesktopError(f"set-ID payload member: {path}")
-        if stat.S_ISLNK(info.st_mode):
-            target = os.readlink(path)
-            if not state_snapshot and (os.path.isabs(target) or not path.resolve().is_relative_to(root.resolve())):
-                raise DesktopError(f"escaping payload symlink: {path}")
-            if not state_snapshot and not path.exists():
-                raise DesktopError(f"dangling payload symlink: {path}")
-            item.update(type="symlink", target=target)
-        elif stat.S_ISDIR(info.st_mode):
-            item["type"] = "directory"
-        elif stat.S_ISREG(info.st_mode):
-            h = hashlib.sha256()
-            with path.open("rb") as handle:
-                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                    h.update(chunk)
-            item.update(type="file", bytes=info.st_size, sha256=h.hexdigest())
-        else:
-            raise DesktopError(f"special payload member: {path}")
-        result.append(item)
-    return result
-
-
-def verify_inventory(root, inventory):
-    if inventory_tree(root) != inventory:
+def verify_inventory(root, inventory, *, state_snapshot=False):
+    if inventory_tree(root, state_snapshot=state_snapshot) != inventory:
         raise DesktopError("desktop payload inventory mismatch; rebuild from trusted inputs")
 
 
@@ -542,7 +578,14 @@ def _write_state_record(path, identity):
             temporary.unlink(missing_ok=True)
 
 
-def initialize_state(seed, inventory, state_root, identity, *, durable=False, authorize=None):
+def require_empty_history(root):
+    """An absent ledger is not a fresh install if recovery records survive."""
+    history = ("generations", "transaction.json", "editor-trial.json", "origin.json")
+    if any(os.path.lexists(root / name) for name in history):
+        raise DesktopError("missing state ledger with retained history; restore it before launching")
+
+
+def initialize_state(seed, inventory, state_root, identity, *, durable=False, authorize=None, proton=False):
     """Copy once under a lock and atomically commit; never migrate an old prefix."""
     import fcntl
     seed, root = Path(seed), Path(state_root)
@@ -558,14 +601,14 @@ def initialize_state(seed, inventory, state_root, identity, *, durable=False, au
         if record.exists():
             if json.loads(record.read_text()) != identity:
                 raise DesktopError("state belongs to a different seed/runtime; previous data retained; migration is not implemented")
-            if not _real_path(prefix, "drive_c").is_dir():
+            if not _has_drive(prefix, proton=proton):
                 raise DesktopError("persistent prefix is incomplete; restore it before launching")
             return prefix
-        if any(os.path.lexists(root / name) for name in ("generations", "transaction.json", "origin.json")):
-            raise DesktopError("missing state ledger with retained history; restore it before launching")
+        require_empty_history(root)
         if prefix.exists():
             marker = prefix / ".cage-state.json"
-            if marker.is_file() and not marker.is_symlink() and json.loads(marker.read_text()) == identity:
+            if (not proton and _has_drive(prefix, proton=False) and marker.is_file()
+                    and not marker.is_symlink() and json.loads(marker.read_text()) == identity):
                 # The directory promotion committed; only its external receipt
                 # was interrupted. Recover without replacing the prefix.
                 _write_state_record(record, identity)
@@ -576,14 +619,16 @@ def initialize_state(seed, inventory, state_root, identity, *, durable=False, au
                 raise DesktopError("unverified partial construction retained")
             # Older partials have no ownership proof. Keep them for recovery.
             partial = root / (".initial-" + os.urandom(16).hex())
-        verify_inventory(seed, inventory)
+        verify_inventory(seed, inventory, state_snapshot=proton)
         partial.mkdir(mode=0o700)
         owned = partial.lstat()
         try:
             if durable:
                 _write_state_record(root / "partial.json", dict(inode=owned.st_ino, identity=identity))
             shutil.copytree(seed, partial, symlinks=True, copy_function=copy_file, dirs_exist_ok=True)
-            verify_inventory(partial, inventory)
+            verify_inventory(partial, inventory, state_snapshot=proton)
+            if not _has_drive(partial, proton=proton):
+                raise DesktopError("incomplete initial prefix")
             with (partial / ".cage-state.json").open("x") as marker:
                 marker.write(json.dumps(identity, sort_keys=True) + "\n")
             _flush_tree(partial)
@@ -592,7 +637,8 @@ def initialize_state(seed, inventory, state_root, identity, *, durable=False, au
                 if not os.path.samestat(owned, partial.lstat()) or os.path.lexists(prefix):
                     raise DesktopError("state changed during initialization; data retained")
                 partial.rename(prefix)
-                _write_state_record(record, identity)
+                if not proton:
+                    _write_state_record(record, identity)
 
             if authorize:
                 authorize(operation=publish)
@@ -806,20 +852,6 @@ def copy_file(source, destination):
     return destination
 
 
-def _real_path(root, relative):
-    parts = Path(relative).parts
-    if not parts or Path(relative).is_absolute() or any(p in {".", ".."} for p in parts):
-        raise DesktopError("unsafe generation path")
-    path = Path(root)
-    if path.is_symlink():
-        raise DesktopError("linked state root")
-    for part in parts:
-        path /= part
-        if path.is_symlink():
-            raise DesktopError("linked generation or migration path; data retained")
-    return path
-
-
 def _migration_path(root, relative, external_documents, workspace=None):
     parts = Path(relative).parts
     if (not external_documents or len(parts) != 4 or parts[:2] != ('drive_c', 'users')
@@ -837,7 +869,7 @@ def _migration_path(root, relative, external_documents, workspace=None):
     return path
 
 
-def _wine_accounts(source, destination=None):
+def _wine_accounts(source, destination=None, *, proton=False):
     users = _real_path(source, "drive_c/users")
     accounts = {p.name for p in users.iterdir()} if users.exists() else set()
     if destination is not None:
@@ -846,13 +878,19 @@ def _wine_accounts(source, destination=None):
             accounts.update(p.name for p in target_users.iterdir())
     for name in sorted(accounts):
         account = users / name
+        if proton and account.is_symlink() and account.readlink() == Path("steamuser") and name != "steamuser":
+            # UMU's Unix login alias. Migrate the real account exactly once.
+            if not _real_path(users, "steamuser").is_dir():
+                raise DesktopError("missing Proton account")
+            continue
         if account.is_symlink() or (account.exists() and not account.is_dir()):
             raise DesktopError("linked or invalid Wine user; migration refused")
         yield name
 
 
-def _migrate_paths(source, destination, patterns, *, replace_missing=False, external_documents=False, workspace=None):
-    for name in _wine_accounts(source, destination if replace_missing else None):
+def _migrate_paths(source, destination, patterns, *, replace_missing=False, external_documents=False,
+                   workspace=None, proton=False):
+    for name in _wine_accounts(source, destination if replace_missing else None, proton=proton):
         for pattern in patterns:
             relative = pattern.replace("/users/*/", "/users/" + name + "/", 1)
             src = _migration_path(source, relative, external_documents, workspace)
@@ -895,7 +933,14 @@ def _migrate_paths(source, destination, patterns, *, replace_missing=False, exte
                 copy_file(src, dst)
 
 
-def _read_generations(root):
+def _has_drive(generation, *, proton):
+    # A ledger read without a launch plan must recognize either layout.
+    if proton is None:
+        return _has_drive(generation, proton=False) or _has_drive(generation, proton=True)
+    return _real_path(generation, "pfx/drive_c" if proton else "drive_c").is_dir()
+
+
+def _read_generations(root, *, proton=None):
     path = _real_path(root, "state.json")
     if not path.is_file():
         return None
@@ -916,7 +961,7 @@ def _read_generations(root):
             raise DesktopError("invalid generation path")
         prefix = _real_path(root, entry["prefix"])
         marker = _real_path(prefix, ".cage-state.json")
-        if (not _real_path(prefix, "drive_c").is_dir() or not marker.is_file()
+        if (not _has_drive(prefix, proton=proton) or not marker.is_file()
                 or json.loads(marker.read_text()) != entry["identity"]):
             if legacy:
                 raise DesktopError("incomplete legacy generation; data retained")
@@ -958,7 +1003,8 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
     remain available for recovery, but are never automatically reused.
     """
     root = Path(root)
-    record = _read_generations(root)
+    proton = plan.get("target", {}).get("launcher") == "umu"
+    record = _read_generations(root, proton=proton)
     policy = plan.get("desktop", {}).get("updates")
     if policy:
         validate_update_policy(policy)
@@ -969,8 +1015,10 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
             raise DesktopError('migration requires existing recorded legacy state; nothing imported')
         if action in {"rollback", "rollback-repair"}:
             raise DesktopError("no previous generation to roll back")
+        if proton:
+            raise DesktopError("Proton requires a prepared first launch")
         initialize_state(seed, inventory, root, identity)
-        record = _read_generations(root)
+        record = _read_generations(root, proton=False)
     current = _generation(record, record["active"])
     native_v2 = identity.get('schemaVersion') == 'cage.desktop-state/v2'
     if native_v2 and (action not in {'launch', 'update'}
@@ -986,6 +1034,10 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
         if action != "update" or migration_from != current["deployment"]["identity"]:
             raise DesktopError("changed deployment before migration")
         previous = dict(current, identity=migration_from)
+
+    def windows(generation):
+        return _real_path(generation, "pfx") if proton else generation
+
     transition = runtime_migration(previous, identity, plan) if not native_v2 and action in {'update', 'migrate'} else None
     repair_source = None
     if action == 'rollback-repair':
@@ -1035,13 +1087,15 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
         source = _real_path(root, original["prefix"])
     else:
         source = Path(seed)
-        verify_inventory(source, inventory)
+        verify_inventory(source, inventory, state_snapshot=proton)
+        if not _has_drive(source, proton=proton):
+            raise DesktopError("incomplete update prefix")
         if transition:
             # Runtime upgrades deliberately keep application bytes fixed. Update
             # the application separately after this transition has committed.
             settings_source = repair_source or current
-            old_executable = windows_path(_real_path(root, settings_source['prefix']), plan['launch']['entrypoint'])
-            new_executable = windows_path(source, plan['launch']['entrypoint'])
+            old_executable = windows_path(windows(_real_path(root, settings_source['prefix'])), plan['launch']['entrypoint'])
+            new_executable = windows_path(windows(source), plan['launch']['entrypoint'])
             for executable, base in ((old_executable, _real_path(root, settings_source['prefix'])), (new_executable, source)):
                 _real_path(base, executable.relative_to(base))
                 if not executable.is_file():
@@ -1080,13 +1134,14 @@ def prepare_generation(seed, inventory, root, identity, plan, action, *, rollbac
                 return {"Documents"} if Path(path) == parent else set()
     shutil.copytree(source, prefix, symlinks=True, copy_function=copy_file, ignore=ignore)
     if action in {"update", "rollback-repair"}:
-        verify_inventory(prefix, inventory)
-        _migrate_paths(_real_path(root, (repair_source or current)["prefix"]), prefix, policy["settings"])
-    _migrate_paths(_real_path(root, current["prefix"]), prefix, policy["documents"],
-                   replace_missing=True, external_documents=True, workspace=workspace)
+        verify_inventory(prefix, inventory, state_snapshot=proton)
+        _migrate_paths(windows(_real_path(root, (repair_source or current)["prefix"])), windows(prefix),
+                       policy["settings"], proton=proton)
+    _migrate_paths(windows(_real_path(root, current["prefix"])), windows(prefix), policy["documents"],
+                   replace_missing=True, external_documents=True, workspace=workspace, proton=proton)
     _write_state_record(prefix / ".cage-state.json", identity)
     # Check the application before it can write to the candidate.
-    if not windows_path(prefix, plan["launch"]["entrypoint"]).is_file():
+    if not windows_path(windows(prefix), plan["launch"]["entrypoint"]).is_file():
         raise DesktopError("updated application executable is missing; old generation retained")
     current.setdefault("profile", policy["profile"])
     record["previous"] = record["active"]
@@ -1105,12 +1160,12 @@ def select_retained_generation(root, record, active, previous):
     _write_state_record(Path(root) / 'state.json', record)
 
 
-def commit_generation(root, record, *, before_commit=None):
+def commit_generation(root, record, *, before_commit=None, proton=False):
     # Prefix contents must reach disk before the active pointer. Wine has already
     # stopped. syncfs is not portable Python; fsync every regular file/directory.
     prefix = _real_path(root, record["active"])
     entry = _generation(record, record["active"])
-    if (not _real_path(prefix, "drive_c").is_dir()
+    if (not _has_drive(prefix, proton=proton)
             or json.loads(_real_path(prefix, ".cage-state.json").read_bytes()) != entry["identity"]):
         raise DesktopError("candidate changed during launch; previous state retained")
     _flush_tree(prefix)
@@ -1176,8 +1231,11 @@ def launch(metadata_path, files):
     seed = Path(plan["layout"]["seed"]) if plan["layout"].get("seed") else metadata_path.parent / "seed"
     if files == ['--cage-display-info']:
         with lifecycle_lock(state_root):
-            print(json.dumps({'preference': display_preferences(state_root), 'hostDpi': host_dpi(),
-                              'range': [96, 384], 'scope': 'X11/XWayland session; restart after scale changes'}))
+            record = _read_generations(state_root, proton=False)
+            prefix = _real_path(state_root, record['active']) if record else seed
+            info = resolve_display(plan, state_root, prefix)
+            info.update(range=[96, 384], scope='X11/XWayland session; restart after scale changes')
+            print(json.dumps(info))
         return 0
     if files[:1] == ['--cage-dpi']:
         if len(files) != 2 or not (files[1] in ('auto', 'preserve') or files[1].isdigit() and 96 <= int(files[1]) <= 384):
@@ -1185,7 +1243,7 @@ def launch(metadata_path, files):
         with lifecycle_lock(state_root):
             _write_state_record(state_root / 'display.json', {'dpi': int(files[1]) if files[1].isdigit() else files[1]})
             if files[1] == 'auto':
-                record = _read_generations(state_root)
+                record = _read_generations(state_root, proton=False)
                 if record:
                     prefix = _real_path(state_root, record['active'])
                     # Explicitly returning to auto adopts the current value,
@@ -1215,8 +1273,14 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
     if plan.get("format") == "appimage" and not plan.get('managedNamespace'):
         # AppImage mounts and extracted AppDirs relocate between launches.
         runtime_root = metadata_path.parents[3] / "wine"
-    wine = str(runtime_root / plan["target"]["wine"])
-    server = str(runtime_root / plan["target"]["wineserver"])
+    umu = plan["target"].get("launcher") == "umu"
+    if umu:
+        from runtime.shared_flatpak import proton
+        if session is None or plan.get("format") != "flatpak":
+            raise DesktopError("Proton requires signed shared Flatpak delivery")
+    else:
+        wine = str(runtime_root / plan["target"]["wine"])
+        server = str(runtime_root / plan["target"]["wineserver"])
     environment = {k: v for k, v in os.environ.items() if not (
         k.startswith(("WINE", "LD_", "DYLD_")) or k in {"PROTONPATH", "STEAM_COMPAT_DATA_PATH"}
     )}
@@ -1257,23 +1321,34 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
         if not environment.get('WAYLAND_DISPLAY') or not environment.get('XDG_RUNTIME_DIR'):
             raise DesktopError('native Wayland requires its granted compositor socket')
     desktop_renderer(plan, environment)
-    assert_quiescent(state_root, server, environment, authorize=authorize)
+    if umu:
+        proton.quiescent(state_root)
+    else:
+        assert_quiescent(state_root, server, environment, authorize=authorize)
     if after_quiescent:
         after_quiescent()
-    folder = workspace(_real_path(state_root, _read_generations(state_root)["active"])) if workspace else None
+    folder = workspace(_real_path(state_root, _read_generations(state_root, proton=False)["active"])) if workspace else None
 
     def prepare():
+        if umu and action == "initialize":
+            return seed, None
         return prepare_generation(seed, inventory, state_root, identity, plan, action,
                                   rollback_source=rollback_source, workspace=folder, migration_from=migration_from)
 
     prefix, pending = authorize(prepare) if authorize else prepare()
-    environment["WINEPREFIX"] = str(prefix)
-    configure_fonts(plan, prefix, wine, server, environment, state_root, lock_fd)
-    previous_prefix = (_real_path(state_root, pending['previous']) if pending is not None
-                       and _generation(pending, pending['active']).get('runtimeMigration') else None)
-    if pending is not None and (repair := _generation(pending, pending['active']).get('rollbackRepair')):
-        previous_prefix = _real_path(state_root, repair['source'])
-    configure_display(plan, state_root, prefix, wine, server, environment, lock_fd, previous_prefix=previous_prefix)
+    generation = prefix
+    if umu:
+        command = proton.command(state_root, generation, environment)
+        prefix = _real_path(generation, "pfx")
+    else:
+        command = [wine]
+        environment["WINEPREFIX"] = str(prefix)
+        previous_prefix = (_real_path(state_root, pending['previous']) if pending is not None
+                           and _generation(pending, pending['active']).get('runtimeMigration') else None)
+        if pending is not None and (repair := _generation(pending, pending['active']).get('rollbackRepair')):
+            previous_prefix = _real_path(state_root, repair['source'])
+        configure_display(plan, state_root, prefix, wine, server, environment, lock_fd, previous_prefix=previous_prefix)
+        configure_fonts(plan, prefix, wine, server, environment, state_root, lock_fd)
     # This maps the Flatpak namespace, not an unrestricted host filesystem.
     zdrive = prefix / "dosdevices/z:"
     if not zdrive.exists() and not zdrive.is_symlink():
@@ -1291,18 +1366,25 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
     if not cwd.is_dir():
         raise DesktopError("application working directory is missing")
     if before_trial is not None and pending is not None:
-        before_trial(prefix, pending)
+        before_trial(generation, pending)
     if workspace:
         workspace(prefix)
-    result = _run_application([wine, contract["entrypoint"], *contract.get("args", []), *arguments],
-                            server, environment, cwd, state_root, locked=True, lock_fd=lock_fd, session=session)
+    command.extend([str(executable) if umu else contract["entrypoint"], *contract.get("args", []), *arguments])
+    if umu:
+        result = session(command, env=environment, cwd=cwd, pass_fds=(lock_fd,), prefix=prefix)
+        proton.quiescent(state_root)
+        if result == 0:
+            proton.check_setup(generation)
+    else:
+        result = _run_application(command, server, environment, cwd, state_root, locked=True,
+                                  lock_fd=lock_fd, session=session)
 
     if pending is not None and result == 0:
         if workspace:
             workspace(prefix)
         if not _real_path(prefix, executable.relative_to(prefix)).is_file():
             raise DesktopError("application missing after trial; previous state retained")
-        commit_generation(state_root, pending, before_commit=before_commit)
+        commit_generation(state_root, pending, before_commit=before_commit, proton=umu)
     return result
 
 

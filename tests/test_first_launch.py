@@ -646,7 +646,8 @@ def test_storage_admission_precedes_staging(tmp_path):
 
 
 @pytest.mark.parametrize("scenario", ["normal", "interrupted", "legacy"])
-def test_retire_only_verified_recovered_runner_files(tmp_path, scenario):
+@pytest.mark.parametrize("drive", ["drive_c", "pfx/drive_c"])
+def test_retire_only_verified_recovered_runner_files(tmp_path, scenario, drive):
     from runtime.shared_flatpak import retirement as storage
     from runtime.shared_flatpak import launch as editor
 
@@ -655,7 +656,7 @@ def test_retire_only_verified_recovered_runner_files(tmp_path, scenario):
     names = ["generations/" + letter * 32 for letter in "ab"]
     origin, old, new = (root / name for name in ("prefix", *names))
     for prefix in (origin, old, new):
-        windows = prefix / "drive_c/windows"
+        windows = prefix / drive / "windows"
         windows.mkdir(parents=True)
         for name in ("runner.dll", "changed.exe", "linked.sys", "keep.bin"):
             (windows / name).write_bytes(b"seed")
@@ -673,9 +674,9 @@ def test_retire_only_verified_recovered_runner_files(tmp_path, scenario):
                 cage._write_state_record(old / storage.MARKER, claim)
                 trial = root / "editor-trial.json"
                 cage._write_state_record(trial, dict(storage.read_json(trial), storageDigest=cage.digest_json(claim)))
-        cage.commit_generation(root, record)
-        windows = old / "drive_c/windows"
-        local = old / "drive_c/users/Public/Documents/Local48.txt"
+        cage.commit_generation(root, record, proton=drive == "pfx/drive_c")
+        windows = old / drive / "windows"
+        local = old / drive / "users/Public/Documents/Local48.txt"
         local.parent.mkdir(parents=True, exist_ok=True)
         local.write_bytes(b"unclaimed")
         inode = local.stat().st_ino
@@ -719,7 +720,7 @@ def test_retire_only_verified_recovered_runner_files(tmp_path, scenario):
     assert local.stat().st_ino == inode and local.read_bytes() == b"unclaimed"
     assert {item.name for item in windows.iterdir()} == {"foreign.dll", "changed.exe", "linked.sys", "keep.bin"}
     for prefix in (origin, new):
-        assert (prefix / "drive_c/windows/runner.dll").read_bytes() == b"seed"
+        assert (prefix / drive / "windows/runner.dll").read_bytes() == b"seed"
 
 
 def test_editor_normalizes_only_flatpak_home_alias(tmp_path, monkeypatch):
@@ -941,9 +942,12 @@ def test_foundation_and_portal_binding(tmp_path):
                       info.replace(COMMIT, "e"*64), info.replace("1"*64, "2"*64)):
             with pytest.raises(DesktopError):
                 choco._isolated(other, expected, tmp_path)
-        (tmp_path / "doc").mkdir()
-        with pytest.raises(DesktopError):
-            choco._isolated(info, expected, tmp_path)
+        for directory in ("doc", "pulse/native"):
+            denied = tmp_path / directory
+            denied.mkdir(parents=True)
+            with pytest.raises(DesktopError):
+                choco._isolated(info, expected, tmp_path)
+            denied.rmdir()
 
 
 @pytest.mark.parametrize("damage", ["none", "installed", "report", "documents", "entrypoint", "linked", "pin"])
@@ -1236,7 +1240,8 @@ def test_portable_extra_data(tmp_path, executable, publication):
     assert "--unshare=network" in args and "--allow=multiarch" not in args
     assert not (tmp_path / "app/files/extra").exists()
     env = signed.call_args_list[0].args[1]
-    _, _, original, _ = pilot.compile_plan(raw, REF, COMMIT, portable_size=len(data))
+    _, _, original, _ = pilot.compile_plan(raw, REF, COMMIT, portable_size=len(data),
+                                            portable_budget=pilot.portable_inventory(local, not executable))
     approval, _ = pilot.compile_overlap(env, original, "c"*64)
     manifest, plan, _, alternate = pilot.verify_delivery(pilot.canonical(env), mounted(), pilot.canonical(approval))
     assert alternate["target"]["commit"] == "c"*64
@@ -1314,7 +1319,7 @@ def test_portable_publisher_rejects_substitution_before_signing(tmp_path, public
     linked.symlink_to(valid)
     for recipe_data, path, reason in [(raw, wrong, "incorrect installer input or portable source"),
                                      (raw, linked, "regular publisher input"), (raw, None, "explicit portable acquisition"),
-                                     (recipe()[0], valid, "invalid extra-data URL")]:
+                                     (recipe()[0], valid, "incorrect installer input or portable source")]:
         with patch("artifact.shared_flatpak._signed") as signer, pytest.raises(DesktopError, match=reason):
             stage_application(tmp_path / "app", recipe_data, REF, COMMIT, portable=path, **publication)
         signer.assert_not_called()
@@ -1470,3 +1475,181 @@ def test_shared_publisher_and_consumer_bind_the_same_normalized_build(tmp_path, 
             publisher.stage_application(tmp_path / "bad", raw, REF, COMMIT, **publication)
         signer.assert_not_called()
         assert not (tmp_path / "bad").exists()
+
+
+def test_reviewed_local_media_binds_inventory_without_acquisition(tmp_path, publication, monkeypatch):
+    from artifact import shared_flatpak as publisher
+    from runtime.shared_flatpak import launch
+
+    raw, payload = recipe()
+    local = tmp_path / "payload.zip"
+    local.write_bytes(payload)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(pilot, "ZIP_LIMIT", len(payload) - 1)
+    monkeypatch.setattr(pilot, "EXPANDED_LIMIT", 1)
+    monkeypatch.setattr(pilot, "ENTRY_LIMIT", 0)
+    with (patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
+          patch.object(publisher, "_signed") as signed, patch.object(subprocess, "run") as finish):
+        publisher.stage_application(tmp_path / "app", raw, REF, COMMIT, portable=local, **publication)
+    assert not any("--extra-data=" in str(arg) for arg in finish.call_args.args[0])
+    envelope = signed.call_args_list[0].args[1]
+    assert "portableSize" not in envelope
+    manifest, plan, _, _ = pilot.verify_delivery(pilot.canonical(envelope), mounted())
+    assert plan["portableBudget"] == dict(size=len(payload), expanded=11, entries=1)
+    assert launch.select_input(manifest, plan) == local
+    inputs = pilot.stage(local, manifest, plan, tmp_path / "ok")
+    assert (inputs / "sources/local/media/app.exe").read_bytes() == b"application"
+    for field in plan["portableBudget"]:
+        changed = dict(plan["portableBudget"])
+        changed[field] += 1
+        with pytest.raises(DesktopError, match="digest"):
+            pilot.verify_delivery(pilot.canonical(dict(envelope, portableBudget=changed)), mounted())
+        with patch.object(pilot, "stage_media") as extract, pytest.raises(DesktopError, match="reviewed"):
+            pilot.stage(local, manifest, dict(plan, portableBudget=changed), tmp_path / field)
+        extract.assert_not_called()
+
+
+def test_reviewed_extra_data_and_legacy_limits():
+    raw, data = _download(True)
+    size = pilot.ZIP_LIMIT + 1
+    budget = dict(size=size, expanded=size, entries=1)
+    _, _, plan, _ = pilot.compile_plan(raw, REF, COMMIT, portable_size=size, portable_budget=budget)
+    assert plan["downloads"][0]["size"] == size
+    for bad in (None, {}, dict(budget, size=size-1), dict(budget, entries=True),
+                dict(budget, expanded=0), dict(budget, entries=2), dict(budget, unknown=1)):
+        with pytest.raises(DesktopError):
+            pilot.compile_plan(raw, REF, COMMIT, portable_size=size, portable_budget=bad)
+
+
+@pytest.mark.parametrize("separate", [True, False])
+def test_portable_space_before_work(tmp_path, monkeypatch, separate):
+    from types import SimpleNamespace
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(pilot, "SCRATCH", scratch / "work")
+    stat = type(tmp_path).stat
+    if separate:
+        monkeypatch.setattr(type(tmp_path), "stat", lambda p, **kw:
+                            SimpleNamespace(st_dev=-1) if p == scratch else stat(p, **kw))
+    budget = dict(size=200, expanded=700, entries=2)
+    payload = 700 + 2 * 16384
+    mib = 1024**2
+    free = {tmp_path: 1408*mib + payload}
+    free[scratch if separate else tmp_path] = free.get(scratch if separate else tmp_path, 0) + (
+        (2688 if separate else 2560) * mib + 200 + 2 * payload)
+    monkeypatch.setattr(pilot.shutil, "disk_usage", lambda p: SimpleNamespace(free=free[p]))
+    pilot.admit_construction(tmp_path, budget=budget)
+    for directory in free:
+        free[directory] -= 1
+        with pytest.raises(DesktopError, match="Insufficient"):
+            pilot.admit_construction(tmp_path, budget=budget)
+        free[directory] += 1
+
+
+@pytest.mark.parametrize("flags", [1, 9, 0, 3, 17, 0x20001])
+def test_portable_il_library_only(tmp_path, flags):
+    import struct
+    from tests.test_static_analysis import pe
+
+    data = pe(machine=0x14C, dll=True)
+    optional = 0x98
+    struct.pack_into("<H", data, optional, 0x10B)
+    struct.pack_into("<I", data, optional + 92, 16)
+    struct.pack_into("<II", data, optional + 96 + 8, 0x1000, 40)
+    struct.pack_into("<II", data, optional + 96 + 14*8, 0x1180, 72)
+    struct.pack_into("<IIII", data, 0x200, 0x1040, 0, 0, 0x1100)
+    struct.pack_into("<I", data, 0x240, 0x1060)
+    data[0x262:0x26d] = b"_CorDllMain"
+    data[0x300:0x30b] = b"mscoree.dll"
+    struct.pack_into("<IHHIII", data, 0x380, 72, 2, 5, 0x1200, 150, flags)
+    data[0x400:0x404] = b"BSJB"
+    struct.pack_into("<I", data, 0x40c, 12)
+    data[0x410:0x41c] = b"v4.0.30319\0\0"
+
+    def check(name, blob):
+        (tmp_path / name).write_bytes(blob)
+        pilot.check_portable_architecture(tmp_path, [{"path": name}], 0x8664, allow_il=True)
+
+    if flags in (1, 9):
+        check("library.dll", data)
+    else:
+        with pytest.raises(DesktopError):
+            check("library.dll", data)
+    for name, bad in [("entry.exe", data), ("library.dll", data.replace(b"BSJB", b"xxxx")),
+                      ("library.dll", data.replace(b"_CorDllMain", b"OtherSymbol")),
+                      ("native.dll", pe(machine=0x14C, dll=True))]:
+        with pytest.raises(DesktopError, match="architecture"):
+            check(name, bad)
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_shared_registry_uses_existing_wine_pipeline(arch):
+    raw = _shared(recipe()[0])
+    files, check = raw["modules"]
+    path = "C:/Games/Portable"
+    files["mappings"][0]["target"] = path
+    raw["launch"]["entrypoint"] = check["file"]["path"] = path + "/app.exe"
+    raw["modules"].insert(1, dict(type="registry", changes=[
+        dict(action="set", key=r"HKLM\Software\Demo", name="Path", value=path)]))
+    ref = REF.replace("x86_64", arch)
+    envelope, manifest, plan, script = pilot.compile_plan(raw, ref, COMMIT)
+    assert "wine regedit /S" in script
+    assert plan["operationsDigest"] == pilot.digest_json(pipeline.build_plan(manifest))
+    assert pilot.verify_delivery(pilot.canonical(envelope), mounted().replace(REF, ref))[1] == plan
+    raw["modules"][1] = dict(type="registry", file="sources/other.reg", sha256=PIN)
+    with pytest.raises(DesktopError, match="inline"):
+        pilot.compile_plan(raw, ref, COMMIT)
+
+
+def test_portable_launch_settings_do_not_change_setup():
+    raw = _shared(recipe()[0])
+    ref = REF.replace("x86_64", "aarch64")
+    _, _, _, original = pilot.compile_plan(raw, ref, COMMIT)
+    env = raw["launch"]["env"] = dict(TZ="UTC", FEX_MONOHACKS="0")
+    envelope, manifest, plan, script = pilot.compile_plan(raw, ref, COMMIT)
+    assert pilot.verify_delivery(pilot.canonical(envelope), mounted().replace(REF, ref))[1] == plan
+    assert original.partition("Configuring launch")[0] == script.partition("Configuring launch")[0]
+    assert pilot.launch_plan(manifest.to_dict(), plan, {})["environment"] == env
+    for key, value in [("TZ", "/tmp/file"), ("FEX_MONOHACKS", "1"), ("LD_PRELOAD", "library")]:
+        raw["launch"]["env"] = {key: value}
+        with pytest.raises(DesktopError, match="environment"):
+            pilot.compile_plan(raw, ref, COMMIT)
+
+
+def test_portable_requires_isolated_build(tmp_path):
+    from runtime.shared_flatpak import chocolatey
+    raw, payload = recipe()
+    _shared(raw)["permissions"]["requests"].append(
+        dict(id="sound", kind="audio", access="playback-and-capture", reason="Voice"))
+    local = tmp_path / "payload.zip"
+    local.write_bytes(payload)
+    scratch = tmp_path / "scratch"
+    with (patch.object(pilot, "SCRATCH", scratch), patch.object(pilot, "admit_construction"),
+          patch("compat.static_analysis.pe_file_machine", return_value=0x8664),
+          patch.object(chocolatey, "isolated_build", side_effect=DesktopError("portal unavailable")) as spawn,
+          patch.object(subprocess, "Popen") as direct):
+        _, manifest, plan, script = pilot.compile_plan(raw, REF, COMMIT)
+        with pytest.raises(DesktopError, match="portal unavailable"):
+            with pilot.prepared_seed(local, manifest, plan, script, 1, owner=tmp_path, check=allow):
+                pytest.fail("unisolated seed")
+        spawn.assert_called_once_with(scratch, 1, allow)
+        direct.assert_not_called()
+        assert not scratch.exists()
+
+
+@pytest.mark.parametrize("provider", ["wine", "test-x86_64", "test-aarch64"])
+def test_shared_graphics_extensions(tmp_path, monkeypatch, publication, provider):
+    from artifact import shared_flatpak as publisher
+    from tests.test_shared_proton import proton_recipe
+
+    raw, _ = recipe() if provider == "wine" else proton_recipe(monkeypatch)
+    ref = REF.replace("x86_64", "aarch64") if provider == "test-aarch64" else REF
+    approval = APP if provider == "test-x86_64" else None
+    output = tmp_path / "app"
+    with (patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
+          patch.object(publisher, "_signed"), patch("subprocess.run") as finish):
+        publisher.stage_application(output, raw, ref, COMMIT, multiarch_for=approval, **publication)
+    args = finish.call_args.args[0]
+    assert ("--allow=multiarch" in args) == bool(approval)
+    assert not (output / "files/lib/i386-linux-gnu").exists()
+    assert not any(str(arg).startswith("--extension=") for arg in args)

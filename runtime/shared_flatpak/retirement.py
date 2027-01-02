@@ -12,7 +12,8 @@ from runtime.shared_flatpak import authorization as auth
 
 def _runner_file(name):
     path = Path(name)
-    return (path.parts[:2] == ('drive_c', 'windows') and '..' not in path.parts
+    return ((path.parts[:2] == ('drive_c', 'windows') or path.parts[:3] == ('pfx', 'drive_c', 'windows'))
+            and '..' not in path.parts
             and path.as_posix() == name and path.suffix.lower() in {'.dll', '.exe', '.sys'})
 
 
@@ -31,7 +32,7 @@ def record_runner_files(prefix, entry, inventory, recovered, documents):
             continue
         path = real_path(prefix / name)
         info = path.stat()
-        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_dev == owner.st_dev:
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_dev == owner.st_dev and info.st_uid == os.getuid():
             files[name] = dict(stat=_token(info), sha256=item['sha256'])
     claim = dict(prefix=entry['prefix'], identity=entry['identity'], inode=owner.st_ino,
                  recovered=recovered, documents=documents, filesDigest=desktop.digest_json(files))
@@ -78,10 +79,38 @@ def verify_trial(root, entry, previous):
         runner_claim(root, entry)
 
 
-def interrupted_trial(root, record):
-    """Read only data from an abandoned update. Never use its contract to select the next release."""
+def recovery_state(root, record):
+    """An unfinished transaction blocks reuse even before there is editor data."""
     path = real_path(root / "transaction.json")
-    return validate_trial(root, record, read_json(path) if path.exists() else None)
+    tx = read_json(path) if path.exists() else None
+    prior = validate_trial(root, record, tx)
+    # state.json wins a power cut after promotion but before the status write.
+    pending = tx if tx and tx["status"] != "committed" and tx["candidate"] != record["active"] else None
+    return pending, prior
+
+
+def interrupted_trial(root, record):
+    return recovery_state(root, record)[1]
+
+
+def unlaunched(name):
+    return re.fullmatch(r"generations/\.unlaunched-[0-9a-f]{32}", name) is not None
+
+
+def retain_preparation(root, pending, prior):
+    """Set aside an unlaunched copy before replacing its transaction. Never delete it."""
+    if not pending or pending["status"] != "preparing":
+        return
+    name = pending["candidate"]
+    if prior and name == prior["prefix"]:
+        return  # Already published. Follow the ordinary editor recovery chain.
+    path = real_path(root / name)
+    if path.exists():
+        from runtime.shared_flatpak import workspace
+        if not path.is_dir():
+            raise StorageError("invalid preparation directory")
+        with directory_fd(path.parent) as fd:
+            workspace.publish(fd, path.name, ".unlaunched-" + path.name)
 
 
 def validate_trial(root, record, tx):
@@ -190,7 +219,7 @@ def retire_runner_files(root, record, lock_fd):
                     info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
                 except FileNotFoundError:
                     continue  # Resumable after an interrupted unlink.
-                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
                         or _token(info) != expected['stat'] or _entry(parent, path.name) != expected):
                     continue
                 os.unlink(path.name, dir_fd=parent)

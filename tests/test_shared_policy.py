@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -326,32 +327,69 @@ def installed(tmp_path, monkeypatch, request):
     from contextlib import nullcontext
     from runtime.shared_flatpak import authorization as auth
 
+    proton = getattr(request, "param", None) == "proton"
     seed = tmp_path / "seed"
+    if proton:
+        from tests.test_shared_proton import APP_EXTENSIONS, NATIVE, proton_recipe
+        raw, payload = proton_recipe(monkeypatch)
+        runtime = tmp_path / "cage"
+        runtime.mkdir()
+        for name in ("ge", "depot"):
+            (runtime / name).symlink_to(f"../share/cage/{name}/extra/{name}")
+            base = tmp_path / "share/cage" / name
+            (base / "extra" / name).mkdir(parents=True)
+            (base / ".ref").touch()
+        monkeypatch.setattr(first_launch, "RUNTIME", runtime)
+        from runtime.shared_flatpak import proton as provider
+        target = provider.lock(raw["runtime"]["provider"])
+        target["extraDigest"] = desktop.digest_json([
+            row for name in provider.PAYLOADS for row in desktop.inventory_tree(tmp_path / "share/cage" / name / "extra")
+        ])
+        (runtime / "tools").mkdir()
+        (runtime / "tools/pv").symlink_to("../../share/cage/depot/extra/pv")
+        tools = tmp_path / "share/cage/depot/extra/pv"
+        (tools / "bin").mkdir(parents=True)
+        (tools / "stock-bin").mkdir()
+        (tools / "bin/.ref").touch()
+        for name in ("umu-run", "pressure-vessel-wrap", "pressure-vessel-unruntime"):
+            program = tools / "bin" / name
+            program.write_bytes(b"approved")
+            program.chmod(0o755)
+        monkeypatch.setattr("compat.static_analysis.pe_file_machine", lambda path: 0x8664)
+        seed /= "pfx"
+    else:
+        raw, payload = recipe()
     for file in ("drive_c/Program Files/Portable/app.exe", "drive_c/windows/core.dll"):
         (seed / file).parent.mkdir(parents=True)
         (seed / file).write_bytes(b"application")
     (seed / "dosdevices").mkdir()
     (seed / "dosdevices/c:").symlink_to("../drive_c")
+    if proton:
+        for name in ("system.reg", "user.reg", "userdef.reg"):
+            (seed / name).write_bytes(b"WINE REGISTRY Version 2\n#arch=win64\n")
+        seed = seed.parent
+        for name in ("version", "tracked_files"):
+            (seed / name).write_bytes(b"setup")
     root = tmp_path / APP
     info = tmp_path / "info"
     (tmp_path / "reviewer.gpg").write_bytes(b"fixture")
     monkeypatch.setattr(first_launch, "DELIVERY", tmp_path / "plan.json")
     monkeypatch.setattr(launch, "Path", lambda path: info if path == "/.flatpak-info" else Path(path))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    raw, payload = recipe()
     (tmp_path / "payload.zip").write_bytes(payload)
     monkeypatch.setattr(first_launch, "prepared_seed", lambda *a, **kw: nullcontext((seed, desktop.inventory_tree(seed))))
     monkeypatch.setattr(desktop, "assert_quiescent", lambda *a, **kw: None)
-    updates = dict(profile="portable/v1", settings=[], documents=getattr(request, "param", []))
+    updates = dict(profile="portable/v1", settings=[], documents=[] if proton else getattr(request, "param", []))
 
     def run(tip, runtime, *history, reuse=None, version="1", policy_value=None, rollback=False, status=0,
             revision=None, summary="Local proof"):
         source = dict(raw, version=version, desktop=dict(raw["desktop"], summary=summary))
-        envelope, manifest, plan, _ = first_launch.compile_plan(source, REF, runtime)
+        envelope, manifest, plan, _ = first_launch.compile_plan(source, REF, runtime, multiarch_for=APP if proton else None)
         if revision is not None:
             from artifact.revisions import identity
             first_launch.bind_revision(envelope, plan, dict(appRevision=revision, inputsSha256=identity(manifest)[1]))
         contract = first_launch.launch_plan(manifest.to_dict(), plan, updates)
+        run.release = (contract, tip)
         histories = [([], [])]
         if history:
             contracts, commits = zip(*history)
@@ -364,17 +402,292 @@ def installed(tmp_path, monkeypatch, request):
             overlap.touch()
         else:
             overlap.unlink(missing_ok=True)
-        info.write_text(instance().replace("b" * 64, tip).replace(COMMIT, runtime))
+        mounted = instance().replace("b" * 64, tip).replace(COMMIT, runtime)
+        if proton:
+            tool = "e" * 64
+            approved = signed["runtime-policy.json"]["approved"].copy()
+            signed["runtime-policy.json"] = dict(signed["runtime-policy.json"], approved=approved)
+            for parent in list(approved):
+                key, ref = policy.tools_approval(plan["target"]["provider"], REF, parent, tool, tools,
+                                                 native=NATIVE, app=APP_EXTENSIONS)
+                approved[key] = ref
+            mounted = mounted.rstrip() + ";".join([*NATIVE, f"{policy.TOOLS}={tool}"]) + "\n"
+            mounted += f"app-extensions={';'.join(APP_EXTENSIONS)}\n[Context]\nfeatures=multiarch;\n"
+        info.write_text(mounted)
+
         def session(root, release, args, folder, verify):
             return lambda *a, env, **kw: verify(Path(env["WINEPREFIX"]), lambda: status)
 
         with (patch.object(first_launch, "_signed_bytes", lambda p: first_launch.canonical(signed[p.name])),
-              patch.object(subprocess, "check_output", return_value=plan["target"]["wineVersionOutput"]),
+              patch.object(subprocess, "check_output", return_value=plan["target"].get("wineVersionOutput")),
               patch.object(launch.activation, "session", session)):
             assert launch.inside([], rollback=rollback) == status
         return contract, tip
 
     return root, run
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
+@pytest.mark.parametrize("directory", ["depot/extra/pv/bin", "ge", "depot"])
+def test_proton_session_retains_tools_deployment(installed, directory):
+    root, run = installed
+    marker = root.parent / "share/cage" / directory / ".ref"
+
+    def busy():
+        probe = """import fcntl, sys
+with open(sys.argv[1], 'r+b') as stream:
+    try:
+        fcntl.lockf(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(42)
+"""
+        result = subprocess.run([sys.executable, "-I", "-c", probe, marker])
+        assert result.returncode in (0, 42)
+        return result.returncode == 42
+
+    real = desktop._launch_locked
+
+    def check(*args, **kwargs):
+        assert busy()
+        return real(*args, **kwargs)
+
+    with patch.object(desktop, "_launch_locked", check):
+        run("1" * 64, COMMIT)
+    assert not busy()
+    marker.unlink()
+    with pytest.raises(FileNotFoundError):
+        run("1" * 64, COMMIT)
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
+@pytest.mark.parametrize("cut", ["intent", "partial", "promoted", "nonzero", "origin", "state", "cleanup"])
+@pytest.mark.parametrize("successor", [False, True])
+def test_first_proton_trial(installed, cut, successor):
+    root, run = installed
+    write, unlink = desktop._write_state_record, Path.unlink
+
+    def interrupt(path, value):
+        write(path, value)
+        if path.name == dict(intent="origin.pending", partial="partial.json",
+                             origin="origin.json", state="state.json").get(cut):
+            raise InterruptedError
+
+    def cleanup(path, *args, **kwargs):
+        if path.name == "origin.pending":
+            raise InterruptedError
+        unlink(path, *args, **kwargs)
+
+    first, second = "1" * 64, "2" * 64
+    if cut == "nonzero":
+        run(first, COMMIT, status=27)
+    elif cut == "promoted":
+        with patch.object(desktop, "_launch_locked", side_effect=InterruptedError), pytest.raises(InterruptedError):
+            run(first, COMMIT)
+    else:
+        with (patch.object(desktop, "_write_state_record", interrupt),
+              patch.object(Path, "unlink", cleanup), patch.object(desktop.shutil, "rmtree"),
+              pytest.raises(InterruptedError)):
+            run(first, COMMIT)
+    previous = run.release
+    intent = (root / "origin.pending").read_bytes()
+    committed = cut in ("state", "cleanup")
+    assert (root / "state.json").exists() == committed
+    save = root / "prefix/pfx/drive_c/save"
+    if save.parent.exists():
+        save.write_bytes(b"keep")
+    if successor:
+        with pytest.raises(desktop.DesktopError):
+            run(second, COMMIT, version="2")
+        assert (root / "origin.pending").read_bytes() == intent
+        if cut in ("promoted", "nonzero", "origin"):
+            with pytest.raises(desktop.DesktopError, match="initial trial"):
+                run(second, COMMIT, previous, version="2")
+            assert not (root / "state.json").exists()
+            assert (root / "origin.pending").read_bytes() == intent
+            run(first, COMMIT)
+        run(second, COMMIT, previous, version="2")
+    else:
+        run(first, COMMIT)
+    assert not (root / "origin.pending").exists() and not (root / "partial.json").exists()
+    if cut not in ("intent", "partial"):
+        assert save.read_bytes() == b"keep"
+        assert (root / "origin.json").read_bytes() == intent
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
+@pytest.mark.parametrize("name", ["transaction.json", "editor-trial.json", "origin.json", "generations",
+                                  "state.json", "prefix", "prefix.partial", "partial.json", "work.json", "origin.pending"])
+@pytest.mark.parametrize("damage", ["orphan", "linked"])
+def test_orphan_before_construction(installed, name, damage):
+    root, run = installed
+    with patch.object(first_launch, "construct", side_effect=InterruptedError), pytest.raises(InterruptedError):
+        run("1"*64, COMMIT)
+    path = root / name
+    if damage == "linked":
+        path.symlink_to("absent")
+    elif name in ("generations", "prefix", "prefix.partial", "state.json", "work.json"):
+        path.mkdir()
+    else:
+        path.write_text("{}")
+    inode = path.lstat().st_ino
+    with (patch.object(first_launch, "construct") as construct,
+          patch.object(desktop, "_launch_locked") as launch_app,
+          pytest.raises((desktop.DesktopError, storage.StorageError))):
+        run("1"*64, COMMIT)
+    construct.assert_not_called()
+    launch_app.assert_not_called()
+    assert path.lstat().st_ino == inode
+    assert not any((root / other).exists() for other in
+                   ("origin.pending", "partial.json", "prefix", "state.json") if other != name)
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
+@pytest.mark.parametrize("starts", [1, 2])
+@pytest.mark.parametrize("action", ["launch", "reuse", "runtime", "replace"])
+def test_proton_replacement_checks_the_selected_generation(installed, starts, action):
+    root, run = installed
+    for _ in range(starts):
+        first = run("1"*64, COMMIT)
+    exe = Path("pfx/drive_c/Program Files/Portable/app.exe")
+    original = root / "prefix" / exe
+    original.write_bytes(b"damaged")
+    if action != "replace":
+        with pytest.raises(desktop.DesktopError, match="same pinned executable|changed executable"):
+            if action == "launch":
+                run("1"*64, COMMIT)
+            else:
+                run("2"*64, "b"*64, first, reuse=COMMIT if action == "reuse" else None)
+        assert desktop._read_generations(root)["active"] == "prefix"
+        return
+    run("3"*64, COMMIT, first, version="2")
+    active = desktop._read_generations(root)["active"]
+    assert (root / active / exe).read_bytes() == b"application"
+    assert original.read_bytes() == b"damaged"
+    with pytest.raises(desktop.DesktopError, match="changed executable"):
+        run("1"*64, COMMIT, rollback=True)
+    assert desktop._read_generations(root)["active"] == active
+
+
+@pytest.mark.parametrize("installed", ["proton", []], indirect=True)
+@pytest.mark.parametrize("cut", ["preparing", "before-receipt"])
+@pytest.mark.parametrize("starts", [1, 2])
+def test_preparation_blocks_compatible_reuse(installed, cut, starts):
+    from artifact.installed import _state
+
+    root, run = installed
+    for _ in range(starts):
+        first = run("1"*64, COMMIT)
+    write = desktop._write_state_record
+
+    def interrupt(path, value):
+        if path.name == "editor-trial.json":
+            raise InterruptedError
+        write(path, value)
+        if cut == "preparing" and path.name == "transaction.json" and value["status"] == "preparing":
+            raise InterruptedError
+
+    original = desktop._read_generations(root)
+    saved = root / "prefix/save"
+    saved.write_bytes(b"original")
+    for _ in range(2):
+        with patch.object(desktop, "_write_state_record", interrupt), pytest.raises(InterruptedError):
+            run("2"*64, "b"*64, first)
+        assert _state(root, True, None)["status"] == "recovery"
+        assert not (root / "editor-trial.json").exists()
+        candidate = root / storage.read_json(root / "transaction.json")["candidate"]
+        if candidate.exists():
+            (candidate / "private").write_bytes(b"retained")
+        parent = desktop._read_generations(root)
+        assert parent["active"] == "prefix" and len(parent["generations"]) == 1
+        assert parent["generations"][0]["identity"] == original["generations"][0]["identity"]
+    with pytest.raises(policy.Refusal):
+        run("3"*64, "c"*64, run.release, reuse=COMMIT)
+    kwargs = dict(reuse=COMMIT, policy_value=decision(2, approved={COMMIT: REF, "c"*64: REF}, revoked=["b"*64]))
+    for _ in range(3):
+        run("3"*64, "c"*64, first, **kwargs)
+        record = desktop._read_generations(root)
+        assert record["previous"] == "prefix" and len(record["generations"]) == 2
+        assert record["generations"][-1]["appCommit"] == "3"*64
+        assert storage.read_json(root / "transaction.json") == dict(status="committed", active=record["active"])
+        assert _state(root, True, None)["status"] == "initialized"
+    assert saved.read_bytes() == b"original"
+    if cut == "before-receipt":
+        retained = desktop.state_info(root, {})["retainedCandidates"]
+        assert len(retained) == 2
+        assert all((root / p / "private").read_bytes() == b"retained" for p in retained)
+        with patch.object(storage, "usage", return_value={"allocatedBytes": 2 * 1024**3}), \
+                pytest.raises(desktop.DesktopError, match="Interrupted updates"):
+            first_launch.admit_construction(root, {"target": {}})
+    run("1"*64, COMMIT, rollback=True, policy_value=kwargs["policy_value"])
+    run("3"*64, "c"*64, first, policy_value=kwargs["policy_value"])
+    assert _state(root, True, None)["status"] == "initialized"
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
+@pytest.mark.parametrize("cut", ["before-receipt", "after-receipt", "revoked"])
+def test_interrupted_proton_recovery_retries_from_parent(failed_trial, cut):
+    root, run, first, _ = failed_trial
+    old = storage.read_json(root / "editor-trial.json")["candidate"]
+    save = root / old / "draft"
+    save.write_bytes(b"keep")
+    original = (root / "state.json").read_bytes()
+    write = desktop._write_state_record
+    candidate = "c"*64
+
+    def interrupt(path, value):
+        if path.name == "editor-trial.json" and cut == "before-receipt":
+            raise InterruptedError
+        write(path, value)
+        if path.name == "editor-trial.json" and cut == "after-receipt":
+            raise InterruptedError
+
+    def revoke(prefix):
+        with pytest.raises(policy.Refusal):
+            run("4"*64, candidate, first, policy_value=decision(2, revoked=[candidate]))
+
+    if cut == "revoked":
+        with patch.object(desktop, "_flush_tree", revoke), pytest.raises(desktop.DesktopError):
+            run("4"*64, candidate, first)
+    else:
+        with patch.object(desktop, "_write_state_record", interrupt), pytest.raises(InterruptedError):
+            run("4"*64, candidate, first)
+    assert (root / "state.json").read_bytes() == original
+    run("5"*64, "d"*64, first, policy_value=decision(3, approved={COMMIT: REF, "d"*64: REF}, revoked=["b"*64, candidate]))
+    assert desktop._read_generations(root)["previous"] == "prefix"
+    assert save.read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
+@pytest.mark.parametrize("damage", ["state.json", "origin.json", "prefix/.cage-state.json", "partial.json", "layout"])
+def test_inconsistent_first_trial_keeps_evidence(installed, damage):
+    root, run = installed
+    with patch.object(first_launch, "_finish_construction", side_effect=InterruptedError), pytest.raises(InterruptedError):
+        run("1" * 64, COMMIT)
+    previous = run.release
+    pending = (root / "origin.pending").read_bytes()
+    if damage == "layout":
+        (root / "prefix/pfx/drive_c").rename(root / "prefix/drive_c")
+    else:
+        desktop._write_state_record(root / damage, {})
+    for args in [("1" * 64, COMMIT), ("2" * 64, COMMIT, previous)]:
+        with pytest.raises(desktop.DesktopError):
+            run(*args, version="2" if len(args) == 3 else "1")
+        assert (root / "origin.pending").read_bytes() == pending
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
+def test_only_approved_successor_reconciles_committed_proton_trial(installed):
+    root, run = installed
+    with patch.object(first_launch, "_finish_construction", side_effect=InterruptedError), pytest.raises(InterruptedError):
+        run("1" * 64, COMMIT)
+    previous = run.release
+    replacement = "d" * 64
+    approved = decision(2, revoked=[COMMIT], approved={replacement: REF})
+    with pytest.raises(policy.Refusal):
+        run("1" * 64, COMMIT, policy_value=approved)
+    assert (root / "origin.pending").exists()
+    run("2" * 64, replacement, previous, policy_value=approved)
+    assert not (root / "origin.pending").exists()
 
 
 @pytest.mark.parametrize("cut", ["intent", "empty", "partial", "promoted", "state", "receipt"])
@@ -540,7 +853,8 @@ def failed_trial(installed):
     return root, run, first, failed
 
 
-@pytest.mark.parametrize("destination", ["b", "d"])
+@pytest.mark.parametrize("installed", [[], "proton"], indirect=True)
+@pytest.mark.parametrize("destination", ["b", "d", "revoked"])
 def test_interrupted_trial_replaced_from_committed_parent(failed_trial, destination):
     root, run, first, _ = failed_trial
     trial = root / storage.read_json(root / "editor-trial.json")["candidate"]
@@ -549,6 +863,8 @@ def test_interrupted_trial_replaced_from_committed_parent(failed_trial, destinat
     assert desktop._read_generations(root)["active"] == "prefix"
     if destination == "b":
         run("2" * 64, "b" * 64, first)
+    elif destination == "d":
+        run("4" * 64, "d" * 64, first)
     else:
         run("4" * 64, "d" * 64, first, policy_value=decision(
             2, revoked=["b" * 64], approved={COMMIT: REF, "d" * 64: REF}))
@@ -709,6 +1025,7 @@ def test_reuse_requires_a_complete_signed_path(installed):
     assert desktop._read_generations(root)["active"] == "prefix"
 
 
+@pytest.mark.parametrize("installed", [[], "proton"], indirect=True)
 def test_repeated_interrupted_replacements_retire_only_verified_runner_files(installed):
     from artifact.installed import _state
 
@@ -739,15 +1056,17 @@ def test_repeated_interrupted_replacements_retire_only_verified_runner_files(ins
         saved.rename(path)
     (root / "generations" / ("f"*32)).mkdir()
     assert _state(root, True, None)["status"] == "recovery"
+    drive = "pfx/drive_c" if (root / "prefix/pfx").is_dir() else "drive_c"
     for trial in prior:
         assert (trial / "draft").read_bytes() == b"saved\0work"
-        assert not (trial / "drive_c/windows/core.dll").exists()
-        assert (trial / "drive_c/Program Files/Portable/app.exe").read_bytes() == b"application"
+        assert not (trial / drive / "windows/core.dll").exists()
+        assert (trial / drive / "Program Files/Portable/app.exe").read_bytes() == b"application"
     for generation in active["generations"]:
-        assert (root / generation["prefix"] / "drive_c/windows/core.dll").is_file()
+        assert (root / generation["prefix"] / drive / "windows/core.dll").is_file()
 
 
 @pytest.mark.parametrize("damage", ["missing", "corrupt", "marker", "transaction", "lost-transaction", "ownership"])
+@pytest.mark.parametrize("installed", [[], "proton"], indirect=True)
 def test_replacement_never_overwrites_ambiguous_recovery_evidence(failed_trial, damage):
     from artifact.installed import _state
 
@@ -775,6 +1094,7 @@ def test_replacement_never_overwrites_ambiguous_recovery_evidence(failed_trial, 
     assert desktop.inventory_tree(root, state_snapshot=True) == before
 
 
+@pytest.mark.parametrize("installed", [[], "proton"], indirect=True)
 def test_interrupted_replacement_needs_a_signed_edge_even_if_trial_is_retired(failed_trial):
     root, run, first, failed = failed_trial
     retained = (root / "editor-trial.json").read_bytes()
@@ -886,6 +1206,7 @@ def test_interrupted_replacements_share_workspace_and_import_conflict_once(insta
         trial = new
 
 
+@pytest.mark.parametrize("installed", [[], "proton"], indirect=True)
 def test_trial_transaction_changes_while_staging(failed_trial, monkeypatch):
     from contextlib import contextmanager
     root, run, first, _ = failed_trial

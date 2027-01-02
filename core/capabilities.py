@@ -122,8 +122,8 @@ def check_graphics_environment(env):
             raise CapabilityError('renderer selection conflicts with environment key: ' + key)
 
 
-def normalize_runtime_targets(value, *, desktop_id=None):
-    from runtime.catalog import host_architecture
+def normalize_runtime_targets(value, *, desktop_id=None, shared_flatpak=False):
+    from runtime.catalog import get_provider, host_architecture
 
     if not isinstance(value, list) or not 1 <= len(value) <= 16:
         raise CapabilityError('expected a bounded nonempty runtimeTargets list')
@@ -141,9 +141,11 @@ def normalize_runtime_targets(value, *, desktop_id=None):
             raise CapabilityError(str(exc)) from exc
         _enum(row['windowsArchitecture'], {'x86_64', 'i386'}, 'Windows PE architecture')
         _enum(row['prefixArchitecture'], {'win64'}, 'Wine prefix architecture')
-        if 'flatpakMultiarchFor' in row and (row['architecture'] != 'x86_64' or row['provider'] != 'wine'
-                or row['flatpakMultiarchFor'] != desktop_id):
-            raise CapabilityError('Flatpak multiarch must name this AMD64 Wine application')
+        if 'flatpakMultiarchFor' in row:
+            allowed = ((get_provider(row['provider']) or {}).get('launcher') == 'umu'
+                       if shared_flatpak else row['provider'] == 'wine')
+            if not allowed or row['architecture'] != 'x86_64' or row['flatpakMultiarchFor'] != desktop_id:
+                raise CapabilityError('Flatpak multiarch must name this AMD64 application')
         rows.append(row)
     if len({(row['architecture'], row['provider'], row['version']) for row in rows}) != len(rows):
         raise CapabilityError('duplicate runtime target')
@@ -162,7 +164,9 @@ def normalize(app_id, execution, permissions, desktop_id=None):
             raise CapabilityError('renderer requires local-desktop')
     execution['targets'] = _set(execution['targets'], 'execution.targets', TARGETS)
     if 'runtimeTargets' in execution:
-        execution['runtimeTargets'] = normalize_runtime_targets(execution['runtimeTargets'])
+        execution['runtimeTargets'] = normalize_runtime_targets(
+            execution['runtimeTargets'], desktop_id=desktop_id if execution['targets'] == ['flatpak'] else None,
+            shared_flatpak=True)
     permissions = _object(permissions, {'requests'}, 'permissions', ['requests'])
     if not isinstance(permissions['requests'], list) or len(permissions['requests']) > 256:
         raise CapabilityError('permissions.requests must be a bounded list')
@@ -281,7 +285,7 @@ def require_standard_execution(permissions, manifest=None):
         raise CapabilityError('managed v1 builds require native x86_64 Wine 11.0')
 
 
-def compile_capabilities(manifest, target, *, decisions=None, bindings=None, execution_target=None):
+def compile_capabilities(manifest, target, *, decisions=None, bindings=None, execution_target=None, legacy_audio=False):
     """Compile intent only. Successful host preflight is still required to run."""
     bound = manifest if hasattr(manifest, 'for_target') else None
     manifest = bound.to_dict() if bound else manifest
@@ -317,6 +321,12 @@ def compile_capabilities(manifest, target, *, decisions=None, bindings=None, exe
     if 'renderer' in contract['execution']:
         check_graphics_environment(manifest.get('launch', {}).get('env', {}))
         check_graphics_environment(manifest.get('compatibility', {}).get('env', {}))
+    requests = contract['permissions']['requests']
+    audio = [r for r in requests if r['kind'] == 'audio']
+    native_audio = target == 'flatpak' and not legacy_audio and any(
+        r['access'] == 'playback-and-capture' for r in audio)
+    if native_audio and len(audio) != 1:
+        raise CapabilityError('PulseAudio requires a single combined playback and capture request')
     records = []
     for original in contract['permissions']['requests']:
         request = copy.deepcopy(original)
@@ -342,6 +352,8 @@ def compile_capabilities(manifest, target, *, decisions=None, bindings=None, exe
         supported |= kind == 'device-class' and request['class'] == 'all' and (request['hotplug'] == 'startup-only' or network)
         supported |= ('renderer' in contract['execution'] and kind == 'device-class'
                       and request['class'] == 'gpu' and request['hotplug'] == 'startup-only')
+        if kind == 'audio':
+            supported = native_audio
         grant, fallback = copy.deepcopy(request), None
         if not supported and decisions.get(rid) != 'deny':
             fallback = next((f for f in contract['execution']['fallbacks'] if f['target'] == target and f['request'] == rid), None)
@@ -364,12 +376,22 @@ def compile_capabilities(manifest, target, *, decisions=None, bindings=None, exe
             if x == y or x in y.parents or y in x.parents:
                 if (first['enforcement'] == 'denied') != (second['enforcement'] == 'denied') or a['access'] != b['access']:
                     raise CapabilityError('overlapping filesystem grant defeats a denial/read-only scope')
+    # An acceptance from when this exact request was inert cannot authorize new access.
+    consent = [contract, '--socket=pulseaudio'] if native_audio else contract
     return {'schemaVersion': 'cage.capability-plan/v1', 'applicationId': contract['id'],
             'target': target, 'environment': contract['execution']['environment'],
-            'contract': contract, 'contractDigest': digest(contract), 'requests': records,
+            'contract': contract, 'contractDigest': digest(consent), 'requests': records,
             'launchAllowed': not any(r['required'] and r['enforcement'] in {'denied', 'unsupported'} for r in records),
             'baseline': 'cage.local-desktop/v1', 'networkScope': 'host-ip-and-abstract' if network else 'private',
             'qualification': 'planned-not-runtime-qualified'}
+
+
+def replay_capabilities(plan, kind, *, recipe=None, **inputs):
+    # Older signed Flatpaks could contain optional, unsupported audio requests.
+    # Never turn one into a grant, even if the host has since added an override.
+    return compile_capabilities(recipe or plan['recipe'], kind, execution_target=plan.get('target'),
+                                legacy_audio=kind == 'flatpak' and '--socket=pulseaudio' not in plan.get('permissions', []),
+                                **inputs)
 
 
 def require_supported(plan):
@@ -391,6 +413,10 @@ def flatpak_permissions(plan):
             continue
         r = item['grant']; kind = r['kind']
         if kind == 'network': flags.append('--share=network')
+        elif kind == 'audio':
+            if r.get('access') != 'playback-and-capture' or r != item.get('resolved'):
+                raise CapabilityError('audio grant differs from combined playback and capture request')
+            flags.append('--socket=pulseaudio')
         elif kind == 'display': flags.append('--socket=' + r['backend'])
         elif kind == 'filesystem':
             loc = r['location']; path = loc.get('path', '')

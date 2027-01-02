@@ -68,6 +68,31 @@ def safe_device(path):
     except OSError:return False
 
 
+def audio_transfer(capture):
+    """Try 20 ms of stereo PCM on a disposable PulseAudio server."""
+    import ctypes as c
+
+    class SampleSpec(c.Structure):
+        _fields_ = [('format', c.c_int), ('rate', c.c_uint32), ('channels', c.c_uint8)]
+
+    pulse = c.CDLL('libpulse-simple.so.0')
+    pulse.pa_simple_new.restype = c.c_void_p
+    # PA_SAMPLE_S16LE, PA_STREAM_RECORD or PA_STREAM_PLAYBACK
+    spec = SampleSpec(3, 48000, 2)
+    stream = c.c_void_p(pulse.pa_simple_new(None, b'Cage', 2 if capture else 1, None,
+                                           b'capability probe', c.byref(spec), None, None, None))
+    if not stream:
+        return False
+    try:
+        samples = c.create_string_buffer(3840)
+        transfer = pulse.pa_simple_read if capture else pulse.pa_simple_write
+        if transfer(stream, samples, c.c_size_t(len(samples)), None) < 0:
+            return False
+        return capture or pulse.pa_simple_drain(stream, None) == 0
+    finally:
+        pulse.pa_simple_free(stream)
+
+
 def readonly_mount(path):
     if not path or not Path(path).is_dir():return None
     return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
@@ -108,6 +133,8 @@ def observe(args):
         version=subprocess.run([args.wine,'--version'],capture_output=True,text=True,check=True,timeout=15)
         result['runtime']={'wine':version.stdout.strip(),'python':sys.version.split()[0],
                            'executable':os.readlink('/proc/self/exe')}
+    if getattr(args, 'audio', False):
+        result['audio'] = dict(playback=audio_transfer(False), capture=audio_transfer(True))
     if args.device:
         if not str(args.device).startswith('/dev/cage-parity-'):raise ValueError('use a dedicated /dev/cage-parity-* null fixture')
         initial=safe_device(args.device)
@@ -131,6 +158,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--read',required=True);parser.add_argument('--write',required=True)
     parser.add_argument('--denied',required=True);parser.add_argument('--protected',required=True)
+    parser.add_argument('--audio', action='store_true', help='transfer silence and discard captured samples on a test server')
     parser.add_argument('--package');parser.add_argument('--runtime')
     parser.add_argument('--port',type=int);parser.add_argument('--abstract')
     parser.add_argument('--device');parser.add_argument('--hotplug-seconds',type=float,default=15)

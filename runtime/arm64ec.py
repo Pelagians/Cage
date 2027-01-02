@@ -23,6 +23,13 @@ def runtime_target():
     return json.loads(LOCK.read_text())
 
 
+def shared_target(*, audio=False):
+    """Keep the original shared Wine ABI unless the signed plan grants audio."""
+    if audio:
+        return runtime_target()
+    return json.loads((LOCK.parent / "legacy/wine-arm64ec-11.20-fex-2610-preaudio.json").read_text())
+
+
 def existing_runtime_target(target):
     """Read/launch old sealed bundles without changing their runtime identity.
 
@@ -32,10 +39,10 @@ def existing_runtime_target(target):
     current = runtime_target()
     if target == current or target == {**current, 'id': current['id']+'-wayland', 'graphics': 'wayland'}:
         return target
-    for name in ('wine-arm64ec-11.20-fex-2610-exit1.json', 'wine-arm64ec-11.20-fex-2610-cage1.json',
+    for name in ('wine-arm64ec-11.20-fex-2610-preaudio.json', 'wine-arm64ec-11.20-fex-2610-exit1.json', 'wine-arm64ec-11.20-fex-2610-cage1.json',
                  'wine-arm64ec-11.20-fex-2610.json'):
         previous = json.loads((LOCK.parent / 'legacy' / name).read_text())
-        # Only the exit1 beta also shipped a distinct Wayland target.
+        # The exit1 builds also shipped a distinct Wayland target.
         if target == previous or ('nativeExit' in previous and
                                   target == {**previous, 'id': previous['id']+'-wayland', 'graphics': 'wayland'}):
             return target
@@ -151,11 +158,11 @@ def install_native_exit_order(root):
         shutil.copyfile(original, copied); copied.chmod(0o644)
 
 
-def acquire_packages(cache):
+def acquire_packages(cache, *, pin=None):
     cache = Path(cache)
     cache.mkdir(parents=True, exist_ok=True)
     result = []
-    for package in runtime_target()["packages"]:
+    for package in (pin or runtime_target())["packages"]:
         path = cache / package["url"].rsplit("/", 1)[1]
         if not path.exists():
             temporary = path.with_suffix(".partial")
@@ -251,7 +258,7 @@ def extract_cpio(stream, root):
         stream.read(-size % 4)
 
 
-def materialize_payload(cache):
+def materialize_payload(cache, *, target=None):
     """Build-only rpm2cpio is unnecessary on installed consumer systems."""
     import fcntl
     cache = Path(cache).resolve()
@@ -259,15 +266,19 @@ def materialize_payload(cache):
     fd = os.open(cache / "payload.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return _materialize_payload(cache)
+        return _materialize_payload(cache, target)
 
 
-def _materialize_payload(cache):
+def _materialize_payload(cache, target):
     from runtime.desktop_launch import digest_json
     cache = Path(cache).resolve()
-    pin = runtime_target()
-    # Retain the original immutable cache: old export contexts may still use it.
-    payload, receipt = cache / "files-fex-cage1-wine-exit1", cache / "inventory-fex-cage1-wine-exit1.json"
+    pin = runtime_target() if target is None else existing_runtime_target(target)
+    suffix = "fex-cage1-wine-exit1-audio1"
+    if target is not None and pin["payloadDigest"] != runtime_target()["payloadDigest"]:
+        if "nativeExit" not in pin:
+            raise DesktopError("unsupported legacy ARM payload")
+        suffix = "fex-cage1-wine-exit1"
+    payload, receipt = cache / ("files-" + suffix), cache / ("inventory-" + suffix + ".json")
     if payload.exists():
         inventory = json.loads(receipt.read_text())
         if digest_json(inventory) != pin["payloadDigest"]:
@@ -285,7 +296,7 @@ def _materialize_payload(cache):
             if not shutil.which("rpm2cpio"):
                 raise DesktopError("ARM runtime preparation requires rpm2cpio (build dependency only)")
             root.mkdir()
-            for package in acquire_packages(cache / "packages"):
+            for package in acquire_packages(cache / "packages", pin=pin):
                 with subprocess.Popen(["rpm2cpio", str(package)], stdout=subprocess.PIPE) as process:
                     try:
                         extract_cpio(process.stdout, root)
@@ -351,7 +362,7 @@ def seal_native_bundle(bundle, manifest, image):
     (bundle / "metadata/seed-inventory.json").write_text(json.dumps(inventory, sort_keys=True) + "\n")
     import shutil
     from runtime import desktop_launch
-    shutil.copyfile(desktop_launch.__file__, bundle / "metadata/cage-desktop-launch.py")
+    (bundle / "metadata/cage-desktop-launch.py").write_bytes(desktop_launch.standalone_bytes())
     plan["state"] = {"managerVersion": 1}
     plan["launcherSha256"] = hashlib.sha256((bundle / "metadata/cage-desktop-launch.py").read_bytes()).hexdigest()
     (bundle / "metadata/native-launch.json").write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n")

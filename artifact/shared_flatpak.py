@@ -15,6 +15,11 @@ from runtime.shared_flatpak import authorization, first_launch, policy
 from runtime.shared_flatpak.extra_data import verify_file
 
 
+def _extra_data_args(downloads):
+    return [f"--extra-data={d['name']}:{d['sha256']}:{d['size']}:{d.get('installedSize', d['size'])}:{d['url']}"
+            for d in downloads]
+
+
 def _stage_launcher(files, *, mono=False):
     """Copy only hash-checked wheel members. Never walk a development checkout."""
     packages = {"artifact", "builder", "compat", "core", "runtime"}
@@ -78,14 +83,52 @@ def stage_policy(output, parent_ref, decision, sign, *, reviewer):
     output = Path(output)
     output.mkdir()
     (output / "files").mkdir()
-    (output / "export").mkdir()
     with tempfile.TemporaryDirectory() as home:
         keyring = Path(home) / "reviewer.gpg"
         keyring.write_bytes(_public_key(reviewer))
         _signed(output / "files/runtime-policy.json", decision, sign, keyring)
+    return _extension(output, parent_ref, policy.EXTENSION)
+
+
+def stage_tools(output, parent_ref, source, *, inventory_digest, stock_bin, stock_digest):
+    """Stage the three pinned builds and only relative links to reviewed depot companions."""
+    from artifact.shared_runtime import _check_elf
+    from runtime.desktop_launch import copy_file, digest_json, inventory_tree, verify_inventory
+
+    match = policy.REF.fullmatch(parent_ref)
+    rows = inventory_tree(source)
+    if not match or digest_json(rows) != inventory_digest:
+        raise DesktopError("unexpected tools parent or inventory")
+    if ({row["path"] for row in rows} != policy.TOOL_PROGRAMS
+            or any(r["type"] != "file" or r["mode"] != 0o755 or not r["bytes"] for r in rows)):
+        raise DesktopError("expected exactly three executable Proton tools")
+    stock = inventory_tree(stock_bin, state_snapshot=True)
+    names = {r["path"] for r in stock}
+    if (digest_json(stock) != stock_digest or "pv-verify" not in names or names & (policy.TOOL_PROGRAMS | {".ref"})
+            or any("/" in name for name in names)):
+        raise DesktopError("unexpected Proton companion inventory")
+    files = Path(output) / "files"
+    Path(output).mkdir()
+    files.mkdir()
+    for name in policy.TOOL_PROGRAMS:
+        copy_file(Path(source) / name, files / name)
+    verify_inventory(files, rows)
+    _check_elf(files / "pressure-vessel-wrap", match["architecture"])
+    for name in names:
+        (files / name).symlink_to("../stock-bin/" + name)
+    return _extension(output, parent_ref, policy.TOOLS)
+
+
+def _extension(output, parent_ref, name, *, download=None):
+    output = Path(output)
     (output / "metadata").write_text(
-        f"[Runtime]\nname={policy.EXTENSION}\nruntime={parent_ref}\nsdk={parent_ref}\n"
+        f"[Runtime]\nname={name}\nruntime={parent_ref}\n"
         f"[ExtensionOf]\nref=runtime/{parent_ref}\n")
+    if download is None:
+        (output / "export").mkdir()
+    else:
+        subprocess.run(["flatpak", "build-finish", "--metadata=Extra Data=NoRuntime=true",
+                        *_extra_data_args([download]), output], check=True)
     return output
 
 
@@ -103,22 +146,25 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     if mono is not None:
         from runtime.shared_flatpak.chocolatey import acquisition
         mono = acquisition(recipe, *mono)
-    size = None
+    size = budget = None
     if portable is not None:
         portable = Path(portable)
         if portable.is_symlink() or not portable.is_file():
             raise DesktopError("expected a regular publisher input")
-        size = portable.stat().st_size
+        from core.manifest import Manifest
+        source, = Manifest.from_dict(recipe).sources
+        verify_file(portable, source.sha256)
+        budget = first_launch.portable_inventory(portable, source.type == "archive")
+        if source.policy != "bring-your-own-files":
+            size = budget["size"]
     envelope, manifest, plan, _ = first_launch.compile_plan(
-        recipe, ref, commit, wine_version=wine_version, mono=mono, multiarch_for=multiarch_for, portable_size=size)
+        recipe, ref, commit, wine_version=wine_version, mono=mono, multiarch_for=multiarch_for,
+        portable_size=size, portable_budget=budget)
     if counter := planned_counter(manifest):
         first_launch.bind_revision(envelope, plan, counter)
-    if portable is not None:
-        verify_file(portable, manifest.sources[0].sha256)
     downloads = plan.get("mono", plan).get("downloads", [])
-    extra = ["--extra-data={name}:{sha256}:{size}:{size}:{url}".format(**row) for row in downloads]
-    if plan.get("gpu"):
-        extra.append("--device=dri")
+    extra = _extra_data_args(downloads)
+    extra.extend(first_launch.device_flags(plan))
     if "multiarchFor" in plan:
         extra.append("--allow=multiarch")
     if manifest.desktop.get("updates", updates) != updates:

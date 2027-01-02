@@ -11,7 +11,7 @@ from pathlib import Path
 from artifact import authority, releases as r, release_install as legacy
 from artifact import managed_launch
 from artifact.permissions import local_bindings, bindings_path
-from core.capabilities import compile_capabilities, require_supported
+from core.capabilities import replay_capabilities, require_supported
 from runtime.desktop_launch import (lifecycle_lock, _write_state_record, _generation, validate_runtime_update,
                                     select_retained_generation)
 
@@ -41,7 +41,7 @@ def _binding(release):
 
 def _accept(release, contract):
     app=release['manifest']['application']['id'];kind=release['entry']['format'];plan=release['entry']['plan']
-    capabilities = compile_capabilities(plan['recipe'], kind, execution_target=plan['target'])
+    capabilities = replay_capabilities(plan, kind)
     require_supported(capabilities)
     local=local_bindings(app,kind)
     if contract != capabilities['contractDigest'] and local.get('acceptedContractDigest')!=capabilities['contractDigest']:

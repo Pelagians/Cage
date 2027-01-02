@@ -17,7 +17,7 @@ import sys
 from artifact.desktop import validate_desktop_recipe
 from builder.flatpak import ensure_target
 from core.manifest import load_manifest
-from runtime.arm64ec import materialize_payload
+from runtime.arm64ec import materialize_payload, shared_target
 from runtime.desktop_launch import digest_json, inventory_tree
 
 store, tmp = map(Path, sys.argv[1:])
@@ -26,7 +26,7 @@ ensure_target(target, store, offline=True)
 platform = store / "runtime" / target["platform"] / target["architecture"] / target["branch"] / target["platformCommit"] / "files"
 wine = tmp / "inputs/stable"
 if target.get("payload") == "rpm":
-    wine = materialize_payload(store / "arm64ec")
+    wine = materialize_payload(store / "arm64ec", target=shared_target())
 else:
     base = store / "app" / target["base"] / target["architecture"] / target["baseBranch"] / target["baseCommit"] / "files"
     (wine / "bin").mkdir(parents=True)

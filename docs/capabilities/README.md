@@ -9,7 +9,9 @@ capabilities must be granted for export and launch. See the
 
 - Strict v1 parsing and semantic normalization, preserving v0 parsing and launch
   paths. The supported subset is local desktop, filesystem folders, shared
-  networking, X11, startup GPU access and All Devices. Known advanced capabilities report
+  networking, X11, startup GPU access, Flatpak audio
+  and All Devices.
+  Known advanced capabilities report
   unsupported; malformed/unknown/removed fields reject. Required unsupported or
   denied capabilities block export/launch.
 - `cage permissions plan RECIPE --format FORMAT`, `inspect APP --format FORMAT`,
@@ -208,6 +210,12 @@ file nor a missing child launch can enable it automatically.
 This covers device creation, clears, readback and presentation on the tested
 drivers. It does not establish application compatibility or shader performance.
 
+For a v1 recipe targeting only shared Flatpak with an approved UMU tool,
+put `flatpakMultiarchFor` on the AMD64 row of `execution.runtimeTargets`.
+Its value must match the application ID and the publisher's approval.
+Omit it on ARM64. Both targets keep the same recipe and application revision.
+This permission does not allow a portable payload to mix PE architectures.
+
 ## Tests and evidence
 
 `tests/test_capability_contract.py`, `test_capability_delivery.py`,
@@ -336,3 +344,37 @@ specification. No vendor application release was issued.
 - [Installed release qualification](installed-release-qualification.md): exact
   signed install, policy updates, rollback, recovery, and adoption are tested
   separately. The signed fixture does not qualify physical USB devices.
+
+## Flatpak audio
+
+Request `{"id":"sound","kind":"audio","access":"playback-and-capture","required":false,"reason":"Game sound. The socket also allows microphone access."}`.
+Flatpak exposes both capabilities through `--socket=pulseaudio`. A playback-only
+or capture-only request cannot grant this socket. A standalone v0 export needs
+explicit `--allow-audio`. Old grants do not opt in. Rebuild old ARM64EC
+bundles with the matching Wine drivers before enabling audio.
+
+Shared Wine builds run setup in the restricted installer sandbox. UMU needs
+the spawn portal during setup, so it omits optional audio and rejects required
+audio. No host sound device grant is needed.
+
+Managed v2 releases granting this socket require a passed `cases.audio`
+with evidence for both playback and capture. The parity checker reads
+`audio.playback` and `audio.capture` from Linux and Windows observations
+and from independent host controls. Run both standalone capability probes
+with the optional final argument `--audio` only on an isolated test server
+with a synthetic sink and monitor source. Bound each invocation with a
+timeout and repeat outside the sandbox for the host controls. Linux uses
+libpulse-simple and Windows uses WinMM. Each transfers 20 ms of stereo
+PCM and discards the captured samples. Neither probe opens audio by default.
+Missing observations block qualification. A denied or unsupported request
+supplies no grant. Legacy approvals for inert requests remain inert.
+
+## XWayland display defaults
+
+An eager desktop recipe can supply `desktop.dpi` (96–384) or
+`desktop.resolutionRegistry` (a Software key and distinct width and height
+value names). Resolution follows the primary active monitor at launch.
+Use `--cage-display-info` to compare the recipe, host, active prefix and
+effective DPI. An explicit `--cage-dpi auto` selects host scaling on
+restart, even with a recipe default. `preserve` leaves the prefix setting
+in place. An existing custom Wine value takes precedence over defaults.

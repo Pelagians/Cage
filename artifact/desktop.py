@@ -57,9 +57,13 @@ def stage_desktop_fonts(destination, platform_root):
         '</fontconfig>\n')
 
 
-def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, stored=False):
+def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, stored=False, shared=False):
     manifest = manifest.for_target()
-    target = desktop_target(manifest.runtime.provider)
+    target = None
+    if shared:
+        from runtime.shared_flatpak import proton
+        target = proton.lock(manifest.runtime.provider)
+    target = target or desktop_target(manifest.runtime.provider)
     if not manifest.desktop or not manifest.launch:
         raise DesktopError("desktop export requires desktop metadata and a default launch")
     if manifest.runtime.provider != target["provider"] or manifest.runtime.version != target["version"]:
@@ -82,6 +86,8 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
         target = {**target, 'id':target['id']+'-wayland', 'graphics':'wayland'}
     if (manifest.runtime.wine_graphics != "xwayland" and not wayland) or (manifest.schema_version != "cage.app/v1" and manifest.runtime.network != "none") or manifest.build.network != "none":
         raise DesktopError("desktop builds require an admitted display backend and offline build/run")
+    if wayland and ("resolutionRegistry" in manifest.desktop or "dpi" in manifest.desktop):
+        raise DesktopError("desktop display defaults require XWayland")
     if manifest.exports:
         raise DesktopError("additional outputs need later desktop qualification")
     # Reuse the suite schema, but qualify only the default application here.
@@ -148,9 +154,8 @@ def stored_desktop_target(manifest, sealed, *, mono=False, locked_dependencies=F
     if current["provider"] == "wine-arm64ec":
         from runtime.arm64ec import existing_runtime_target
         previous = existing_runtime_target(sealed)
-        # The exporter materializes the current RPM payload. Older FEX variants
-        # remain readable by their own retained launchers, never repackaged.
-        if previous["payloadDigest"] == current["payloadDigest"] and previous["graphics"] == current["graphics"]:
+        # The exporter can also materialize the pre-audio exit1 package set.
+        if "nativeExit" in previous and previous["graphics"] == current["graphics"]:
             return previous
     else:
         previous = json.loads((Path(__file__).resolve().parents[1] / "runtime/legacy/desktop-wine-11.0.json").read_text())
@@ -318,7 +323,7 @@ def create_desktop_export_plan(bundle, *, format=None):
         if machine != 0x8664 and not (machine == 0x14C and target["architecture"] == "x86_64"):
             raise DesktopError("desktop entrypoint architecture is unsupported by the pinned Wine target")
     from runtime import desktop_launch
-    launcher_hash = hashlib.sha256(Path(desktop_launch.__file__).read_bytes()).hexdigest()
+    launcher_hash = hashlib.sha256(desktop_launch.standalone_bytes()).hexdigest()
     environment = {**compatibility_environment(manifest.compatibility), **manifest.launch.env}
     if foundation and "sourceXdt" in foundation["construction"].get("componentLocks", {}):
         overrides = _source_xdt_dll_overrides(manifest)

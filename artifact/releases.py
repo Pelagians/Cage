@@ -179,14 +179,14 @@ def verify_manifest(data, signature, key_path):
             manager = 2 if version == 'cage.release/v2' else 1
             if plan.get('state',{}).get('managerVersion') != manager or entry['identity'] != plan_identity(plan):raise ValueError()
             if manager == 2:
-                from core.capabilities import compile_capabilities, require_supported
+                from core.capabilities import replay_capabilities, require_supported
                 from core.manifest import Manifest
                 payload = dict(plan['recipe'])
                 if 'compatibility' in payload:payload['compatibility']={k:v for k,v in payload['compatibility'].items() if k!='schemaVersion'}
                 recipe = Manifest.from_dict(payload, stored=True).for_target(arch)
                 if recipe.schema_version != 'cage.app/v1' or recipe.application_id != app['id']:raise ValueError()
                 if digest_json(recipe.to_dict()) != entry['recipeDigest']:raise ValueError()
-                capabilities = compile_capabilities(recipe, kind, execution_target=plan['target'])
+                capabilities = replay_capabilities(plan, kind, recipe=recipe)
                 require_supported(capabilities)
                 if plan.get('capabilities') != capabilities:raise ValueError()
                 if arch != 'x86_64' or recipe.runtime.provider != 'wine' or recipe.runtime.version != '11.0':raise ValueError()
@@ -409,15 +409,17 @@ def verify_evidence(entry, proof):
 
 def verify_capability_evidence(entry, proof):
     """Source/schema success cannot be signed as native runtime qualification."""
-    from core.capabilities import compile_capabilities
+    from core.capabilities import replay_capabilities
     plan = entry['plan']
-    capabilities = compile_capabilities(plan['recipe'], entry['format'], execution_target=plan.get('target'))
+    capabilities = replay_capabilities(plan, entry['format'])
     evidence=proof.get('capabilityQualification',{})
     host=evidence.get('host',{})
     required={'baseline','filesystem','network'}
     if any(x['grant'] and (x['grant']['kind']=='device-class' or x['fallback']) for x in capabilities['requests']):
         required.add('devices')
         if any(x['grant'] and x['resolved'].get('hotplug')=='required' for x in capabilities['requests']):required.add('hotplug')
+    if any(x['grant'] and x['grant']['kind'] == 'audio' for x in capabilities['requests']):
+        required.add('audio')
     cases=evidence.get('cases',{})
     display=next((x['grant']['backend'] for x in capabilities['requests'] if x['grant'] and x['grant']['kind']=='display'),'x11')
     if display=='wayland':required.add('display')
@@ -428,7 +430,9 @@ def verify_capability_evidence(entry, proof):
             or not isinstance(host.get('kernel'),str) or not host['kernel']
             or not isinstance(host.get('tools'),dict) or not host['tools']
             or not isinstance(host.get('securityPolicy'),dict) or not host['securityPolicy']
-            or any(cases.get(name,{}).get('status')!='passed' or not cases[name].get('evidence') for name in required)):
+            or not isinstance(cases, dict)
+            or any(not isinstance(cases.get(name), dict) or cases[name].get('status') != 'passed'
+                   or not cases[name].get('evidence') for name in required)):
         raise ReleaseError('v2 release lacks booted native x86_64 capability/runtime qualification; blocked/not-run cases are not passes')
 
 
