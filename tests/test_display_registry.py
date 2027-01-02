@@ -73,3 +73,59 @@ def test_no_monitor_query_for_ordinary_apps(tmp_path):
           patch.object(launch, '_run_application', return_value=0)):
         launch.configure_display(dict(display=True, desktop=app()['desktop']),
                                  tmp_path, tmp_path, 'wine', 'server', {}, 7)
+
+
+@pytest.mark.parametrize("bad", ['{"dpi":true}', '{"dpi":95}', 'null', '{'])
+def test_invalid_preference_precedes_resolution_writes(tmp_path, bad):
+    (tmp_path / 'display.json').write_text(bad)
+    with (patch.object(launch, 'monitor_size', return_value=(1920, 1080)),
+          patch.object(launch, '_run_application', return_value=0) as run):
+        with pytest.raises(ValueError):
+            launch.configure_display(dict(display=True, desktop=recipe()['desktop']),
+                                     tmp_path, tmp_path, 'wine', 'server', {}, 7)
+        run.assert_not_called()
+
+
+def test_display_info_tracks_recipe_auto_and_preserve(tmp_path, monkeypatch, capsys):
+    import json
+    desktop = dict(recipe()['desktop'], dpi=144)
+    plan = dict(display=True, desktop=desktop, layout={}, target={}, seedDigest=launch.digest_json([]))
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan))
+    (tmp_path / 'seed-inventory.json').write_text('[]')
+    monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path))
+    root = tmp_path / desktop['id']
+    monkeypatch.setattr(launch, 'host_dpi', lambda: 192)
+    monkeypatch.setattr(launch, 'monitor_size', lambda: (1920, 1080))
+    for value, source, expected in [(None, 'recipe', 144), ('auto', 'host', 192),
+                                    ('120', 'user', 120), ('preserve', 'preserve', None)]:
+        if value:
+            assert launch.launch(path, ['--cage-dpi', value]) == 0
+        assert launch.launch(path, ['--cage-display-info']) == 0
+        info = json.loads(capsys.readouterr().out)
+        assert info['effectiveDpi'] == expected and info['dpiSource'] == source
+        assert info['recipeDpi'] == 144 and info['hostDpi'] == 192
+        assert info['preferenceExplicit'] == (value is not None)
+        with patch.object(launch, '_run_application', return_value=0) as run:
+            launch.configure_display(plan, root, root, 'wine', 'server', {}, 7)
+            assert [c.args[0][-2] for c in run.call_args_list] == ['1920', '1080'] + (
+                [] if expected is None else [str(expected)])
+
+
+def test_xwayland_primary_and_fractional_scale(monkeypatch):
+    import ctypes
+    from unittest.mock import MagicMock
+    x, rr = MagicMock(), MagicMock()
+    x.XOpenDisplay.return_value = 1
+    x.XDefaultRootWindow.return_value = 2
+    x.XResourceManagerString.return_value = b"Xft.dpi: 143.75\n"
+    def monitors(display, root, active, count):
+        count._obj.value = 2
+        return [MagicMock(primary=False, width=1024, height=768), MagicMock(primary=True, width=1920, height=1080)]
+    rr.XRRGetMonitors.side_effect = monitors
+    monkeypatch.setattr(ctypes, 'CDLL', lambda name: rr if 'randr' in name else x)
+    assert launch.host_dpi() == 144 and launch.monitor_size() == (1920, 1080)
+    x.XOpenDisplay.return_value = None
+    assert launch.host_dpi() == 96
+    with pytest.raises(launch.DesktopError, match='X11'):
+        launch.monitor_size()

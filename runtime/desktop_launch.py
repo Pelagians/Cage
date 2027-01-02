@@ -160,7 +160,7 @@ def configure_fonts(plan, prefix, wine, server, environment, root, lock_fd):
 
 
 def monitor_size():
-    """RandR orders the primary monitor first. Never use a multi-monitor root size."""
+    """Prefer an active primary monitor over a multi-monitor root size."""
     import ctypes as c
 
     class Monitor(c.Structure):
@@ -168,8 +168,8 @@ def monitor_size():
                     'primary automatic count x y width height mm_width mm_height'.split()),
                     ('outputs', c.POINTER(c.c_ulong))]
 
-    x = c.CDLL('libX11.so.6')
     try:
+        x = c.CDLL('libX11.so.6')
         rr = c.CDLL('libXrandr.so.2')
     except OSError as exc:
         raise DesktopError('monitor selection requires XRandR') from exc
@@ -185,8 +185,10 @@ def monitor_size():
         monitors = rr.XRRGetMonitors(display, root, 1, c.byref(count))
         if monitors:
             try:
-                if count.value and monitors[0].width > 0 and monitors[0].height > 0:
-                    return monitors[0].width, monitors[0].height
+                active = [m for m in monitors[:count.value] if m.width > 0 and m.height > 0]
+                if active:
+                    primary = next((m for m in active if m.primary), active[0])
+                    return primary.width, primary.height
             finally:
                 rr.XRRFreeMonitors(monitors)
     finally:
@@ -194,54 +196,78 @@ def monitor_size():
     raise DesktopError('cannot determine the active monitor resolution')
 
 
+def validate_display_defaults(result):
+    if "dpi" in result and (type(result["dpi"]) is not int or not 96 <= result["dpi"] <= 384):
+        raise DesktopError("desktop.dpi must be an integer from 96 to 384")
+    if "resolutionRegistry" in result:
+        reg = result["resolutionRegistry"]
+        if (not isinstance(reg, dict) or set(reg) != {"key", "width", "height"}
+                or not all(isinstance(v, str) and v.strip() and v.isprintable() for v in reg.values())
+                or not re.fullmatch(r"HK(?:CU|LM)\\Software(?:\\[^\\\[\]]+)+", reg["key"])
+                or any(part in (".", "..") for part in reg["key"].split("\\"))
+                or any(reg[k].startswith(("/", "-")) for k in ("width", "height"))
+                or reg["width"].casefold() == reg["height"].casefold()):
+            raise DesktopError("desktop.resolutionRegistry needs a Software key and distinct width and height names")
+
+
+def resolve_display(plan, root, prefix, *, previous_prefix=None):
+    """Resolve without writes so diagnostics and launch use identical precedence."""
+    desktop = plan.get('desktop', {})
+    validate_display_defaults(desktop)
+    preference = display_preferences(root)
+    explicit = (root / 'display.json').exists()
+    selected = preference['dpi']
+    source = previous_prefix or prefix
+    current = prefix_dpi(prefix)
+    original = prefix_dpi(source) if previous_prefix else current
+    marker = _real_path(source, '.cage-display.json')
+    last = None
+    if marker.exists():
+        value = json.loads(marker.read_text())
+        if (not isinstance(value, dict) or set(value) != {'dpi'}
+                or value['dpi'] is not None and type(value['dpi']) is not int):
+            raise DesktopError('invalid Wine DPI marker')
+        last = value['dpi']
+    custom = selected == 'auto' and original is not None and original != (96 if last is None else last)
+    host = host_dpi()
+    if selected == 'preserve' or custom:
+        if previous_prefix and original is not None and not 96 <= original <= 384:
+            raise DesktopError('custom Wine DPI outside the qualified migration range; old state retained')
+        mode, desired = ('custom' if custom else 'preserve'), original
+    elif selected != 'auto':
+        mode, desired = 'user', selected
+    elif not explicit and 'dpi' in desktop:
+        mode, desired = 'recipe', desktop['dpi']
+    else:
+        mode, desired = 'host', host
+    return dict(preference=preference, preferenceExplicit=explicit, recipeDpi=desktop.get('dpi'),
+                hostDpi=host, currentDpi=current, effectiveDpi=desired, dpiSource=mode)
+
+
 def configure_display(plan, root, prefix, wine, server, environment, lock_fd, *, previous_prefix=None):
     if not plan.get('display'):
-        return  # Container and older package launch contracts remain unchanged.
-    desktop = plan.get('desktop', {})
-    registry = desktop.get('resolutionRegistry')
+        return
+    info = resolve_display(plan, root, prefix, previous_prefix=previous_prefix)
+    desired = info['effectiveDpi']
+    marker = _real_path(prefix, '.cage-display.json')
+    registry = plan.get('desktop', {}).get('resolutionRegistry')
     if registry:
         for dimension, value in zip(('width', 'height'), monitor_size()):
             command = [wine, 'reg.exe', 'add', registry['key'], '/v', registry[dimension],
                        '/t', 'REG_DWORD', '/d', str(value), '/f']
             if _run_application(command, server, environment, prefix, root, locked=True, lock_fd=lock_fd):
                 raise DesktopError('could not set application display ' + dimension)
-    preference = display_preferences(root)
-    selected = preference['dpi']
-    if selected == 'preserve' and previous_prefix is None:
+    if desired is None:
         return
-    current = prefix_dpi(prefix)
-    marker = _real_path(prefix, '.cage-display.json')
-    source = previous_prefix if previous_prefix is not None else prefix
-    source_dpi = prefix_dpi(source) if previous_prefix is not None else current
-    source_marker = _real_path(source, '.cage-display.json')
-    previous = json.loads(source_marker.read_text()).get('dpi') if source_marker.exists() else None
-    if selected == 'auto' and source_dpi is not None and (
-            previous is None and source_dpi != 96 or previous is not None and source_dpi != previous):
-        # Preserve pre-existing custom Wine DPI, including through future updates.
-        if not 96 <= source_dpi <= 384:
-            if previous_prefix is not None:
-                raise DesktopError('custom Wine DPI outside the qualified migration range; old state retained')
-            _write_state_record(root / 'display.json', {'dpi': 'preserve'})
-            return
-        _write_state_record(root / 'display.json', {'dpi': source_dpi})
-        selected = source_dpi
-    if selected == 'preserve':
-        if source_dpi is None:
-            return
-        if not 96 <= source_dpi <= 384:
-            raise DesktopError('custom Wine DPI outside the qualified migration range; old state retained')
-        desired = source_dpi
-    else:
-        if selected == 'auto' and 'dpi' in desktop and not (root / 'display.json').exists():
-            selected = desktop['dpi']
-        desired = host_dpi() if selected == 'auto' else selected
-    if current != desired:
+    if info['currentDpi'] != desired:
         result = _run_application([wine, 'reg.exe', 'add', r'HKCU\Control Panel\Desktop',
                                   '/v', 'LogPixels', '/t', 'REG_DWORD', '/d', str(desired), '/f'],
                                  server, environment, prefix, root, locked=True, lock_fd=lock_fd)
         if result:
             raise DesktopError('could not configure Wine display DPI; application state retained')
-    if selected != 'preserve':
+    if info['dpiSource'] == 'custom':
+        _write_state_record(root / 'display.json', {'dpi': desired if 96 <= desired <= 384 else 'preserve'})
+    if info['dpiSource'] != 'preserve' and 96 <= desired <= 384:
         _write_state_record(marker, {'dpi': desired})
 
 
@@ -1205,8 +1231,11 @@ def launch(metadata_path, files):
     seed = Path(plan["layout"]["seed"]) if plan["layout"].get("seed") else metadata_path.parent / "seed"
     if files == ['--cage-display-info']:
         with lifecycle_lock(state_root):
-            print(json.dumps({'preference': display_preferences(state_root), 'hostDpi': host_dpi(),
-                              'range': [96, 384], 'scope': 'X11/XWayland session; restart after scale changes'}))
+            record = _read_generations(state_root, proton=False)
+            prefix = _real_path(state_root, record['active']) if record else seed
+            info = resolve_display(plan, state_root, prefix)
+            info.update(range=[96, 384], scope='X11/XWayland session; restart after scale changes')
+            print(json.dumps(info))
         return 0
     if files[:1] == ['--cage-dpi']:
         if len(files) != 2 or not (files[1] in ('auto', 'preserve') or files[1].isdigit() and 96 <= int(files[1]) <= 384):
@@ -1314,12 +1343,12 @@ def _launch_locked(metadata_path, files, plan, inventory, state_root, identity, 
     else:
         command = [wine]
         environment["WINEPREFIX"] = str(prefix)
-        configure_fonts(plan, prefix, wine, server, environment, state_root, lock_fd)
         previous_prefix = (_real_path(state_root, pending['previous']) if pending is not None
                            and _generation(pending, pending['active']).get('runtimeMigration') else None)
         if pending is not None and (repair := _generation(pending, pending['active']).get('rollbackRepair')):
             previous_prefix = _real_path(state_root, repair['source'])
         configure_display(plan, state_root, prefix, wine, server, environment, lock_fd, previous_prefix=previous_prefix)
+        configure_fonts(plan, prefix, wine, server, environment, state_root, lock_fd)
     # This maps the Flatpak namespace, not an unrestricted host filesystem.
     zdrive = prefix / "dosdevices/z:"
     if not zdrive.exists() and not zdrive.is_symlink():

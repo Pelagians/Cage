@@ -29,22 +29,12 @@ def normalize_desktop(value):
         isinstance(c, str) and re.fullmatch(r"[A-Za-z]+", c) for c in categories
     ):
         raise ManifestError("desktop.categories must be a list of desktop category names")
-    if "dpi" in result and (type(result["dpi"]) is not int or not 96 <= result["dpi"] <= 384):
-        raise ManifestError("desktop.dpi must be an integer from 96 to 384")
-    if "resolutionRegistry" in result:
-        reg = result["resolutionRegistry"]
-        if (not isinstance(reg, dict) or set(reg) != {"key", "width", "height"}
-                or not all(isinstance(v, str) and v.strip() and v.isprintable() for v in reg.values())
-                or not re.fullmatch(r"HK(?:CU|LM)\\Software(?:\\[^\\\[\]]+)+", reg["key"])
-                or any(part in (".", "..") for part in reg["key"].split("\\"))
-                or any(reg[k].startswith(("/", "-")) for k in ("width", "height"))
-                or reg["width"].casefold() == reg["height"].casefold()):
-            raise ManifestError("desktop.resolutionRegistry needs a Software key and distinct width and height names")
-    if "updates" in result:
-        from runtime.desktop_launch import validate_update_policy, DesktopError
-        try:
+    from runtime.desktop_launch import validate_display_defaults, validate_update_policy, DesktopError
+    try:
+        validate_display_defaults(result)
+        if "updates" in result:
             result["updates"] = validate_update_policy(result["updates"])
-        except DesktopError as exc:
-            raise ManifestError(str(exc)) from exc
+    except DesktopError as exc:
+        raise ManifestError(str(exc)) from exc
     result["categories"] = categories
     return result
