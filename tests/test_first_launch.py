@@ -1653,3 +1653,74 @@ def test_shared_graphics_extensions(tmp_path, monkeypatch, publication, provider
     assert ("--allow=multiarch" in args) == bool(approval)
     assert not (output / "files/lib/i386-linux-gnu").exists()
     assert not any(str(arg).startswith("--extension=") for arg in args)
+
+
+def test_partial_sharing_resumes_at_reported_offset(tmp_path):
+    import struct
+
+    size = 1024**2
+    calls = []
+
+    def ioctl(src, op, packet):
+        offset, length = struct.unpack_from("=QQ", packet)
+        calls.append((offset, length))
+        struct.pack_into("=Q", packet, 40, size)
+
+    for name in ("old", "new"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "app").write_bytes(b"x" * (4 * size))
+    with patch("fcntl.ioctl", side_effect=ioctl):
+        pilot._share_files([(tmp_path / "old", tmp_path / "new", ["app"])])
+    assert calls == [(i * size, (4 - i) * size) for i in range(4)]
+
+
+def test_dedupe_short_success_difference_and_tail(tmp_path):
+    import struct
+
+    window = 64 * 1024**2
+    calls = []
+    with (tmp_path / "dst").open("wb") as dst:
+        def ioctl(src, op, packet):
+            off, size, count, _, _, fd, dest, done, status, _ = struct.unpack("=QQHHIqQQiI", packet)
+            assert src is dst and op == 0xc0189436 and fd == dst.fileno()
+            assert dest == off and count == 1 and done == status == 0
+            calls.append((off, size))
+            answer = [(16384, 0), (0, 1), (window, 0), (7, 0)][len(calls) - 1]
+            struct.pack_into("=Qi", packet, 40, *answer)
+
+        with patch("fcntl.ioctl", side_effect=ioctl):
+            pilot._dedupe_ranges(dst, dst, 2 * window + 16384 + 7)
+    assert calls == [(0, window), (16384, window), (16384 + window, window), (16384 + 2 * window, 7)]
+
+
+@pytest.mark.parametrize("done,status", [(0, 0), (100, -5), (100, 2), (500, 0), (3, 0)])
+def test_dedupe_stops_on_error_or_invalid_progress(tmp_path, done, status):
+    import struct
+
+    def ioctl(src, op, packet):
+        struct.pack_into("=Qi", packet, 40, done, status)
+
+    with (tmp_path / "dst").open("wb") as dst, patch("fcntl.ioctl", side_effect=ioctl) as call:
+        pilot._dedupe_ranges(dst, dst, 200)
+        call.assert_called_once()
+
+
+def test_interrupted_sharing_keeps_independent_files(tmp_path):
+    import struct
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    for folder in (old, new):
+        folder.mkdir()
+        (folder / "file").write_bytes(b"A" * 32768)
+
+    def ioctl(src, op, packet):
+        if struct.unpack_from("=Q", packet)[0]:
+            raise InterruptedError()
+        struct.pack_into("=Q", packet, 40, 16384)
+
+    with patch("fcntl.ioctl", side_effect=ioctl) as call:
+        pilot._share_files([(old, new, ["file"])])
+        assert call.call_count == 2
+    assert (new / "file").read_bytes() == (old / "file").read_bytes()
+    (new / "file").write_bytes(b"edit")
+    assert (old / "file").read_bytes() == b"A" * 32768

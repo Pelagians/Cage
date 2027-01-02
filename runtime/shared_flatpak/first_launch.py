@@ -500,25 +500,37 @@ def admit_construction(root, plan=None, *, umu=False, budget=None):
 
 
 def share_wine_files(seed, runtime, target=None):
-    """Let Linux share equal extents, never replace a DLL or require shared storage."""
-    import errno
-    import fcntl
-    import struct
-
-    # struct file_dedupe_range followed by one file_dedupe_range_info.
-    # Unlike FICLONE this compares bytes in the kernel before changing extents.
     lock = target or {}
     modules = runtime / lock.get("wineDllDirectory", "lib/wine")
-    for folder, arch in (("system32", lock.get("architecture", "x86_64")), ("syswow64", "i386")):
-        destination = seed / "drive_c/windows" / folder
-        source = modules / (arch + "-windows")
+    folders = (("system32", lock.get("architecture", "x86_64")), ("syswow64", "i386"))
+    _share_files((modules / (arch + "-windows"), seed / "drive_c/windows" / folder, None)
+                 for folder, arch in folders)
+
+
+def share_portable_files(previous, seed, target, inventory):
+    """Use only mapped files in the fresh Proton seed. Never import old bytes."""
+    base = Path("pfx/drive_c", *split_path(target)[1])
+    directories = {}
+    for item in inventory:
+        path = Path(item["path"])
+        if item["type"] == "file" and path.is_relative_to(base) and ".." not in path.parts:
+            directories.setdefault(path.parent, []).append(path.name)
+    _share_files((previous / folder, seed / folder, names) for folder, names in directories.items())
+
+
+def _share_files(directories):
+    """Let Linux share equal extents without requiring shared storage."""
+    import errno
+
+    # Unlike FICLONE this compares bytes in the kernel before changing extents.
+    for source, destination, names in directories:
         try:
             with directory_fd(source) as src, directory_fd(destination) as dst:
                 if os.fstat(src).st_dev != os.fstat(dst).st_dev:
                     continue
-                for name in os.listdir(src):
-                    if not name.lower().endswith((".dll", ".exe", ".sys")):
-                        continue
+                if names is None:
+                    names = (n for n in os.listdir(src) if n.lower().endswith((".dll", ".exe", ".sys")))
+                for name in names:
                     try:
                         original = os.stat(name, dir_fd=src, follow_symlinks=False)
                         copy = os.stat(name, dir_fd=dst, follow_symlinks=False)
@@ -528,16 +540,38 @@ def share_wine_files(seed, runtime, target=None):
                         flags = os.O_NOFOLLOW | os.O_NONBLOCK
                         with os.fdopen(os.open(name, flags | os.O_RDONLY, dir_fd=src), "rb") as a, \
                                 os.fdopen(os.open(name, flags | os.O_RDWR, dir_fd=dst), "r+b") as b:
-                            if not os.path.samestat(copy, os.fstat(b.fileno())):
+                            if (not os.path.samestat(original, os.fstat(a.fileno()))
+                                    or not os.path.samestat(copy, os.fstat(b.fileno()))):
                                 continue
-                            request = bytearray(struct.pack("=QQHHIqQQiI", 0, copy.st_size, 1, 0, 0,
-                                                            b.fileno(), 0, 0, 0, 0))
-                            fcntl.ioctl(a, 0xc0189436, request)  # FIDEDUPERANGE, best effort.
+                            _dedupe_ranges(a, b, copy.st_size)
                     except OSError as exc:
                         if exc.errno in (errno.ENOTTY, errno.EOPNOTSUPP, errno.EXDEV):
                             return
         except OSError:
             continue
+
+
+def _dedupe_ranges(source, destination, size):
+    import fcntl
+    import struct
+
+    # file_dedupe_range with one destination. Linux can shorten a successful
+    # request. Keep mismatches local to one block-aligned window.
+    offset = 0
+    while offset < size:
+        length = min(64 * 1024**2, size - offset)
+        request = bytearray(struct.pack("=QQHHIqQQiI", offset, length, 1, 0, 0,
+                                        destination.fileno(), offset, 0, 0, 0))
+        fcntl.ioctl(source, 0xc0189436, request)  # FIDEDUPERANGE
+        done, status = struct.unpack_from("=Qi", request, 40)
+        if status == 1:  # FILE_DEDUPE_RANGE_DIFFERS
+            offset += length
+        elif status or not 0 < done <= length:
+            return
+        elif done < length and done % os.fstatvfs(source.fileno()).f_frsize:
+            return  # Cannot resume at an unaligned offset.
+        else:
+            offset += done
 
 
 @contextmanager

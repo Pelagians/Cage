@@ -269,6 +269,45 @@ def test_proton_inventory_precedes_application_dispatch(tmp_path, monkeypatch, r
                 desktop.verify_inventory(seed, inventory, state_snapshot=True)
 
 
+def test_portable_extent_sharing_uses_only_the_fresh_payload(tmp_path):
+    import errno
+    from unittest.mock import patch
+
+    old, new = tmp_path / "active", tmp_path / "seed"
+    target = "C:/Program Files/Example"
+    folder = "pfx/drive_c/Program Files/Example"
+    for root in old, new:
+        app = root / folder
+        (app / "assets").mkdir(parents=True)
+        (app / "assets/data.bin").write_bytes(b"data")
+        (app / "app.exe").write_bytes(b"game")
+        (app.parent / "other").write_bytes(b"other")
+        (root / "pfx/user.reg").write_bytes(b"unique")
+    (old / folder / "app.exe").write_bytes(b"edit")
+    inventory = desktop.inventory_tree(new)
+
+    def share():
+        first_launch.share_portable_files(old, new, target, inventory)
+
+    with patch("fcntl.ioctl", side_effect=OSError(errno.EOPNOTSUPP, "unsupported")) as ioctl:
+        share()
+        ioctl.assert_called_once()
+    with patch("fcntl.ioctl") as ioctl:
+        share()
+        assert ioctl.call_count == 2  # Only the kernel may decide whether the bytes match.
+    share()
+    assert desktop.inventory_tree(new) == inventory
+    (new / folder / "assets/data.bin").write_bytes(b"test")
+    assert (old / folder / "assets/data.bin").read_bytes() == b"data"
+    assert (old / folder / "app.exe").read_bytes() == b"edit"
+    (old / folder / "assets").rename(old / "outside")
+    (old / folder / "assets").symlink_to(old / "outside")
+    (new / "alias").hardlink_to(new / folder / "app.exe")
+    with patch("fcntl.ioctl") as ioctl:
+        share()
+        ioctl.assert_not_called()
+
+
 def test_pe32_proton_checks_real_extracted_modules(tmp_path, monkeypatch):
     from tests.test_static_analysis import pe
 

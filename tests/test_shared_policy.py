@@ -460,6 +460,22 @@ with open(sys.argv[1], 'r+b') as stream:
 
 
 @pytest.mark.parametrize("installed", ["proton"], indirect=True)
+def test_proton_shares_only_the_new_update_seed(installed):
+    root, run = installed
+    with patch.object(first_launch, "share_portable_files", wraps=first_launch.share_portable_files) as share:
+        old = run("1" * 64, COMMIT)
+        run("2" * 64, COMMIT, old, version="2")
+        previous, seed, target, inventory = share.call_args.args
+        assert previous == root / "prefix" and seed != previous
+        assert target == "C:/Program Files/Portable"
+        desktop.verify_inventory(seed, inventory, state_snapshot=True)
+        run("2" * 64, COMMIT, old, version="2")
+        run("1" * 64, COMMIT, rollback=True)
+        share.assert_called_once()
+
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
 @pytest.mark.parametrize("cut", ["intent", "partial", "promoted", "nonzero", "origin", "state", "cleanup"])
 @pytest.mark.parametrize("successor", [False, True])
 def test_first_proton_trial(installed, cut, successor):

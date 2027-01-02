@@ -301,6 +301,9 @@ def inside(files, *, rollback=False):
             staging = stack.enter_context(ExitStack())
             seed, inventory = staging.enter_context(
                 construction.prepared_seed(payload, manifest, plan, script, fd, owner=root, check=check))
+            if umu:
+                target = manifest.modules[0].mappings[0]["target"]
+                construction.share_portable_files(cage._real_path(root, current["prefix"]), seed, target, inventory)
             bound["seedDigest"] = cage.digest_json(inventory)
 
         def retire():
