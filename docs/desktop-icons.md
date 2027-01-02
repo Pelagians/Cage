@@ -72,6 +72,11 @@ Normal portable archive preparation also prepares the icon. Use `--icon-only`
 for a recipe whose application inputs you stage separately. Only explicit
 preparation downloads artwork. Cage checks HTTPS redirects and the digest,
 then caches the image under `sources/.cage-icons/<sha256>` in the workspace.
+For a disconnected build and export, also prepare the signed Flatpak remote,
+pinned runtime deployments, native payload and any AppImage tools in advance.
+Cage checks an existing remote and its pins locally. Missing inputs can still
+require network access during ordinary runtime preparation.
+
 Verification and builds read the cache offline. Exports read the sealed
 snapshot. Launching the app requires no icon download.
 

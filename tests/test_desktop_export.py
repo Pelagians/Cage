@@ -78,10 +78,12 @@ def test_arm_sdk_delta_fallback_preserves_commit_verification(error, expected_fa
 def test_reused_store_requires_verified_flathub_before_install(row):
     with patch("builder.flatpak.run_flatpak", return_value=row) as command, pytest.raises(DesktopError):
         ensure_flatpak_refs(desktop_target(), ".unused")
-    assert [call.args[0][0] for call in command.call_args_list] == ["remote-add", "remotes"]
+    expected = ["remotes"] if row else ["remotes", "remote-add", "remotes"]
+    assert [call.args[0][0] for call in command.call_args_list] == expected
 
 
-def test_offline_store_uses_exact_user_deployments_without_remote_changes():
+@pytest.mark.parametrize("offline", [True, False])
+def test_prepared_store_uses_exact_user_deployments_without_remote_changes(offline):
     target = desktop_target()
     pins = {
         "runtime/org.freedesktop.Platform/x86_64/26.08": target["platformCommit"],
@@ -108,7 +110,7 @@ def test_offline_store_uses_exact_user_deployments_without_remote_changes():
     with patch("builder.flatpak.platform.machine", return_value="x86_64"), \
             patch("builder.flatpak.platform.system", return_value="Linux"), \
             patch("builder.flatpak.run_flatpak", side_effect=flatpak):
-        assert ensure_target(target, ".unused", offline=True) == pins
+        assert ensure_target(target, ".unused", offline=offline) == pins
     assert checked == set(pins)
 
 

@@ -99,13 +99,17 @@ def _ensure_ref(remote, ref, commit, store, offline):
 def ensure_flatpak_refs(target, store, *, offline=False):
     """Acquire the pinned Flatpak refs without preparing a Wine payload."""
     remote = target["remote"]
-    if not offline:
+
+    def configured():
+        rows = run_flatpak(["remotes", "--user", "--show-disabled", "--columns=name,url,options"], store=store)
+        return [row for line in rows.splitlines() if (row := line.split(None, 2)) and row[0] == remote]
+
+    # Even --if-not-exists can fetch a .flatpakrepo descriptor. A prepared
+    # store needs only local inspection, including the same origin and pin checks.
+    matches = configured()
+    if not matches and not offline:
         run_flatpak(["remote-add", "--user", "--if-not-exists", remote, target["remoteUrl"]], store=store)
-    # --if-not-exists does not validate a preconfigured remote. Leave it
-    # untouched and require both Flatpak signature checks and exact pins.
-    remotes = run_flatpak(["remotes", "--user", "--show-disabled", "--columns=name,url,options"], store=store)
-    rows = (line.split(None, 2) for line in remotes.splitlines())
-    matches = [row for row in rows if row and row[0] == remote]
+        matches = configured()
     if len(matches) != 1 or len(matches[0]) < 2 or "no-gpg-verify" in matches[0][-1]:
         raise DesktopError(f"required signed Flatpak remote is missing or unverified: {remote}")
     url = matches[0][1].rstrip("/")
