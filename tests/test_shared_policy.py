@@ -460,6 +460,61 @@ with open(sys.argv[1], 'r+b') as stream:
 
 
 @pytest.mark.parametrize("installed", ["proton"], indirect=True)
+@pytest.mark.parametrize("cut", ["intent", "partial", "promoted", "nonzero", "origin", "state", "cleanup"])
+@pytest.mark.parametrize("successor", [False, True])
+def test_first_proton_trial(installed, cut, successor):
+    root, run = installed
+    write, unlink = desktop._write_state_record, Path.unlink
+
+    def interrupt(path, value):
+        write(path, value)
+        if path.name == dict(intent="origin.pending", partial="partial.json",
+                             origin="origin.json", state="state.json").get(cut):
+            raise InterruptedError
+
+    def cleanup(path, *args, **kwargs):
+        if path.name == "origin.pending":
+            raise InterruptedError
+        unlink(path, *args, **kwargs)
+
+    first, second = "1" * 64, "2" * 64
+    if cut == "nonzero":
+        run(first, COMMIT, status=27)
+    elif cut == "promoted":
+        with patch.object(desktop, "_launch_locked", side_effect=InterruptedError), pytest.raises(InterruptedError):
+            run(first, COMMIT)
+    else:
+        with (patch.object(desktop, "_write_state_record", interrupt),
+              patch.object(Path, "unlink", cleanup), patch.object(desktop.shutil, "rmtree"),
+              pytest.raises(InterruptedError)):
+            run(first, COMMIT)
+    previous = run.release
+    intent = (root / "origin.pending").read_bytes()
+    committed = cut in ("state", "cleanup")
+    assert (root / "state.json").exists() == committed
+    save = root / "prefix/pfx/drive_c/save"
+    if save.parent.exists():
+        save.write_bytes(b"keep")
+    if successor:
+        with pytest.raises(desktop.DesktopError):
+            run(second, COMMIT, version="2")
+        assert (root / "origin.pending").read_bytes() == intent
+        if cut in ("promoted", "nonzero", "origin"):
+            with pytest.raises(desktop.DesktopError, match="initial trial"):
+                run(second, COMMIT, previous, version="2")
+            assert not (root / "state.json").exists()
+            assert (root / "origin.pending").read_bytes() == intent
+            run(first, COMMIT)
+        run(second, COMMIT, previous, version="2")
+    else:
+        run(first, COMMIT)
+    assert not (root / "origin.pending").exists() and not (root / "partial.json").exists()
+    if cut not in ("intent", "partial"):
+        assert save.read_bytes() == b"keep"
+        assert (root / "origin.json").read_bytes() == intent
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
 @pytest.mark.parametrize("name", ["transaction.json", "editor-trial.json", "origin.json", "generations",
                                   "state.json", "prefix", "prefix.partial", "partial.json", "work.json", "origin.pending"])
 @pytest.mark.parametrize("damage", ["orphan", "linked"])
@@ -545,61 +600,6 @@ def test_interrupted_proton_recovery_retries_from_parent(failed_trial, cut):
     run("5"*64, "d"*64, first, policy_value=decision(3, approved={COMMIT: REF, "d"*64: REF}, revoked=["b"*64, candidate]))
     assert desktop._read_generations(root)["previous"] == "prefix"
     assert save.read_bytes() == b"keep"
-
-
-@pytest.mark.parametrize("installed", ["proton"], indirect=True)
-@pytest.mark.parametrize("cut", ["intent", "partial", "promoted", "nonzero", "origin", "state", "cleanup"])
-@pytest.mark.parametrize("successor", [False, True])
-def test_first_proton_trial(installed, cut, successor):
-    root, run = installed
-    write, unlink = desktop._write_state_record, Path.unlink
-
-    def interrupt(path, value):
-        write(path, value)
-        if path.name == dict(intent="origin.pending", partial="partial.json",
-                             origin="origin.json", state="state.json").get(cut):
-            raise InterruptedError
-
-    def cleanup(path, *args, **kwargs):
-        if path.name == "origin.pending":
-            raise InterruptedError
-        unlink(path, *args, **kwargs)
-
-    first, second = "1" * 64, "2" * 64
-    if cut == "nonzero":
-        run(first, COMMIT, status=27)
-    elif cut == "promoted":
-        with patch.object(desktop, "_launch_locked", side_effect=InterruptedError), pytest.raises(InterruptedError):
-            run(first, COMMIT)
-    else:
-        with (patch.object(desktop, "_write_state_record", interrupt),
-              patch.object(Path, "unlink", cleanup), patch.object(desktop.shutil, "rmtree"),
-              pytest.raises(InterruptedError)):
-            run(first, COMMIT)
-    previous = run.release
-    intent = (root / "origin.pending").read_bytes()
-    committed = cut in ("state", "cleanup")
-    assert (root / "state.json").exists() == committed
-    save = root / "prefix/pfx/drive_c/save"
-    if save.parent.exists():
-        save.write_bytes(b"keep")
-    if successor:
-        with pytest.raises(desktop.DesktopError):
-            run(second, COMMIT, version="2")
-        assert (root / "origin.pending").read_bytes() == intent
-        if cut in ("promoted", "nonzero", "origin"):
-            with pytest.raises(desktop.DesktopError, match="initial trial"):
-                run(second, COMMIT, previous, version="2")
-            assert not (root / "state.json").exists()
-            assert (root / "origin.pending").read_bytes() == intent
-            run(first, COMMIT)
-        run(second, COMMIT, previous, version="2")
-    else:
-        run(first, COMMIT)
-    assert not (root / "origin.pending").exists() and not (root / "partial.json").exists()
-    if cut not in ("intent", "partial"):
-        assert save.read_bytes() == b"keep"
-        assert (root / "origin.json").read_bytes() == intent
 
 
 @pytest.mark.parametrize("installed", ["proton"], indirect=True)

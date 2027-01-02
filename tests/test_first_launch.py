@@ -1477,24 +1477,6 @@ def test_shared_publisher_and_consumer_bind_the_same_normalized_build(tmp_path, 
         assert not (tmp_path / "bad").exists()
 
 
-@pytest.mark.parametrize("provider", ["wine", "test-x86_64", "test-aarch64"])
-def test_shared_graphics_extensions(tmp_path, monkeypatch, publication, provider):
-    from artifact import shared_flatpak as publisher
-    from tests.test_shared_proton import proton_recipe
-
-    raw, _ = recipe() if provider == "wine" else proton_recipe(monkeypatch)
-    ref = REF.replace("x86_64", "aarch64") if provider == "test-aarch64" else REF
-    approval = APP if provider == "test-x86_64" else None
-    output = tmp_path / "app"
-    with (patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
-          patch.object(publisher, "_signed"), patch("subprocess.run") as finish):
-        publisher.stage_application(output, raw, ref, COMMIT, multiarch_for=approval, **publication)
-    args = finish.call_args.args[0]
-    assert ("--allow=multiarch" in args) == bool(approval)
-    assert not (output / "files/lib/i386-linux-gnu").exists()
-    assert not any(str(arg).startswith("--extension=") for arg in args)
-
-
 def test_reviewed_local_media_binds_inventory_without_acquisition(tmp_path, publication, monkeypatch):
     from artifact import shared_flatpak as publisher
     from runtime.shared_flatpak import launch
@@ -1653,3 +1635,21 @@ def test_portable_requires_isolated_build(tmp_path):
         spawn.assert_called_once_with(scratch, 1, allow)
         direct.assert_not_called()
         assert not scratch.exists()
+
+
+@pytest.mark.parametrize("provider", ["wine", "test-x86_64", "test-aarch64"])
+def test_shared_graphics_extensions(tmp_path, monkeypatch, publication, provider):
+    from artifact import shared_flatpak as publisher
+    from tests.test_shared_proton import proton_recipe
+
+    raw, _ = recipe() if provider == "wine" else proton_recipe(monkeypatch)
+    ref = REF.replace("x86_64", "aarch64") if provider == "test-aarch64" else REF
+    approval = APP if provider == "test-x86_64" else None
+    output = tmp_path / "app"
+    with (patch.object(publisher, "_stage_launcher"), patch.object(publisher, "_public_key", return_value=b"key"),
+          patch.object(publisher, "_signed"), patch("subprocess.run") as finish):
+        publisher.stage_application(output, raw, ref, COMMIT, multiarch_for=approval, **publication)
+    args = finish.call_args.args[0]
+    assert ("--allow=multiarch" in args) == bool(approval)
+    assert not (output / "files/lib/i386-linux-gnu").exists()
+    assert not any(str(arg).startswith("--extension=") for arg in args)
