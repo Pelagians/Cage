@@ -537,8 +537,8 @@ def test_read_only_reference_blocks_automatic_and_explicit_retirement(evidence, 
     retire(evidence, work)
 
 
-@pytest.mark.parametrize('detached', [False, True])
-def test_final_observations_wait_for_last_writer(evidence, monkeypatch, detached):
+@pytest.mark.parametrize('detached,failed', [(False, True), (True, True), (False, False)])
+def test_final_observations_wait_for_last_writer(evidence, monkeypatch, detached, failed):
     # Release the writer only when the supervisor starts its drain. Exercise
     # the group alone, then a detached child with just the inherited log.
     worker = """
@@ -554,12 +554,14 @@ for i in range(500):
 (work / '.retain').touch()
 (proof / 'result.json').write_text('{"status":"failed"}')
 """
+    if not failed:
+        worker = worker.replace('{"status":"failed"}', '{"status":"passed"}')
     launcher = """
 import subprocess, sys
 options = dict(start_new_session=True) if int(sys.argv[1]) else dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 subprocess.Popen([sys.executable, '-c', sys.argv[2]], **options)
 """
-    with pytest.raises(proof.EvidenceError, match='incomplete proof'):
+    with pytest.raises(proof.EvidenceError, match='incomplete proof') if failed else nullcontext():
         with proof.qualification(evidence, 'command-group.json', 'result.json') as work:
             proof.save_receipt(evidence / 'result.json', dict(status='passed'))
             proof._run([sys.executable, '-c', launcher, str(int(detached)), worker], evidence)
@@ -572,7 +574,8 @@ subprocess.Popen([sys.executable, '-c', sys.argv[2]], **options)
             monkeypatch.setattr(proof.time, 'sleep', release)
     assert (work / 'diagnostic').read_text() == 'late failure'
     log = (evidence / 'qualification.log').read_text()
-    assert '"status": "complete"' not in log and 'freeBeforeCleanup' not in log
+    assert ('"status": "complete"' in log) == (not failed)
+    assert ('freeBeforeCleanup' in log) == (not failed)
     retire(evidence, work)
 
 
@@ -599,7 +602,7 @@ def test_cache_and_ordinary_input_names_are_not_export_claims(evidence):
             (work / 'cache').mkdir()
         (work / 'app').mkdir()
         (work / 'Containerfile').touch()
-        (work / 'state.json').write_text('{}')
+        (work / 'state.json').write_text('unrelated fixture')
     assert not work.exists()
 
 

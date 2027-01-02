@@ -173,8 +173,6 @@ def _remove(path, expected, *, reviewed=False):
         flocked = set()
         references = {}
         for folder, dirs, files, fd in os.fwalk('.', dir_fd=root, onerror=fail):
-            # A fixture made with git init is disposable. Linked worktrees
-            # require git worktree remove by their owner, even after a crash.
             here = path / folder
             for name in files:
                 if name.endswith('.cage-build.lock'):
@@ -184,18 +182,19 @@ def _remove(path, expected, *, reviewed=False):
             if not reviewed:
                 # Walk top down. A committed claim requires its receipt even
                 # when no marker survives anywhere in the generation tree.
-                if 'state.json' in files or 'editor-trial.json' in files:
+                if 'editor-trial.json' in files or ('state.json' in files and (
+                        'generations' in dirs or 'prefix' in dirs or 'launch.lock' in files)):
                     prefixes.update(_runner_prefixes(here))
-                if MARKER in files or MARKER in dirs:
-                    if here not in prefixes:
-                        if here not in locked or not _cleaned_export(here, read_json(here / MARKER)):
-                            raise RuntimeError(f'unverified export or generation retained: {here}')
-                elif here in locked and (set(files + dirs) & export_entries):
+                if here not in prefixes and (MARKER in files or MARKER in dirs):
+                    if here not in locked or not _cleaned_export(here, read_json(here / MARKER)):
+                        raise RuntimeError(f'unverified export or generation retained: {here}')
+                elif here in locked and not export_entries.isdisjoint(files + dirs):
                     raise RuntimeError(f'missing export receipt retained: {here}')
             if 'qualification.log' in files:
                 raise RuntimeError(f'nested evidence retained: {here}')
             if ('.owner' in files and 'work' in dirs) or ('worktrees' in dirs and 'objects' in dirs and 'HEAD' in files):
                 raise RuntimeError(f'nested owner or Git worktree retained: {here}')
+            # A git init fixture is disposable. Linked worktrees require Git.
             if '.git' in files and not (here / '.git').is_symlink():
                 link = read_text(here / '.git').strip().removeprefix('gitdir: ')
                 target = real_path(here / link)
@@ -382,8 +381,13 @@ def _retire(log, claim, *, reviewed=False):
         for pending in work.glob('.consumer-*'):
             # A killed consumer cannot clear its pin. Review its workspace
             # first, then the producer can discard the dangling link.
-            if not reviewed or os.path.lexists(pending.readlink()):
-                raise RuntimeError(f'pending consumer retained: {pending} -> {pending.readlink()}')
+            child = pending.readlink()
+            if reviewed:
+                try:
+                    child.lstat()
+                except FileNotFoundError:
+                    continue
+            raise RuntimeError(f'pending consumer retained: {child}')
         _record(log, dict(retiring=usage(work)))
         _remove(work, claim['work'], reviewed=reviewed)
     (root / '.owner').unlink()
@@ -612,8 +616,6 @@ def _run(command, evidence):
                 raise SystemExit(process.returncode if process.returncode > 0 else 128 - process.returncode)
         finally:
             stop_process(process, group=True)
-            with cleanup('save command output'):
-                os.fsync(output.fileno())
 
 
 def main():

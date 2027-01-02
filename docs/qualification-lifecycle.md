@@ -50,21 +50,30 @@ one debug run. Shutdown and explicit production pruning tests still run.
 Inspect `qualification.log` and `command.log` after failure or interruption. Resume
 pending Cage operations inside the retained environment or rerun with fresh paths.
 Once stopped, preserve missing evidence and remove linked checkouts with Git. Review
-children before producers. Before moving anything, run on the original host and account
+children before producers. Before a nested proof starts, it pins the producer’s
+inputs with a separate `.consumer-*` link in the producer workspace. Successful
+retirement clears that link. After a crash, follow the link to the child’s
+`.owner` for its evidence path. Retire that child first. Reviewed producer
+retirement accepts dangling links once the child roots are gone.
+
+Before moving anything, run on the original host and account
 
 ```sh
 python scripts/qualification.py --retire "$evidence"
 ```
 
-Automatic cleanup requires a cleaned export marker or a generation receipt verified
-against shared Flatpak state. Explicit retirement releases even incomplete work after
+Automatic cleanup checks locked staging against the cleaned export receipt
+and preserved provenance. It also verifies committed generation and recovery
+claims against their receipts, even when all markers have disappeared. Explicit retirement releases even incomplete work after
 review. Both paths check ownership, mounts, open files and locks. A read-only `.ref`
 can support shared runtime use but cannot provide the exclusive record lock required
-for deletion. Keep immutable inputs outside scratch. Never change their permissions.
+for deletion. Hardlinked aliases share one flock. The runner takes record locks
+after file inspection and holds both kinds through deletion. Keep immutable inputs outside scratch. Never change their permissions.
 
 The command wrapper records its private process group in `command-group.json`.
-Automatic cleanup allows up to ten seconds for both the group and inherited command
-log lease to drain. Explicit retirement refuses immediately while either is busy.
+The runner allows up to ten seconds for both the group and inherited command
+log lease to drain before checking results, recording completion, measuring
+evidence or deciding whether to retain scratch. Explicit retirement refuses immediately while either is busy.
 Recovery never signals a recorded group. A reused group number can delay cleanup.
 Inspect missing records and older runs without a group receipt manually. A detached
 service outside the group with no open files or lease cannot be detected reliably.
