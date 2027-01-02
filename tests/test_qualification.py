@@ -598,3 +598,32 @@ def test_cache_and_ordinary_input_names_are_not_export_claims(evidence):
         (work / 'Containerfile').touch()
         (work / 'state.json').write_text('{}')
     assert not work.exists()
+
+
+def test_killed_consumer_pins_producer_across_other_successes(tmp_path, evidence):
+    child = tmp_path / 'killed'
+    with proof.qualification(evidence) as producer:
+        stage = producer / 'stage'
+        stage.mkdir()
+        package = stage / 'package'
+        package.write_text('rollback')
+        code = """
+from scripts.qualification import qualification
+from pathlib import Path
+import os, signal, sys
+with qualification(Path(sys.argv[1])) as work:
+    (work / 'borrowed').symlink_to(sys.argv[2])
+    os.kill(os.getpid(), signal.SIGKILL)
+"""
+        result = subprocess.run([sys.executable, '-c', code, child, package], timeout=10)
+        assert result.returncode == -signal.SIGKILL
+        with proof.qualification(tmp_path / 'success') as other:
+            assert package.is_file()
+        assert not other.exists()
+        proof.retire_stage(stage)
+    borrowed = Path(claim(child)['root']) / 'work/borrowed'
+    assert borrowed.read_text() == 'rollback'
+    with pytest.raises(RuntimeError, match='consumer'):
+        proof.recover(evidence)
+    proof.recover(child)
+    retire(evidence, producer)

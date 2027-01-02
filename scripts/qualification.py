@@ -302,6 +302,8 @@ def prune_export(context, receipt=None, *, sidecar=False):
 def _keep(work, claim, error=None):
     if claim['keep'] or os.path.lexists(work / '.retain') or getattr(error, 'retain_work', False):
         return True
+    if any(work.glob('.consumer-*')):
+        return True
     return isinstance(error, OSError) and (
         error.errno in (errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EROFS)
         or error.filename and Path(error.filename).absolute().is_relative_to(claim['evidence']))
@@ -357,6 +359,11 @@ def _retire(log, claim, *, reviewed=False):
     if set(root.iterdir()) - {root / '.owner', work}:
         raise RuntimeError('unexpected sibling of work, inspect before retirement')
     if work.exists():
+        for pending in work.glob('.consumer-*'):
+            # A killed consumer cannot clear its pin. Review its workspace
+            # first, then the producer can discard the dangling link.
+            if not reviewed or os.path.lexists(pending.readlink()):
+                raise RuntimeError(f'pending consumer retained: {pending} -> {pending.readlink()}')
         _record(log, dict(retiring=usage(work)))
         _remove(work, claim['work'], reviewed=reviewed)
     (root / '.owner').unlink()
@@ -506,7 +513,12 @@ def qualification(evidence, *required, workspace=None, minimum_bytes=0):
                     low = min(low, shutil.disk_usage(root).free)
 
         observer = threading.Thread(target=sample)
+        pending = None
         try:
+            if outer:
+                producer, _ = owned_work()
+                pending = producer / ('.consumer-' + claim['token'])
+                pending.symlink_to(root)  # Pin inputs before any consumer code can run.
             with _managed_sigterm(), patch.object(tempfile, 'tempdir', str(work)), patch.dict(
                     os.environ, CAGE_TEST_WORK=str(work), CAGE_TEST_EVIDENCE=str(evidence),
                     CAGE_TEST_SCRATCH=str(parent), CAGE_REVISION_DIR=str(work / 'revisions'), TMPDIR=str(work)):
@@ -532,11 +544,12 @@ def qualification(evidence, *required, workspace=None, minimum_bytes=0):
                 _record(log, dict(elapsedSeconds=round(time.monotonic() - started, 3), freeBeforeCleanup=current,
                                   peakFreeDrop=free - min(low, current), evidenceBytes=usage(evidence)))
                 if _keep(work, claim, failure):
-                    retain_work()  # A retained consumer may still need its producer.
                     _record(log, dict(retained=str(work)))
                     print(f'Retained qualification workspace {work}, see {log.name}', file=sys.stderr)
                 else:
                     _retire(log, claim)
+                    if pending is not None:
+                        pending.unlink()
 
 
 @contextmanager
