@@ -124,5 +124,4 @@ def external_artwork(spec, recipe_dir, workspace, *, prepare=False):
                 except FileExistsError:
                     pass  # Verify the concurrently published copy below.
         data = read_artwork(path)
-    check_digest(spec, data)
-    return data
+    return data, check_digest(spec, data)

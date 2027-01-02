@@ -321,3 +321,63 @@ def test_invalid_auto_candidate_skipped(tmp_path):
     plan["desktop"]["icon"] = {"path": "C:/Games/Example/Game.ico"}
     with pytest.raises(DesktopError, match="cannot decode"):
         installed_icon(tmp_path, plan)
+
+
+@pytest.mark.parametrize("target", ["flatpak", "appimage"])
+@pytest.mark.parametrize("remote", [False, True])
+def test_dependency_icon_replay(tmp_path, capsys, target, remote):
+    from builder.dependency_lock import read_lock
+    from tests.test_dependency_lock import recipe as dependency, definition, catalog
+
+    work = tmp_path / "project"
+    folder = work / "recipes/editor"
+    folder.mkdir(parents=True)
+    data = image(color="green")
+    pin = hashlib.sha256(data).hexdigest()
+    ref = "fixture@1/neutral"
+    raw = dependency(ref)
+    del raw["runtime"]["image"]
+    icon = {"url": "https://example.org/art.png", "sha256": pin} if remote else "art.png"
+    raw.update(desktop=dict(app()["desktop"], icon=icon), launch={"entrypoint": "C:/windows/system32/cmd.exe"})
+    path = folder / "recipe.json"
+    path.write_text(json.dumps(raw))
+    (folder / "art.png").write_bytes(data)
+    (work / "art.png").write_bytes(image(color="red"))
+    cat = work / "catalog.json"
+    cat.write_text(json.dumps(catalog(**{ref: definition("fixture")})))
+    with patch("core.icon_sources.build_opener") as opener:
+        response = opener.return_value.open.return_value.__enter__.return_value
+        response.geturl.return_value = "https://example.org/art.png"
+        response.read.return_value = data
+        assert main(["sources", "prepare", str(path), "--icon-only", "--workspace", str(work)]) == 0
+        assert json.loads(capsys.readouterr().out)["iconSha256"] == pin
+        assert opener.call_count == int(remote)
+    assert main(["dependency", "lock", str(path), "--workspace", str(work), "--target", target,
+                 "--catalog", str(cat), "--catalog-sha256", hashlib.sha256(cat.read_bytes()).hexdigest()]) == 0
+    lock = tmp_path / "lock.json"
+    lock.write_text(capsys.readouterr().out)
+    assert str(work) not in lock.read_text()
+    value = json.loads(lock.read_bytes())
+    spec = value["manifest"]["desktop"]["icon"]
+    assert spec["sha256"] == pin
+    work = work.rename(tmp_path / "moved")
+    asset = work / ("sources/.cage-icons/" + pin if remote else "recipes/editor/art.png")
+
+    def replay():
+        digest = hashlib.sha256(lock.read_bytes()).hexdigest()
+        manifest = read_lock(lock, digest, work, None, target=target)[0]
+        return publisher_source(manifest, work)
+
+    with patch("core.icon_sources.build_opener", side_effect=AssertionError("offline")):
+        assert replay() == data
+        asset.write_bytes(image())
+        with pytest.raises(ValueError, match="checksum"):
+            replay()
+        asset.unlink()
+        with pytest.raises(ValueError, match="missing"):
+            replay()
+    if not remote:
+        spec.pop("sha256")
+        lock.write_text(json.dumps(value))
+        with pytest.raises(ManifestError, match="regenerate"):
+            replay()

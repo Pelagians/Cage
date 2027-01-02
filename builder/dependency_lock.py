@@ -307,7 +307,7 @@ def _desktop_contract(manifest, target):
     return {'format': target, 'target': runtime}
 
 
-def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace, *, target='container'):
+def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace, *, target='container', recipe_dir=None):
     rows = _catalog(catalog)
     if not isinstance(catalog_sha256, str) or not SHA256.fullmatch(catalog_sha256):
         raise ManifestError('catalog requires an exact SHA-256')
@@ -387,6 +387,15 @@ def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace, *, targ
     raw['modules'] = modules
     manifest = _manifest(raw, target=target)
     desktop = _desktop_contract(manifest, target)
+    binding = {'desktopConstruction': desktop} if desktop else {'runnerConfigSha256': config_sha256}
+    if manifest.local_icon:
+        root = Path(workspace).resolve()
+        folder = Path(recipe_dir or workspace).resolve()
+        if not folder.is_relative_to(root):
+            raise ManifestError('locked desktop.icon requires a recipe inside the workspace')
+        if folder != root:
+            binding['recipeDirectory'] = str(_local_name(folder.relative_to(root).as_posix()))
+        manifest = manifest.bind_local_icon(folder)
     closure, report = _closure(manifest, workspace)
     if desktop and any(row['policy'] in RESTRICTED for row in closure):
         raise ManifestError('native dependency qualification currently admits cleared local inputs only')
@@ -400,7 +409,6 @@ def compile_lock(raw, catalog, catalog_sha256, config_sha256, workspace, *, targ
     # PE and MSI inspection reads mutable workspace files. Recheck after those probes.
     if any(op['type'] in {'install', 'windows-service', 'dll'} for op in modules):
         report = verify_manifest_sources(manifest, workspace=workspace)
-    binding = {'desktopConstruction': desktop} if desktop else {'runnerConfigSha256': config_sha256}
     return {'schemaVersion': LOCK, 'catalogSha256': catalog_sha256,
             **binding, 'manifest': manifest.to_dict(),
             'dependencyEvents': events, 'inputs': closure,
@@ -418,6 +426,15 @@ def read_lock(path, digest, workspace, authorization, *, target='container'):
                                     or 'desktopConstruction' in value))
             or (desktop and (desktop != value.get('desktopConstruction') or config is not None))):
         raise ManifestError('lock runtime or desktop format differs from the requested construction')
+    if manifest.local_icon:
+        if 'sha256' not in manifest.local_icon:
+            raise ManifestError('unpinned local desktop.icon; regenerate with cage dependency lock')
+        folder = Path(workspace).resolve()
+        if 'recipeDirectory' in value:
+            folder /= _local_name(value['recipeDirectory'])
+            if folder.resolve() != folder:
+                raise ManifestError('linked recipe directory for locked desktop.icon')
+        manifest = manifest.bind_local_icon(folder)
     current, report = _closure(manifest, workspace)
     plan = _plan_contract(manifest, manifest.runtime.image, None, report, desktop=desktop)
     if current != value.get('inputs') or any(value.get(key) != expected for key, expected in plan.items()):

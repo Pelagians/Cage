@@ -224,11 +224,23 @@ def cmd_sources_audit(args):
 def cmd_sources_prepare(args):
     from core.sources import prepare_portable_source
     from artifact.icons import publisher_source
-    manifest = load_manifest(Path(args.manifest))
-    artwork = publisher_source(manifest, Path(args.workspace or Path.cwd()), prepare=True)
-    if args.icon_only or (artwork is not None and not manifest.sources):
-        if artwork is None or args.source_id or args.stage_name:
+    path = Path(args.manifest)
+    workspace = Path(args.workspace or Path.cwd())
+    if args.icon_only:
+        # Dependency markers have not been expanded yet. Validate only the desktop input.
+        from artifact.icons import publisher_artwork
+        from core.icon_sources import external
+        from core.manifest.desktop import normalize_desktop
+        from core.manifest.manifest import read_recipe
+        spec = normalize_desktop(read_recipe(path).get("desktop")).get("icon")
+        if not external(spec) or args.source_id or args.stage_name:
             raise ManifestError("--icon-only requires a local or URL icon and no archive options")
+        _, digest = publisher_artwork(spec, path.parent, workspace, prepare=True)
+        print(json.dumps(dict(prepared=True, iconSha256=digest), indent=2))
+        return 0
+    manifest = load_manifest(path)
+    artwork = publisher_source(manifest, workspace, prepare=True)
+    if artwork is not None and not manifest.sources:
         result = {"prepared": True}
     else:
         result = prepare_portable_source(manifest, workspace=args.workspace, source_id=args.source_id,
@@ -330,7 +342,7 @@ def cmd_dependency_lock(args):
             raise ManifestError('accepted pins must be proposed and inserted at an existing recipe boundary')
         modules[args.before_module:args.before_module] = [{'type': 'dependency', 'ref': ref} for ref in args.accept]
     result = compile_lock(recipe, catalog, digest, args.runner_config_sha256, args.workspace,
-                          target=args.target)
+                          target=args.target, recipe_dir=args.manifest.parent)
     rendered = json.dumps(result, indent=2, sort_keys=True)
     if len(rendered.encode('ascii')) + 1 > MAX_DOCUMENT_BYTES:
         raise ManifestError('compiled dependency lock exceeds 2 MiB')

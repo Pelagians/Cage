@@ -45,15 +45,21 @@ def _decode(data, spec):
         raise DesktopError(f"cannot decode desktop.icon: {exc}") from exc
 
 
-def publisher_source(manifest, workspace, *, recipe_dir=None, prepare=False):
+def publisher_source(manifest, workspace, *, prepare=False):
     spec = manifest.desktop.get("icon")
     if not external(spec):
         return None
+    if manifest.icon_source is None:
+        return publisher_artwork(spec, workspace, workspace, prepare=prepare)[0]
+    _decode(manifest.icon_source, spec)
+    return manifest.icon_source
+
+
+def publisher_artwork(spec, recipe_dir, workspace, *, prepare=False):
     try:
-        data = manifest.icon_source or external_artwork(spec, recipe_dir or workspace, workspace, prepare=prepare)
-        check_digest(spec, data)
+        data, digest = external_artwork(spec, recipe_dir, workspace, prepare=prepare)
         _decode(data, spec)
-        return data
+        return data, digest
     except (ValueError, OSError) as exc:
         raise DesktopError(f"desktop.icon: {exc}") from exc
 

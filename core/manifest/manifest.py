@@ -30,14 +30,11 @@ from ..modules import parse_module, ModuleBase, ModuleError
 
 
 def load_manifest(path: Path) -> Manifest:
-    """Load a manifest from a file (YAML or JSON).
-    
-    Args:
-        path: Path to the manifest file
-    
-    Returns:
-        Parsed Manifest instance
-    """
+    return Manifest.from_dict(read_recipe(path)).bind_local_icon(path.parent)
+
+
+def read_recipe(path: Path) -> dict:
+    """Parse YAML or JSON before validating the requested recipe fields."""
     suffix = path.suffix.lower()
     try:
         text = path.read_text(encoding="utf-8")
@@ -64,18 +61,7 @@ def load_manifest(path: Path) -> Manifest:
             raise ManifestError(f"invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}") from exc
     if not isinstance(data, dict):
         raise ManifestError("manifest root must be an object")
-    manifest = Manifest.from_dict(data)
-    spec = manifest.desktop.get("icon")
-    if spec and "path" in spec and not spec["path"].startswith("C:/"):
-        # Bind local bytes to revision planning without serializing a host path.
-        from core.icon_sources import check_digest, external_artwork
-        try:
-            artwork = external_artwork(spec, path.parent, None)
-        except (OSError, ValueError) as exc:
-            raise ManifestError(f"desktop.icon: {exc}") from exc
-        icon = dict(spec, sha256=check_digest(spec, artwork))
-        manifest = replace(manifest, desktop=dict(manifest.desktop, icon=icon), icon_source=artwork)
-    return manifest
+    return data
 
 
 @dataclass(frozen=True)
@@ -378,6 +364,24 @@ class Manifest:
     icon_source: bytes | None = field(default=None, repr=False, compare=False)
     declared_runtime: RuntimeSpec | None = None
     runtime_target: dict[str, str] | None = None
+
+    @property
+    def local_icon(self):
+        spec = self.desktop.get("icon")
+        return spec if spec and "path" in spec and not spec["path"].startswith("C:/") else None
+
+    def bind_local_icon(self, recipe_dir):
+        """Snapshot recipe-relative bytes before planning. Only the pin is portable."""
+        from core.icon_sources import external_artwork
+        spec = self.local_icon
+        if self.icon_source is not None or not spec:
+            return self
+        try:
+            artwork, digest = external_artwork(spec, recipe_dir, None)
+        except (OSError, ValueError) as exc:
+            raise ManifestError(f"desktop.icon: {exc}") from exc
+        desktop = dict(self.desktop, icon=dict(spec, sha256=digest))
+        return replace(self, desktop=desktop, icon_source=artwork)
 
     def for_target(self, architecture=None, *, wine_version=None):
         """Bind a build or replay a seal without rewriting the authored runtime."""

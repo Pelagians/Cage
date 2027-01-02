@@ -114,11 +114,9 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     source = None
     if (recipe.get("desktop") or {}).get("icon") is not None:
         from core.manifest import Manifest
-        parsed = Manifest.from_dict(recipe)
-        source = publisher_source(parsed, workspace or Path.cwd(), recipe_dir=recipe_dir)
-        if source is not None:
-            spec = dict(parsed.desktop["icon"], sha256=hashlib.sha256(source).hexdigest())
-            recipe = dict(recipe, desktop=dict(recipe["desktop"], icon=spec))
+        parsed = Manifest.from_dict(recipe).bind_local_icon(recipe_dir or workspace or Path.cwd())
+        source = publisher_source(parsed, workspace or Path.cwd())
+        recipe = dict(recipe, desktop=parsed.desktop)
     envelope, manifest, plan, _ = first_launch.compile_plan(
         recipe, ref, commit, wine_version=wine_version, mono=mono, multiarch_for=multiarch_for, portable_size=size)
     if counter := planned_counter(manifest):
