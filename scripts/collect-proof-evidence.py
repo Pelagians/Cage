@@ -37,7 +37,7 @@ def record(path):
     return path.suffix in {'.json', '.log', '.png', '.sig'} or path.name in PROOF_RECORDS
 
 
-def collect(source, destination, *, bundle=False):
+def collect(source, destination, *, bundle=False, max_bytes=None):
     source, destination = (real_path(home_path(p)) for p in (source, destination))
     if destination.is_relative_to(source) or source.is_relative_to(destination):
         raise ValueError('evidence source and destination must be separate')
@@ -50,6 +50,11 @@ def collect(source, destination, *, bundle=False):
         raise error
 
     def save(path):
+        nonlocal max_bytes
+        if max_bytes is not None:
+            max_bytes -= path.stat().st_size
+            if max_bytes < 0:
+                raise ValueError('proof exceeds collection budget')
         save_copy(path, destination / path.relative_to(source))
 
     # Never enumerate a bundle's build, prefix, runtime or application payload.
@@ -96,6 +101,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--destination', type=Path, required=True)
+    parser.add_argument('--max-bytes', type=int, help='retain scratch if the records exceed this budget')
     parser.add_argument('--bundle', action='store_true', help='collect only bundle metadata and build logs')
     parser.add_argument('--build', nargs=argparse.REMAINDER, metavar='ARG',
                         help='run cage build in owned scratch and save bundle records even on failure')
@@ -112,7 +118,8 @@ def main():
         if status and not source.exists():
             sys.exit(status)
     try:
-        collect(args.source, args.destination, bundle=args.bundle or args.build is not None)
+        collect(args.source, args.destination, bundle=args.bundle or args.build is not None,
+                max_bytes=args.max_bytes)
     except BaseException as failure:
         retain_work(failure)
         if status:

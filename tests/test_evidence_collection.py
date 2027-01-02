@@ -419,3 +419,51 @@ def test_collector_reports_unreadable_source(tmp_path):
         assert result.returncode and 'PermissionError' in result.stderr
     finally:
         source.chmod(0o700)
+
+
+@pytest.mark.parametrize('case', ['success', 'exit', 'timeout', 'interrupt', 'missing-log', 'malformed', 'oversize'])
+def test_ordinary_mono_build_diagnostics(evidence, case):
+    import runpy
+    build = runpy.run_path(str(ROOT / 'scripts/qualify-ordinary-mono.py'))['build']
+    failure = {'timeout': subprocess.TimeoutExpired, 'interrupt': KeyboardInterrupt}.get(
+        case, subprocess.CalledProcessError)
+    with qualification(evidence) as work:
+        bundle = work / 'lifecycle/fixture-1'
+        (bundle / 'logs').mkdir(parents=True)
+        (bundle / 'metadata').mkdir()
+        status = bundle / 'metadata/status.json'
+        status.write_text('{' if case == 'malformed' else '{"state":"build-failed"}')
+        (bundle / 'metadata/step-evidence.json').write_text('{"steps":[{"logPath":"logs/step.log"}]}')
+        if case != 'missing-log':
+            (bundle / 'logs/step.log').write_bytes(b'compiler failure')
+        if case == 'oversize':
+            with (bundle / 'logs/large.log').open('wb') as large:
+                large.truncate(17 * 1024**2)
+        if case == 'success':
+            build([sys.executable, '-c', 'import json,sys;print(json.dumps(dict(bundle=sys.argv[1])))', bundle],
+                  bundle, evidence, 'lifecycle')
+            assert not (evidence / 'lifecycle-failure').exists()
+        else:
+            code = "import sys; print('x'*300000+'last event', flush=True); print('stderr',file=sys.stderr)"
+            if case == 'timeout':
+                code += "; import time; time.sleep(60)"
+            elif case == 'interrupt':
+                code += f"; import os,signal; assert os.getppid() == {os.getpid()}; os.kill({os.getpid()}, signal.SIGINT)"
+            else:
+                code += "; sys.exit(7)"
+            with pytest.raises(failure) as caught:
+                build([sys.executable, '-c', code], bundle, evidence, 'lifecycle', timeout=3)
+            saved = evidence / 'lifecycle-failure'
+            receipt = json.loads((saved / 'failure.json').read_bytes())
+            assert receipt['stdoutTail'].endswith('last event\n') and len(receipt['stdoutTail']) == 256 * 1024
+            assert receipt['error'] == failure.__name__
+            assert b'stderr' in (evidence / 'lifecycle-build.log').read_bytes()
+            if case in ('exit', 'timeout', 'interrupt'):
+                assert (saved / 'metadata/status.json').read_bytes() == status.read_bytes()
+                assert (saved / 'logs/step.log').read_bytes() == b'compiler failure'
+            else:
+                assert caught.value.returncode == 7 and caught.value.__notes__
+    if case in ('missing-log', 'malformed', 'oversize'):
+        assert status.is_file()
+        recover(evidence)
+    assert not work.exists()
