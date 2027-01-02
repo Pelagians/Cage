@@ -64,12 +64,16 @@ def _vector(data, spec):
     if background != "transparent":
         ET.SubElement(outer, "rect", width="512", height="512", fill=background[:7],
                       **{"fill-opacity": str(int(background[7:] or "ff", 16) / 255)})
-    edge = str(512 * _padding(spec))
-    side = str(512 * (1 - 2 * _padding(spec)))
-    fit = "slice" if spec.get("fit") == "cover" else "meet"
-    root.attrib.update(x=edge, y=edge, width=side, height=side, viewBox=f"{x} {y} {width} {height}",
-                       preserveAspectRatio="xMidYMid " + fit)
-    outer.append(root)
+    # Crop in a square viewport, but keep the source viewport proportional.
+    # Otherwise CairoSVG resolves percentages against the fitted square.
+    edge = 512 * _padding(spec)
+    side = 512 - 2 * edge
+    crop = ET.SubElement(outer, "svg", x=str(edge), y=str(edge), width=str(side), height=str(side))
+    scale = side / (min(width, height) if spec.get("fit") == "cover" else max(width, height))
+    w, h = width * scale, height * scale
+    root.attrib.update(x=str((side - w) / 2), y=str((side - h) / 2), width=str(w), height=str(h),
+                       viewBox=f"{x} {y} {width} {height}", preserveAspectRatio="none")
+    crop.append(root)
     return ET.tostring(outer, encoding="utf-8"), (width, height)
 
 

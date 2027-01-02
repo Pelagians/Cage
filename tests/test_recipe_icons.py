@@ -381,3 +381,38 @@ def test_dependency_icon_replay(tmp_path, capsys, target, remote):
         lock.write_text(json.dumps(value))
         with pytest.raises(ManifestError, match="regenerate"):
             replay()
+
+
+@pytest.mark.parametrize("width,height", [(40, 20), (20, 40), (40, 40)])
+@pytest.mark.parametrize("fit", ["contain", "cover"])
+@pytest.mark.parametrize("viewport", ["percent", "numeric", "offset", "pixels"])
+def test_svg_source_viewport(width, height, fit, viewport):
+    x, y = (7, -5) if viewport == "offset" else (0, 0)
+    bounds = f'viewBox="{x} {y} {width} {height}"'
+    if viewport == "pixels":
+        bounds = f'width="{width}px" height="{height}px"'
+    shape = f'width="{width}" height="{height}"' if viewport == "numeric" else 'width="100%" height="100%"'
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" {bounds}>'
+           f'<rect x="{x}" y="{y}" {shape} fill="red" opacity="0.5"/></svg>')
+    artwork = render(svg.encode(), {"fit": fit})
+    for size, png in artwork.pngs.items():
+        dx = size // 4 if fit == "contain" and width < height else 0
+        dy = size // 4 if fit == "contain" and height < width else 0
+        with Image.open(BytesIO(png)) as frame:
+            assert frame.getbbox() == (dx, dy, size - dx, size - dy)
+            assert frame.getpixel((size // 2, size // 2)) == (255, 0, 0, 128)
+
+
+def test_svg_padded_crop_preserves_gradient_clip_and_alpha():
+    svg = b"""<svg viewBox="0 0 40 20">
+        <defs><linearGradient id="paint"><stop offset="0" stop-color="red"/>
+        <stop offset="1" stop-color="blue"/></linearGradient>
+        <clipPath id="clip"><rect width="20" height="20"/></clipPath></defs>
+        <g clip-path="url(#clip)"><rect width="100%" height="100%" style="fill:url(#paint)"/></g></svg>"""
+    art = render(svg, {"fit": "cover", "padding": "10%", "background": "#00ff0080"})
+    for size, png in art.pngs.items():
+        with Image.open(BytesIO(png)) as frame:
+            for x in (0, 3 * size // 4):
+                assert frame.getpixel((x, size // 2)) == (0, 255, 0, 128)
+            r, g, b, a = frame.getpixel((size // 4, size // 2))
+            assert r > b > g == 0 and a == 255
