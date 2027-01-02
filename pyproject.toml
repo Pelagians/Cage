@@ -87,3 +87,6 @@ runtime = ["vendor/fex-2610-cage1/*.xz"]
 
 [tool.cage]
 schema_version = "cage.app/v0"
+
+[tool.pytest.ini_options]
+tmp_path_retention_policy = "failed"

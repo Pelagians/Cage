@@ -8,28 +8,35 @@ from pathlib import Path
 import argparse
 import hashlib
 import configparser
-import importlib.util
 import json
 import os
-import shutil
 import subprocess
 import sys
-import uuid
-import xml.etree.ElementTree as ET
 import zipfile
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-spec = importlib.util.spec_from_file_location('gui', ROOT / 'scripts/test-flatpak.py')
-gui = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(gui)
-from proof_diagnostics import shutdown_diagnostics, wait_for_idle
-from proof_state import claim_proof_state, retire_proof_windows
+from flatpak_consumer import private_home
+import proof_diagnostics as gui
+from proof_diagnostics import ROOT, gui_session, screenshot, setup_command, shutdown_diagnostics, wait_for_idle
+from qualification import EvidenceError, cleanup, qualification, save_copy, save_receipt
+from artifact.storage import StorageError, real_path
+from runtime.appimage_launch import file_hash
+from runtime.desktop_launch import lifecycle_lock, _read_generations, prefix_dpi
 
 
-def sha(path):
-    with path.open('rb') as handle:
-        return hashlib.file_digest(handle, 'sha256').hexdigest()
+def save_update_proof(state, evidence, result):
+    """Confirm the durable report describes these stopped, verified generations."""
+    try:
+        with lifecycle_lock(state):
+            if (result['status'] != 'passed' or not result['generations']
+                    or result['generations'] != _read_generations(state)):
+                raise EvidenceError('update proof differs from stopped state')
+            for entry in result['generations']['generations']:
+                windows = real_path(state / entry['prefix'] / 'drive_c/windows')
+                if not windows.is_relative_to(real_path(state)) or not windows.is_dir():
+                    raise EvidenceError('incomplete Windows generation in update proof')
+            save_receipt(evidence / 'result.json', result)
+    except (ValueError, OSError, KeyError, StorageError) as exc:
+        raise EvidenceError('unable to verify update evidence') from exc
 
 
 def main():
@@ -39,20 +46,28 @@ def main():
     parser.add_argument('candidate', type=Path)
     parser.add_argument('archives', type=Path, nargs=2, help='Input archives in baseline/candidate order')
     args = parser.parse_args()
+    evidence = Path(os.environ['CAGE_TEST_EVIDENCE']).absolute()
+    with qualification(evidence, 'result.json', 'baseline.png', 'update.png', 'rollback.png',
+                       'baseline-config.xml', 'updated-config.xml', 'rollback-config.xml') as work:
+        exercise(args, evidence, work)
+
+
+def exercise(args, evidence, work):
     kind = args.format
     baseline, candidate = args.baseline.resolve(), args.candidate.resolve()
-    source_packages = {name: sha(package) for name, package in (('baseline', baseline), ('candidate', candidate))}
+    source_packages = {name: file_hash(package) for name, package in (('baseline', baseline), ('candidate', candidate))}
     versions = [json.loads(Path(str(package) + '.json').read_text())['plan']['application']['version']
                 for package in (baseline, candidate)]
-    evidence = Path(os.environ['CAGE_TEST_EVIDENCE']).resolve()
-    evidence.mkdir(parents=True, exist_ok=False)
-    env = dict(os.environ)
-    token = 'cage-update-proof-' + uuid.uuid4().hex
-    documents = Path.home() / 'Documents/Cage' / token if kind == 'flatpak' else evidence / 'documents'
+    # A producer installation can supply the pinned runtime. Never install
+    # either application into it, or into the desktop user's installation.
+    producer = os.environ.get('FLATPAK_USER_DIR') or os.environ.get('FLATPAK_SYSTEM_DIR')
+    desktop_proof = os.environ.get('CAGE_TEST_DESKTOP_INTEGRATION') == '1'
+    home = private_home(work, runtime=not (desktop_proof and kind == 'flatpak'))
+    env = os.environ.copy()
+    documents = home / 'Documents/Cage' if kind == 'flatpak' else evidence / 'documents'
     documents.mkdir(parents=True)
     document = documents / 'Update café.txt'
     document.write_text('original\n')
-    desktop_proof = kind in ('flatpak', 'appimage') and os.environ.get('CAGE_TEST_DESKTOP_INTEGRATION') == '1'
     readonly = None
     if desktop_proof:
         selected = evidence / 'selected files'
@@ -65,66 +80,34 @@ def main():
     installed = None
     flatpak_desktop = None
     if kind == 'appimage':
-        env['XDG_DATA_HOME'] = str(evidence / 'data')
-        state = evidence / 'data/cage/appimage' / gui.APP
-    elif kind == 'flatpak':
-        subprocess.run(['flatpak', 'install', '--user', '--noninteractive', '--reinstall', '-y', '--no-related', '--no-deps',
-                        '--bundle', str(baseline)], env=env, check=True)
-        # Flatpak resets reserved XDG variables after applying host overrides.
-        # Set the private path inside the sandbox, then exec the real packaged
-        # command. Keep the normal installed user's data completely untouched.
-        private = Path.home() / '.var/app' / gui.APP / 'data' / token
-        state = private / gui.APP
+        state = Path(env['XDG_DATA_HOME']) / 'cage/appimage' / gui.APP
+        installed = json.loads(setup_command(evidence / 'install.log', [baseline, '--cage-install'], env))
+    else:
+        if producer:
+            env['FLATPAK_SYSTEM_DIR'] = str(Path(producer).resolve())
+        state = home / '.var/app' / gui.APP / 'data' / gui.APP
+        setup_command(evidence / 'install.log', ['flatpak', 'install', '--user', '--noninteractive', '-y',
+                                                '--no-related', '--no-deps', '--bundle', baseline], env)
         metadata = configparser.ConfigParser(interpolation=None)
-        metadata.read_string(subprocess.check_output(['flatpak', 'info', '--user', '--show-metadata', gui.APP],
-                                                     env=env, text=True))
+        metadata.read_string(setup_command(evidence / 'metadata.log',
+                                           ['flatpak', 'info', '--user', '--show-metadata', gui.APP], env))
         assert metadata['Application']['command'] == 'cage-desktop-launch'
-        actual_flatpak = shutil.which('flatpak')
-        shim = evidence / 'tools'
-        shim.mkdir()
-        (shim / 'flatpak').write_text('#!/usr/bin/env python3\nimport os,sys\n'
-            + 'real=' + repr(actual_flatpak) + '\nprivate=' + repr(str(private)) + '\n'
-            + 'args=sys.argv[1:]\n'
-            + 'if args[:1]==["run"] and all(not a.startswith("--command=") or a=="--command=cage-desktop-launch" for a in args):\n'
-            + '    positions=[i for i,a in enumerate(args) if a.split("/")[0]==' + repr(gui.APP) + ']\n'
-            + '    if len(positions)==1:\n'
-            + '        pos=positions[0]\n'
-            + '        flags=[a for a in args[1:pos] if not a.startswith("--command=")]\n'
-            + '        args=["run",*flags,"--command=sh",args[pos],"-c",'
-            + repr('export XDG_DATA_HOME="$1"; shift; exec /app/bin/cage-desktop-launch "$@"')
-            + ',"cage-proof",private,*args[pos+1:]]\n'
-            + 'os.execv(real,[real,*args])\n')
-        (shim / 'flatpak').chmod(0o755)
-        env['PATH'] = str(shim) + os.pathsep + env['PATH']
         if desktop_proof:
             store = Path(env['FLATPAK_USER_DIR'])
-            original = store / 'exports/share/applications' / (gui.APP + '.desktop')
-            contents = original.read_text()
+            flatpak_desktop = store / 'exports/share/applications' / (gui.APP + '.desktop')
+            contents = flatpak_desktop.read_text()
             assert '--file-forwarding' in contents and '@@ %F @@' in contents
             assert 'MimeType=text/plain;' in contents
-            flatpak_desktop = evidence / 'private.desktop'
-            # The exported file-forwarding command is retained. Only the runner
-            # is replaced to set XDG_DATA_HOME inside the sandbox, protecting the
-            # normal user's settings. No filesystem permissions are added.
-            runner = '"' + str(shim / 'flatpak').replace('\\','\\\\').replace('"','\\"') + '"'
-            contents = contents.replace('Exec=' + actual_flatpak + ' ', 'Exec=' + runner + ' ')
-            flatpak_desktop.write_text(contents)
-            subprocess.run([actual_flatpak, 'run', '--user', '--command=python3', gui.APP, '-c',
+            subprocess.run(['flatpak', 'run', '--user', '--command=python3', gui.APP, '-c',
                             'from pathlib import Path; import sys; assert not Path(sys.argv[1]).exists()',
                             str(readonly.parent / 'unselected.txt')], env=env, check=True)
+    assert not (state / 'state.json').exists(), 'clean installation has unexpected application state'
 
-    state_claim = claim_proof_state(state)
-    if kind == 'appimage':
-        installed = json.loads(subprocess.check_output([str(baseline), '--cage-install'], env=env, text=True))
     def prefix():
         record = json.loads((state / 'state.json').read_text())
         return state / record['active'] if record.get('schemaVersion') == 'cage.desktop-generations/v1' else state / 'prefix'
-    def config():
-        matches = list(prefix().glob('drive_c/users/*/AppData/Roaming/Notepad++/config.xml'))
-        assert len(matches) == 1, matches
-        return matches[0]
     def zoom():
-        return ET.parse(config()).find(".//GUIConfig[@name='ScintillaPrimaryView']").attrib['zoom']
+        return gui.zoom(gui.editor_config(prefix()))
     def command(package, action=None):
         if kind == 'appimage':
             if not action and installed:
@@ -135,61 +118,39 @@ def main():
                 previous = baseline if action == 'update' else candidate
                 return [sys.executable, '-m', 'cage', 'rollback' if action == 'rollback' else 'update',
                         'flatpak', str(package), '--previous-package', str(previous),
-                        '--cache-dir', str(evidence / 'package-cache'), str(document)]
+                        '--cache-dir', str(work / 'package-cache'), str(document)]
             if flatpak_desktop:
                 return ['gio', 'launch', str(flatpak_desktop), str(document)]
             return ['flatpak', 'run', '--user', gui.APP, str(document)]
-    processes, handles = [], []
+    launches = 0
     def start(package, action=None):
+        nonlocal launches
         creating = desktop_proof and not document.exists()
-        confirmed = False
-        log = (evidence / (str(len(processes)) + '-' + (action or 'launch') + '.log')).open('w')
-        handles.append(log)
-        process = subprocess.Popen(command(package, action), env=env, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
-        processes.append(process)
-        handle = gui.wait_for(gui.window, 'Notepad++ ' + (action or 'launch'), seconds=180)
-        def loaded():
-            nonlocal confirmed
-            if document.name in gui.command('xdotool', 'getwindowname', handle):
-                return True
-            if creating and not confirmed:
-                dialog = subprocess.run(['xdotool','search','--onlyvisible','--name','^Create new file$'],
-                                        capture_output=True,text=True)
-                if dialog.returncode == 0:
-                    subprocess.run(['scrot', str(evidence / 'create-new-file-confirmation.png')], check=True)
-                    gui.command('xdotool','windowactivate','--sync',dialog.stdout.splitlines()[-1])
-                    gui.command('xdotool','key','--clearmodifiers','alt+y')
-                    confirmed = True
-            return False
-        gui.wait_for(loaded, 'document loaded')
-        gui.focus_editor(handle)
+        process = spawn(f"{launches}-{action or 'launch'}.log", command(package, action), env=env, cwd=ROOT)
+        launches += 1
+        gui.focus_document(document, create=evidence / 'create-new-file-confirmation.png' if creating else None)
         return process
-    def save(text):
-        gui.command('xdotool', 'key', '--clearmodifiers', 'ctrl+a')
-        gui.command('xdotool', 'type', '--clearmodifiers', '--delay', '10', text)
-        gui.command('xdotool', 'key', '--clearmodifiers', 'Return', 'ctrl+s')
-        gui.wait_for(lambda: document.read_text() == text + '\n', 'exact saved document')
     executable = 'drive_c/Program Files/Notepad++/notepad++.exe'
 
     def close(process):
         gui.command('xdotool', 'key', '--clearmodifiers', 'alt+F4')
-        details = evidence / f'shutdown-{len(processes)}'
+        details = evidence / f'shutdown-{launches}'
         try:
             assert process.wait(timeout=90) == 0, 'launcher failed; see retained log'
         except (AssertionError, subprocess.TimeoutExpired):
-            shutdown_diagnostics(process, details, executable, kernel=True)
+            with cleanup('capture shutdown diagnostics'):
+                shutdown_diagnostics(process, details, executable, kernel=True)
             raise
         wait_for_idle(process, state, details, executable)
         assert (state / 'state.json').is_file(), 'application state is missing'
-        gui.wait_for(lambda: not subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', 'Notepad\\+\\+'],
-                    capture_output=True).stdout, 'GUI shutdown')
+        gui.wait_closed(seconds=120)
         if kind == 'flatpak':
             gui.wait_for(lambda: gui.APP not in subprocess.check_output(['flatpak', 'ps', '--columns=application'],
                          env=env, text=True).splitlines(), 'Flatpak sandbox stopped', seconds=45)
 
     def executable_hash():
         assert not (prefix() / 'drive_c/Program Files/Notepad++/updater').exists()
-        return sha(prefix() / executable)
+        return file_hash(prefix() / executable)
 
     source_hashes = {}
     for version, source in zip(versions, args.archives):
@@ -198,11 +159,9 @@ def main():
 
     def dpi_check():
         if desktop_proof:
-            sys.path.insert(0, str(ROOT))
-            from runtime.desktop_launch import prefix_dpi
             assert prefix_dpi(prefix()) == 192, 'expected 2x logical DPI in the actual Wine prefix'
             assert '"Courier New"="Liberation Mono"' in (prefix() / 'user.reg').read_text(), 'Windows monospace fallback missing'
-    try:
+    with gui_session(evidence, state) as spawn:
         if desktop_proof:
             subprocess.run(['xrdb', '-merge'], input='Xft.dpi: 192\n', text=True, check=True)
             control = [str(baseline)] if kind == 'appimage' else ['flatpak','run','--user',gui.APP]
@@ -218,24 +177,24 @@ def main():
             # is Save All in Notepad++, so it cannot qualify Save As behavior.
             gui.command('xdotool','key','--clearmodifiers','alt+f')
             gui.command('xdotool','key','--clearmodifiers','a')
-            subprocess.run(['scrot', str(evidence / 'save-as-request.png')],check=True)
+            screenshot(evidence / 'save-as-request.png')
             gui.wait_for(lambda: gui.command('xdotool','search','--onlyvisible','--name','^Save As$'), 'Save As dialog')
             gui.command('xdotool','key','--clearmodifiers','ctrl+a')
             gui.command('xdotool','type','--clearmodifiers','--delay','10','Z:'+str(saved).replace('/','\\'))
-            subprocess.run(['scrot', str(evidence / 'save-as-dialog.png')],check=True)
+            screenshot(evidence / 'save-as-dialog.png')
             gui.command('xdotool','key','--clearmodifiers','Return')
             gui.wait_for(lambda: saved.exists(), 'Save As created new host document')
             document = saved
             gui.wait_for(lambda: saved.name in gui.command('xdotool','getwindowname',gui.window()), 'Save As returned to the document')
             gui.focus_editor(gui.window())
             assert readonly.read_text() == 'original read-only document\n'
-        save('saved before update')
+        gui.save(document, 'saved before update', delay=10)
         gui.command('xdotool', 'keydown', '--clearmodifiers', 'ctrl')
         try:
             gui.command('xdotool', 'click', '4')
         finally:
             gui.command('xdotool', 'keyup', 'ctrl')
-        subprocess.run(['scrot', str(evidence / 'baseline.png')], check=True)
+        screenshot(evidence / 'baseline.png')
         close(process)
         first = prefix()
         dpi_check()
@@ -251,54 +210,45 @@ def main():
         assert local_folders, 'proof requires an ordinary in-prefix Documents directory'
         relative = local_folders[0].relative_to(first) / 'local.txt'
         (first / relative).write_text('prefix document before update')
-        process = start(candidate, 'update')
-        save('saved after update')
-        subprocess.run(['scrot', str(evidence / 'update.png')], check=True)
-        close(process)
-        updated = prefix()
-        dpi_check()
-        assert updated != first
-        assert executable_hash() == source_hashes[versions[1]], 'old program survived update'
-        assert zoom() == original_zoom, 'settings were not migrated'
-        assert (updated / relative).read_text() == 'prefix document before update'
+        def transition(action, package, version, expected):
+            process = start(package, action)
+            gui.save(document, 'saved after ' + action, delay=10)
+            screenshot(evidence / (action + '.png'))
+            close(process)
+            current = prefix()
+            dpi_check()
+            assert current != first and executable_hash() == source_hashes[version]
+            assert zoom() == original_zoom, 'settings were not migrated'
+            assert (current / relative).read_text() == expected
+            return current
+
+        def edit(package, text):
+            process = start(package)
+            gui.save(document, text, delay=10)
+            close(process)
+
+        updated = transition('update', candidate, versions[1], 'prefix document before update')
         (updated / relative).write_text('latest prefix document after update')
-        process = start(candidate)
-        save('saved on updated relaunch')
-        close(process)
+        edit(candidate, 'saved on updated relaunch')
         assert prefix() == updated
-        process = start(baseline, 'rollback')
-        save('saved after rollback')
-        subprocess.run(['scrot', str(evidence / 'rollback.png')], check=True)
-        close(process)
-        restored = prefix()
-        dpi_check()
-        assert restored not in (first, updated)
-        assert executable_hash() == source_hashes[versions[0]]
-        assert zoom() == original_zoom
-        assert (restored / relative).read_text() == 'latest prefix document after update'
+        restored = transition('rollback', baseline, versions[0], 'latest prefix document after update')
+        assert restored != updated
         assert (first / relative).read_text() == 'prefix document before update'
-        process = start(baseline)
-        save('saved on rollback relaunch')
-        close(process)
+        edit(baseline, 'saved on rollback relaunch')
         assert prefix() == restored
         assert document.read_text() == 'saved on rollback relaunch\n'
         if desktop_proof:
             previous = document
             document = documents / 'New from launcher café.txt'
-            process = start(baseline)
-            save('new file created by the application')
-            close(process)
+            edit(baseline, 'new file created by the application')
             assert previous.read_text() == 'saved on rollback relaunch\n'
             assert readonly.read_text() == 'original read-only document\n'
-            document = previous
             dpi_check()
             # A selected writable file outside the permanent Flatpak grant must
             # support in-place save and reopen, not just read-only import.
             document = readonly.parent / 'Writable café.txt'
             document.write_text('original writable document\n')
-            process = start(baseline)
-            save('saved selected writable file')
-            close(process)
+            edit(baseline, 'saved selected writable file')
             process = start(baseline)
             gui.command('xdotool','key','--clearmodifiers','ctrl+End')
             gui.command('xdotool','type','--clearmodifiers','--delay','10','reopened selected writable file')
@@ -309,43 +259,35 @@ def main():
             assert readonly.read_text() == 'original read-only document\n'
             document = previous
         if installed:
-            subprocess.run([installed['installed'], '--cage-uninstall'], env=env, check=True)
+            setup_command(evidence / 'uninstall.log', [installed['installed'], '--cage-uninstall'], env)
             assert (state / 'state.json').is_file()
+        # Retain the exact proof inputs and migrated settings, independently
+        # of the private installation, cache and generation trees.
+        if kind == 'flatpak':
+            retained = evidence / 'documents'
+            for path in documents.iterdir():
+                save_copy(path, retained / path.name)
+            document = retained / document.name
+        snapshots = {}
+        for label, generation in (('baseline', first), ('updated', updated), ('rollback', restored)):
+            snapshots[label] = (generation / relative).read_text()
+            save_copy(gui.editor_config(generation), evidence / (label + '-config.xml'))
         result = {'status': 'passed', 'format': kind, 'architecture': os.uname().machine,
                   'sourceRevision': os.environ.get('CAGE_TEST_SOURCE_REVISION'),
                   'pageSize': os.sysconf('SC_PAGE_SIZE'), 'versions': [*versions, versions[0]],
                   'sourceExecutableHashes': source_hashes, 'settingsZoom': original_zoom,
                   'generations': json.loads((state / 'state.json').read_text()),
-                  'externalDocument': str(document), 'externalDocumentContents': document.read_text(),
+                  'externalDocument': document.name, 'externalDocumentContents': document.read_text(),
+                  'prefixDocuments': snapshots,
                   'prefixDocumentsCarriedForward': True, 'originalGenerationsRetained': True,
                   'saveAndRelaunchAfterUpdateAndRollback': True}
         result.update(settingsPreserved=True,documentsPreserved=True,rollback=True)
-        assert source_packages == {'baseline': sha(baseline), 'candidate': sha(candidate)}
+        assert source_packages == {'baseline': file_hash(baseline), 'candidate': file_hash(candidate)}
         result['sourceArtifactHashes'] = source_packages
         if desktop_proof:
             result['desktopIntegration'] = {'mimeHandler': True, 'desktopFileForwarding': kind == 'flatpak', 'readOnlyOriginalPreserved': True, 'saveAs': True, 'newFileFromLauncher': True, 'selectedWritableSaveAndRelaunch': True, 'logicalDpi': 192, 'dpiPreservedAcrossUpdateAndRollback': True}
-        (evidence / 'result.json').write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
+        save_update_proof(state, evidence, result)
         print(json.dumps(result, indent=2))
-        retire_proof_windows(state, state_claim, evidence)
-    except BaseException:
-        subprocess.run(['scrot', str(evidence / 'failure.png')], check=False)
-        windows = subprocess.run(['xdotool','search','--onlyvisible','--name','.*'], capture_output=True, text=True)
-        titles = {}
-        for handle in windows.stdout.splitlines():
-            title = subprocess.run(['xdotool','getwindowname',handle],capture_output=True,text=True)
-            titles[handle] = title.stdout.strip()
-        (evidence / 'failure-windows.json').write_text(json.dumps(titles,indent=2)+'\n')
-        raise
-    finally:
-        for process in processes:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-        for handle in handles:
-            handle.close()
 
 
 if __name__ == '__main__':

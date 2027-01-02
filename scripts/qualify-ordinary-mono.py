@@ -7,7 +7,13 @@ import sys
 
 import yaml
 
+from artifact.bundle import bundle_path_for
+from artifact.storage import read_json
+from core.manifest import Manifest
 from foundations.mono.producer import record
+
+sys.path.append(str(Path(__file__).resolve().parent))
+from qualification import cleanup, qualification, retire_stage, save_receipt
 
 
 NOTEPAD = {"id": "notepadplusplus.install", "version": "8.8.7",
@@ -40,6 +46,41 @@ def verify(selection, cache, vendor, output, source):
                                text=True, timeout=45).strip() != "true":
         raise ValueError("ordinary Mono CI replay requires private rootless Podman")
     output.mkdir(mode=0o700)
+    with qualification(output, "comparison.json") as work:
+        compare(selection, cache, vendor, output, source, work)
+
+
+def build(command, bundle, output, name, *, timeout=1800):
+    # A pipe loses partial output on interruption. Keep a seekable copy until
+    # either the result parses or the failure evidence has been verified.
+    stdout = bundle.parent.with_suffix(".stdout")
+    try:
+        with stdout.open("xb") as stream, (output / f"{name}-build.log").open("xb") as log:
+            subprocess.run(command, stdout=stream, stderr=log, timeout=timeout, check=True)
+        result = read_json(stdout)
+        if Path(result["bundle"]) != bundle:
+            raise ValueError("unexpected build output")
+    except BaseException:
+        with cleanup(f"collect {name} build failure") as failure:
+            size = stdout.stat().st_size
+            with stdout.open("rb") as stream:
+                stream.seek(max(0, size - 256 * 1024))
+                tail = stream.read(256 * 1024).decode(errors="replace")
+            destination = output / f"{name}-failure"
+            destination.mkdir()
+            save_receipt(destination / "failure.json", dict(
+                error=type(failure).__name__, returncode=getattr(failure, "returncode", None),
+                stdoutBytes=size, stdoutTail=tail))
+            subprocess.run([sys.executable, Path(__file__).with_name("collect-proof-evidence.py"),
+                            "--bundle", "--source", bundle, "--destination", destination,
+                            "--max-bytes", str(16 * 1024**2)], check=True, timeout=60)
+            if not read_json(destination / "metadata/status.json").get("state"):
+                raise ValueError("missing build status")
+        raise
+    stdout.unlink()
+
+
+def compare(selection, cache, vendor, output, source, work):
     results = {}
     for name, recipe, public in fixture_paths(source, selection["image"]):
         manifest = output / f"{name}.json"
@@ -49,14 +90,12 @@ def verify(selection, cache, vendor, output, source):
         if planned["foundationConstruction"]["constructionSha256"] != selection["constructionSha256"]:
             raise ValueError(f"{name}: declarative foundation differs from the selected construction")
         (output / f"{name}-foundation-plan.json").write_text(json.dumps(planned, indent=2) + "\n")
-        with (output / f"{name}-build.log").open("w") as log:
-            result = json.loads(subprocess.check_output([
-                *cage, "build", str(manifest), "--output", str(output / "bundles"),
-                "--engine", "podman", "--foundation-offline",
-                "--foundation-cache-dir", str(cache), "--foundation-inputs", str(vendor),
-                "--timeout", "900", *(["--verified-chocolatey-inputs"] if public else []),
-            ], stderr=log, timeout=1800))
-        bundle = Path(result["bundle"])
+        bundle = bundle_path_for(Manifest.from_dict(recipe), work / name)
+        build([*cage, "build", str(manifest), "--output", str(work / name),
+               "--engine", "podman", "--foundation-offline",
+               "--foundation-cache-dir", str(cache), "--foundation-inputs", str(vendor),
+               "--timeout", "900", *(["--verified-chocolatey-inputs"] if public else [])],
+              bundle, output, name)
         for action in ("inspect", "verify"):
             evidence = subprocess.check_output([*cage, "bundle", action, str(bundle)], timeout=60)
             (output / f"{name}-bundle-{action}.json").write_bytes(evidence)
@@ -97,6 +136,7 @@ def verify(selection, cache, vendor, output, source):
                 raise ValueError("ordinary 7-Zip headless launch did not pass")
         results[name] = {"recipe": manifest.name, "bundleVerified": True, "bundleRunnable": verification["runnable"],
                          "publicPackageEvidence": public, "headlessLaunch": name == "7zip"}
+        retire_stage(work / name)
     (output / "comparison.json").write_text(json.dumps({
         "constructionSha256": selection["constructionSha256"], "image": selection["image"],
         "checks": results, "notepadPackage": NOTEPAD, "scope": "private candidate comparison",

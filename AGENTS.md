@@ -1,0 +1,8 @@
+## Development storage
+
+- Reserve `~/.codex/visualizations/` exclusively for genuine conversation visualizations. Keep worktrees, builds, caches, Flatpak repositories, Wine prefixes, runtime construction and qualification scratch elsewhere.
+- Keep durable work in existing project workspaces. For Linux proofs use the [qualification lifecycle](docs/qualification-lifecycle.md) in `scripts/qualification.py`. Give each invocation its own evidence and scratch, including outer producer stores and cloned homes. Use existing fixtures or scoped temporary directories for smaller operations.
+- Reuse verified shared runtimes and downloads when compatible with the test. Keep fresh consumers, cold acquisitions, independent authorities and disconnected repositories independent. Treat explicit inputs as borrowed.
+- Before substantial runs, budget data and metadata across concurrent sessions. Check space before and during builds, extractions and deployments. On Btrfs check unallocated space, metadata reservations and the global reserve alongside free bytes. Pause expansion before exhausting headroom.
+- Use the proof collector for manifests and logs. Preserve reproduction scripts and unique failures without archiving duplicate runtime payloads. Validate evidence before automatically retiring disposable state after its final consumer, including failed and interrupted runs once diagnostics are safe. Check dependencies, mounts, open files and locks first. Never remove another session’s workspace. Use Git for linked worktrees.
+- Document retained scratch by path, owner, purpose, dependencies and cleanup condition. Report peak and final storage use, retained evidence and remaining cleanup obligations at the end of storage-intensive runs.

@@ -71,8 +71,9 @@ jobs:
       - name: Run tests
         shell: bash
         run: |
-          set -o pipefail
-          python -m pytest tests/ -q 2>&1 | tee /tmp/cage-pytest.log
+          CAGE_TEST_SCRATCH=/tmp python scripts/qualification.py --evidence "$RUNNER_TEMP/pytest" -- \
+            env -u CAGE_TEST_WORK -u CAGE_TEST_EVIDENCE -u CAGE_TEST_SCRATCH -u CAGE_REVISION_DIR \
+            bash -ec 'exec python -m pytest tests/ -q --basetemp "$TMPDIR/p"'
 
       - name: Upload test log
         if: always()
@@ -81,7 +82,7 @@ jobs:
           name: pytest-${{ github.sha }}-python${{ matrix.python }}
           if-no-files-found: error
           retention-days: 14
-          path: /tmp/cage-pytest.log
+          path: ${{ runner.temp }}/pytest/*.log
 
   management:
     if: github.event_name == 'workflow_dispatch' && inputs.management

@@ -203,8 +203,12 @@ installed payload and checks AppImage tamper refusal. The network observation
 in this script is an effective capability/policy check; use the existing
 active network-denial probe in `scripts/test-capability-runtimes.py` with a
 separately reviewed Mono test fixture for an application-level denial result.
-Public Chocolatey jq is separate evidence. Retain logs and the entire attempt
-on failure; use a fresh work directory and Flatpak store for a corrected run.
+Public Chocolatey jq is separate evidence. The new private `--work` directory
+keeps results, logs and workload receipts. [Qualification scratch](qualification-lifecycle.md)
+is retired after verification or a diagnosed failure. For one diagnostic run
+set `CAGE_TEST_KEEP=1`. Repeat with a new evidence path. The Flatpak proof
+imports the pinned runtime from `--flatpak-store` into a fresh user installation.
+For the signed lifecycle command below supply that donor as `FLATPAK_USER_DIR`.
 
 ### Separate gates
 

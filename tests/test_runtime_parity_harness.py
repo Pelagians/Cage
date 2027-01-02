@@ -18,6 +18,42 @@ harness=importlib.util.module_from_spec(spec);spec.loader.exec_module(harness)
 
 
 class RuntimeParityHarnessTests(unittest.TestCase):
+    def test_podman_uses_private_user_config_and_rejects_another_store(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CONTAINERS_STORAGE_CONF='inherited'):
+            with harness.qualification(Path(tmp)/'evidence') as work:
+                home=harness.private_home(work)
+                info={'host':{'security':{'rootless':True}},
+                      'store':{'graphRoot':str(home/'podman/storage'),'runRoot':'wrong'}}
+                with patch.object(subprocess,'check_output',return_value=json.dumps(info)) as call:
+                    with self.assertRaisesRegex(RuntimeError,'private rootless store'):
+                        with harness.private_podman():
+                            self.fail('admitted another store')
+                    call.assert_called_once()
+                self.assertNotIn('CONTAINERS_STORAGE_CONF',os.environ)
+                config=(home/'.config/containers/storage.conf').read_text()
+                for key,leaf in [('graphroot','storage'),('runroot','run')]:
+                    self.assertIn(key+'='+json.dumps(str(home/'podman'/leaf)),config.splitlines())
+
+    def test_podman_removes_both_release_names_without_forcing_digest_removal(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
+            with harness.qualification(Path(tmp)/'evidence') as work:
+                root=harness.private_home(work)/'podman'
+                info=json.dumps({'host':{'security':{'rootless':True}},
+                                 'store':{'graphRoot':str(root/'storage'),'runRoot':str(root/'run')}})
+                refs=['localhost/cage-runtime-parity:trial','localhost/sha256:'+'a'*64,'b'*64]
+                replies=[info,'',info,'\n'.join(refs),info,'']
+                with patch.object(subprocess,'check_output',side_effect=replies) as query, \
+                        patch.object(subprocess,'run') as remove:
+                    with harness.private_podman():
+                        pass
+                    listing=query.call_args_list[3].args[0]
+                    self.assertIn('--no-trunc',listing)
+                    self.assertIn('{{.Repository}}:{{.Tag}}',listing[-1])
+                    self.assertIn('{{.ID}}',listing[-1])
+                    remove.assert_called_once_with(['podman','--remote=false','image','rm','--ignore',*refs],
+                                                   check=True,timeout=180)
+                    self.assertEqual(query.call_count,len(replies))
+
     def test_real_fixture_declares_one_contract_for_all_formats(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);(root/'inputs').mkdir();(root/'inputs/probe.zip').write_bytes(b'fixture')

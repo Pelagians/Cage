@@ -2,7 +2,6 @@
 """Exercise an exact signed native Mono pair on a disposable managed desktop."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,6 +9,10 @@ import sys
 
 from artifact import managed_launch, releases
 from runtime.desktop_launch import _real_path, state_info, validate_runtime_update
+
+sys.path.append(str(Path(__file__).resolve().parent))
+from flatpak_consumer import install_pinned_platform, private_home
+from qualification import qualification, save_receipt
 
 
 def main():
@@ -23,20 +26,30 @@ def main():
     parser.add_argument("--document", required=True, help="Disposable existing document inside the prefix")
     args = parser.parse_args()
     args.work.mkdir(mode=0o700)
-    cache = args.work / "cache"
+    with qualification(args.work, "result.json") as work:
+        exercise(args, work)
+
+
+def exercise(args, work):
+    producer = os.environ.get("FLATPAK_USER_DIR")
+    private_home(work, runtime=False)
+    cache = work / "cache"
     old, new = (releases.fetch_release(path, args.key, args.format, cache=cache)
                 for path in (args.previous.resolve(), args.candidate.resolve()))
     validate_runtime_update(old["entry"]["plan"], new["entry"]["plan"])
+    if args.format == "flatpak":
+        install_pinned_platform(work, producer, old["entry"]["plan"]["target"])
     app = old["manifest"]["application"]["id"]
     root = managed_launch.state_root({}, old)
     if root.exists() or root.is_symlink():
         raise ValueError("use a new app ID and fresh disposable desktop state")
 
     def operation(verb, target, *extra):
-        with (args.work / f"{verb}-{len(list(args.work.glob(verb + '-*.json')))}.json").open("x") as out:
+        path = args.work / f"{verb}-{len(list(args.work.glob(verb + '-*.json')))}.json"
+        with path.open("x") as out, path.with_suffix(".log").open("x") as err:
             subprocess.run([sys.executable, "-m", "cage", "release", verb, str(target),
                             "--key", str(args.key), "--format", args.format, "--cache-dir", str(cache), *extra],
-                           stdin=subprocess.DEVNULL, stdout=out, check=True, timeout=600)
+                           stdin=subprocess.DEVNULL, stdout=out, stderr=err, check=True, timeout=600)
 
     def generation(release):
         identity = release["entry"]["identity"]
@@ -75,13 +88,14 @@ def main():
     if generation(old) != original or any(
             releases.hash_file(_real_path(original, path)) != value for path, value in hashes.items()):
         raise ValueError("rolled-back launch did not preserve the original data")
-    (args.work / "result.json").write_text(json.dumps({
+    save_receipt(args.work / "result.json", {
         "host": os.uname().release, "format": args.format, "application": app,
+        "previousReleaseSha256": old["digest"], "updatedReleaseSha256": new["digest"],
         "previousPackageSha256": old["entry"]["package"]["sha256"],
         "updatedPackageSha256": new["entry"]["package"]["sha256"],
         "previousState": old["entry"]["identity"], "updatedState": new["entry"]["identity"],
         "settingsAndDocuments": hashes, "updatedLaunch": True, "exactRollback": True,
-    }, indent=2) + "\n")
+    })
 
 
 if __name__ == "__main__":

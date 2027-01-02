@@ -9,7 +9,7 @@ Physical USB protocols, vendor services and synchronization are not qualified.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 import os
@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 import zipfile
+import uuid
 
 ROOT=Path(__file__).resolve().parents[1]
 # The native consumer uses python -I outside the checkout to exercise the wheel.
@@ -35,13 +36,19 @@ from artifact import managed_launch as managed, permissions, releases
 from artifact.flatpak import export_flatpak
 from artifact.appimage import export_appimage
 from artifact.inspection import verify_bundle
-from builder.flatpak import run_flatpak
+from artifact.storage import real_path
 from core.capabilities import compile_capabilities
 from core.media import stage_media
-from runtime.desktop_launch import _write_state_record, inventory_tree, digest_json, plan_identity, _read_generations
+from runtime.desktop_launch import copy_file, _write_state_record, inventory_tree, digest_json, plan_identity, _read_generations
 
 if sys.flags.isolated and Path(managed.__file__).resolve().is_relative_to(ROOT / "artifact"):
     raise RuntimeError("native consumer loaded Cage from the checkout")
+
+
+# Only expose adjacent proof helpers after checking the installed wheel.
+sys.path.append(str(ROOT/'scripts'))
+from flatpak_consumer import desktop_candidate, install_pinned_platform, private_home, verify_platform
+from qualification import cleanup, owned_work, prune_export, qualification, save_copy, stop_process
 
 
 def write(path,value):
@@ -88,15 +95,16 @@ class NullFixture:
     def create(self):
         if self.path.exists() or self.path.is_symlink():raise RuntimeError('synthetic device path already occupied; retained')
         subprocess.run(['sudo','-n','mknod','-m','0600',str(self.path),'c','1','3'],check=True)
+        self.inode=self.path.lstat().st_ino
         subprocess.run(['sudo','-n','chown',f'{os.getuid()}:{os.getgid()}',str(self.path)],check=True)
-        info=self.path.lstat();self.inode=info.st_ino;self.verify()
-    def verify(self):
+        self.verify()
+    def verify(self, *, removing=False):
         info=self.path.lstat()
-        if not stat.S_ISCHR(info.st_mode) or info.st_rdev!=os.makedev(1,3) or info.st_uid!=os.getuid() or info.st_ino!=self.inode:
+        if not stat.S_ISCHR(info.st_mode) or info.st_rdev!=os.makedev(1,3) or (info.st_uid!=os.getuid() and not (removing and info.st_uid==0)) or info.st_ino!=self.inode:
             raise RuntimeError('synthetic fixture ownership/type changed; retained')
     def remove(self):
         if self.inode is None:return
-        self.verify();subprocess.run(['sudo','-n','rm','--',str(self.path)],check=True);self.inode=None
+        self.verify(removing=True);subprocess.run(['sudo','-n','rm','--',str(self.path)],check=True);self.inode=None
 
 
 def fixture_recipe(app,workspace,paths):
@@ -131,18 +139,84 @@ def prepare_payload(workspace,probe):
     return releases.hash_file(archive)
 
 
-def build_candidates(work,store,app,recipe_path,evidence,formats=('oci','flatpak','appimage')):
-    fp=None;ai=None
-    if set(formats)&{'flatpak','appimage'}:
+@contextmanager
+def private_podman():
+    """Give each home a cold graph. Only Podman can retire subordinate-UID layers."""
+    root=real_path(Path.home()/'podman')
+    owned_work(root)
+    root.mkdir(mode=0o700)
+    graph,run=root/'storage',root/'run'
+    graph.mkdir();run.mkdir()
+    owned={path:path.stat() for path in (graph,run)}
+    # Older Podman treats CONTAINERS_STORAGE_CONF as a system configuration
+    # and substitutes rootless defaults. Use this consumer's private user file.
+    config=real_path(Path(os.environ['XDG_CONFIG_HOME'])/'containers/storage.conf')
+    owned_work(config)
+    config.parent.mkdir(mode=0o700)
+    config.write_text(f'[storage]\ndriver="overlay"\ngraphroot={json.dumps(str(graph))}\nrunroot={json.dumps(str(run))}\n')
+    os.environ.pop('CONTAINERS_STORAGE_CONF', None)
+    if os.environ.get('CONTAINER_HOST') or os.environ.get('CONTAINER_CONNECTION'):
+        raise RuntimeError('runtime parity requires local Podman')
+    podman=['podman','--remote=false']
+    def images():
+        if any(not os.path.samestat(real_path(path).stat(),identity) for path,identity in owned.items()):
+            raise RuntimeError('private Podman storage changed')
+        info=json.loads(subprocess.check_output([*podman,'info','--format=json'],timeout=60))
+        if (not info['host']['security']['rootless'] or info['store']['graphRoot']!=str(graph)
+                or info['store']['runRoot']!=str(run)):
+            raise RuntimeError('Podman did not select the private rootless store')
+        # Loading the signed release can add another tag to the same image.
+        # Podman refuses removal by ID while multiple names still refer to it.
+        ref='{{if eq .Tag "<none>"}}{{.ID}}{{else}}{{.Repository}}:{{.Tag}}{{end}}'
+        return subprocess.check_output([*podman,'image','ls','--no-trunc','--format',ref],
+                                       text=True,timeout=60).splitlines()
+    if images():
+        raise RuntimeError('expected an empty Podman store')
+    try:
+        yield
+    finally:
+        with cleanup('retire private Podman layers'):
+            remaining=images()
+            if remaining and os.environ.get('CAGE_TEST_KEEP')!='1':
+                subprocess.run([*podman,'image','rm','--ignore',*remaining],check=True,timeout=180)
+                if images():
+                    raise RuntimeError('private Podman images remain after cleanup')
+
+
+def export_candidate(kind, bundle, work, store, app, evidence, *, policy=False):
+    label = 'policy' if policy else kind
+    context = work / ('policy-oci-export' if policy else 'oci-export')
+    if kind == 'oci':
+        name = 'cage-installed-policy' if policy else 'cage-runtime-parity'
+        tag = f'localhost/{name}:' + uuid.uuid4().hex
+        command([sys.executable, '-m', 'cage', 'export', 'oci', bundle, '--engine', 'podman',
+                 '--graphics', 'desktop', '--tag', tag, '--context-dir', context], evidence / f'{label}-export.log')
+        prune_export(context, evidence / f'{label}-storage.json')
+        plan, arch, image, recipe = releases.oci_metadata(tag, 'podman')
+        if not policy:
+            write(evidence / 'oci-plan.json', plan)
+        entry = dict(format=kind, architecture=arch, imageId=image, plan=plan, recipeDigest=recipe)
+        return dict(entry=entry, directory=str(work), digest=image.split(':')[-1], manifest={'application': {'id': app}})
+    stem = 'policy' if policy else 'probe'
+    if kind == 'flatpak':
+        result = export_flatpak(bundle, output=work / (stem + '.flatpak'), store=store)
+    else:
+        result = export_appimage(bundle, output=work / (stem + '.AppImage'), store=store, cache=work / 'appimage-tools')
+    write(evidence / f'{label}-export.json', result)
+    prune_export(result['context'], evidence / f'{label}-storage.json')
+    assert result['plan']['format'] == kind
+    return desktop_candidate(Path(result['output']), result, app)
+
+
+def build_candidates(work,store,app,recipe_path,evidence,formats):
+    candidates = {}
+    if set(formats) & {'flatpak', 'appimage'}:
         command([sys.executable,'-m','cage','build',recipe_path,'--target','flatpak','--workspace',work/'workspace',
                  '--flatpak-store',store,'--output',work/'desktop-bundles'],evidence/'build-desktop.log')
-        bundle=work/'desktop-bundles/cage-runtime-parity-1.0.0'
-        if 'flatpak' in formats:
-            fp=export_flatpak(bundle,output=work/'probe.flatpak',store=store)
-            write(evidence/'flatpak-export.json',fp)
-        if 'appimage' in formats:
-            ai=export_appimage(bundle,output=work/'probe.AppImage',store=store,cache=ROOT/'.cage/appimage-tools')
-            write(evidence/'appimage-export.json',ai)
+        for kind in ('flatpak', 'appimage'):
+            if kind in formats:
+                bundle = work / 'desktop-bundles/cage-runtime-parity-1.0.0'
+                candidates[kind] = export_candidate(kind, bundle, work, store, app, evidence)
     if 'oci' in formats:
         command(['podman','--remote=false','pull','ghcr.io/pelagians/cage-wine:11.0'],evidence/'oci-pull.log')
         base=json.loads(command(['podman','--remote=false','image','inspect','ghcr.io/pelagians/cage-wine:11.0'],evidence/'oci-base.log'))[0]
@@ -154,31 +228,15 @@ def build_candidates(work,store,app,recipe_path,evidence,formats=('oci','flatpak
                      '--runtime-image',image,'--output',work/'oci-bundles','--timeout','900'],evidence/'build-oci.log')
         finally:
             if oci_bundle.is_dir():write(evidence/'oci-bundle-verification.json',verify_bundle(oci_bundle))
-        tag='localhost/cage-runtime-parity:'+hashlib.sha256(app.encode()).hexdigest()[:16]
-        command([sys.executable,'-m','cage','export','oci',oci_bundle,
-                 '--engine','podman','--graphics','desktop','--tag',tag,'--context-dir',work/'oci-export'],evidence/'oci-export.log')
-        oci_plan,arch,image_id,recipe_digest=releases.oci_metadata(tag,'podman')
-        write(evidence/'oci-plan.json',oci_plan)
-    candidates={}
-    for kind,result in [('flatpak',fp),('appimage',ai)]:
-        if result is None:continue
-        entry={'format':kind,'architecture':'x86_64','plan':result['plan'],
-               'package':{'name':Path(result['output']).name,'sha256':result['sha256']},'recipeDigest':result['plan']['sourceManifestDigest']}
-        if kind=='flatpak':entry['flatpakCommit']=result['commit']
-        candidates[kind]={'entry':entry,'directory':str(work),'digest':result['sha256'],
-                          'manifest':{'application':{'id':app}}}
-    if 'oci' in formats:
-        candidates['oci']={'entry':{'format':'oci','architecture':arch,'imageId':image_id,'plan':oci_plan,'recipeDigest':recipe_digest},
-                           'directory':str(work),'digest':image_id.split(':')[-1],'manifest':{'application':{'id':app}}}
+        candidates['oci'] = export_candidate('oci', oci_bundle, work, store, app, evidence)
     assert len({x['entry']['plan']['capabilities']['contractDigest'] for x in candidates.values()})==1
     return candidates
 
 
-def install_native(release,consumer,evidence,*,replace=False):
-    target=release['entry']['plan']['target'];runtime=target['platform']+'/'+target['architecture']+'/'+target['branch']
-    run_flatpak(['remote-add','--user','--if-not-exists','flathub',target['remoteUrl']],store=consumer)
-    run_flatpak(['install','--user','--noninteractive','--assumeyes','--no-related','flathub',runtime],store=consumer)
-    run_flatpak(['update','--user','--noninteractive','--assumeyes','--no-related','--commit='+target['platformCommit'],runtime],store=consumer)
+def install_native(release, evidence, *, replace=False):
+    if replace:
+        verify_platform(os.environ['FLATPAK_USER_DIR'], release['entry']['plan']['target'],
+                        evidence/'runtime-prerequisite.json')
     command(['flatpak','install','--user','--noninteractive','--assumeyes','--no-deps','--no-related',*(['--reinstall'] if replace else []),'--bundle',
              Path(release['directory'])/release['entry']['package']['name']],evidence/'flatpak-install.log')
 
@@ -210,7 +268,6 @@ def config(app,kind,paths,active,case,port,abstract,device,host_process,shm,evid
     package='/opt/cage/bundle' if kind=='oci' else '/app'
     runtime='/run/cage/native' if kind=='appimage' else '/usr'
     linux=output/'linux.json';win=output/'windows.json';ready=output/'ready.json';ack=output/'observed'
-    shared=case!='isolated'
     argv=[py,'-I',seed+'/drive_c/CageProbe/capability_probe.py','--read',str(paths['read']/'canary'),'--write',str(active),
           '--denied',str(paths['denied']/'canary'),'--protected',str(paths['protected']/'canary'),
           '--old',str(paths['write']/'canary'),'--package',package,'--runtime',runtime,'--port',str(port),'--abstract',abstract,
@@ -337,7 +394,7 @@ def run_case(release,record,work,paths,case,port,abstract,device,host_process,sh
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--workspace',type=Path,required=True);parser.add_argument('--store',type=Path,required=True)
+    parser.add_argument('--workspace',type=Path,required=True);parser.add_argument('--store',type=Path,help='Borrow a compatible producer store')
     parser.add_argument('--probe',type=Path,required=True);parser.add_argument('--evidence',type=Path,required=True)
     parser.add_argument('--format',choices=('oci','flatpak','appimage'))
     parser.add_argument('--installed-releases',action='store_true',help='Also qualify signed installed lifecycle in disposable consumer homes')
@@ -347,21 +404,29 @@ def main():
     if args.qualify_fuse and (args.format != 'appimage' or not args.installed_releases):
         parser.error('--qualify-fuse requires AppImage installed-release qualification')
     if platform.machine()!='x86_64' or os.getuid()==0:raise RuntimeError('run as a regular user on native Ubuntu x86_64')
-    work=args.workspace.resolve();work.mkdir(parents=True,exist_ok=False)
-    evidence=args.evidence.resolve();evidence.mkdir(parents=True,exist_ok=True)
-    token=os.environ.get('GITHUB_RUN_ID',str(os.getpid()))+'a'+os.environ.get('GITHUB_RUN_ATTEMPT','1')
+    evidence=args.evidence.absolute()
+    with qualification(evidence, 'runtime-parity.json', workspace=args.workspace) as work:
+        private_home(work)
+        resources=ExitStack()
+        try:
+            exercise(args, work, evidence, resources)
+        finally:
+            with cleanup('release capability fixtures'):
+                resources.close()
+
+
+def exercise(args, work, evidence, resources):
+    token=uuid.uuid4().hex
     app='io.github.Pelagians.Cage.ParityRun'+token+(args.format or '')
-    if (Path.home()/'.var/app'/app).exists():raise RuntimeError('pre-existing native application data retained; choose a fresh run')
-    for name in ('data','config','cache','runtime'):
-        directory=work/('xdg-'+name);directory.mkdir(mode=0o700);os.environ['XDG_'+name.upper()+'_HOME' if name!='runtime' else 'XDG_RUNTIME_DIR']=str(directory)
     if args.format in (None, 'oci'):
         config_path=work/'containers.conf';config_path.write_text('[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\nruntime="crun"\n')
         os.environ['CONTAINERS_CONF']=str(config_path)
-    consumer=work/'consumer';os.environ['FLATPAK_USER_DIR']=str(consumer)
+        resources.enter_context(private_podman())
     workspace=work/'workspace';workspace.mkdir()
     paths={name:work/'fixtures'/(name+' café') for name in ('read','write','replacement','denied')}
     paths['protected']=work/'trusted-cache'
     for path in paths.values():path.mkdir(parents=True);(path/'canary').write_bytes(b'cage-probe-canary\n')
+    store=args.store.resolve() if args.store else work/'producer-store'
     source_sha=prepare_payload(workspace,args.probe)
     recipe=fixture_recipe(app,workspace,paths)
     if args.display=='wayland':
@@ -378,16 +443,18 @@ def main():
         # as the required controlled Windows device/hotplug evidence.
         recipe['permissions']['requests']=[r for r in recipe['permissions']['requests'] if r['id']!='devices']
     recipe_path=workspace/'recipe.json';write(recipe_path,recipe)
-    shutil.copyfile(recipe_path,evidence/'recipe.json')
-    null=NullFixture(token);null.create()
+    save_copy(recipe_path,evidence/'recipe.json')
+    null=NullFixture(token);resources.callback(null.remove);null.create()
     shm=Path('/dev/shm')/('cage-parity-'+token)
-    with shm.open('xb') as output:output.write(b'cage-probe-canary\n')
+    with shm.open('xb') as output:
+        resources.callback(shm.unlink, missing_ok=True)
+        output.write(b'cage-probe-canary\n')
     host_process=subprocess.Popen([sys.executable,'-c','import time;time.sleep(2400)','cage-parity-host-control'])
+    resources.callback(stop_process, host_process)
     result={'schemaVersion':'cage.runtime-parity-suite/v1','status':'running','applicationId':app,'sourceArchiveSha256':source_sha,
             'displayBackend':args.display,
             'testedCommit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
             'formats':{},'physicalUsbSynchronization':'unqualified','applicationWorkflow':'not-qualified-by-probe-suite'}
-    weston=None
     compositor_log=None
     try:
         from importlib.util import spec_from_file_location,module_from_spec
@@ -400,7 +467,7 @@ def main():
             assert all(value for key,value in controls.items() if key!='dedicatedRecoverableHardware'),controls
             write(evidence/'host.json',{'controls':controls,'host':{'architecture':platform.machine(),'kernel':platform.release()}})
             formats=(args.format,) if args.format else ('oci','flatpak','appimage')
-            candidates=build_candidates(work,args.store.resolve(),app,recipe_path,evidence,formats)
+            candidates=build_candidates(work,store,app,recipe_path,evidence,formats)
             if args.display=='wayland':
                 # Builds retain their existing disposable Xvfb path. Only
                 # payload execution uses Weston, without XWayland enabled.
@@ -409,12 +476,17 @@ def main():
                     weston=subprocess.Popen(['weston','--no-config','--backend=headless-backend.so','--use-pixman',
                         '--socket=cage-wayland','--idle-time=0','--width=1280','--height=900'],
                         stdout=output,stderr=subprocess.STDOUT,env={**os.environ,'WAYLAND_DEBUG':'server'})
+                resources.callback(stop_process, weston)
                 deadline=time.monotonic()+20
                 while not (Path(os.environ['XDG_RUNTIME_DIR'])/'cage-wayland').exists():
                     if weston.poll() is not None or time.monotonic()>deadline:raise RuntimeError('headless Weston unavailable; retain logs')
                     time.sleep(.1)
                 os.environ['WAYLAND_DISPLAY']='cage-wayland';os.environ.pop('DISPLAY',None);os.environ.pop('XAUTHORITY',None)
-            if 'flatpak' in candidates:install_native(candidates['flatpak'],consumer,evidence)
+            if 'flatpak' in candidates:
+                candidate=candidates['flatpak']
+                install_pinned_platform(work, store, candidate['entry']['plan']['target'],
+                                        evidence/'runtime-prerequisite.json')
+                install_native(candidate,evidence)
             for kind in formats:
                 release=candidates[kind];record={'stateDirectory':str(work/'oci-state')};folder=evidence/kind
                 summary=[];snapshot=None;state_record=None
@@ -426,9 +498,10 @@ def main():
                         if counter==1:
                             state_record=(state_root/'state.json').read_bytes()
                             recovery=state_root/'retained-recovery-fixture'
-                            shutil.copytree(state_root/_read_generations(state_root)['active'],recovery,symlinks=True)
-                            snapshot=digest_json(inventory_tree(recovery,state_snapshot=True))
-                            write(folder/'recovery-inventory.json',inventory_tree(recovery,state_snapshot=True))
+                            shutil.copytree(state_root/_read_generations(state_root)['active'],recovery,symlinks=True,copy_function=copy_file)
+                            inventory=inventory_tree(recovery,state_snapshot=True)
+                            snapshot=digest_json(inventory)
+                            write(folder/'recovery-inventory.json',inventory)
                             write(evidence/(kind+'.linux.json'),linux);write(evidence/(kind+'.windows.json'),win)
                         else:
                             assert (state_root/'state.json').read_bytes()==state_record,'permission change selected another generation'
@@ -448,18 +521,15 @@ def main():
             if args.installed_releases:
                 spec=spec_from_file_location('installed_parity',ROOT/'scripts/test-capability-installed.py')
                 installed=module_from_spec(spec);spec.loader.exec_module(installed)
-                result['installedReleases']=installed.qualify(sys.modules[__name__],candidates,work,args.store.resolve(),paths,port,
+                result['installedReleases']=installed.qualify(sys.modules[__name__],candidates,work,store,paths,port,
                     'cage-parity-'+token,null,host_process,shm,evidence/'installed',
                     compositor_log=compositor_log, qualify_fuse=args.qualify_fuse)
             result['status']='passed'
     except BaseException as exc:
         result['status']='failed';result['error']=str(exc);raise
     finally:
-        write(evidence/'runtime-parity.json',result)
-        if weston is not None:
-            weston.terminate();weston.wait(timeout=10)
-        host_process.terminate();host_process.wait(timeout=10)
-        null.remove();shm.unlink()
+        with cleanup('save runtime parity evidence'):
+            write(evidence/'runtime-parity.json',result)
     print(json.dumps(result,indent=2))
 
 

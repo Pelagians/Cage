@@ -1,11 +1,12 @@
 """Run the ordered dependency lock through the installed CLI on exact Stable."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 
 IMAGE = ('ghcr.io/pelagians/cage-wine@sha256:'
@@ -118,10 +119,19 @@ def service_fixtures(workspace):
     return definitions, ordered
 
 
+def build_bundle(workspace, bundle, evidence, *args):
+    collector = Path(__file__).with_name('collect-proof-evidence.py').resolve()
+    with (evidence / 'build.json').open('xb') as output:
+        subprocess.run([sys.executable, collector, '--source', bundle, '--destination', evidence / 'bundle',
+                        '--build', *args], cwd=workspace, stdout=output, check=True, timeout=950)
+    return json.loads((evidence / 'build.json').read_bytes())
+
+
 def main(evidence, parent, *, servicing=False):
-    evidence.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix='cage-dependency-fixture-', dir=parent) as temporary:
-        workspace = Path(temporary)
+    from qualification import qualification
+
+    records = evidence / 'ordered-build'
+    with patch.dict(os.environ, CAGE_TEST_SCRATCH=str(parent)), qualification(records, 'build.json') as workspace:
 
         def cage(*args):
             result = subprocess.check_output(
@@ -170,15 +180,10 @@ def main(evidence, parent, *, servicing=False):
         })
         locked = cage('dependency', 'lock', 'recipe.json', '--catalog', 'catalog.json',
                       '--catalog-sha256', catalog, '--runner-config-sha256', CONFIG)
-        lock_sha = write(workspace / 'lock.json', locked)
-        try:
-            build = cage('build', 'lock.json', '--dependency-lock-sha256', lock_sha, '--output', str(workspace / 'bundle'),
-                         '--timeout', '480')
-        except subprocess.CalledProcessError:
-            step_evidence = workspace / 'bundle/ordered-fixture-1/metadata/step-evidence.json'
-            if step_evidence.is_file():
-                (evidence / 'ordered-dependency-failed-steps.json').write_bytes(step_evidence.read_bytes())
-            raise
+        lock_path = evidence.absolute() / 'ordered-dependency-lock.json'
+        lock_sha = write(lock_path, locked)
+        build = build_bundle(workspace, workspace / 'bundle/ordered-fixture-1', records, lock_path,
+                             '--dependency-lock-sha256', lock_sha, '--timeout', '480')
         bundle = Path(build['bundle'])
         verified = cage('bundle', 'verify', str(bundle))
         outputs = {name: digest((bundle / 'prefix/drive_c' / f'{name}.txt').read_bytes())

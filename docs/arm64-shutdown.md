@@ -93,13 +93,15 @@ installed applications need no compiler, git, cmake or additional service.
 On native Linux ARM64, with Python, git, cmake and ninja:
 
 ```sh
-python scripts/rebuild-fex-shutdown.py --work /tmp/cage-fex-rebuild --jobs 2
+python scripts/rebuild-fex-shutdown.py --jobs 2
 ```
 
-The work directory must be new. The script retains its build for inspection and
-fails if the rebuilt DLL differs byte-for-byte from the bundled DLL. It downloads
-the pinned compiler and sources, so allow space for them. The native ARM CI runs
-this check before its application proofs.
+Allow space for the pinned compiler, sources and build. The default
+[qualification scope](qualification-lifecycle.md) saves the result and source
+pins in `dist/fex-rebuild/` and retires a matching build. A byte mismatch
+fails the check and retains the build for investigation. Explicit `--work NEW_PATH`
+keeps a caller-owned inspection build, including the DLL. Its owner must retire
+it after review. ARM CI uses the default before its application proofs.
 
 The final uncompressed DLL SHA-256 is
 `8e84d8deb007e6951e10696d9fe19e8dc7ca6044406220effd7503d4ab218b6a`.

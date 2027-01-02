@@ -1,8 +1,7 @@
-"""Failure-only ownership, shutdown and storage diagnostics for Wine proofs."""
+"""Desktop proof launchers, process ownership and failure diagnostics."""
 from contextlib import contextmanager
 from pathlib import Path
-import fcntl
-import importlib.util
+import xml.etree.ElementTree as ET
 import json
 import os
 import shutil
@@ -15,21 +14,208 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from runtime.desktop_launch import (inventory_tree, _read_generations, lifecycle_lock,
                                     digest_json, plan_identity, prepare_generation)
-spec = importlib.util.spec_from_file_location('gui', ROOT / 'scripts/test-flatpak.py')
-gui = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(gui)
+
+APP = "io.github.Pelagians.Cage.NotepadPlusPlus"
+
+
+def command(*argv):
+    return subprocess.check_output(argv, text=True, timeout=30).strip()
+
+
+def wait_for(function, description, seconds=120):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            result = function()
+            if result:
+                return result
+        except (OSError, subprocess.SubprocessError) as exc:
+            if getattr(exc, "retain_work", False):
+                raise
+        time.sleep(0.5)
+    raise AssertionError("timed out: " + description)
+
+
+def window():
+    return command("xdotool", "search", "--onlyvisible", "--name", "Notepad\\+\\+").splitlines()[-1]
+
+
+def focus_editor(handle):
+    """Focus the real editor after load, not just the Wine top-level window."""
+    command("xdotool", "windowactivate", "--sync", handle)
+    wait_for(lambda: command("xdotool", "getactivewindow") == handle, "application activation")
+    geometry = dict(line.split("=", 1) for line in
+                    command("xdotool", "getwindowgeometry", "--shell", handle).splitlines())
+    # The pinned Notepad++ default layout puts the editor in the client center.
+    # A top-level activation alone can precede Scintilla's first focus event.
+    command("xdotool", "mousemove", "--window", handle,
+            str(int(geometry["WIDTH"]) // 2), str(int(geometry["HEIGHT"]) // 2))
+    command("xdotool", "click", "--clearmodifiers", "1")
+
+
+def wait_closed(seconds=30):
+    def no_window():
+        search = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Notepad\\+\\+"],
+                                capture_output=True, timeout=10)
+        return search.returncode == 1 and not search.stdout
+    wait_for(no_window, "application window closed without a save prompt", seconds=seconds)
+
+
+def close_application():
+    command("xdotool", "key", "--clearmodifiers", "alt+F4")
+    wait_closed()
+    wait_for(lambda: APP not in command("flatpak", "ps", "--columns=application"), "application shutdown", seconds=45)
+
+
+def focus_document(document, seconds=180, load_seconds=120, *, create=None):
+    handle = wait_for(window, "real Notepad++ window", seconds)
+
+    def loaded():
+        nonlocal create
+        if document.name in command("xdotool", "getwindowname", handle):
+            return True
+        if create:
+            dialog = command("xdotool", "search", "--onlyvisible", "--name", "^Create new file$")
+            screenshot(create)
+            command("xdotool", "windowactivate", "--sync", dialog.splitlines()[-1])
+            command("xdotool", "key", "--clearmodifiers", "alt+y")
+            create = None
+
+    wait_for(loaded, f"opened {document.name}", load_seconds)
+    focus_editor(handle)
+    return handle
+
+
+def save(document, text, previous="", *, delay=15, seconds=120):
+    command("xdotool", "key", "--clearmodifiers", "ctrl+End" if previous else "ctrl+a")
+    command("xdotool", "type", "--clearmodifiers", "--delay", str(delay), text)
+    command("xdotool", "key", "--clearmodifiers", "Return", "ctrl+s")
+    expected = previous + text + "\n"
+    wait_for(lambda: document.read_text() == expected, f"exact saved contents of {document.name}", seconds)
+    return expected
+
+
+def editor_config(prefix):
+    configs = list(prefix.glob("drive_c/users/*/AppData/Roaming/Notepad++/config.xml"))
+    assert len(configs) == 1, f"expected one active Notepad++ user configuration: {configs}"
+    return configs[0]
+
+
+def zoom(config):
+    return ET.parse(config).find(".//GUIConfig[@name='ScintillaPrimaryView']").attrib["zoom"]
+
+
+def zoom_in(menu=None):
+    # Pinned 8.8.8 English View menu, independent of Xvfb keypad mappings.
+    command("xdotool", "key", "--clearmodifiers", "alt+v")
+    keys = ["Home", *(["Down"] * 6), "Right", "Home"]
+    if not menu:
+        keys.append("Return")
+    command("xdotool", "key", "--delay", "80", *keys)
+    if menu:
+        screenshot(menu)
+        command("xdotool", "key", "Return")
+
+
+@contextmanager
+def relaunch(state):
+    """Check both the stopped generation and the editor's own persistent setting."""
+    config = editor_config(state / "prefix")
+    setting = zoom(config)
+    assert setting != "0", "GUI zoom change was not persisted"
+    ledger = state / "state.json"
+    before = ledger.read_bytes()
+    yield config, setting, json.loads(before)
+    assert ledger.read_bytes() == before, "prefix was reinitialized"
+    assert zoom(config) == setting
+
+
+def save_result(evidence, result):
+    from scripts.qualification import save_receipt
+    save_receipt(evidence / "functional-test.json", result)
+    print(json.dumps(result, indent=2))
+
+
+def screenshot(path):
+    """A missing required screenshot makes the proof incomplete."""
+    try:
+        subprocess.run(['scrot', str(path)], timeout=15, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        exc.retain_work = True
+        raise
+
+
+def setup_command(log, command, env):
+    """Keep installer diagnostics even when setup exits before GUI launch."""
+    with log.open('xb') as output:
+        result = subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=output, timeout=180)
+        output.write(result.stdout)
+        result.check_returncode()
+    return result.stdout.decode()
+
+
+@contextmanager
+def gui_session(evidence, state, *, container_name=None):
+    """Keep launcher output, capture failures and reap only our children."""
+    children = []
+
+    def spawn(name, command, *, cidfile=None, **kwargs):
+        with (evidence / name).open('x') as log:
+            process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, **kwargs)
+            children.append((process, cidfile))
+        return process
+
+    try:
+        yield spawn
+    except BaseException as failure:
+        try:
+            subprocess.run(['scrot', str(evidence / 'failure.png')], check=True, timeout=10)
+            windows = subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '.*'],
+                                     capture_output=True, text=True, timeout=10)
+            titles = {handle: command('xdotool', 'getwindowname', handle) for handle in windows.stdout.splitlines()}
+            with (evidence / 'failure-windows.json').open('x') as stream:
+                print(json.dumps(titles, indent=2), file=stream)
+        except Exception as exc:
+            failure.add_note(f'Could not capture desktop diagnostics: {exc}')
+        from scripts.qualification import cleanup, save_copy, stop_process
+        for process, cidfile in children:
+            with cleanup(f'release proof launcher {process.pid}'):
+                stop_process(process)
+                if cidfile and cidfile.exists():
+                    subprocess.run(['podman', 'rm', '--ignore', '--force', '--cidfile', cidfile],
+                                   timeout=30, check=True)
+        if container_name:
+            with cleanup(f'release {container_name}'):
+                for _, details in proof_containers(state.parent, container_name):
+                    subprocess.run(['podman', 'rm', '--ignore', '--force', details['Id']], timeout=30, check=True)
+        for name in ('state.json', 'transaction.json'):
+            with cleanup(f'save {name}'):
+                from artifact.storage import real_path
+                path = real_path(state / name)
+                if path.exists():
+                    save_copy(path, evidence / ('failure-' + name))
+        raise
+
+
+def proof_containers(container_state, name=None):
+    """Identify a private state mount before inspecting or stopping a proof."""
+    filters = ['--filter', 'name=' + name] if name else []
+    containers = subprocess.check_output(
+        ['podman', 'ps', '--all', '--filter', 'volume=/var/lib/cage/state', *filters, '--format', '{{.ID}}'],
+        text=True, timeout=10).splitlines()
+    for container in containers:
+        details = json.loads(subprocess.check_output(['podman', 'inspect', container], text=True, timeout=10))[0]
+        if name and details['Name'].lstrip('/') != name:
+            continue
+        if any(mount.get('Source') == str(container_state) and mount.get('Destination') == '/var/lib/cage/state'
+               for mount in details.get('Mounts', [])):
+            yield container, details
 
 
 def proof_container_processes(container_state):
     """Resolve host PIDs only after matching this proof's private state mount."""
     matched = []; pids = []
-    containers = subprocess.check_output(
-        ['podman', 'ps', '--all', '--filter', 'volume=/var/lib/cage/state', '--format', '{{.ID}}'],
-        text=True, timeout=10).splitlines()
-    for container in containers:
-        details = json.loads(subprocess.check_output(['podman', 'inspect', container], text=True, timeout=10))[0]
-        if not any(mount.get('Source') == str(container_state) and mount.get('Destination') == '/var/lib/cage/state'
-                   for mount in details.get('Mounts', [])):continue
+    for container, details in proof_containers(container_state):
         state = details.get('State', {})
         matched.append({'id': container, 'state': state})
         for key in ('Pid', 'ConmonPid'):
@@ -99,7 +285,7 @@ def shutdown_trace(destination, executable, container_state, *, capture_kill=Fal
                     status = (Path('/proc') / str(pid) / 'status').read_text()
                     if '\nTracerPid:\t0\n' in '\n' + status:return False
                 return not capture_kill or attached_file.exists()
-            gui.wait_for(attached, 'shutdown tracer attached to private Wine processes', seconds=25 if capture_kill else 10)
+            wait_for(attached, 'shutdown tracer attached to private Wine processes', seconds=25 if capture_kill else 10)
             yield
         finally:
             if capture_kill:
@@ -123,17 +309,14 @@ def proof_lock_processes(state):
     identity = lock.lstat()
     if not stat.S_ISREG(identity.st_mode) or identity.st_uid != os.getuid():
         raise RuntimeError('proof lifecycle lock must be an owned regular file')
-    found = []
-    for root in Path('/proc').iterdir():
-        if not root.name.isdigit():continue
+    from scripts.qualification import process_files
+    found = set()
+    for descriptor in process_files():
         try:
-            if root.stat().st_uid != os.getuid():continue
-            for descriptor in (root / 'fd').iterdir():
-                try:info = descriptor.stat()
-                except OSError:continue
-                if (info.st_dev, info.st_ino) == (identity.st_dev, identity.st_ino):
-                    found.append(int(root.name)); break
-        except OSError:continue
+            if os.path.samestat(identity, descriptor.stat()):
+                found.add(int(descriptor.parents[1].name))
+        except OSError:
+            continue
     return sorted(found)
 
 
@@ -269,15 +452,20 @@ def wait_for_idle(process, state, destination, executable, *, container_state=No
             last_error = str(exc)
             return False
     try:
-        gui.wait_for(idle, 'Wine stopped and state committed', seconds=60)
-    except Exception:
-        destination.with_name(destination.name + '-error.json').write_text(json.dumps(
-            {'lastLockError': last_error}, indent=2) + '\n')
+        wait_for(idle, 'Wine stopped and state committed', seconds=60)
+    except Exception as failure:
         try:
+            destination.with_name(destination.name + '-error.json').write_text(json.dumps(
+                {'lastLockError': last_error}, indent=2) + '\n')
             shutdown_diagnostics(process, destination, executable, container_state=container_state,
                                  lock_state=state, kernel=True)
         except Exception as exc:
-            destination.with_name(destination.name + '-diagnostic-error.log').write_text(str(exc))
+            failure.retain_work = True
+            failure.add_note(f'Could not capture idle diagnostics: {exc}')
+            try:
+                destination.with_name(destination.name + '-diagnostic-error.log').write_text(str(exc))
+            except OSError as error:
+                failure.add_note(f'Cannot write diagnostic log: {error}')
         raise
 
 

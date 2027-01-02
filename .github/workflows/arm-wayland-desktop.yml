@@ -25,8 +25,7 @@ jobs:
           python -m pip install -e .
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android
-          mkdir -p "$HOME/Documents" "$HOME/.config" dist
-          printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$HOME/.config/user-dirs.dirs"
+          mkdir -p dist
       - name: Qualify hosted ARM64 Flatpak and host-access AppImage
         run: |
           dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1050x24' bash -eu -o pipefail <<'SH'
