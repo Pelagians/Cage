@@ -678,3 +678,13 @@ def test_interrupted_lock_acquisition_releases_all_aliases(evidence):
             (work / '.ref').touch()
             (work / 'launch.lock').hardlink_to(work / '.ref')
     retire(evidence, work)
+
+
+def test_generation_record_survives_loss_of_entire_prefix_tree(evidence):
+    name = 'generations/' + 'a' * 32
+    with pytest.raises(FileNotFoundError), proof.qualification(evidence) as work:
+        state = dict(active=name, previous='prefix', generations=[
+            dict(prefix='prefix', identity={'runtimeDigest': 'same'}),
+            dict(prefix=name, identity={'runtimeDigest': 'same'}, action='update', storageDigest='a' * 64)])
+        proof.save_receipt(work / 'state.json', state)
+    retire(evidence, work)

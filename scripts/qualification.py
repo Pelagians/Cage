@@ -28,7 +28,7 @@ if not sys.flags.isolated:
 from artifact.managed_launch import _managed_sigterm
 from artifact.oci import inspect_oci_image
 from artifact.releases import oci_image_id
-from artifact.storage import (DISPOSABLE, MARKER, SCHEMA, _verify_artifact, build_lock, directory_fd,
+from artifact.storage import (DISPOSABLE, MARKER, SCHEMA, StorageError, _verify_artifact, build_lock, directory_fd,
                               home_path, lock_path, prune_context, read_json, read_text, real_path, snapshot, usage)
 from runtime.desktop_launch import copy_file
 
@@ -97,12 +97,20 @@ def _idle(path):
                 raise RuntimeError(f'busy workspace retained: {link} references {target}')
 
 
-def _runner_prefixes(state):
+def _runner_prefixes(state, dirs, files):
     """Shared Flatpak generations use the same marker name as build exports."""
     from runtime.shared_flatpak.retirement import interrupted_trial, retirement_claims
 
-    record = read_json(state / 'state.json')
-    if os.path.lexists(state / 'editor-trial.json') and interrupted_trial(state, record) is not None:
+    # A state.json alone need not belong to Cage. Look for a storage
+    # commitment even if the entire generations directory disappeared.
+    trial = 'editor-trial.json' in files
+    try:
+        record = read_json(state / 'state.json')
+    except (ValueError, StorageError):
+        if trial or 'generations' in dirs or 'prefix' in dirs or 'launch.lock' in files:
+            raise
+        return set()
+    if trial and interrupted_trial(state, record) is not None:
         raise RuntimeError(f'interrupted trial retained: {state}')
     if not any('storageDigest' in entry for entry in record.get('generations', ())):
         return set()
@@ -182,9 +190,8 @@ def _remove(path, expected, *, reviewed=False):
             if not reviewed:
                 # Walk top down. A committed claim requires its receipt even
                 # when no marker survives anywhere in the generation tree.
-                if 'editor-trial.json' in files or ('state.json' in files and (
-                        'generations' in dirs or 'prefix' in dirs or 'launch.lock' in files)):
-                    prefixes.update(_runner_prefixes(here))
+                if 'state.json' in files or 'editor-trial.json' in files:
+                    prefixes.update(_runner_prefixes(here, dirs, files))
                 if here not in prefixes and (MARKER in files or MARKER in dirs):
                     if here not in locked or not _cleaned_export(here, read_json(here / MARKER)):
                         raise RuntimeError(f'unverified export or generation retained: {here}')
