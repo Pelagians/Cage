@@ -174,11 +174,14 @@ def test_reserve_and_metadata_budgets_precede_allocation(tmp_path, monkeypatch):
         assert budget['metadataHeadroom'] == budget['requiredMetadataBytes'] == 16
 
 
-@pytest.mark.parametrize('case', ['active', 'spent', 'damaged', 'missing', 'both-missing', 'retired-active', 'malformed'])
+@pytest.mark.parametrize('case', [
+    'active', 'spent', 'damaged', 'missing', 'both-missing', 'retired-active', 'malformed',
+    'missing-editor', 'malformed-editor', 'stale-editor', 'wrong-parent', 'interrupted', 'missing-transaction',
+])
 def test_shared_generation_receipt_is_not_a_build_export(evidence, case):
     damaged = case not in ('active', 'spent')
     from runtime.desktop_launch import digest_json
-    from runtime.shared_flatpak.retirement import record_runner_files
+    from runtime.shared_flatpak.retirement import record_runner_files, trial_receipt
 
     with pytest.raises((StorageError, FileNotFoundError, ValueError)) if damaged else nullcontext():
         with proof.qualification(evidence) as work:
@@ -206,6 +209,27 @@ def test_shared_generation_receipt_is_not_a_build_export(evidence, case):
             initial = dict(prefix='prefix', identity=identity)
             proof.save_receipt(work / 'state.json', dict(active=name, previous='prefix',
                                                          generations=[initial, dict(entry, action='update')]))
+            tx = dict(active=name, status='committed')
+            receipt = trial_receipt(entry, 'prefix')
+            if case == 'interrupted':
+                candidate = dict(prefix='generations/' + '3' * 32, identity=identity)
+                trial = work / candidate['prefix']
+                trial.mkdir()
+                proof.save_receipt(trial / '.cage-state.json', identity)
+                record_runner_files(trial, candidate, [], None, [])
+                receipt = trial_receipt(candidate, name)
+                tx = dict(status='trial', action='update', previous=name, candidate=candidate['prefix'])
+            if case == 'stale-editor':
+                receipt['candidate'] = 'prefix'
+            if case == 'wrong-parent':
+                receipt['previous'] = name
+            if case != 'missing-transaction':
+                proof.save_receipt(work / 'transaction.json', tx)
+            editor = work / 'editor-trial.json'
+            if case == 'malformed-editor':
+                editor.write_text('{')
+            elif case != 'missing-editor':
+                proof.save_receipt(editor, receipt)
     if damaged:
         assert prefix.is_dir()
         retire(evidence, work)
@@ -687,11 +711,22 @@ def test_interrupted_lock_acquisition_releases_all_aliases(evidence):
 def test_generation_record_survives_loss_of_entire_prefix_tree(evidence):
     name = 'generations/' + 'a' * 32
     with pytest.raises(FileNotFoundError), proof.qualification(evidence) as work:
+        from runtime.shared_flatpak.retirement import trial_receipt
         state = dict(active=name, previous='prefix', generations=[
             dict(prefix='prefix', identity={'runtimeDigest': 'same'}),
             dict(prefix=name, identity={'runtimeDigest': 'same'}, action='update', storageDigest='a' * 64)])
         proof.save_receipt(work / 'state.json', state)
+        proof.save_receipt(work / 'transaction.json', dict(active=name, status='committed'))
+        proof.save_receipt(work / 'editor-trial.json', trial_receipt(state['generations'][-1], 'prefix'))
     retire(evidence, work)
+
+
+def test_initial_prefix_needs_no_editor_receipt(evidence):
+    with proof.qualification(evidence) as work:
+        (work / 'prefix').mkdir()
+        proof.save_receipt(work / 'state.json', dict(active='prefix', previous=None,
+                                                      generations=[dict(prefix='prefix', identity={})]))
+    assert not work.exists()
 
 
 @pytest.mark.parametrize('active', [True, False])

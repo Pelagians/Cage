@@ -110,15 +110,14 @@ def _runner_prefixes(state, dirs, files):
         if trial or 'generations' in dirs or 'prefix' in dirs or 'launch.lock' in files:
             raise
         return set()
-    if trial and interrupted_trial(state, record) is not None:
-        raise RuntimeError(f'interrupted trial retained: {state}')
-    if not any('storageDigest' in entry for entry in record.get('generations', ())):
+    committed = {g['prefix'] for g in record.get('generations', ()) if 'storageDigest' in g}
+    if not (trial or committed):
         return set()
-    # This verifies every generation receipt, including the protected ones,
-    # and returns obsolete generations and recovered trials.
-    recovered = retirement_claims(state, record)
-    return {state / g['prefix'] for g in record['generations'] if 'storageDigest' in g} | {
-        state / name for name in recovered}
+    # The last update's editor receipt is required even after a rollback.
+    # Let the runner check the transaction, including absent receipts.
+    if interrupted_trial(state, record) is not None:
+        raise StorageError(f'interrupted trial retained: {state}')
+    return {state / name for name in committed.union(retirement_claims(state, record))}
 
 
 def _cleaned_export(context, receipt):
