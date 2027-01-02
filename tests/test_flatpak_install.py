@@ -290,7 +290,7 @@ def test_pulled_replacement_still_needs_the_original_selector(monkeypatch):
     tx.set_no_pull.assert_called_with(True)
     tx.run.assert_not_called()
 
-@pytest.mark.parametrize("fault", ["key-rotation", "timeout", "wrong-tip", "disabled", "ok"])
+@pytest.mark.parametrize("fault", ["key-rotation", "late-rotation", "timeout", "wrong-tip", "disabled", "ok"])
 def test_preview_keeps_the_lock_and_rechecks_trust(tmp_path, monkeypatch, fault):
     from contextlib import ExitStack
     from unittest.mock import Mock
@@ -331,13 +331,17 @@ def test_preview_keeps_the_lock_and_rechecks_trust(tmp_path, monkeypatch, fault)
 
     monkeypatch.setattr(install, "_import_preview", stage)
     monkeypatch.setattr(install, "_inspect", inspect)
-    with ExitStack() as stack:
+    with ExitStack() as checks:
         if fault != "ok":
             expected = install.subprocess.TimeoutExpired if fault == "timeout" else install.InstallError
-            stack.enter_context(pytest.raises(expected))
-        install._preview(None, store, item, "runtime", "pin", [], {ref: previous}, stack)
-        with pytest.raises(desktop.DesktopError), desktop.lifecycle_lock(root):
-            pytest.fail("lock released before the switch")
+            checks.enter_context(pytest.raises(expected))
+        with ExitStack() as stack:
+            install._preview(None, store, item, "runtime", "pin", [], {ref: previous}, stack)
+            assert fault != "key-rotation", "rotation should prevent deployment"
+            with pytest.raises(desktop.DesktopError), desktop.lifecycle_lock(root):
+                pytest.fail("lock released before the switch")
+            if fault == "late-rotation":
+                keyring.write_bytes(b"other")
     assert len(staged) == int(fault not in ("wrong-tip", "disabled"))
     assert not list(tmp_path.glob("cage-preview-*"))
     with desktop.lifecycle_lock(root):

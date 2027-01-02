@@ -265,8 +265,14 @@ def _preview(F, store, item, parent, pin, dependencies, current, stack):
         _inspect(ref, parent, pin, dependencies, {**current, ref: candidate}, preview=str(directory), lock=lock)
         store.drop_caches()
         _signed(store, origin)
-        if keyring.read_bytes() != keys:
-            raise InstallError("Application signing keys changed during verification.")
+
+        def verify_keys():
+            if keyring.read_bytes() != keys:
+                raise InstallError("Application signing keys changed during verification.")
+
+        verify_keys()
+        # Check again after deployment and final inspection, before unlocking.
+        stack.callback(verify_keys)
         return lock
 
 
