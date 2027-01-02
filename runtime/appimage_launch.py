@@ -255,6 +255,14 @@ def migration_state(plan):
     return data / 'cage/appimage' / plan['desktop']['id']
 
 
+def _check_migration_directory(directory):
+    """Migration snapshots move the whole directory, including any unexpected files."""
+    allowed = {'application.AppImage', 'installation.json', 'launch.lock'}
+    if directory.is_symlink() or not directory.is_dir() or any(
+            p.name not in allowed or p.is_symlink() or not p.is_file() for p in directory.iterdir()):
+        raise DesktopError('linked or untracked installation files; all files retained')
+
+
 def recover_migration(root, plan):
     """Recover integration from committed state; never restore over a prefix."""
     state = migration_state(plan)
@@ -279,6 +287,7 @@ def recover_migration(root, plan):
         saved = _real_path(backup, 'integration')
         previous = None
         if journal['hadIntegration']:
+            _check_migration_directory(saved)
             previous = json.loads(_real_path(saved, 'installation.json').read_text())
             for name, path in {'package': _real_path(saved, 'application.AppImage'),
                                'desktop': _real_path(backup, 'desktop'), 'icon': _real_path(backup, 'icon')}.items():
@@ -327,6 +336,8 @@ def recover_migration(root, plan):
         if not complete or owner != target:
             if installed and installed.get('versions'):
                 raise DesktopError('retained AppImage versions require manual recovery')
+            if directory.exists():
+                _check_migration_directory(directory)
             # Move the receipt last so a retry still knows who owns each file.
             import uuid
             retained = backup / ('integration-recovery-' + uuid.uuid4().hex)
@@ -380,10 +391,7 @@ def migrate(root, metadata, plan, previous, files):
         destination = icon_path(fmt)
         had = directory.exists()
         if had:
-            if directory.is_symlink() or any(p.is_symlink() or not p.is_file() for p in directory.iterdir()):
-                raise DesktopError('linked or untracked legacy installation files; all files retained')
-            if {p.name for p in directory.iterdir()} - {'application.AppImage', 'installation.json', 'launch.lock'}:
-                raise DesktopError('untracked legacy installation files; all files retained')
+            _check_migration_directory(directory)
             installed = json.loads((directory / 'installation.json').read_text())
             if installed.get('schemaVersion') == 'cage.appimage-installation/v1' or installed['package'] != exported['sha256']:
                 raise DesktopError('integration does not match the legacy AppImage')

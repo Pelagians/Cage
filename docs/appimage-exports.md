@@ -124,7 +124,8 @@ baseline and stays in place when switching between retained versions.
 Migration recovery uses the installation receipt and saved baseline to verify
 the launcher, package and selected icon before moving files. Older receipts
 without an icon format own the SVG. Recovery leaves an unrelated alternate
-format in place. If the restore destination is occupied or the receipt and
+format in place. Untracked entries in the installation or its saved copy
+block recovery. If the restore destination is occupied or the receipt and
 files disagree, preserve both copies and resolve ownership before retrying
 `--cage-recover-migration` with the same baseline.
 

@@ -202,6 +202,27 @@ class AppImageMigrationTests(unittest.TestCase):
         self.assertTrue(desktop.is_file())
         self.assertEqual(self.read(self.active(), 'Documents/story.txt'), 'document v1')
 
+    def test_recovery_refuses_unowned_installation_files_before_moving_assets(self):
+        icons = self.interrupt_migration()
+        desktop = next((self.data / 'applications').glob('*.desktop'))
+        package = self.installation / 'application.AppImage'
+        other = self.installation / 'unrelated.txt'
+        other.write_text('private')
+        with self.assertRaisesRegex(DesktopError, 'untracked'):
+            integration.recover_migration(self.appdir, self.plan)
+        self.assertEqual(other.read_text(), 'private')
+        self.assertEqual(package.read_bytes(), self.modern.read_bytes())
+        self.assertTrue(icons['svg'].is_file() and desktop.is_file())
+        journal = json.loads((self.state / 'appimage-migration.json').read_text())
+        saved = other.rename(self.state / journal['snapshot'] / 'integration' / other.name)
+        with self.assertRaisesRegex(DesktopError, 'untracked'):
+            integration.recover_migration(self.appdir, self.plan)
+        self.assertEqual(package.read_bytes(), self.modern.read_bytes())
+        self.assertTrue(icons['svg'].is_file() and desktop.is_file())
+        saved.unlink()
+        integration.recover_migration(self.appdir, self.plan)
+        self.assertEqual(package.read_bytes(), self.legacy.read_bytes())
+
     def test_png_legacy_receipt_and_occupied_restore_destination(self):
         icons = integration._icon_paths(self.data, self.plan['desktop']['id'])
         icons['png'].parent.mkdir(parents=True)
@@ -270,12 +291,14 @@ class AppImageMigrationTests(unittest.TestCase):
             if options.get('remove'):return real(root, plan, **options)
             directory = integration.installed_directory(plan)
             directory.mkdir(parents=True)
-            (directory / 'partial-work').write_text('retain me')
+            # Installation writes the baseline package before the menu files and receipt.
+            shutil.copyfile(self.modern, directory / 'application.AppImage')
             raise OSError('interrupted installation')
         with patch.object(integration, 'integrate', side_effect=interrupt):
             with self.assertRaisesRegex(OSError, 'interrupted installation'):self.migrate()
         self.assertEqual((self.installation / 'installation.json').read_bytes(), self.original_receipt)
-        self.assertEqual(len(list((self.state / 'legacy-snapshots').glob('*/integration-recovery-*/installation/partial-work'))), 1)
+        retained, = (self.state / 'legacy-snapshots').glob('*/integration-recovery-*/installation/application.AppImage')
+        self.assertEqual(retained.read_bytes(), self.modern.read_bytes())
         self.assertEqual(self.active(), self.previous)
 
     def test_corrupt_recovery_backup_does_not_move_current_installation(self):
