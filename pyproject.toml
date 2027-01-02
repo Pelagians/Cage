@@ -71,6 +71,7 @@ container = [
   "docker-compose.yml",
   "common/*.sh",
   "runtimes/*/Dockerfile",
+  "runtimes/candidate/policy.json",
   "runtimes/*/*.py",
   "runtimes/wine/mono/Dockerfile",
   "runtimes/wine/mono/*.json",
