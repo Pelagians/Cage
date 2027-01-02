@@ -12,7 +12,7 @@ from runtime.desktop_launch import lifecycle_lock, _write_state_record, desktop_
 from runtime.appimage_launch import desktop_quote, refresh_desktop_cache
 
 
-def install(release, root):
+def install(release, root, appdir=None):
     app=release['manifest']['application']['id'];kind=release['entry']['format']
     executable=shutil.which('cage')
     if not executable:return {'status':'host-setup-required','reason':'Install host Cage to register its desktop launcher; module CLI launches remain available.'}
@@ -34,7 +34,16 @@ def install(release, root):
                 return {'status':'conflict','reason':'Existing or modified desktop entry retained; use cage release run.','path':str(target)}
         command='/usr/bin/env '+desktop_quote(executable)+' release run '+desktop_quote(app)+' --format '+kind
         command+=' --key '+desktop_quote(key)+' --cache-dir '+desktop_quote(root)+' -- %F'
-        content=desktop_entry(release['entry']['plan'],command).encode()
+        # Managed AppImages keep a verified, release-specific import on disk.
+        # Reference its artwork directly so rollback selects the matching icon.
+        icon = None
+        if kind == 'appimage' and appdir is not None:
+            for suffix in ('.png', '.svg'):
+                path = appdir / (app + suffix)
+                if path.is_file() and not path.is_symlink():
+                    icon = str(path).replace('\\', '\\\\')
+                    break
+        content=desktop_entry(release['entry']['plan'],command,icon=icon).encode()
         target.parent.mkdir(parents=True,exist_ok=True)
         fd,name=tempfile.mkstemp(prefix='.cage-desktop-',dir=target.parent)
         try:

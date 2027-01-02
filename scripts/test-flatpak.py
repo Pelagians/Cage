@@ -75,6 +75,8 @@ def main():
     user_store = Path(os.environ["FLATPAK_USER_DIR"])
     desktop = user_store / "exports/share/applications" / (APP + ".desktop")
     assert desktop.is_file(), "installed desktop entry missing"
+    icon = user_store / f"exports/share/icons/hicolor/256x256/apps/{APP}.png"
+    assert icon.is_file(), "installed executable icon missing"
     installed_apps = command("flatpak", "list", "--user", "--app", "--columns=application").splitlines()
     assert installed_apps == [APP], installed_apps
     permissions = command("flatpak", "info", "--user", "--show-permissions", APP)

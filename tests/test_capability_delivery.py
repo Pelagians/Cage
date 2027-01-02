@@ -345,9 +345,14 @@ class CapabilityDeliveryTests(unittest.TestCase):
         authority.claim(self.app,key,'appimage',cache)
         p=plan();rel={'manifest':{'application':{'id':self.app}},'entry':{'format':'appimage','plan':p}}
         executable=self.root/'host-cage';executable.write_text('host executable fixture')
+        appdir = cache / 'imported app'
+        appdir.mkdir(parents=True)
+        icon = appdir / (self.app + '.png')
+        icon.write_bytes(b'icon fixture')
         with patch.object(desktop_integration.shutil,'which',return_value=str(executable)),patch.object(desktop_integration,'refresh_desktop_cache'):
-            result=desktop_integration.install(rel,cache)
+            result=desktop_integration.install(rel,cache,appdir)
             target=Path(result['path']);original=target.read_text()
+            self.assertIn(f'Icon={icon}\n', original)
             self.assertIn('release run',original);self.assertIn('--format appimage',original)
             self.assertNotIn('AppRun',original);self.assertNotIn('application.AppImage',original)
             target.write_text(original+'# user edit\n')

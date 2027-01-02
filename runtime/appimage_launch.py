@@ -51,6 +51,12 @@ def _component_record(plan):
                               'components': plan['components'], 'appRevision': plan['appRevision']}}
 
 
+def _icon_paths(data, app_id):
+    theme = data / 'icons/hicolor'
+    return {'svg': theme / 'scalable/apps' / (app_id + '.CageAppImage.svg'),
+            'png': theme / '256x256/apps' / (app_id + '.CageAppImage.png')}
+
+
 def integrate(root, plan, *, remove=False):
     """Explicit per-user integration; offer MIME handlers, retain user defaults/state."""
     data = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share'))).resolve()
@@ -59,11 +65,13 @@ def integrate(root, plan, *, remove=False):
     package = directory / 'application.AppImage'
     receipt = directory / 'installation.json'
     desktop = data / 'applications' / (app_id + '.CageAppImage.desktop')
-    icon = data / 'icons/hicolor/scalable/apps' / (app_id + '.CageAppImage.svg')
+    icons = _icon_paths(data, app_id)
     if remove:
         if receipt.is_symlink() or not receipt.is_file():
             raise DesktopError('no Cage AppImage installation receipt; files retained')
         recorded = json.loads(receipt.read_text())
+        # Old receipts predate executable icons and always own the SVG.
+        icon = icons[recorded.get('iconFormat', 'svg')]
         expected = {'package': package, 'desktop': desktop, 'icon': icon}
         for name, path in expected.items():
             if path.is_symlink() or not path.is_file() or file_hash(path) != recorded.get(name):
@@ -97,15 +105,17 @@ def integrate(root, plan, *, remove=False):
     with source.open('rb') as handle:
         if handle.read(4) != b'\x7fELF':
             raise DesktopError('desktop installation requires the original .AppImage')
-    if any(path.exists() or path.is_symlink() for path in (directory, desktop, icon)):
+    if any(path.exists() or path.is_symlink() for path in (directory, desktop, *icons.values())):
         raise DesktopError('AppImage desktop installation already exists; upgrades are not implemented')
+    icon_format = 'png' if (root / (app_id + '.png')).is_file() else 'svg'
+    icon = icons[icon_format]
     directory.mkdir(parents=True, mode=0o700)
     try:
         copy_file(source, package)
         package.chmod(0o755)
         desktop.parent.mkdir(parents=True, exist_ok=True)
         icon.parent.mkdir(parents=True, exist_ok=True)
-        icon.write_bytes((root / (app_id + '.svg')).read_bytes())
+        icon.write_bytes((root / (app_id + '.' + icon_format)).read_bytes())
         desktop.write_text(desktop_entry(plan,
             # GIO checks argv[0] before expanding %% in a desktop Exec value.
             # env keeps literal percent characters in an ordinary argument.
@@ -113,7 +123,7 @@ def integrate(root, plan, *, remove=False):
             icon=app_id + '.CageAppImage', suffix=' (AppImage)'))
         recorded = {name: file_hash(path) for name, path in
                     {'package': package, 'desktop': desktop, 'icon': icon}.items()}
-        recorded.update(schemaVersion='cage.appimage-installation/v1', versions=[])
+        recorded.update(schemaVersion='cage.appimage-installation/v1', versions=[], iconFormat=icon_format)
         if 'appRevision' in plan:
             recorded['baseline'] = dict(identity=package_identity(plan), **_component_record(plan))
         _write_state_record(receipt, recorded)
@@ -260,13 +270,14 @@ def recover_migration(root, plan):
         directory = installed_directory(plan)
         data = directory.parents[2]
         desktop = data / 'applications' / (plan['desktop']['id'] + '.CageAppImage.desktop')
-        icon = data / 'icons/hicolor/scalable/apps' / (plan['desktop']['id'] + '.CageAppImage.svg')
+        icons = _icon_paths(data, plan['desktop']['id'])
         # Preserve partial or changed integration in full before restoring the
         # selected one. This namespace never contains application prefixes.
         import uuid
         retained = backup / ('integration-recovery-' + uuid.uuid4().hex)
         retained.mkdir(mode=0o700)
-        for name, path in {'installation': directory, 'desktop': desktop, 'icon': icon}.items():
+        assets = {'installation': directory, 'desktop': desktop, 'icon': icons['svg'], 'icon.png': icons['png']}
+        for name, path in assets.items():
             if path.is_symlink():
                 raise DesktopError('linked integration path; all files retained')
             if path.exists():
@@ -276,7 +287,7 @@ def recover_migration(root, plan):
                 saved = _real_path(backup, 'integration')
                 directory.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(saved, directory, copy_function=copy_file)
-                for name, path in {'desktop': desktop, 'icon': icon}.items():
+                for name, path in {'desktop': desktop, 'icon': icons['svg']}.items():
                     path.parent.mkdir(parents=True, exist_ok=True)
                     copy_file(backup / name, path)
         else:
@@ -325,7 +336,10 @@ def migrate(root, metadata, plan, previous, files):
         directory = installed_directory(plan)
         data = directory.parents[2]
         desktop = data / 'applications' / (plan['desktop']['id'] + '.CageAppImage.desktop')
-        icon = data / 'icons/hicolor/scalable/apps' / (plan['desktop']['id'] + '.CageAppImage.svg')
+        icons = _icon_paths(data, plan['desktop']['id'])
+        icon = icons['svg']
+        if icons['png'].exists() or icons['png'].is_symlink():
+            raise DesktopError('untracked desktop icon retained; migration refused')
         had = directory.exists()
         if had:
             if directory.is_symlink() or any(p.is_symlink() or not p.is_file() for p in directory.iterdir()):

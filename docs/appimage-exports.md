@@ -109,12 +109,19 @@ chmod +x notepadplusplus-8.8.8-aarch64.AppImage
 ./notepadplusplus-8.8.8-aarch64.AppImage --cage-install
 ```
 
+At export time, Cage uses Pillow to read the default Windows executable's
+embedded icon. The AppDir desktop entry and `.DirIcon` use the same 256×256
+PNG. If no usable icon is available, both use Cage's document SVG. Managed
+launchers reference the artwork in the imported release, including after
+rollback.
+
 Installation is optional. It copies the image to a stable per-user path under
 `$XDG_DATA_HOME/cage/appimages/<app-id>/application.AppImage`, installs an icon
 and menu entry with an AppImage-specific desktop ID, and safely quotes spaces,
 Unicode and desktop field-code characters. It sets no default file associations
 and coexists with the Flatpak's menu entry. Desktop installation refuses an
-existing installation rather than pretending to support upgrades.
+existing installation. The standalone menu icon belongs to the installed
+baseline and stays in place when switching between retained versions.
 
 Run the installed image with `--cage-uninstall` to remove its verified package,
 icon and menu entry. If installed files were edited or replaced, removal refuses

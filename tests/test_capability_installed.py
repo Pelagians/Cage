@@ -121,7 +121,7 @@ class InstalledRecoveryTests(unittest.TestCase):
                 result=release_v2.operate(app,key,'appimage',root,action='recover')
                 install.assert_called_once_with(record,release,folder,restore=True)
                 accept.assert_called_once_with(release,'b'*64)
-                desktop.assert_called_once_with(release,root)
+                desktop.assert_called_once_with(release,root,install.return_value)
                 self.assertNotIn('pending',record)
                 self.assertEqual(result['desktopIntegration']['status'],'installed')
                 self.assertEqual(sentinel.read_text(),'retain original recovery')

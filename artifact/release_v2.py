@@ -91,7 +91,7 @@ def _verify_adoption(record, release):
 
 def _install(record, release, folder, *, restore=False):
     kind=release['entry']['format']
-    if kind=='appimage':managed_launch.import_appimage(release,folder)
+    if kind=='appimage':return managed_launch.import_appimage(release,folder)
     elif kind=='oci':legacy._container_load(release,record['engine'])
     else:
         from artifact.updates import _ref
@@ -182,7 +182,7 @@ def deploy(release, key, root, *, action='install', files=(), engine='podman', s
             if release['digest'] not in record['releases']:record['releases'].append(release['digest'])
             record['releaseBindings'][release['digest']]=_binding(release)
             record['pending']={'action':action,'target':release['digest'],'previous':old_digest,'acceptedContractDigest':contract};legacy._save(folder,record)
-            _install(record,release,folder)
+            appdir = _install(record,release,folder)
             if not transition:
                 _finish(record, release, folder, commit=True)
         if transition:
@@ -196,7 +196,7 @@ def deploy(release, key, root, *, action='install', files=(), engine='podman', s
         elif files:
             managed_launch.launch(record,release,folder,root,files=files)
     from artifact.desktop_integration import install as integrate
-    integration=integrate(release,root)
+    integration=integrate(release,root,appdir)
     return {'installed':action=='install','updated':action=='update','applicationId':app,'format':kind,
             'releaseSha256':release['digest'],'stateRetained':True,'nativeOverridesWritten':False,'desktopIntegration':integration}
 
@@ -237,7 +237,7 @@ def operate(app, key, kind, root, *, action='run', files=(), appimage_mode='extr
                         raise r.ReleaseError('retained release does not match an exact rollback generation')
                     record['pending']={'action':'rollback','target':target['digest'],'previous':active['digest'],
                                        'acceptedContractDigest':None};legacy._save(folder,record)
-                    _install(record,target,folder,restore=True)
+                    appdir = _install(record,target,folder,restore=True)
                     if different:
                         select_retained_generation(managed_launch.state_root(record, target), state,
                                                    active['entry']['identity'], target['entry']['identity'])
@@ -255,13 +255,13 @@ def operate(app, key, kind, root, *, action='run', files=(), appimage_mode='extr
                             if current == candidate['entry']['identity'] != active['entry']['identity']:
                                 target, committed = candidate, True
                     _safe_state(record, target)
-                    _install(record,target,folder,restore=True)
+                    appdir = _install(record,target,folder,restore=True)
                     if pending:
                         _finish(record, target, folder, commit=committed)
             # Installation can stop after native deployment but before desktop
             # registration. Recovery must complete that owned integration too.
             from artifact.desktop_integration import install as integrate
-            integration=integrate(target,root)
+            integration=integrate(target,root,appdir)
             return {'success':True,'action':action,'activeReleaseSha256':target['digest'],'stateRetained':True,
                     'desktopIntegration':integration}
         if action!='run':raise r.ReleaseError('unsupported v2 release operation')

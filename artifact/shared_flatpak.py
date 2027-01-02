@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 from artifact.flatpak import stage_desktop_files
+from artifact.executable_icon import executable_icons
 from artifact.revisions import planned_counter
 from runtime.desktop_launch import DesktopError
 from runtime.shared_flatpak import authorization, first_launch, policy
@@ -143,8 +144,10 @@ def stage_application(output, recipe, ref, commit, *, updates, reviewer, sign, r
     app = manifest.desktop["id"]
     (output / "metadata").write_text(f"[Application]\nname={app}\nruntime={ref}\nsdk={ref}\n")
     mime = sorted({m for item in manifest.file_associations for m in item["mime"]})
+    icons = executable_icons(portable, manifest=manifest) if portable is not None else None
     xml = stage_desktop_files(files, dict(desktop=manifest.desktop, mimeTypes=mime),
-                              "cage-desktop-launch" + (" %F" if mime else ""), release=(manifest.version, release_date))
+                              "cage-desktop-launch" + (" %F" if mime else ""),
+                              release=(manifest.version, release_date), icons=icons)
     catalog = files / "share/app-info/xmls" / (app + ".xml.gz")
     catalog.parent.mkdir(parents=True)
     catalog.write_bytes(gzip.compress(("<components>" + xml + "</components>").encode(), mtime=0))

@@ -157,8 +157,13 @@ class AppImageMigrationTests(unittest.TestCase):
         self.assertEqual(self.read(self.active(), 'Documents/story.txt'), 'document v1')
 
     def test_failed_trial_restores_legacy_integration_and_retains_work(self):
+        (self.appdir / 'org.example.UpdateProof.svg').unlink()
+        (self.appdir / 'org.example.UpdateProof.png').write_bytes(b'new icon')
         self.plan['environment']['PROOF_EXIT'] = '7'
         self.assertEqual(self.migrate(), 7)
+        icons = integration._icon_paths(self.data, 'org.example.UpdateProof')
+        self.assertEqual(icons['svg'].read_text(), '<svg/>')
+        self.assertFalse(icons['png'].exists())
         self.assertEqual((self.installation / 'installation.json').read_bytes(), self.original_receipt)
         self.assertEqual((self.installation / 'application.AppImage').read_bytes(), self.legacy.read_bytes())
         self.assertEqual(self.active(), self.previous)

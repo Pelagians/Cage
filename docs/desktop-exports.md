@@ -34,7 +34,14 @@ handlers, file forwarding and display scaling are covered by the
 
 ## Build and export
 
-Use an x86_64 Linux machine with Flatpak, Python 3.11 or later, PyYAML, and an X11 desktop or XWayland session. No host Wine, container engine or flatpak-builder installation is required for this target. On a test server, run the commands inside `dbus-run-session` and `xvfb-run` with a window manager.
+Use an x86_64 Linux machine with Flatpak, Python 3.11 or later, PyYAML, Pillow, and an X11 desktop or XWayland session. No host Wine, container engine or flatpak-builder installation is required for this target. On a test server, run the commands inside `dbus-run-session` and `xvfb-run` with a window manager.
+
+The launcher uses the first icon group embedded in `launch.entrypoint`.
+Cage reads it from the verified Windows prefix at export time without running
+the executable. It preserves standard icon sizes and renders missing 64, 128
+and 256 pixel sizes from the largest usable frame. If no frame can be read,
+the launcher keeps Cage's document icon. Existing installations receive the
+icon when updated to a new export.
 
 ```bash
 python3 -m cage sources prepare recipes/notepadplusplus-portable.cage.yaml --stage-name notepadplusplus-portable

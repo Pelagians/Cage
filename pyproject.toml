@@ -33,6 +33,7 @@ classifiers = [
 ]
 dependencies = [
   "PyYAML>=6.0",
+  "Pillow>=10.3; sys_platform == 'linux'",
 ]
 
 [project.optional-dependencies]

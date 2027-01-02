@@ -395,7 +395,7 @@ def test_compose_shared_flatpak_catalog(tmp_path):
 
     if not shutil.which("desktop-file-validate") or not shutil.which("appstreamcli"):
         pytest.skip("needs desktop-file-utils and AppStream")
-    if subprocess.run(["appstreamcli", "compose", "--version"], capture_output=True).returncode:
+    if subprocess.run(["appstreamcli", "compose", "--help"], capture_output=True).returncode:
         pytest.skip("needs the AppStream Compose add-on")
 
     recipe = load_manifest(ROOT / "recipes/notepadplusplus-portable.cage.yaml")
