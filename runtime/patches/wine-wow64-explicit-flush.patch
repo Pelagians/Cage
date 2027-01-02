@@ -8,16 +8,36 @@
      void *vm_ptr;
      SIZE_T vm_size;
      BOOL pinned;
-@@ -1339,6 +1340,8 @@
+@@ -1330,17 +1331,23 @@
+
+ static void flush_buffer( TEB *teb, struct buffer *buffer, size_t offset, size_t length )
+ {
+-    VkMappedMemoryRange memory_range =
++    VkMappedMemoryRange memory_range;
++    VkResult vr;
++
++    if (!buffer->vk_memory)
++    {
++        if (buffer->flush_length && offset <= buffer->flush_length && length <= buffer->flush_length - offset)
++            memcpy( (char *)buffer->host_ptr + offset, (char *)buffer->map_ptr + offset, length );
++        return;
++    }
++
++    memory_range = (VkMappedMemoryRange)
+     {
+         .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+         .memory = buffer->vk_memory,
+         .offset = (char *)buffer->map_ptr - (char *)buffer->host_ptr + offset,
+         .size = length,
      };
-     VkResult vr;
-
-+    if (buffer->flush_length && offset <= buffer->flush_length && length <= buffer->flush_length - offset)
-+        memcpy( (char *)buffer->host_ptr + offset, (char *)buffer->map_ptr + offset, length );
-     if (!buffer->vk_memory) return;
-
+-    VkResult vr;
+-
+-    if (!buffer->vk_memory) return;
+-
      vr = buffer->vk_device->p_vkFlushMappedMemoryRanges( buffer->vk_device->vk_device, 1, &memory_range );
-@@ -1556,7 +1559,14 @@
+     if (vr) ERR( "vkFlushMappedMemoryRanges failed: %x\n", vr );
+ }
+@@ -1556,7 +1563,14 @@
 
      if (!buffer_vm_alloc( teb, buffer, length + (offset & 0xf) )) goto unmap;
      buffer->map_ptr = (char *)buffer->vm_ptr + (offset & 0xf);
@@ -33,7 +53,7 @@
      if (!(access & (GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT)))
      {
          static int once;
-@@ -1731,6 +1741,7 @@
+@@ -1731,6 +1745,7 @@
          buffer->copy_length = 0;
      }
 

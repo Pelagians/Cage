@@ -1,5 +1,5 @@
 {
-  "patchSha256": "d8ea901764ce89e72b4608d5c0e7d97459076e3cc50476a5aa83e39e692da977",
+  "patchSha256": "b263ce10da889fa1e178c4c0f9cf2d8f047d0a3d2f3c4831e81ee22bbf615253",
   "runners": {
     "wine": {
       "version": "Wine 11.20 Staging",
@@ -13,7 +13,7 @@
         "i386-windows/opengl32.dll": "6194e2334c458b253333ddb3d602dc257166107646b529cd9d1a5faa9e8beada"
       },
       "tableBytes": 24760,
-      "outputSha256": "7b06f159005e7ec2d785a7c91822571cb11962ad7312e25b6ec63715c3916d0e"
+      "outputSha256": "1b768fff5a3c4bcaaf1ad376f906f148533fc3bfef8273b71bed6893acae0386"
     },
     "soda": {
       "version": "Soda 11.0-10",
@@ -27,7 +27,7 @@
         "i386-windows/opengl32.dll": "f2b020fcfe358809a4cf00934868beb15bc492277d348ba1b1ba0680739d8c0b"
       },
       "tableBytes": 24816,
-      "outputSha256": "5877ef8f9e7bd0231dbb88f0e6472f854873ef5b473374df3e079b2aa3b4b7f8"
+      "outputSha256": "86fc286e3c876716325c4cf5a50fbb1aa6d1a5425bfd586bcdd22088546c92dc"
     },
     "ge": {
       "version": "GE-Proton11-20",
@@ -41,7 +41,7 @@
         "i386-windows/opengl32.dll": "3a70235c90df31a2af2934c3270bf8fc8b2099fdafd2c78b7885d90c86633bab"
       },
       "tableBytes": 24904,
-      "outputSha256": "0cf8071843e7deae6a85b7c896905cea9dbfd99d6d2793e1124f08cc04ff4edf",
+      "outputSha256": "719dfbc7edfff2fe2e987f78053e8c6fc63d020a3853e64d1e3d97e88176493e",
       "downstream": {
         "url": "https://codeload.github.com/GloriousEggroll/proton-ge-custom/tar.gz/328521370a8b98e5771add055d36ce598b2e3f41",
         "sha256": "457634124dbca7181189794ada0e2762103b329d6ce774db1e8131152c1d8381",
