@@ -402,12 +402,15 @@ def test_inner_evidence_blocks_removal_even_after_its_own_teardown(tmp_path, evi
     retire(evidence, work)
 
 
-def test_shared_runtime_reference_lock_blocks_retirement(evidence, monkeypatch, locked):
+@pytest.mark.parametrize('lease', ['flock', 'posix', 'ofd'])
+def test_shared_runtime_reference_lock_blocks_retirement(evidence, monkeypatch, locked, lease):
     monkeypatch.setenv('CAGE_TEST_KEEP', '1')
     with proof.qualification(evidence) as work:
         reference = work / '.ref'
         reference.touch()
-    with locked(reference, shared=True):
+        alias = work / 'consumer'
+        alias.hardlink_to(reference)
+    with locked(alias, shared=lease != 'flock', ofd=lease == 'ofd'):
         # Exercise the independent lock guard even with no /proc visibility.
         with patch.object(proof, '_idle'), pytest.raises(BlockingIOError):
             proof.recover(evidence)
@@ -627,3 +630,48 @@ with qualification(Path(sys.argv[1])) as work:
         proof.recover(evidence)
     proof.recover(child)
     retire(evidence, producer)
+
+
+@pytest.mark.parametrize('name', ['.ref', 'launch.lock'])
+def test_hardlinked_runtime_lock_retires_once_per_inode(evidence, name):
+    with proof.qualification(evidence) as work:
+        first = work / name
+        first.touch()
+        for folder in ('runtime', 'deployment'):
+            (work / folder).mkdir()
+            (work / folder / name).hardlink_to(first)
+    assert not work.exists()
+
+
+def test_mixed_aliases_hold_both_locks_through_removal(evidence, monkeypatch):
+    remove = proof.shutil.rmtree
+
+    def verify(*args, **kwargs):
+        with pytest.raises(BlockingIOError):
+            proof.recover(evidence)
+        subprocess.run([sys.executable, '-c', """
+import fcntl, sys
+with open(sys.argv[1]) as lock:
+    for acquire in (fcntl.flock, fcntl.lockf):
+        try:
+            acquire(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            continue
+        raise AssertionError(acquire)
+""", reference], check=True, timeout=5)
+        remove(*args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        with proof.qualification(evidence) as work:
+            reference = work / '.ref'
+            reference.touch()
+            (work / 'launch.lock').hardlink_to(reference)
+            fault.setattr(proof.shutil, 'rmtree', verify)
+
+
+def test_interrupted_lock_acquisition_releases_all_aliases(evidence):
+    with patch.object(fcntl, 'lockf', side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+        with proof.qualification(evidence) as work:
+            (work / '.ref').touch()
+            (work / 'launch.lock').hardlink_to(work / '.ref')
+    retire(evidence, work)

@@ -48,8 +48,13 @@ with open(sys.argv[1], 'a+') as lock:
 """
 
     @contextmanager
-    def hold(path, *, shared=False):
-        with subprocess.Popen([sys.executable, '-c', code, path, 'shared' if shared else 'exclusive'],
+    def hold(path, *, shared=False, ofd=False):
+        command = [sys.executable, '-c', code, path, 'shared' if shared else 'exclusive']
+        if ofd:
+            if '--fcntl' not in subprocess.check_output(['flock', '--help'], text=True):
+                pytest.skip('util-linux flock lacks OFD support')
+            command = ['flock', '--fcntl', '--shared', path, 'sh', '-c', 'echo locked; cat']
+        with subprocess.Popen(command,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
             assert process.stdout.readline() == b'locked\n'
             yield process

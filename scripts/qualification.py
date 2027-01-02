@@ -128,6 +128,31 @@ def _cleaned_export(context, receipt):
                                       if Path(name).parts[0] not in DISPOSABLE[kind]})
 
 
+def _lock_runtime(path, fd, locks, flocked, references):
+    name = path.name
+    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    if stat.S_ISLNK(info.st_mode):
+        return
+    key = info.st_dev, info.st_ino
+    if key in (references if name == '.ref' else flocked):
+        return
+    mode = os.O_RDWR if name == '.ref' else os.O_RDONLY
+    try:
+        handle = os.open(name, os.O_NOFOLLOW | mode | os.O_NONBLOCK, dir_fd=fd)
+    except OSError as error:
+        if name == '.ref' and error.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise PermissionError(f'cannot open {path} for exclusive locking, workspace retained') from error
+        raise
+    locks.callback(os.close, handle)
+    if not stat.S_ISREG(info.st_mode) or not os.path.samestat(info, os.fstat(handle)):
+        raise RuntimeError(f'changed or invalid runtime lock: {path}')
+    if key not in flocked:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        flocked.add(key)
+    if name == '.ref':
+        references[key] = handle
+
+
 def _remove(path, expected, *, reviewed=False):
     _mounted(path)
     _idle(path)
@@ -145,6 +170,8 @@ def _remove(path, expected, *, reviewed=False):
         # with export staging or provenance needs an export receipt.
         export_entries = {'export-plan.json', 'Containerfile', '.cage-oci-image-id'}.union(*DISPOSABLE.values())
         prefixes = set()
+        flocked = set()
+        references = {}
         for folder, dirs, files, fd in os.fwalk('.', dir_fd=root, onerror=fail):
             # A fixture made with git init is disposable. Linked worktrees
             # require git worktree remove by their owner, even after a crash.
@@ -175,25 +202,18 @@ def _remove(path, expected, *, reviewed=False):
                 if not target.is_relative_to(path) or '.git/modules/' not in str(target):
                     raise RuntimeError(f'Git worktree retained: {here}')
             for name in ('launch.lock', '.ref'):
-                if name in files and not (here / name).is_symlink():
-                    mode = os.O_RDWR if name == '.ref' else os.O_RDONLY
-                    try:
-                        handle = os.open(name, os.O_NOFOLLOW | mode | os.O_NONBLOCK, dir_fd=fd)
-                    except OSError as error:
-                        if name == '.ref' and error.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
-                            raise PermissionError(f'cannot open {here / name} for exclusive locking, '
-                                                  'workspace retained') from error
-                        raise
-                    locks.callback(os.close, handle)
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    if name == '.ref':
-                        # pressure-vessel also uses open file description locks.
-                        fcntl.lockf(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if name in files:
+                    _lock_runtime(here / name, fd, locks, flocked, references)
         info = os.fstat(root)
         if ([info.st_dev, info.st_ino] != expected
                 or not os.path.samestat(info, os.stat(path.name, dir_fd=parent, follow_symlinks=False))):
             raise RuntimeError('workspace changed during teardown')
         _mounted(path)
+        # POSIX locks exclude both POSIX and pressure-vessel OFD readers.
+        # Closing *any* alias drops our process locks, so finish inspecting
+        # metadata first and keep every handle through the last unlink.
+        for handle in references.values():
+            fcntl.lockf(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         shutil.rmtree(path.name, dir_fd=parent)
 
 
