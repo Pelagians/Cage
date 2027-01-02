@@ -146,3 +146,41 @@ def test_editor_transitions_keep_original_payload_and_recipe(arch):
     for digest in (arm64ec.shared_target(audio=True)["payloadDigest"], "f" * 64):
         with pytest.raises(DesktopError, match="runtime-only"):
             validate_transition(dict(b, target=dict(b["target"], payloadDigest=digest)), a)
+
+
+@pytest.mark.parametrize("required", [True, False])
+def test_release_needs_native_audio_evidence_for_granted_access(tmp_path, required):
+    from runtime.desktop_launch import plan_identity
+    from tests.test_capability_delivery import plan
+    from tests.test_capability_exports import CapabilityExportTests
+
+    _, proof, *_ = CapabilityExportTests().signed_fixture(tmp_path)
+    source = plan("flatpak")
+    source["recipe"]["permissions"]["requests"].append(dict(AUDIO, required=required))
+    source["permissions"] = [FLAG]
+    source["capabilities"] = replay_capabilities(source, "flatpak")
+    identity = plan_identity(source)
+    proof.update(format="flatpak", sessions=[dict(identity=identity)])
+    entry = dict(plan=source, format="flatpak", architecture="x86_64", testedPageSizes=[4096],
+                 identity=identity, package=dict(sha256=proof["sourceArtifactHashes"]["baseline"]))
+    evidence = proof["capabilityQualification"]
+    evidence["contractDigest"] = source["capabilities"]["contractDigest"]
+    cases = evidence["cases"]
+    for verify in (releases.verify_evidence, releases.verify_capability_evidence):
+        cases.pop("audio", None)
+        for case in (None, {}, {"status": "passed", "evidence": []},
+                     {"status": "blocked", "evidence": ["unavailable"]},
+                     {"status": "failed", "evidence": ["capture failed"]}):
+            if case is not None:
+                cases["audio"] = case
+            with pytest.raises(releases.ReleaseError, match="native"):
+                verify(entry, proof)
+        cases["audio"] = dict(status="passed", evidence=["playback and capture fixture"])
+        verify(entry, proof)
+    if not required:
+        source["permissions"] = []
+        with pytest.raises(releases.ReleaseError):
+            releases.verify_capability_evidence(entry, proof)
+        evidence["contractDigest"] = replay_capabilities(source, "flatpak")["contractDigest"]
+        del cases["audio"]
+        releases.verify_capability_evidence(entry, proof)

@@ -418,6 +418,8 @@ def verify_capability_evidence(entry, proof):
     if any(x['grant'] and (x['grant']['kind']=='device-class' or x['fallback']) for x in capabilities['requests']):
         required.add('devices')
         if any(x['grant'] and x['resolved'].get('hotplug')=='required' for x in capabilities['requests']):required.add('hotplug')
+    if any(x['grant'] and x['grant']['kind'] == 'audio' for x in capabilities['requests']):
+        required.add('audio')
     cases=evidence.get('cases',{})
     display=next((x['grant']['backend'] for x in capabilities['requests'] if x['grant'] and x['grant']['kind']=='display'),'x11')
     if display=='wayland':required.add('display')
@@ -428,7 +430,9 @@ def verify_capability_evidence(entry, proof):
             or not isinstance(host.get('kernel'),str) or not host['kernel']
             or not isinstance(host.get('tools'),dict) or not host['tools']
             or not isinstance(host.get('securityPolicy'),dict) or not host['securityPolicy']
-            or any(cases.get(name,{}).get('status')!='passed' or not cases[name].get('evidence') for name in required)):
+            or not isinstance(cases, dict)
+            or any(not isinstance(cases.get(name), dict) or cases[name].get('status') != 'passed'
+                   or not cases[name].get('evidence') for name in required)):
         raise ReleaseError('v2 release lacks booted native x86_64 capability/runtime qualification; blocked/not-run cases are not passes')
 
 
