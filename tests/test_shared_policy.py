@@ -568,6 +568,61 @@ def test_proton_replacement_checks_the_selected_generation(installed, starts, ac
     assert desktop._read_generations(root)["active"] == active
 
 
+@pytest.mark.parametrize("installed", ["proton", []], indirect=True)
+@pytest.mark.parametrize("cut", ["preparing", "before-receipt"])
+@pytest.mark.parametrize("starts", [1, 2])
+def test_preparation_blocks_compatible_reuse(installed, cut, starts):
+    from artifact.installed import _state
+
+    root, run = installed
+    for _ in range(starts):
+        first = run("1"*64, COMMIT)
+    write = desktop._write_state_record
+
+    def interrupt(path, value):
+        if path.name == "editor-trial.json":
+            raise InterruptedError
+        write(path, value)
+        if cut == "preparing" and path.name == "transaction.json" and value["status"] == "preparing":
+            raise InterruptedError
+
+    original = desktop._read_generations(root)
+    saved = root / "prefix/save"
+    saved.write_bytes(b"original")
+    for _ in range(2):
+        with patch.object(desktop, "_write_state_record", interrupt), pytest.raises(InterruptedError):
+            run("2"*64, "b"*64, first)
+        assert _state(root, True, None)["status"] == "recovery"
+        assert not (root / "editor-trial.json").exists()
+        candidate = root / storage.read_json(root / "transaction.json")["candidate"]
+        if candidate.exists():
+            (candidate / "private").write_bytes(b"retained")
+        parent = desktop._read_generations(root)
+        assert parent["active"] == "prefix" and len(parent["generations"]) == 1
+        assert parent["generations"][0]["identity"] == original["generations"][0]["identity"]
+    with pytest.raises(policy.Refusal):
+        run("3"*64, "c"*64, run.release, reuse=COMMIT)
+    kwargs = dict(reuse=COMMIT, policy_value=decision(2, approved={COMMIT: REF, "c"*64: REF}, revoked=["b"*64]))
+    for _ in range(3):
+        run("3"*64, "c"*64, first, **kwargs)
+        record = desktop._read_generations(root)
+        assert record["previous"] == "prefix" and len(record["generations"]) == 2
+        assert record["generations"][-1]["appCommit"] == "3"*64
+        assert storage.read_json(root / "transaction.json") == dict(status="committed", active=record["active"])
+        assert _state(root, True, None)["status"] == "initialized"
+    assert saved.read_bytes() == b"original"
+    if cut == "before-receipt":
+        retained = desktop.state_info(root, {})["retainedCandidates"]
+        assert len(retained) == 2
+        assert all((root / p / "private").read_bytes() == b"retained" for p in retained)
+        with patch.object(storage, "usage", return_value={"allocatedBytes": 2 * 1024**3}), \
+                pytest.raises(desktop.DesktopError, match="Interrupted updates"):
+            first_launch.admit_construction(root, {"target": {}})
+    run("1"*64, COMMIT, rollback=True, policy_value=kwargs["policy_value"])
+    run("3"*64, "c"*64, first, policy_value=kwargs["policy_value"])
+    assert _state(root, True, None)["status"] == "initialized"
+
+
 @pytest.mark.parametrize("installed", ["proton"], indirect=True)
 @pytest.mark.parametrize("cut", ["before-receipt", "after-receipt", "revoked"])
 def test_interrupted_proton_recovery_retries_from_parent(failed_trial, cut):

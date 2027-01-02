@@ -446,9 +446,12 @@ def stage(payload, manifest, plan, scratch):
     return inputs
 
 
-def admit_construction(root, *, umu=False, budget=None):
+def admit_construction(root, plan=None, *, umu=False, budget=None):
     """Budget an ordinary copy, even on reflink filesystems."""
     from artifact.storage import usage
+    if plan is not None:
+        umu = plan["target"].get("launcher") == "umu"
+        budget = plan.get("portableBudget")
     mib = 1024 ** 2
     info = desktop.state_info(root, {})
     candidates = info["retainedCandidates"]
@@ -468,8 +471,10 @@ def admit_construction(root, *, umu=False, budget=None):
         else:
             # A cut after marking a prepared generation can precede the first
             # interactive trial. No application ever received this prefix.
+            from runtime.shared_flatpak.retirement import unlaunched
             marked = [name for name in candidates
-                      if desktop._real_path(root, name + "/.cage-state.json").exists()]
+                      if not unlaunched(name)
+                      and desktop._real_path(root, name + "/.cage-state.json").exists()]
             if marked:
                 transaction = json.loads(desktop._real_path(root, "transaction.json").read_bytes())
                 if (transaction.get("status") != "preparing" or marked != [transaction.get("candidate")]
@@ -539,7 +544,7 @@ def share_wine_files(seed, runtime, target=None):
 def prepared_seed(payload, manifest, plan, script, lock_fd, *, owner, check):
     """Keep the verified scratch seed alive only for the state transaction."""
     umu = plan and plan["target"].get("launcher") == "umu"
-    admit_construction(owner, umu=umu, budget=plan and plan.get("portableBudget"))
+    admit_construction(owner, plan)
     # Publish the private work directory only after its matching receipt.
     if SCRATCH.is_symlink() or SCRATCH.exists():
         raise DesktopError("existing construction directory retained")

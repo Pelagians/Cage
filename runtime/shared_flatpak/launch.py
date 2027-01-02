@@ -223,16 +223,16 @@ def inside(files, *, rollback=False):
                 break
             else:
                 raise cage.DesktopError("unknown construction origin")
-        prior = None
+        pending = prior = None
         if record:
             try:
-                prior = retirement.interrupted_trial(root, record)
+                pending, prior = retirement.recovery_state(root, record)
             except (storage.StorageError, KeyError, TypeError, ValueError, OSError) as exc:
                 raise policy.Refusal("Restore the interrupted update records or contact support. Files retained.") from exc
             if prior and rollback:
                 raise policy.Refusal("Recover the interrupted update with an approved replacement first. Files retained.")
         bound, source, action = _select(launch, routes, record, origin, tip, rollback, decision,
-                                         compatible, recover=prior is not None)
+                                         compatible, recover=pending is not None)
 
         def authorize(operation=None):
             return check(existing=action == "launch", operation=operation)
@@ -334,15 +334,16 @@ def inside(files, *, rollback=False):
         # overwrite changed transaction evidence when preparing a new trial.
         if action in {"update", "rollback"}:
             verify_committed()
-            if retirement.interrupted_trial(root, record) != prior:
+            if retirement.recovery_state(root, record) != (pending, prior):
                 raise cage.DesktopError("interrupted trial changed during staging")
+            authorize(lambda: retirement.retain_preparation(root, pending, prior))
         authorize()
         identity = cage.plan_identity(bound) if action == "update" else source["identity"]
         result = cage._launch_locked(
             construction.DELIVERY, [], bound, inventory, root, identity, seed, action, fd,
             migration_from=current["deployment"]["identity"] if action == "update" and "deployment" in current else None,
             rollback_source=source["prefix"] if rollback else None, before_trial=before_trial, authorize=authorize,
-            after_quiescent=retire if action == "launch" and record["previous"] and prior is None else None,
+            after_quiescent=retire if action == "launch" and record["previous"] and pending is None else None,
             workspace=validate_workspace if folder else None,
             session=activation.session(root, release, args, folder, verify), before_commit=verify)
         if initial and result == 0:
