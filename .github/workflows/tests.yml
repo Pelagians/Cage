@@ -74,6 +74,10 @@ jobs:
           set -o pipefail
           python -m pytest tests/ -q 2>&1 | tee /tmp/cage-pytest.log
 
+      - name: Run the suite with installed packages ahead of the checkout
+        if: matrix.python == '3.13'
+        run: python -I -m pytest --import-mode=append tests/ -q
+
       - name: Upload test log
         if: always()
         uses: actions/upload-artifact@v4

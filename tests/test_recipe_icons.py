@@ -85,7 +85,8 @@ def test_same_icon_both_exports_and_preview(tmp_path, monkeypatch, capsys, icon,
     local = fmt in ("SVG", "PNG")
     if local:
         asset = recipe_file.parent / icon
-        asset.write_bytes(SVG if fmt == "SVG" else image())
+        asset.write_bytes(SVG.replace(b'<svg ', b'<svg width="80" height="80" preserveAspectRatio="none" ')
+                          if fmt == "SVG" else image())
     manifest = load_manifest(recipe_file)
     bundle = build(tmp_path, monkeypatch, manifest)
     if local:
@@ -116,6 +117,12 @@ def test_same_icon_both_exports_and_preview(tmp_path, monkeypatch, capsys, icon,
     assert icon_file.read_bytes() == (root / ".DirIcon").read_bytes()
     if fmt == "SVG":
         assert b"<rect" in icon_file.read_bytes()
+        for size in fp["icon"]["sizes"]:
+            raster = theme / f"{size}x{size}/apps/{app_id}.png"
+            with Image.open(raster) as im:
+                assert im.size == (size, size) and im.getbbox() == (0, 0, size, size)
+            with capsys.disabled():
+                print("Desktop artwork SHA-256", f"SVG{size}", hashlib.sha256(raster.read_bytes()).hexdigest())
     sheet = tmp_path / "icons.png"
     assert main(["inspect", "icons", str(bundle), "--preview", str(sheet)]) == 0
     report = json.loads(capsys.readouterr().out)
