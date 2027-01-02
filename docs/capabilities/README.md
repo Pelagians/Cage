@@ -378,3 +378,14 @@ Use `--cage-display-info` to compare the recipe, host, active prefix and
 effective DPI. An explicit `--cage-dpi auto` selects host scaling on
 restart, even with a recipe default. `preserve` leaves the prefix setting
 in place. An existing custom Wine value takes precedence over defaults.
+
+For applications that read separate width and height DWORDs at startup,
+`desktop.resolutionRegistry.modes` can list tested render sizes such as
+`[[1280, 720], [1600, 900], [1280, 960]]`. Each pair contains a width and
+height in pixels (integers from 1 to 65535). On every launch Cage excludes sizes
+larger than the primary monitor in either dimension, chooses the closest
+width-to-height ratio and breaks ties by pixel count, largest first.
+If nothing fits, launch stops before changing display values. Omitting the
+list keeps the monitor's reported size. With a resolution registry configured,
+`--cage-display-info` shows `monitorSize` and the selected `resolution`.
+The application or Wine handles fullscreen scaling.

@@ -201,13 +201,32 @@ def validate_display_defaults(result):
         raise DesktopError("desktop.dpi must be an integer from 96 to 384")
     if "resolutionRegistry" in result:
         reg = result["resolutionRegistry"]
-        if (not isinstance(reg, dict) or set(reg) != {"key", "width", "height"}
-                or not all(isinstance(v, str) and v.strip() and v.isprintable() for v in reg.values())
+        fields = {"key", "width", "height"}
+        if (not isinstance(reg, dict) or set(reg) - {"modes"} != fields
+                or not all(isinstance(reg[k], str) and reg[k].strip() and reg[k].isprintable() for k in fields)
                 or not re.fullmatch(r"HK(?:CU|LM)\\Software(?:\\[^\\\[\]]+)+", reg["key"])
                 or any(part in (".", "..") for part in reg["key"].split("\\"))
                 or any(reg[k].startswith(("/", "-")) for k in ("width", "height"))
                 or reg["width"].casefold() == reg["height"].casefold()):
             raise DesktopError("desktop.resolutionRegistry needs a Software key and distinct width and height names")
+        if "modes" in reg:
+            modes = reg["modes"]
+            if (not isinstance(modes, list) or not modes
+                    or any(not isinstance(pair, list) or len(pair) != 2
+                           or any(type(n) is not int or not 1 <= n <= 65535 for n in pair) for pair in modes)):
+                raise DesktopError("desktop.resolutionRegistry.modes needs a nonempty list of [width, height] pairs")
+
+
+def select_resolution(monitor, modes):
+    """Prefer the closest aspect ratio, then the largest fitting mode."""
+    from fractions import Fraction
+
+    width, height = monitor
+    fits = [(w, h) for w, h in modes if w <= width and h <= height]
+    if not fits:
+        raise DesktopError("no configured resolution fits the active monitor")
+    aspect = Fraction(width, height)
+    return min(fits, key=lambda m: (abs(Fraction(*m) - aspect), -m[0] * m[1]))
 
 
 def resolve_display(plan, root, prefix, *, previous_prefix=None):
@@ -240,8 +259,13 @@ def resolve_display(plan, root, prefix, *, previous_prefix=None):
         mode, desired = 'recipe', desktop['dpi']
     else:
         mode, desired = 'host', host
-    return dict(preference=preference, preferenceExplicit=explicit, recipeDpi=desktop.get('dpi'),
+    info = dict(preference=preference, preferenceExplicit=explicit, recipeDpi=desktop.get('dpi'),
                 hostDpi=host, currentDpi=current, effectiveDpi=desired, dpiSource=mode)
+    if registry := desktop.get('resolutionRegistry'):
+        monitor = monitor_size()
+        info['monitorSize'] = monitor
+        info['resolution'] = select_resolution(monitor, registry['modes']) if 'modes' in registry else monitor
+    return info
 
 
 def configure_display(plan, root, prefix, wine, server, environment, lock_fd, *, previous_prefix=None):
@@ -252,7 +276,7 @@ def configure_display(plan, root, prefix, wine, server, environment, lock_fd, *,
     marker = _real_path(prefix, '.cage-display.json')
     registry = plan.get('desktop', {}).get('resolutionRegistry')
     if registry:
-        for dimension, value in zip(('width', 'height'), monitor_size()):
+        for dimension, value in zip(('width', 'height'), info['resolution']):
             command = [wine, 'reg.exe', 'add', registry['key'], '/v', registry[dimension],
                        '/t', 'REG_DWORD', '/d', str(value), '/f']
             if _run_application(command, server, environment, prefix, root, locked=True, lock_fd=lock_fd):
