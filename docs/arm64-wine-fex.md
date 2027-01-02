@@ -169,6 +169,42 @@ Wine and FEX remain open source. Preserve packaged notices and corresponding
 source obligations, including the recorded patch set, before public distribution.
 CI uses disposable repositories for the signed proofs and publishes no runtime packages.
 
+## Reusing Wine's FEX pairs
+
+The ARM64 Soda 11.0-10 candidate and the separate GE-Proton11-20-aarch64
+qualification build use the same [overlay](../runtime/fex.py). The stock
+translators for these releases requested 4 KiB stack guards even on a 16 KiB
+host. The pinned Wine FEX 2610 RPM already includes the provider's host
+page fix. Reuse its two Unix libraries and two Windows DLLs together,
+including Cage's existing ARM64EC termination guard. Keep the runner's
+own Wine, wineserver, FEX configuration and graphics libraries.
+
+The paired Soda producer verifies the upstream archive as before. It records
+the overlay separately in the candidate identity and input checksums and
+installs it during the offline ARM64 image build. AMD64 is unchanged.
+The release wheel excludes the guard binary. Build from a source checkout
+or supply the exact rebuilt guard as documented above.
+
+GE is a separately provisioned qualification input on this branch. Start
+with an independently verified, fresh, writable copy of the stock ARM64
+release. From the Cage source checkout, with rpm2cpio available, use a new
+work directory outside the runner. Apply the overlay before computing the
+new runtime inventory and signing the private build.
+
+```sh
+set -eu
+python3 -m runtime.fex "$GE/files" "$work/fex.tar" "$work/cache" > "$work/fex.json"
+(cd "$work" && jq -r '.sha256 + "  fex.tar"' fex.json | sha256sum -c -)
+tar -xf "$work/fex.tar" -C "$GE/files"
+(cd "$GE/files" && jq -r '.modules | to_entries[] | .value + "  " + .key' "$work/fex.json" | sha256sum -c -)
+```
+
+Both paths check the stock Wine, server, configuration and all four original
+modules against the tested runner fingerprints. They also pin the four output
+hashes as a set. Retain the source and license notices in the overlay.
+Never apply this to installed or signed files. Requalify new versions before
+changing pins. This does not register a new provider or promote a runtime.
+
 ## Qualifying host page sizes
 
 Run `bash tests/smoke-fex-pages.sh IMAGE` on a native ARM64 host for

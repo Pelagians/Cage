@@ -19,7 +19,7 @@ STATE = ("capability", "updates", "migration", "installed", "arm-wayland")
 FEX_PROBES = ("tests/smoke-fex-pages.sh", "tests/probes/fex_pages.c", "tests/probes/fex_pages.py")
 DEPENDENCIES = (
     (FEX_PROBES, ("arm",)),
-    (("tests/test_fex_pages.py",), ("fast",)),
+    (("tests/test_fex_pages.py", "runtime/fex.py"), ("fast",)),
     (("README.md",), ()),
     (("builder/dependency_lock.py", "builder/bottles_fonts.py", "builder/bottles_import.py",
       "compat/static_analysis.py", "compat/eagle_adapter.py", "compat/eagle_probe.py", "compat/eagle_hints.py",
@@ -145,8 +145,10 @@ def main():
     if args.source_only and not args.full:
         reasons = {lane: matched if lane == "fast" else [] for lane, matched in reasons.items()}
     direct3d = not args.source_only and (args.full or not paths or any(
-        path in FEX_PROBES or "direct3d" in path
+        path in FEX_PROBES or "direct3d" in path or path.startswith("runtime/vendor/fex-")
         or path.startswith((".github/actions/revisions/", "container/runtimes/candidate/")) or path in {
+            "runtime/arm64ec.py", "runtime/fex.py", "runtime/wine-arm64ec-11.20-fex-2610.json",
+            "runtime/patches/fex-2610-process-termination.patch",
             "runtime/catalog.py", "runtime/catalog.json", "core/manifest/manifest.py", "core/capabilities.py",
             "runtime/release_candidate.py", "runtime/release_discovery.py", "tests/probes/dependency_order.c",
             "action.yml", "artifact/revisions.py", "artifact/revision_ledger.py",

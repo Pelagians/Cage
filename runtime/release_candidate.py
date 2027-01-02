@@ -316,6 +316,8 @@ def prepare(discovery: Path, destination: Path, family: str, cage_revision: str,
     script = fetch(f"https://raw.githubusercontent.com/Winetricks/winetricks/{winetricks['revision']}/src/winetricks",
                    inputs / "winetricks", limit=4_000_000, sha256=winetricks["sha256"])
     if arm:
+        from runtime.fex import stage
+        producer_inputs["fex"] = stage("soda", producer_inputs["binary"]["inventory"], inputs / "fex.tar", evidence)
         shutil.copy2(ROOT / "runtime/container_init.py", context)
     else:
         shutil.copytree(ROOT / "container/selkies/root", context / "root", symlinks=True)
@@ -357,6 +359,8 @@ def finalize(destination: Path) -> None:
         artifacts[f"mono/{definition['mono']['filename']}"] = definition["mono"]
     if "binary" in definition:
         artifacts["runner.tar.xz"] = definition["binary"]
+    if "fex" in definition:
+        artifacts["fex.tar"] = definition["fex"]
     artifacts["winetricks"] = definition["winetricks"]
     (inputs / "SHA256SUMS").write_text("".join(f"{item['sha256']}  {name}\n" for name, item in sorted(artifacts.items())))
     definition["dependencies"] = sorted(dependencies, key=lambda item: (item["package"], item["architecture"]))

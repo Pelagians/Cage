@@ -1,4 +1,7 @@
 """The guest can exit successfully even if Wine rounded away both FEX guards."""
+import hashlib
+import tarfile
+
 import pytest
 
 from tests.probes.fex_pages import check
@@ -42,3 +45,56 @@ def test_interleaved_wine_message_requires_matching_fex_thread():
     check(log, 32, 16384)
     with pytest.raises(ValueError, match="pages32.exe"):
         check(log.replace("D 24 ", "D 28 "), 32, 16384)
+
+
+def test_ge_arm64_layout_only_follows_the_pinned_bin_alias(tmp_path):
+    from runtime.fex import RUNNER_FILES, ge_inventory
+
+    (tmp_path / "bin-arm64").mkdir()
+    (tmp_path / "bin").symlink_to("bin-arm64")
+    for name in RUNNER_FILES:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+    assert set(ge_inventory(tmp_path)) == set(RUNNER_FILES)
+    (tmp_path / "bin").unlink()
+    (tmp_path / "bin").symlink_to("other")
+    with pytest.raises(ValueError, match="bin layout"):
+        ge_inventory(tmp_path)
+
+
+def test_shared_fex_pairs_are_pinned_and_reproducible(tmp_path, monkeypatch):
+    from runtime import fex
+
+    stock = dict.fromkeys(fex.RUNNER_FILES, "stock")
+    for runner in ("ge", "soda"):
+        with pytest.raises(ValueError, match="inventory"):
+            fex.stage(runner, stock, tmp_path / "rejected", tmp_path)
+        monkeypatch.setitem(fex.STOCK, runner, fex.digest_json(stock))
+
+    def extract(package, root):
+        assert package == "fex-emu-wine"
+        for name in fex.MODULES:
+            path = root / fex.arm64ec.WINE_DLL_DIRECTORY / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+        notices = root / "share/licenses"
+        notices.mkdir(parents=True)
+        (notices / "LICENSE").write_text("license")
+        (root / "unrelated").touch()
+
+    monkeypatch.setattr(fex.arm64ec, "acquire_packages", lambda cache, only: [only])
+    monkeypatch.setattr(fex.arm64ec, "extract_rpm", extract)
+    monkeypatch.setattr(fex.arm64ec, "install_termination_guard", lambda root: None)
+    with pytest.raises(ValueError, match="module set"):
+        fex.stage("ge", stock, tmp_path / "rejected", tmp_path)
+    assert not (tmp_path / "rejected").exists()
+    modules = {f"lib/wine/{p}": hashlib.sha256(p.encode()).hexdigest() for p in fex.MODULES}
+    monkeypatch.setattr(fex, "WINE_MODULES", fex.digest_json(modules))
+    for runner in ("ge", "soda"):
+        archive = tmp_path / runner
+        receipt = fex.stage(runner, stock, archive, tmp_path)
+        assert receipt["modules"] == modules and len(modules) == 4
+        with tarfile.open(archive) as overlay:
+            assert set(overlay.getnames()) == {*modules, "share/licenses/LICENSE"}
+    assert (tmp_path / "ge").read_bytes() == (tmp_path / "soda").read_bytes()

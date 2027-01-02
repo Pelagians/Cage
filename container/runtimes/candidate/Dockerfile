@@ -55,6 +55,7 @@ ENV FEX_APP_CONFIG=/opt/cage-wine/share/fex-emu/Config.json \
 RUN set -eux; \
     test "$(uname -m)" = aarch64; \
     test -s "$FEX_APP_CONFIG"; \
+    tar -xf /inputs/fex.tar -C /opt/cage-wine; \
     chmod 0755 /usr/local/bin/cage-native-init; \
     ln -s wine /opt/cage-wine/bin/wineboot; ln -s wine /opt/cage-wine/bin/winecfg; \
     mkdir -p /usr/local/libexec /var/lib/cage/state /exports; \
