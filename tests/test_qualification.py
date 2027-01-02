@@ -528,3 +528,42 @@ def test_read_only_reference_blocks_automatic_and_explicit_retirement(evidence, 
     assert reference.stat().st_mode & 0o777 == 0o444
     reference.rename(tmp_path / 'saved')
     retire(evidence, work)
+
+
+@pytest.mark.parametrize('detached', [False, True])
+def test_final_observations_wait_for_last_writer(evidence, monkeypatch, detached):
+    # Release the writer only when the supervisor starts its drain. Exercise
+    # the group alone, then a detached child with just the inherited log.
+    worker = """
+from pathlib import Path
+import os, time
+proof = Path(os.environ['CAGE_TEST_EVIDENCE'])
+work = Path(os.environ['CAGE_TEST_WORK'])
+for i in range(500):
+    if (proof / 'release').exists():
+        break
+    time.sleep(.01)
+(work / 'diagnostic').write_text('late failure')
+(work / '.retain').touch()
+(proof / 'result.json').write_text('{"status":"failed"}')
+"""
+    launcher = """
+import subprocess, sys
+options = dict(start_new_session=True) if int(sys.argv[1]) else dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+subprocess.Popen([sys.executable, '-c', sys.argv[2]], **options)
+"""
+    with pytest.raises(proof.EvidenceError, match='incomplete proof'):
+        with proof.qualification(evidence, 'command-group.json', 'result.json') as work:
+            proof.save_receipt(evidence / 'result.json', dict(status='passed'))
+            proof._run([sys.executable, '-c', launcher, str(int(detached)), worker], evidence)
+            sleep = proof.time.sleep
+
+            def release(seconds):
+                (evidence / 'release').touch()
+                sleep(seconds)
+
+            monkeypatch.setattr(proof.time, 'sleep', release)
+    assert (work / 'diagnostic').read_text() == 'late failure'
+    log = (evidence / 'qualification.log').read_text()
+    assert '"status": "complete"' not in log and 'freeBeforeCleanup' not in log
+    retire(evidence, work)

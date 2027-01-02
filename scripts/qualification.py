@@ -302,13 +302,7 @@ def retire_stage(path):
         _remove(path, _identity(path))
 
 
-def _retire(log, claim, *, reviewed=False):
-    root = real_path(claim['root'])
-    if reviewed and not root.exists():
-        return
-    if _claim(root, log) != claim:
-        raise RuntimeError('ownership changed')
-    work = root / 'work'
+def _wait_command(log, claim, *, wait):
     command = real_path(Path(log.name).with_name('command.log'))
     group = None
     if 'command-group.json' in claim['required']:
@@ -330,11 +324,23 @@ def _retire(log, claim, *, reviewed=False):
                         with suppress(ProcessLookupError):
                             os.killpg(group, 0)
                             raise BlockingIOError(errno.EBUSY, 'qualification process group still active')
+                    os.fsync(worker.fileno())
                     break
                 except BlockingIOError:
-                    if reviewed or time.monotonic() >= deadline:
+                    if not wait or time.monotonic() >= deadline:
                         raise
                     time.sleep(0.1)
+
+
+def _retire(log, claim, *, reviewed=False):
+    root = real_path(claim['root'])
+    if reviewed and not root.exists():
+        return
+    if _claim(root, log) != claim:
+        raise RuntimeError('ownership changed')
+    work = root / 'work'
+    if reviewed:
+        _wait_command(log, claim, wait=False)
     if set(root.iterdir()) - {root / '.owner', work}:
         raise RuntimeError('unexpected sibling of work, inspect before retirement')
     if work.exists():
@@ -496,9 +502,13 @@ def qualification(evidence, *required, workspace=None, minimum_bytes=0):
             completed = True
         finally:
             with cleanup(f'finalize qualification {work}', log=log, unwinding=not completed) as failure:
-                stop.set()
-                if observer.is_alive():
-                    observer.join()
+                try:
+                    with _managed_sigterm():
+                        _wait_command(log, claim, wait=True)
+                finally:
+                    stop.set()
+                    if observer.is_alive():
+                        observer.join()
                 _mounted(evidence)
                 if failure is None:
                     _validate(evidence, required)
