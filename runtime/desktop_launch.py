@@ -552,6 +552,13 @@ def _write_state_record(path, identity):
             temporary.unlink(missing_ok=True)
 
 
+def require_empty_history(root):
+    """An absent ledger is not a fresh install if recovery records survive."""
+    history = ("generations", "transaction.json", "editor-trial.json", "origin.json")
+    if any(os.path.lexists(root / name) for name in history):
+        raise DesktopError("missing state ledger with retained history; restore it before launching")
+
+
 def initialize_state(seed, inventory, state_root, identity, *, durable=False, authorize=None, proton=False):
     """Copy once under a lock and atomically commit; never migrate an old prefix."""
     import fcntl
@@ -571,8 +578,7 @@ def initialize_state(seed, inventory, state_root, identity, *, durable=False, au
             if not _has_drive(prefix, proton=proton):
                 raise DesktopError("persistent prefix is incomplete; restore it before launching")
             return prefix
-        if any(os.path.lexists(root / name) for name in ("generations", "transaction.json", "origin.json")):
-            raise DesktopError("missing state ledger with retained history; restore it before launching")
+        require_empty_history(root)
         if prefix.exists():
             marker = prefix / ".cage-state.json"
             if (not proton and _has_drive(prefix, proton=False) and marker.is_file()

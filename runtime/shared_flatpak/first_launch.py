@@ -658,7 +658,7 @@ def portable_environment(scratch, plan):
 def _discard_work(work, *, confirm=None):
     """Resume only our exact work tree. Keep both receipts through recursive deletion."""
     if not work.is_file():
-        if SCRATCH.is_symlink() or SCRATCH.exists():
+        if work.exists() or SCRATCH.is_symlink() or SCRATCH.exists():
             raise DesktopError("unrecognized construction directory retained")
         return
     token = json.loads(work.read_bytes())
@@ -755,13 +755,17 @@ def recover_construction(root, launch, confirm, *, app_commit, routes=()):
             raise DesktopError("Unknown partial construction retained")
         return
     intent = read_json(pending)
+    original = intent.get("identity")
+    if (not isinstance(original, dict) or not isinstance(original.get("seedDigest"), str)
+            or not SHA256.fullmatch(original["seedDigest"])):
+        raise DesktopError("invalid interrupted construction receipt")
     # A replacement must explicitly accept this exact origin. A longer path
     # cannot authorize skipping its mandatory intermediate.
     origins = [(launch, app_commit)]
     origins.extend((r["ancestors"][0], r["appCommits"][0]) for r in routes
                    if len(r["ancestors"]) == 1 and app_commit not in r["appCommits"])
     for contract, commit in origins:
-        identity = desktop.plan_identity(dict(contract, seedDigest=intent["identity"]["seedDigest"]))
+        identity = desktop.plan_identity(dict(contract, seedDigest=original["seedDigest"]))
         if intent == dict(constructionDigest=contract["constructionDigest"], identity=identity, appCommit=commit):
             break
     else:

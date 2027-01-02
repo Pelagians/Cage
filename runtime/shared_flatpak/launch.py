@@ -198,8 +198,10 @@ def inside(files, *, rollback=False):
         origin = storage.read_json(receipt) if record else None
         if record:
             auth.validate_origin(origin, record)
-        if not record and not initial and (receipt.exists() or (root / "prefix").exists() or (root / "generations").exists()):
-            raise cage.DesktopError("incomplete application state retained")
+        elif not initial:
+            cage.require_empty_history(root)
+            if any(os.path.lexists(root / name) for name in ("state.json", "prefix")):
+                raise cage.DesktopError("incomplete application state retained")
         if compatible:
             compatible = construction.launch_plan(manifest.to_dict(), compatible, launch["desktop"]["updates"])
         if record and set(cage._generation(record, record["active"])) == {"prefix", "identity"}:

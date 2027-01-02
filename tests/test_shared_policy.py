@@ -460,6 +460,94 @@ with open(sys.argv[1], 'r+b') as stream:
 
 
 @pytest.mark.parametrize("installed", ["proton"], indirect=True)
+@pytest.mark.parametrize("name", ["transaction.json", "editor-trial.json", "origin.json", "generations",
+                                  "state.json", "prefix", "prefix.partial", "partial.json", "work.json", "origin.pending"])
+@pytest.mark.parametrize("damage", ["orphan", "linked"])
+def test_orphan_before_construction(installed, name, damage):
+    root, run = installed
+    with patch.object(first_launch, "construct", side_effect=InterruptedError), pytest.raises(InterruptedError):
+        run("1"*64, COMMIT)
+    path = root / name
+    if damage == "linked":
+        path.symlink_to("absent")
+    elif name in ("generations", "prefix", "prefix.partial", "state.json", "work.json"):
+        path.mkdir()
+    else:
+        path.write_text("{}")
+    inode = path.lstat().st_ino
+    with (patch.object(first_launch, "construct") as construct,
+          patch.object(desktop, "_launch_locked") as launch_app,
+          pytest.raises((desktop.DesktopError, storage.StorageError))):
+        run("1"*64, COMMIT)
+    construct.assert_not_called()
+    launch_app.assert_not_called()
+    assert path.lstat().st_ino == inode
+    assert not any((root / other).exists() for other in
+                   ("origin.pending", "partial.json", "prefix", "state.json") if other != name)
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
+@pytest.mark.parametrize("starts", [1, 2])
+@pytest.mark.parametrize("action", ["launch", "reuse", "runtime", "replace"])
+def test_proton_replacement_checks_the_selected_generation(installed, starts, action):
+    root, run = installed
+    for _ in range(starts):
+        first = run("1"*64, COMMIT)
+    exe = Path("pfx/drive_c/Program Files/Portable/app.exe")
+    original = root / "prefix" / exe
+    original.write_bytes(b"damaged")
+    if action != "replace":
+        with pytest.raises(desktop.DesktopError, match="same pinned executable|changed executable"):
+            if action == "launch":
+                run("1"*64, COMMIT)
+            else:
+                run("2"*64, "b"*64, first, reuse=COMMIT if action == "reuse" else None)
+        assert desktop._read_generations(root)["active"] == "prefix"
+        return
+    run("3"*64, COMMIT, first, version="2")
+    active = desktop._read_generations(root)["active"]
+    assert (root / active / exe).read_bytes() == b"application"
+    assert original.read_bytes() == b"damaged"
+    with pytest.raises(desktop.DesktopError, match="changed executable"):
+        run("1"*64, COMMIT, rollback=True)
+    assert desktop._read_generations(root)["active"] == active
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
+@pytest.mark.parametrize("cut", ["before-receipt", "after-receipt", "revoked"])
+def test_interrupted_proton_recovery_retries_from_parent(failed_trial, cut):
+    root, run, first, _ = failed_trial
+    old = storage.read_json(root / "editor-trial.json")["candidate"]
+    save = root / old / "draft"
+    save.write_bytes(b"keep")
+    original = (root / "state.json").read_bytes()
+    write = desktop._write_state_record
+    candidate = "c"*64
+
+    def interrupt(path, value):
+        if path.name == "editor-trial.json" and cut == "before-receipt":
+            raise InterruptedError
+        write(path, value)
+        if path.name == "editor-trial.json" and cut == "after-receipt":
+            raise InterruptedError
+
+    def revoke(prefix):
+        with pytest.raises(policy.Refusal):
+            run("4"*64, candidate, first, policy_value=decision(2, revoked=[candidate]))
+
+    if cut == "revoked":
+        with patch.object(desktop, "_flush_tree", revoke), pytest.raises(desktop.DesktopError):
+            run("4"*64, candidate, first)
+    else:
+        with patch.object(desktop, "_write_state_record", interrupt), pytest.raises(InterruptedError):
+            run("4"*64, candidate, first)
+    assert (root / "state.json").read_bytes() == original
+    run("5"*64, "d"*64, first, policy_value=decision(3, approved={COMMIT: REF, "d"*64: REF}, revoked=["b"*64, candidate]))
+    assert desktop._read_generations(root)["previous"] == "prefix"
+    assert save.read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("installed", ["proton"], indirect=True)
 @pytest.mark.parametrize("cut", ["intent", "partial", "promoted", "nonzero", "origin", "state", "cleanup"])
 @pytest.mark.parametrize("successor", [False, True])
 def test_first_proton_trial(installed, cut, successor):
@@ -710,7 +798,8 @@ def failed_trial(installed):
     return root, run, first, failed
 
 
-@pytest.mark.parametrize("destination", ["b", "d"])
+@pytest.mark.parametrize("installed", [[], "proton"], indirect=True)
+@pytest.mark.parametrize("destination", ["b", "d", "revoked"])
 def test_interrupted_trial_replaced_from_committed_parent(failed_trial, destination):
     root, run, first, _ = failed_trial
     trial = root / storage.read_json(root / "editor-trial.json")["candidate"]
@@ -719,6 +808,8 @@ def test_interrupted_trial_replaced_from_committed_parent(failed_trial, destinat
     assert desktop._read_generations(root)["active"] == "prefix"
     if destination == "b":
         run("2" * 64, "b" * 64, first)
+    elif destination == "d":
+        run("4" * 64, "d" * 64, first)
     else:
         run("4" * 64, "d" * 64, first, policy_value=decision(
             2, revoked=["b" * 64], approved={COMMIT: REF, "d" * 64: REF}))
@@ -879,6 +970,7 @@ def test_reuse_requires_a_complete_signed_path(installed):
     assert desktop._read_generations(root)["active"] == "prefix"
 
 
+@pytest.mark.parametrize("installed", [[], "proton"], indirect=True)
 def test_repeated_interrupted_replacements_retire_only_verified_runner_files(installed):
     from artifact.installed import _state
 
@@ -909,15 +1001,17 @@ def test_repeated_interrupted_replacements_retire_only_verified_runner_files(ins
         saved.rename(path)
     (root / "generations" / ("f"*32)).mkdir()
     assert _state(root, True, None)["status"] == "recovery"
+    drive = "pfx/drive_c" if (root / "prefix/pfx").is_dir() else "drive_c"
     for trial in prior:
         assert (trial / "draft").read_bytes() == b"saved\0work"
-        assert not (trial / "drive_c/windows/core.dll").exists()
-        assert (trial / "drive_c/Program Files/Portable/app.exe").read_bytes() == b"application"
+        assert not (trial / drive / "windows/core.dll").exists()
+        assert (trial / drive / "Program Files/Portable/app.exe").read_bytes() == b"application"
     for generation in active["generations"]:
-        assert (root / generation["prefix"] / "drive_c/windows/core.dll").is_file()
+        assert (root / generation["prefix"] / drive / "windows/core.dll").is_file()
 
 
 @pytest.mark.parametrize("damage", ["missing", "corrupt", "marker", "transaction", "lost-transaction", "ownership"])
+@pytest.mark.parametrize("installed", [[], "proton"], indirect=True)
 def test_replacement_never_overwrites_ambiguous_recovery_evidence(failed_trial, damage):
     from artifact.installed import _state
 
@@ -945,6 +1039,7 @@ def test_replacement_never_overwrites_ambiguous_recovery_evidence(failed_trial, 
     assert desktop.inventory_tree(root, state_snapshot=True) == before
 
 
+@pytest.mark.parametrize("installed", [[], "proton"], indirect=True)
 def test_interrupted_replacement_needs_a_signed_edge_even_if_trial_is_retired(failed_trial):
     root, run, first, failed = failed_trial
     retained = (root / "editor-trial.json").read_bytes()
@@ -1056,6 +1151,7 @@ def test_interrupted_replacements_share_workspace_and_import_conflict_once(insta
         trial = new
 
 
+@pytest.mark.parametrize("installed", [[], "proton"], indirect=True)
 def test_trial_transaction_changes_while_staging(failed_trial, monkeypatch):
     from contextlib import contextmanager
     root, run, first, _ = failed_trial
