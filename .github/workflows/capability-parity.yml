@@ -49,7 +49,7 @@ jobs:
       - name: Validate reference contract and compile the Windows probe
         run: |
           python scripts/check-capability-contract.py
-          x86_64-w64-mingw32-gcc -Wall -Wextra -Werror -municode tests/probes/capability_probe.c -o dist/capability-evidence/windows-probe.exe -lws2_32 -lsetupapi -lhid
+          x86_64-w64-mingw32-gcc -Wall -Wextra -Werror -municode tests/probes/capability_probe.c -o dist/capability-evidence/windows-probe.exe -lws2_32 -lsetupapi -lhid -lwinmm
       - name: Verify software OpenGL and read back Wine pixels
         env:
           WINEPREFIX: ${{ runner.temp }}/graphics-prefix
@@ -305,7 +305,7 @@ jobs:
       - name: Compile the cleared fixture locally
         run: |
           x86_64-w64-mingw32-gcc -Wall -Wextra -Werror -municode tests/probes/capability_probe.c \
-            -o "$RUNNER_TEMP/windows-probe.exe" -lws2_32 -lsetupapi -lhid
+            -o "$RUNNER_TEMP/windows-probe.exe" -lws2_32 -lsetupapi -lhid -lwinmm
       - name: Exercise signed releases in a separate consumer store and home
         env:
           FORMAT: ${{ matrix.format }}

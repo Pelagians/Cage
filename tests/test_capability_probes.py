@@ -36,6 +36,11 @@ class CapabilityProbeTests(unittest.TestCase):
             self.assertTrue(result['filesystem']['write']);self.assertFalse(result['filesystem']['siblingRead'])
             self.assertEqual(list(write.iterdir()),[]);self.assertEqual(list(read.iterdir()),[canary])
             self.assertIn('not-an-application',result['qualification'])
+            self.assertNotIn('audio', result)
+            args.audio = True
+            with patch.object(probe, 'audio_transfer', side_effect=[True, False]) as transfer:
+                self.assertEqual(probe.observe(args)['audio'], dict(playback=True, capture=False))
+                self.assertEqual([call.args for call in transfer.call_args_list], [(False,), (True,)])
 
 
 class CapabilityEvidenceTests(unittest.TestCase):

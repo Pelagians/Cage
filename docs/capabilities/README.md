@@ -360,7 +360,12 @@ audio. No host sound device grant is needed.
 Managed v2 releases granting this socket require a passed `cases.audio`
 with evidence for both playback and capture. The parity checker reads
 `audio.playback` and `audio.capture` from Linux and Windows observations
-and from independent host controls. Use an isolated test sink and source.
+and from independent host controls. Run both standalone capability probes
+with the optional final argument `--audio` only on an isolated test server
+with a synthetic sink and monitor source. Bound each invocation with a
+timeout and repeat outside the sandbox for the host controls. Linux uses
+libpulse-simple and Windows uses WinMM. Each transfers 20 ms of stereo
+PCM and discards the captured samples. Neither probe opens audio by default.
 Missing observations block qualification. A denied or unsupported request
 supplies no grant. Legacy approvals for inert requests remain inert.
 
