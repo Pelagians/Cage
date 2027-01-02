@@ -23,6 +23,8 @@ in the main thread. Pass paths to helpers. Use scoped temporary directories for 
 operations. Keep prefixes and rollback packages through the last relaunch. Once evidence
 is safe, release completed stages early with `retire_stage(path)` or
 `python scripts/test-storage.py --retire-stage "$stage"`. Stop children and unmount first.
+Retire an export as a unit after pruning. A stage inside a protected build context
+is refused even when the producer has exited or the storage receipt is missing.
 
 ## Evidence and recovery
 
@@ -45,7 +47,9 @@ package sidecar. Both use [locked staging cleanup](storage-controls.md).
 The proof checks semantics. Repeat `--require` to check freshness, content, JSON parsing
 and flushing. Ordinary failures leave traces and release scratch. Raise `EvidenceError`
 or touch `$CAGE_TEST_WORK/.retain` for missing diagnostics. Set `CAGE_TEST_KEEP=1` for
-one debug run. Shutdown and explicit production pruning tests still run.
+one debug run. Ordinary Mono saves the last 256 KiB of failed build stdout and
+collects up to 16 MiB of bundle records. Missing or oversized diagnostics keep
+the workspace for review. Shutdown and explicit production pruning tests still run.
 
 Inspect `qualification.log` and `command.log` after failure or interruption. Resume
 pending Cage operations inside the retained environment or rerun with fresh paths.
@@ -54,7 +58,9 @@ children before producers. Before a nested proof starts, it pins the producer’
 inputs with a separate `.consumer-*` link in the producer workspace. Successful
 retirement clears that link. After a crash, follow the link to the child’s
 `.owner` for its evidence path. Retire that child first. Reviewed producer
-retirement accepts dangling links once the child roots are gone.
+retirement accepts dangling links once the child roots are gone. Registration and
+retirement lock the producer root. If registration reports contention, check that
+the required inputs still exist before starting a fresh consumer.
 
 Before moving anything, run on the original host and account
 
@@ -64,8 +70,8 @@ python scripts/qualification.py --retire "$evidence"
 
 Automatic cleanup checks locked staging against the cleaned export receipt
 and preserved provenance. It also verifies committed generation and recovery
-claims against their receipts, even when all markers have disappeared. Explicit retirement releases even incomplete work after
-review. Both paths check ownership, mounts, open files and locks. A read-only `.ref`
+claims, including the runner’s required editor receipt, even when markers have
+disappeared. Explicit retirement releases even incomplete work after review. Both paths check ownership, mounts, open files and locks. A read-only `.ref`
 can support shared runtime use but cannot provide the exclusive record lock required
 for deletion. Hardlinked aliases share one flock. The runner takes record locks
 after file inspection and holds both kinds through deletion. Keep immutable inputs outside scratch. Never change their permissions.
