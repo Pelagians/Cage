@@ -80,6 +80,7 @@ class DistributionTests(unittest.TestCase):
         required = {"artifact/shared_flatpak.py", "artifact/shared_runtime.py", "builder/desktop_construction.py",
                     "runtime/shared_flatpak/__init__.py", "runtime/shared_flatpak/launch.py",
                     "runtime/vendor/fex-2610-cage1/source.json",
+                    "runtime/vendor/wine-opengl/source.json", "runtime/patches/wine-wow64-explicit-flush.patch",
                     "core/chocolatey/assets/cage-chocolatey-smoke.0.1.0.nupkg"}
         required.update(path.relative_to(ROOT).as_posix() for path in (ROOT / "runtime/legacy").glob("*.json"))
         for names in (source, wheel):
@@ -89,6 +90,8 @@ class DistributionTests(unittest.TestCase):
             self.assertNotIn("scripts/qualify_specialist.py", names)
             self.assertNotIn("scripts/test-shared-flatpak.py", names)
         self.assertIn("scripts/rebuild-fex-shutdown.py", source)
+        for path in ("scripts/rebuild-wine-opengl.py", "tests/probes/wine_opengl_flush.c", "docs/arm64-opengl.md"):
+            self.assertIn(path, source)
         self.assertIn("tests/fixtures/chocolatey-feed/build_smoke_package.py", source)
 
     def test_wheel_contains_complete_selkies_overlay(self):

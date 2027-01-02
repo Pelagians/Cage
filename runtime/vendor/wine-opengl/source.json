@@ -1,0 +1,56 @@
+{
+  "patchSha256": "b263ce10da889fa1e178c4c0f9cf2d8f047d0a3d2f3c4831e81ee22bbf615253",
+  "runners": {
+    "wine": {
+      "version": "Wine 11.20 Staging",
+      "url": "https://codeload.github.com/wine-mirror/wine/tar.gz/7298a818b79446bae153b8d5aa27235ab3703bf9",
+      "sha256": "9f516d63e9f814f4dad70ce0a1943211b8a6236008ac3025cf58004091c661db",
+      "inputs": {
+        "aarch64-unix/opengl32.so": "f1da00f094638813a7516988ccc3b61763a30ee04d9186a18e309966c72e4300",
+        "aarch64-unix/ntdll.so": "8da1b9995537ee45f1e571ec6decf978c632dfa0bb4e72c669215089d035f4b1",
+        "aarch64-unix/win32u.so": "e6077f5d159160179708abb7c0b00b86aa1b050cb3f2ce9cf77d6b3ae6f2e5a2",
+        "aarch64-windows/opengl32.dll": "2203eda312540b73a9cb20673aee093c0e74c6b0ca2239080e6f2b85c4bcfa8c",
+        "i386-windows/opengl32.dll": "6194e2334c458b253333ddb3d602dc257166107646b529cd9d1a5faa9e8beada"
+      },
+      "tableBytes": 24760,
+      "outputSha256": "1b768fff5a3c4bcaaf1ad376f906f148533fc3bfef8273b71bed6893acae0386"
+    },
+    "soda": {
+      "version": "Soda 11.0-10",
+      "url": "https://codeload.github.com/ValveSoftware/wine/tar.gz/0509a0b64a4852741364c95bcdc67ae8f74ef11d",
+      "sha256": "98419dcfc8706be30dcbcfc295894c61a427f9d3836f3f653b7dda311a0db2d1",
+      "inputs": {
+        "aarch64-unix/opengl32.so": "084d70af97acb7a3d004ab2495e185a2e72f299d5a14522b06193a3a4d0dcc5b",
+        "aarch64-unix/ntdll.so": "80dc201820dc31f1be7d81d8999877e4bc9e135d8dc16accc16c9be44a9ba680",
+        "aarch64-unix/win32u.so": "02ec504e859cb6ca90bb15f186e891a8f099a32ba86f790ad832bfebc3e34f4a",
+        "aarch64-windows/opengl32.dll": "64724093fcf4c13714b810ceb55cd50bc4eaacee0558168cda28cf54a46a61e4",
+        "i386-windows/opengl32.dll": "f2b020fcfe358809a4cf00934868beb15bc492277d348ba1b1ba0680739d8c0b"
+      },
+      "tableBytes": 24816,
+      "outputSha256": "86fc286e3c876716325c4cf5a50fbb1aa6d1a5425bfd586bcdd22088546c92dc"
+    },
+    "ge": {
+      "version": "GE-Proton11-20",
+      "url": "https://codeload.github.com/ValveSoftware/wine/tar.gz/1d4d61c60193012ae453001e4fe90708e13cbd49",
+      "sha256": "7a3a6f288405e3fe4f915c6ea918614dbf72270e2c44a6eec420804a57bc1ed9",
+      "inputs": {
+        "aarch64-unix/opengl32.so": "4281673315bd6997e61f60206be8af7d4b3f3ac58f09b27df54975428d99295f",
+        "aarch64-unix/ntdll.so": "21ba2ff8b735854a2f2d2b821c84918ba3d67a76884e499ca5182d05fccba8aa",
+        "aarch64-unix/win32u.so": "e992bd47119d25ba83fb80f8bcd74d7fb0bdbed64e8059f024d53f22fca024d4",
+        "aarch64-windows/opengl32.dll": "72db0b44e8d9f7df64303573bf51e75de944b11ebc80bd571b17e3b6b47faa0b",
+        "i386-windows/opengl32.dll": "3a70235c90df31a2af2934c3270bf8fc8b2099fdafd2c78b7885d90c86633bab"
+      },
+      "tableBytes": 24904,
+      "outputSha256": "719dfbc7edfff2fe2e987f78053e8c6fc63d020a3853e64d1e3d97e88176493e",
+      "downstream": {
+        "url": "https://codeload.github.com/GloriousEggroll/proton-ge-custom/tar.gz/328521370a8b98e5771add055d36ce598b2e3f41",
+        "sha256": "457634124dbca7181189794ada0e2762103b329d6ce774db1e8131152c1d8381",
+        "patches": [
+          "patches/wine-hotfixes/wineland-child-rendering/0016-wined3d-opengl32-win32u-Add-GL-HWND-dmabuf-bridge.patch",
+          "patches/wine-hotfixes/em-fixups/0026-win32u-winewayland-coordinate-native-presenters-per-window.patch",
+          "patches/wine-hotfixes/pending/winewayland-dont-wait-for-the-compositor-on-every-front-buffer-flush.patch"
+        ]
+      }
+    }
+  }
+}
