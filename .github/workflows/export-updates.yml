@@ -94,7 +94,7 @@ jobs:
           python scripts/observe-appimage-proof.py --cidfile "$cidfile" --evidence "$proof/appimage" -- \
             podman run --rm --cidfile "$cidfile" --net=none --userns=keep-id --user "$(id -u):$(id -g)" --hostname "$(hostname)" \
             --security-opt label=disable -v "$PWD:$PWD" -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
-            -v "$XAUTHORITY:$XAUTHORITY:ro" -w "$PWD" -e DISPLAY -e XAUTHORITY \
+            -v "$XAUTHORITY:/tmp/cage-xauthority:ro" -w "$PWD" -e DISPLAY -e XAUTHORITY=/tmp/cage-xauthority \
             -e APPIMAGE_EXTRACT_AND_RUN=1 -e CAGE_TEST_DESKTOP_INTEGRATION=1 \
             -e CAGE_TEST_HOST_DIAGNOSTICS=1 -e CAGE_TEST_SOURCE_REVISION \
             -e CAGE_TEST_SCRATCH -e CAGE_TEST_KEEP -e CAGE_TEST_WORK -e CAGE_TEST_EVIDENCE="$proof/appimage" \
