@@ -40,6 +40,9 @@ if [[ ${1:-} == --soda ]]; then
     image=$(jq -er .configId "$candidate/oci.json")
     test "$(podman image inspect "$image" --format '{{index .Labels "io.cage.runtime.candidate"}}')" = \
         "$(jq -er .id "$candidate/candidate.json")"
+    if [[ $(uname -m) == aarch64 ]]; then
+        bash "$root/tests/smoke-fex-pages.sh" "$image"
+    fi
     jq '{source, id, selectionKey, binary}' "$candidate/candidate.json"
     python3 - <<'PYTHON'
 from pathlib import Path

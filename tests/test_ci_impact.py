@@ -31,6 +31,8 @@ SPEC.loader.exec_module(impact)
         "tests/test_migration_authorization.py", "tests/test_first_launch.py",
         "tests/test_flatpak_workspace.py", "tests/test_flatpak_activation.py")),
     ("compat/static_analysis.py", "fast flatpak arm capability"),
+    *((path, "fast arm") for path in impact.FEX_PROBES),
+    ("runtime/fex.py", "fast"),
     ("scripts/qualify_specialist.py", "fast"),
     ("tests/test_specialist.py", "fast"),
     (".github/ci/flatpak-consumer.sh", "fast flatpak arm"),

@@ -258,3 +258,32 @@ def test_publish_requires_exact_qualified_manifest_and_required_capabilities(tmp
     write_json(tmp_path / "qualification.json", tampered)
     with pytest.raises(ValueError, match="have not all passed"):
         gate(tmp_path, REVISION)
+
+
+def test_arm_soda_binds_the_overlay_separately_from_the_upstream_archive(tmp_path, monkeypatch):
+    from runtime import fex, release_candidate as rc
+
+    source = {"family": "soda", "sourceRevision": REVISION, "version": "11.0-10", "platform": "linux/arm64"}
+    binary = {"inventory": {"stock": "digest"}, "sha256": "a" * 64}
+    monkeypatch.setattr(rc, "select", lambda *_: (source, "selection-key"))
+    monkeypatch.setattr(rc, "soda_asset", lambda *_: binary)
+    monkeypatch.setattr(rc, "fetch", lambda *args, **kwargs: {"sha256": "b" * 64})
+
+    def stage(runner, inventory, archive, cache):
+        assert runner == "soda" and inventory == binary["inventory"]
+        archive.write_bytes(b"overlay")
+        return {"sha256": rc.digest(archive)}
+
+    monkeypatch.setattr(fex, "stage", stage)
+    dest = tmp_path / "candidate"
+    rc.prepare(tmp_path / "discovery.json", dest, "soda", REVISION)
+    inputs = dest / "context/inputs"
+    (inputs / "debs").mkdir()
+    (inputs / "debs/pkg.deb").touch()
+    (inputs / "dependencies.tsv").write_text("pkg.deb\tpkg\tarm64\t1\n")
+    rc.finalize(dest)
+    lock = json.loads((dest / "candidate.json").read_text())
+    assert lock.pop("id") == identity(lock)
+    assert lock["binary"] == binary
+    assert lock["fex"]["sha256"] == rc.digest(inputs / "fex.tar")
+    assert f'{lock["fex"]["sha256"]}  fex.tar' in (inputs / "SHA256SUMS").read_text().splitlines()

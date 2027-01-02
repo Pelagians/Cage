@@ -151,11 +151,13 @@ def install_native_exit_order(root):
         shutil.copyfile(original, copied); copied.chmod(0o644)
 
 
-def acquire_packages(cache):
+def acquire_packages(cache, *, only=None):
     cache = Path(cache)
     cache.mkdir(parents=True, exist_ok=True)
     result = []
     for package in runtime_target()["packages"]:
+        if only is not None and package["name"] != only:
+            continue
         path = cache / package["url"].rsplit("/", 1)[1]
         if not path.exists():
             temporary = path.with_suffix(".partial")
@@ -251,6 +253,20 @@ def extract_cpio(stream, root):
         stream.read(-size % 4)
 
 
+def extract_rpm(package, root):
+    with subprocess.Popen(["rpm2cpio", str(package)], stdout=subprocess.PIPE) as process:
+        try:
+            extract_cpio(process.stdout, root)
+            # Drain padding so the producer cannot block on a full pipe.
+            while process.stdout.read(1024 * 1024):
+                pass
+        except BaseException:
+            process.kill()
+            raise
+        if process.wait(timeout=30):
+            raise DesktopError("rpm2cpio failed")
+
+
 def materialize_payload(cache):
     """Build-only rpm2cpio is unnecessary on installed consumer systems."""
     import fcntl
@@ -286,17 +302,7 @@ def _materialize_payload(cache):
                 raise DesktopError("ARM runtime preparation requires rpm2cpio (build dependency only)")
             root.mkdir()
             for package in acquire_packages(cache / "packages"):
-                with subprocess.Popen(["rpm2cpio", str(package)], stdout=subprocess.PIPE) as process:
-                    try:
-                        extract_cpio(process.stdout, root)
-                        # Drain padding so the producer cannot block on a full pipe.
-                        while process.stdout.read(1024 * 1024):
-                            pass
-                    except BaseException:
-                        process.kill()
-                        raise
-                    if process.wait(timeout=30):
-                        raise DesktopError("rpm2cpio failed")
+                extract_rpm(package, root)
             for name, target in (("wine", "wine64"), ("wineserver", "wineserver64")):
                 (root / "bin" / name).symlink_to(target)
         if digest_json(inventory_tree(root)) != pin["rpmPayloadDigest"]:
