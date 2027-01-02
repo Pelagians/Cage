@@ -14,7 +14,7 @@ from artifact.linux_state import declared_outputs
 from core.compatibility import compatibility_environment, compile_wine_dll_overrides
 from core.manifest import Manifest
 from runtime.catalog import desktop_target
-from runtime.desktop_launch import DesktopError, copy_file, digest_json, inventory_tree, verify_inventory, windows_path
+from runtime.desktop_launch import DISPLAY_DEFAULTS, DesktopError, copy_file, digest_json, inventory_tree, verify_inventory, windows_path
 
 
 def stage_notices(source, destination):
@@ -86,7 +86,7 @@ def validate_desktop_recipe(manifest, *, mono=False, locked_dependencies=False, 
         target = {**target, 'id':target['id']+'-wayland', 'graphics':'wayland'}
     if (manifest.runtime.wine_graphics != "xwayland" and not wayland) or (manifest.schema_version != "cage.app/v1" and manifest.runtime.network != "none") or manifest.build.network != "none":
         raise DesktopError("desktop builds require an admitted display backend and offline build/run")
-    if wayland and ("resolutionRegistry" in manifest.desktop or "dpi" in manifest.desktop):
+    if wayland and DISPLAY_DEFAULTS.intersection(manifest.desktop):
         raise DesktopError("desktop display defaults require XWayland")
     if manifest.exports:
         raise DesktopError("additional outputs need later desktop qualification")

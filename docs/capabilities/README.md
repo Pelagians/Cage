@@ -371,21 +371,47 @@ supplies no grant. Legacy approvals for inert requests remain inert.
 
 ## XWayland display defaults
 
-An eager desktop recipe can supply `desktop.dpi` (96–384) or
-`desktop.resolutionRegistry` (a Software key and distinct width and height
-value names). Resolution follows the primary active monitor at launch.
-Use `--cage-display-info` to compare the recipe, host, active prefix and
-effective DPI. An explicit `--cage-dpi auto` selects host scaling on
-restart, even with a recipe default. `preserve` leaves the prefix setting
-in place. An existing custom Wine value takes precedence over defaults.
+An eager desktop recipe can supply `desktop.dpi` (96–384) and one optional
+resolution target. Choose the target the application reads at startup.
 
-For applications that read separate width and height DWORDs at startup,
-`desktop.resolutionRegistry.modes` can list tested render sizes such as
-`[[1280, 720], [1600, 900], [1280, 960]]`. Each pair contains a width and
-height in pixels (integers from 1 to 65535). On every launch Cage excludes sizes
-larger than the primary monitor in either dimension, chooses the closest
-width-to-height ratio and breaks ties by pixel count, largest first.
-If nothing fits, launch stops before changing display values. Omitting the
-list keeps the monitor's reported size. With a resolution registry configured,
-`--cage-display-info` shows `monitorSize` and the selected `resolution`.
-The application or Wine handles fullscreen scaling.
+- `desktop.resolutionRegistry` writes width and height DWORDs under a Software
+  `key` with distinct `width` and `height` value names.
+- `desktop.resolutionArgs` adds arguments after static `launch.args` and
+  before documents. Use both literal placeholders `{width}` and `{height}`.
+  Each list item stays one argument. Cage never expands ordinary launch
+  arguments or passes the list through a shell.
+- `desktop.resolutionIni` updates two existing decimal values in one section
+  of a private C: drive INI file. Supply the file with the application or a
+  `files` module. Use ASCII section and key names and ASCII-compatible text
+  up to 1 MiB. Matching ignores case. Cage preserves other bytes and skips
+  unchanged writes. Missing or duplicate settings and links stop launch.
+
+These are alternative fragments for the `desktop` block.
+
+```yaml
+resolutionArgs:
+  args: ["-screen-width", "{width}", "-screen-height", "{height}"]
+  modes: [[1280, 720], [1600, 900], [1280, 960]]
+```
+
+```yaml
+resolutionIni:
+  path: C:/Game/game.ini
+  section: Video
+  width: ResX
+  height: ResY
+  modes: [[1280, 720], [1600, 900], [1280, 960]]
+```
+
+Each target accepts the same optional `modes` list. Each pair contains a width
+and height in pixels (integers from 1 to 65535). On every launch Cage excludes
+sizes larger than the primary monitor in either dimension, chooses the closest
+width-to-height ratio and breaks ties by pixel count, largest first. If nothing
+fits, launch stops before changing display values. Omitting the list uses the
+monitor's reported size. The application or Wine handles fullscreen scaling.
+
+Use `--cage-display-info` to see `monitorSize` and `resolution` for a configured
+target and compare the recipe, host, active prefix and effective DPI. An
+explicit `--cage-dpi auto` selects host scaling on restart, even with a recipe
+default. `preserve` leaves the prefix DPI in place. An existing custom Wine
+value takes precedence over defaults.

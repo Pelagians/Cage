@@ -10,7 +10,10 @@ APP_ID = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){2,}")
 def normalize_desktop(value):
     if value is None:
         return {}
-    allowed = {"id", "name", "summary", "license", "homepage", "categories", "documentsDirectory", "updates", "dpi", "resolutionRegistry"}
+    from runtime import desktop_launch as launch
+    from core.windows_paths import split_path, WindowsPathError
+
+    allowed = {"id", "name", "summary", "license", "homepage", "categories", "documentsDirectory", "updates", *launch.DISPLAY_DEFAULTS}
     if not isinstance(value, dict) or set(value) - allowed:
         raise ManifestError("desktop must be an object containing only " + ", ".join(sorted(allowed)))
     result = dict(value)
@@ -29,12 +32,15 @@ def normalize_desktop(value):
         isinstance(c, str) and re.fullmatch(r"[A-Za-z]+", c) for c in categories
     ):
         raise ManifestError("desktop.categories must be a list of desktop category names")
-    from runtime.desktop_launch import validate_display_defaults, validate_update_policy, DesktopError
     try:
-        validate_display_defaults(result)
+        launch.validate_display_defaults(result)
+        if "resolutionIni" in result:
+            split_path(result["resolutionIni"]["path"])
         if "updates" in result:
-            result["updates"] = validate_update_policy(result["updates"])
-    except DesktopError as exc:
+            result["updates"] = launch.validate_update_policy(result["updates"])
+    except WindowsPathError as exc:
+        raise ManifestError(f"invalid resolutionIni path: {exc}") from exc
+    except launch.DesktopError as exc:
         raise ManifestError(str(exc)) from exc
     result["categories"] = categories
     return result
